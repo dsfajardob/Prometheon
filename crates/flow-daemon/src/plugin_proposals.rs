@@ -691,13 +691,18 @@ type Answer<T> = Result<Json<T>, Spec002ApiError>;
 type ProposalPath = AxumPath<(String, String)>;
 
 pub(crate) fn router() -> Router<AppState> {
-    let one = "/plugins/{id}/proposals/{proposal}";
     Router::new()
         .route("/plugins/{id}/proposals", get(list_route))
         .route("/plugin-proposals", get(list_all_route))
-        .route(&format!("{one}/accept"), post(accept_route))
-        .route(&format!("{one}/refuse"), post(refuse_route))
-        .route(&format!("{one}/undo"), post(undo_route))
+        .route(
+            "/plugins/{id}/proposals/{proposal}/accept",
+            post(accept_route),
+        )
+        .route(
+            "/plugins/{id}/proposals/{proposal}/refuse",
+            post(refuse_route),
+        )
+        .route("/plugins/{id}/proposals/{proposal}/undo", post(undo_route))
 }
 
 async fn ctx_of(st: &AppState, id: &str, project: &ProjectId) -> Result<HostCtx, Spec002ApiError> {

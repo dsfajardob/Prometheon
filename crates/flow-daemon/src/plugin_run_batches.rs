@@ -1821,16 +1821,27 @@ type Answer<T> = Result<Json<T>, Spec002ApiError>;
 type BatchPath = AxumPath<(String, String)>;
 
 pub(crate) fn router() -> Router<AppState> {
-    let one = "/plugins/{id}/run-batches/{batch}";
     Router::new()
         .route("/plugins/{id}/run-batches", get(list_route))
         .route("/plugin-run-batches", get(list_all_route))
-        .route(one, get(get_route))
-        .route(&format!("{one}/confirm"), post(confirm_route))
-        .route(&format!("{one}/decline"), post(decline_route))
-        .route(&format!("{one}/cancel"), post(cancel_route))
-        .route(&format!("{one}/output"), get(output_route))
-        .route(&format!("{one}/ws"), get(ws_route))
+        .route("/plugins/{id}/run-batches/{batch}", get(get_route))
+        .route(
+            "/plugins/{id}/run-batches/{batch}/confirm",
+            post(confirm_route),
+        )
+        .route(
+            "/plugins/{id}/run-batches/{batch}/decline",
+            post(decline_route),
+        )
+        .route(
+            "/plugins/{id}/run-batches/{batch}/cancel",
+            post(cancel_route),
+        )
+        .route(
+            "/plugins/{id}/run-batches/{batch}/output",
+            get(output_route),
+        )
+        .route("/plugins/{id}/run-batches/{batch}/ws", get(ws_route))
 }
 
 async fn ctx_of(

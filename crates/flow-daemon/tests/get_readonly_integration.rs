@@ -1445,6 +1445,56 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/plugins/{id}/run-batches",
+            format!(
+                "/api/plugins/echo-plugin/run-batches?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugin-run-batches",
+            format!("/api/plugin-run-batches?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing?project_id={}",
+                project.id
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}/output",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing/output?project_id={}&key=a",
+                project.id
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}/ws",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing/ws?project_id={}",
+                project.id
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/plugins/{id}/proposals",
+            format!(
+                "/api/plugins/echo-plugin/proposals?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugin-proposals",
+            format!("/api/plugin-proposals?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/invocations/{id}/tool-calls",
             "/api/invocations/inv_missing/tool-calls".to_owned(),
             StatusCode::OK,
