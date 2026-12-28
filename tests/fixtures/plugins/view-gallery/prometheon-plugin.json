@@ -1,0 +1,376 @@
+{
+  "schema_version": 2,
+  "plugin_id": "view-gallery",
+  "name": "View Gallery",
+  "version": "1.0.0",
+  "description": "Fixture plugin exercising declared view kinds across all five slots with awkward content.",
+  "author": "Prometheon Core Tests",
+  "license": "MIT",
+  "capabilities": ["mcp_tools"],
+  "env_names": [],
+  "settings_schema": [],
+  "mcp_server": {
+    "command": "node",
+    "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
+    "transport": "stdio"
+  },
+  "host_api": { "min": 1, "max": 2 },
+  "contributes": {
+    "data_globs": ["gallery/*.json"],
+    "actions": [
+      {
+        "id": "seed_gallery",
+        "label": "Seed gallery data",
+        "tool": "gallery_seed",
+        "description": "Writes the fixed gallery view JSON files into the plugin data folder."
+      },
+      {
+        "id": "set_mode",
+        "label": "Switch gallery mode",
+        "tool": "gallery_set_mode",
+        "description": "Writes either full awkward-content views or empty-list views into the plugin data folder.",
+        "arguments": [
+          {
+            "key": "mode",
+            "label": "Mode",
+            "field_type": "enum",
+            "options": ["full", "empty"],
+            "default_value": "full",
+            "description": "Choose populated awkward content or empty lists."
+          }
+        ]
+      },
+      {
+        "id": "trigger_error",
+        "label": "Trigger sample error",
+        "tool": "gallery_fail",
+        "description": "Always returns a tool error so error handling can be verified across themes."
+      },
+      {
+        "id": "get_view",
+        "label": "Read gallery view",
+        "tool": "gallery_get_view",
+        "description": "Returns one fixed gallery view payload as JSON text.",
+        "arguments": [
+          {
+            "key": "kind",
+            "label": "View kind",
+            "field_type": "enum",
+            "options": [
+              "table",
+              "key_value",
+              "cards",
+              "text",
+              "diff",
+              "trace",
+              "graph",
+              "empty_table",
+              "empty_cards",
+              "empty_trace",
+              "empty_graph"
+            ],
+            "default_value": "table",
+            "description": "Which gallery payload to return."
+          }
+        ]
+      }
+    ],
+    "surfaces": [
+      {
+        "id": "app_table",
+        "title": "Gallery Table",
+        "slot": "app_page",
+        "view": "table",
+        "data_file": "gallery/table.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_key_value",
+        "title": "Gallery Key-Value",
+        "slot": "app_page",
+        "view": "key_value",
+        "data_file": "gallery/key_value.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_cards",
+        "title": "Gallery Cards",
+        "slot": "app_page",
+        "view": "cards",
+        "data_file": "gallery/cards.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_text",
+        "title": "Gallery Text",
+        "slot": "app_page",
+        "view": "text",
+        "data_file": "gallery/text.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_diff",
+        "title": "Gallery Diff",
+        "slot": "app_page",
+        "view": "diff",
+        "data_file": "gallery/diff.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_trace",
+        "title": "Gallery Trace",
+        "slot": "app_page",
+        "view": "trace",
+        "data_file": "gallery/trace.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_graph",
+        "title": "Gallery Graph",
+        "slot": "app_page",
+        "view": "graph",
+        "data_file": "gallery/graph.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_empty_cards",
+        "title": "Gallery Empty List",
+        "slot": "app_page",
+        "view": "cards",
+        "data_file": "gallery/empty_cards.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_table",
+        "title": "Gallery Table",
+        "slot": "project_section",
+        "view": "table",
+        "data_file": "gallery/table.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_key_value",
+        "title": "Gallery Key-Value",
+        "slot": "project_section",
+        "view": "key_value",
+        "data_file": "gallery/key_value.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_cards",
+        "title": "Gallery Cards",
+        "slot": "project_section",
+        "view": "cards",
+        "data_file": "gallery/cards.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_text",
+        "title": "Gallery Text",
+        "slot": "project_section",
+        "view": "text",
+        "data_file": "gallery/text.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_diff",
+        "title": "Gallery Diff",
+        "slot": "project_section",
+        "view": "diff",
+        "data_file": "gallery/diff.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_trace",
+        "title": "Gallery Trace",
+        "slot": "project_section",
+        "view": "trace",
+        "data_file": "gallery/trace.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_graph",
+        "title": "Gallery Graph",
+        "slot": "project_section",
+        "view": "graph",
+        "data_file": "gallery/graph.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_table",
+        "title": "Gallery Table",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "table",
+        "data_file": "gallery/table.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_key_value",
+        "title": "Gallery Key-Value",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "key_value",
+        "data_file": "gallery/key_value.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_cards",
+        "title": "Gallery Cards",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "cards",
+        "data_file": "gallery/cards.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_text",
+        "title": "Gallery Text",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "text",
+        "data_file": "gallery/text.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_diff",
+        "title": "Gallery Diff",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "diff",
+        "data_file": "gallery/diff.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_trace",
+        "title": "Gallery Trace",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "trace",
+        "data_file": "gallery/trace.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_graph",
+        "title": "Gallery Graph",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "graph",
+        "data_file": "gallery/graph.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_table",
+        "title": "Gallery Table",
+        "slot": "inspector_panel",
+        "view": "table",
+        "data_file": "gallery/table.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_key_value",
+        "title": "Gallery Key-Value",
+        "slot": "inspector_panel",
+        "view": "key_value",
+        "data_file": "gallery/key_value.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_cards",
+        "title": "Gallery Cards",
+        "slot": "inspector_panel",
+        "view": "cards",
+        "data_file": "gallery/cards.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_text",
+        "title": "Gallery Text",
+        "slot": "inspector_panel",
+        "view": "text",
+        "data_file": "gallery/text.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_diff",
+        "title": "Gallery Diff",
+        "slot": "inspector_panel",
+        "view": "diff",
+        "data_file": "gallery/diff.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_trace",
+        "title": "Gallery Trace",
+        "slot": "inspector_panel",
+        "view": "trace",
+        "data_file": "gallery/trace.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_graph",
+        "title": "Gallery Graph",
+        "slot": "inspector_panel",
+        "view": "graph",
+        "data_file": "gallery/graph.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_table",
+        "title": "Gallery Table",
+        "slot": "agent_section",
+        "view": "table",
+        "data_file": "gallery/table.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_key_value",
+        "title": "Gallery Key-Value",
+        "slot": "agent_section",
+        "view": "key_value",
+        "data_file": "gallery/key_value.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_cards",
+        "title": "Gallery Cards",
+        "slot": "agent_section",
+        "view": "cards",
+        "data_file": "gallery/cards.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_text",
+        "title": "Gallery Text",
+        "slot": "agent_section",
+        "view": "text",
+        "data_file": "gallery/text.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_diff",
+        "title": "Gallery Diff",
+        "slot": "agent_section",
+        "view": "diff",
+        "data_file": "gallery/diff.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_trace",
+        "title": "Gallery Trace",
+        "slot": "agent_section",
+        "view": "trace",
+        "data_file": "gallery/trace.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_graph",
+        "title": "Gallery Graph",
+        "slot": "agent_section",
+        "view": "graph",
+        "data_file": "gallery/graph.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      }
+    ]
+  }
+}
