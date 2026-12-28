@@ -570,13 +570,13 @@ async function main() {
       mkdirSync(dir, { recursive: true });
       await applyPack('base', 'full', 'light');
       const items = [
-        ['home', () => ui.clickId('nav-item-home')],
-        ['settings', async () => { await ui.clickId('nav-item-settings'); await ui.clickId('settings-nav-appearance'); }],
-        ['flow', async () => { await ui.clickId('sidebar-flow-flw_trading_desk'); await ui.waitFor('flow', `Boolean(document.querySelector('[data-testid="dedicated-flow-graph-view"]'))`, 10000); await ui.clickId('toolbar-fit-btn'); }],
-        ['session', openSessionBoard],
+        { name: 'home', open: () => ui.clickId('nav-item-home') },
+        { name: 'settings', open: async () => { await ui.clickId('nav-item-settings'); await ui.clickId('settings-nav-appearance'); } },
+        { name: 'flow', open: async () => { await ui.clickId('sidebar-flow-flw_trading_desk'); await ui.waitFor('flow', `Boolean(document.querySelector('[data-testid="dedicated-flow-graph-view"]'))`, 10000); await ui.clickId('toolbar-fit-btn'); } },
+        { name: 'session', open: openSessionBoard },
       ];
       const files = [];
-      for (const [name, open] of items) {
+      for (const { name, open } of items) {
         await open();
         await ui.settle();
         await ui.freeze();

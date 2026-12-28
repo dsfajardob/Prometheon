@@ -18,8 +18,8 @@ const ROOT = resolve(HERE, '../../..');
 const CONTRACT_PATH = join(ROOT, 'definitions/theme-contract.json');
 const THEMES_DIR = join(ROOT, 'tests/fixtures/themes');
 
-describe('KIT-02 extreme-* fixtures coverage of contract slots (§B.1)', () => {
-  it('provides valid extreme-topbar, extreme-dock, and extreme-rail fixtures covering all non-default slot values', () => {
+void describe('KIT-02 extreme-* fixtures coverage of contract slots (§B.1)', () => {
+  void it('provides valid extreme-topbar, extreme-dock, and extreme-rail fixtures covering all non-default slot values', () => {
     const contract = JSON.parse(readFileSync(CONTRACT_PATH, 'utf8'));
     const fixtureIds = ['extreme-topbar', 'extreme-dock', 'extreme-rail'];
     const packs = fixtureIds.map((id) => {
@@ -69,8 +69,8 @@ describe('KIT-02 extreme-* fixtures coverage of contract slots (§B.1)', () => {
   });
 });
 
-describe('NAV-03 #165 reveal trigger resolution', () => {
-  it('resolves popover triggers for sidebar-flow-* and overflow triggers for nav-item-*', () => {
+void describe('NAV-03 #165 reveal trigger resolution', () => {
+  void it('resolves popover triggers for sidebar-flow-* and overflow triggers for nav-item-*', () => {
     assert.deepEqual(resolveRevealTriggers('sidebar-flow-flw_trading_desk'), [
       'context-bar-flows-trigger',
       'topbar-project-trigger',
@@ -83,7 +83,7 @@ describe('NAV-03 #165 reveal trigger resolution', () => {
     assert.deepEqual(resolveRevealTriggers('toolbar-run'), []);
   });
 
-  it('clicks the matching reveal trigger when a flow or nav item is not yet visible', async () => {
+  void it('clicks the matching reveal trigger when a flow or nav item is not yet visible', async () => {
     const clicked = [];
     let revealed = false;
     const ui = {
@@ -104,8 +104,8 @@ describe('NAV-03 #165 reveal trigger resolution', () => {
   });
 });
 
-describe('Sentinel reach & locked-surface immunity evaluators', () => {
-  it('parses all 110 non-guarded parts with unique transition durations from sentinel', () => {
+void describe('Sentinel reach & locked-surface immunity evaluators', () => {
+  void it('parses all 110 non-guarded parts with unique transition durations from sentinel', () => {
     const { expectedByPart, guardedParts, allParts } = parseSentinelExpectations(
       CONTRACT_PATH,
       join(THEMES_DIR, 'sentinel/theme.json'),
@@ -117,7 +117,7 @@ describe('Sentinel reach & locked-surface immunity evaluators', () => {
     assert.equal(durations.size, 110, 'every sentinel part must carry a distinct duration');
   });
 
-  it('fails by exact part name when a rendered part does not receive its sentinel value', () => {
+  void it('fails by exact part name when a rendered part does not receive its sentinel value', () => {
     assert.equal(parseCssDurationMs('0.145s'), 145);
     assert.equal(parseCssDurationMs('145ms, 200ms'), 145);
     const expected = { button: { durationMs: 112 }, card: { durationMs: 114 }, badge: { durationMs: 105 } };
@@ -134,7 +134,7 @@ describe('Sentinel reach & locked-surface immunity evaluators', () => {
     assert.deepEqual(res.unmounted, ['badge']);
   });
 
-  it('detects any computed-style drift on a locked surface', () => {
+  void it('detects any computed-style drift on a locked surface', () => {
     const base = { color: 'rgb(10, 10, 10)', backgroundColor: 'rgb(250, 250, 250)' };
     assert.equal(evaluateLockedImmunity(base, { ...base }).passed, true);
     const drifted = evaluateLockedImmunity(base, { ...base, color: 'rgb(200, 0, 0)' });
@@ -143,8 +143,8 @@ describe('Sentinel reach & locked-surface immunity evaluators', () => {
   });
 });
 
-describe('Integrity, same-boxes, GRAPH-05 flow & GRAPH-08 200-edge benchmark', () => {
-  it('catches overflow, clipped controls, overlap, missing focus ring, and reduced-effects backdrop-filter', () => {
+void describe('Integrity, same-boxes, GRAPH-05 flow & GRAPH-08 200-edge benchmark', () => {
+  void it('catches overflow, clipped controls, overlap, missing focus ring, and reduced-effects backdrop-filter', () => {
     const clean = evaluateIntegrity({
       screen: 'home', effects: 'reduced', viewportWidth: 1440, viewportHeight: 900, scrollWidth: 1440,
       clippedControls: [], undersizedControls: [], overlappingPairs: [], backdropElements: [],
@@ -164,7 +164,7 @@ describe('Integrity, same-boxes, GRAPH-05 flow & GRAPH-08 200-edge benchmark', (
     assert.equal(broken.failures.length, 7);
   });
 
-  it('verifies same-boxes width parity and height tolerance across near/middle/far tiers', () => {
+  void it('verifies same-boxes width parity and height tolerance across near/middle/far tiers', () => {
     const std = {
       near: { 'node-1': { width: 240, height: 120, tier: 'near' } },
       middle: { 'node-1': { width: 240, height: 112, tier: 'middle' } },
@@ -181,7 +181,7 @@ describe('Integrity, same-boxes, GRAPH-05 flow & GRAPH-08 200-edge benchmark', (
     assert.equal(evaluateSameBoxes(std, wideBan).passed, false);
   });
 
-  it('builds a valid 200-edge acyclic benchmark flow and 2-agent pointer-ports flow', () => {
+  void it('builds a valid 200-edge acyclic benchmark flow and 2-agent pointer-ports flow', () => {
     const bench = buildBench200Flow('agt_test');
     assert.equal(bench.connections.length, 201);
     assert.equal(bench.connections.filter((c) => c.from_node !== 'node-start').length, 200);
@@ -195,7 +195,7 @@ describe('Integrity, same-boxes, GRAPH-05 flow & GRAPH-08 200-edge benchmark', (
     assert.equal(NAV_CARD_PAIRINGS.length, 8);
   });
 
-  it('evaluates GRAPH-08 panning frame-time benchmark within <= +10% budget', () => {
+  void it('evaluates GRAPH-08 panning frame-time benchmark within <= +10% budget', () => {
     const base = Array(20).fill(16.6);
     const fast = Array(20).fill(17.5);
     const slow = Array(20).fill(24.0);
