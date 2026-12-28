@@ -83,6 +83,7 @@ import type {
   Edge,
   EdgeProps,
   EdgeTypes,
+  FitViewOptions,
   Node,
   NodeProps,
   NodeTypes,
@@ -303,6 +304,8 @@ export interface FlowCanvasProps {
   /** When provided, the HUD View menu offers a "Hide talk lines" toggle. */
   readonly onToggleHideTalkLines?: (() => void) | undefined;
   readonly fitViewSignal?: number | undefined;
+  /** Optional ReactFlow fitView padding (e.g. to clear floating palette panels). */
+  readonly fitViewPadding?: FitViewOptions['padding'] | undefined;
   readonly onSelectedNodeIdsChange?:
     | ((nodeIds: readonly NodeId[]) => void)
     | undefined;
@@ -4422,6 +4425,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     onChangeEdgeInteraction,
     onToggleHideTalkLines,
     fitViewSignal,
+    fitViewPadding,
     onSelectedNodeIdsChange,
     expandedPipeline = null,
     onOpenSubflow,
@@ -4742,6 +4746,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   );
 
   // Auto-frame viewport on flow load or instance initialization
+  const fitPaddingRef = useRef<NonNullable<FitViewOptions['padding']>>(fitViewPadding ?? 0.16);
+  useEffect(() => {
+    fitPaddingRef.current = fitViewPadding ?? 0.16;
+  }, [fitViewPadding]);
+
   useEffect(() => {
     if (
       flowId.length === 0 ||
@@ -4750,7 +4759,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     ) {
       return;
     }
-    void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
+    void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(220) });
   }, [rfInstance, flowId]);
 
   // Auto-frame viewport when effectiveTurnFilter changes
@@ -4773,7 +4782,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       previous !== null &&
       activeRound === null
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(220) });
     }
   }, [rfInstance, effectiveTurnFilter, activeRound]);
 
@@ -4806,7 +4815,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       previous !== null &&
       (effectiveTurnFilter === undefined || effectiveTurnFilter === null)
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(220) });
     }
   }, [rfInstance, activeRoundFilter, activeRound, effectiveTurnFilter]);
 
@@ -5908,13 +5917,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const handleTidyLayout = useCallback((): void => {
     useFlowGraphStore.getState().autoLayoutGraph();
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
   const handleFitView = useCallback((): void => {
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
@@ -6322,26 +6331,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [rfEdges],
   );
 
-  return (
-    <div
-      ref={canvasContainerRef}
-      data-testid="flow-canvas"
-      data-canvas-mode={isLiveMode ? 'live' : 'edit'}
-      data-focused-turn-id={effectiveTurnFilter ?? ''}
-      data-edge-mode={edgeMode}
-      data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
-      data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
-      data-heat-mode={heatMode}
-      data-visual-end-edge-id={hasVisualEndEdge ? VISUAL_END_EDGE_ID : ''}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      onDoubleClick={handleCanvasDoubleClick}
-      className="@container/canvas relative h-full w-full bg-canvas text-foreground"
-    >
-      {/* Top floating chrome: Quick add on the left, one matte HUD bar on the right */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-1.5">
+  const hudPositionClass =
+    graphSkin.toolbar.position === 'bottom' ? 'bottom-3' : 'top-3';
+  const hudAlignClass =
+    graphSkin.toolbar.align === 'start'
+      ? 'justify-start'
+      : graphSkin.toolbar.align === 'end'
+        ? 'justify-end'
+        : 'justify-center';
+  const useCustomHudLayout = !graphSkin.isBuiltin;
+
+  const quickAddChrome = (
+    <div className="pointer-events-auto flex items-center gap-1.5">
           {!isLiveMode ? (
             <button
               type="button"
@@ -6384,10 +6385,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             </div>
           ) : null}
         </div>
+  );
 
-        {/* Unified matte canvas HUD */}
+  const hudChrome = (
         <div
           data-testid="flow-canvas-hud"
+          data-hud-position={graphSkin.toolbar.position}
+          data-hud-align={graphSkin.toolbar.align}
           className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <span
@@ -6715,7 +6719,58 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             </div>
           ) : null}
         </div>
-      </div>
+  );
+
+  return (
+    <div
+      ref={canvasContainerRef}
+      data-testid="flow-canvas"
+      data-canvas-mode={isLiveMode ? 'live' : 'edit'}
+      data-focused-turn-id={effectiveTurnFilter ?? ''}
+      data-edge-mode={edgeMode}
+      data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
+      data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
+      data-heat-mode={heatMode}
+      data-visual-end-edge-id={hasVisualEndEdge ? VISUAL_END_EDGE_ID : ''}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      onDoubleClick={handleCanvasDoubleClick}
+      className="@container/canvas relative h-full w-full bg-canvas text-foreground"
+    >
+      {useCustomHudLayout ? (
+        <>
+          {graphSkin.toolbar.position === 'top' && graphSkin.toolbar.align === 'start' ? (
+            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-start gap-2">
+              {quickAddChrome}
+              {hudChrome}
+            </div>
+          ) : (
+            <>
+              <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-wrap items-start gap-2">
+                {quickAddChrome}
+              </div>
+              <div
+                className={cn(
+                  'pointer-events-none absolute inset-x-3 z-20 flex flex-wrap items-start gap-2',
+                  hudPositionClass,
+                  hudAlignClass,
+                  graphSkin.toolbar.position === 'bottom' && graphSkin.toolbar.align === 'start'
+                    ? 'pl-11'
+                    : null,
+                )}
+              >
+                {hudChrome}
+              </div>
+            </>
+          )}
+        </>
+      ) : (
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
+          {quickAddChrome}
+          {hudChrome}
+        </div>
+      )}
 
       {/* Empty Graph Onboarding Prompt */}
       {!isLiveMode && !hasWorkingNodes ? (
@@ -7088,6 +7143,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         snapGrid={SNAP_GRID}
         colorMode={resolvedTheme}
         fitView
+        {...(fitViewPadding !== undefined ? { fitViewOptions: { padding: fitViewPadding } } : {})}
         multiSelectionKeyCode={MULTI_SELECTION_KEYS}
         deleteKeyCode={null}
         proOptions={PRO_OPTIONS}
@@ -7095,6 +7151,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         <Background {...graphSkin.background} />
         <Controls
           position={toolbarPanelPosition(graphSkin.toolbar)}
+          orientation={
+            graphSkin.toolbar.position === 'top' || graphSkin.toolbar.align === 'center'
+              ? 'horizontal'
+              : 'vertical'
+          }
           showInteractive={false}
           showFitView={false}
         />
@@ -7132,6 +7193,7 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         onChangeEdgeInteraction={props.onChangeEdgeInteraction}
         onToggleHideTalkLines={props.onToggleHideTalkLines}
         fitViewSignal={props.fitViewSignal}
+        fitViewPadding={props.fitViewPadding}
         onSelectedNodeIdsChange={props.onSelectedNodeIdsChange}
         expandedPipeline={props.expandedPipeline}
         onOpenSubflow={props.onOpenSubflow}

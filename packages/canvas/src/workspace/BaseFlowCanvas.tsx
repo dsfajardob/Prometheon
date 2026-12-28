@@ -378,10 +378,17 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
       ? 'bg-transparent'
       : 'bg-canvas';
 
+  const controlsOrientation =
+    graphSkin.toolbar.position === 'top' || graphSkin.toolbar.align === 'center'
+      ? 'horizontal'
+      : 'vertical';
+
   return (
     <div
       data-testid="base-flow-canvas"
       data-flow-template-id={flowView.template.id}
+      data-hud-position={graphSkin.toolbar.position}
+      data-hud-align={graphSkin.toolbar.align}
       className={
         className !== undefined && className.length > 0
           ? `relative h-[430px] w-full overflow-hidden rounded-lg border border-border ${bgSurfaceClass} ${className}`
@@ -406,6 +413,7 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         <Background {...graphSkin.background} />
         <Controls
           position={toolbarPanelPosition(graphSkin.toolbar)}
+          orientation={controlsOrientation}
           showInteractive={false}
         />
       </ReactFlow>
