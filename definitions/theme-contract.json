@@ -1,6 +1,9 @@
 {
   "version": 1,
-  "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
+  "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
+  "changes": {
+    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture and what dim is; the hero parts and the count-sentence voice; attention on nav-item; four edge kinds, the edge states hover and selected, opacity and march; canvas-muted-foreground and its pair; contrast_advisories; glass on dialog; marks on node-card, step-frame and step-title; switch; tones on status-glyph; port.lit; the gauge parts; the states first, last and critical; meter.critical-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; heading steps from 14 px; a font that refers to a role; what touches counts; the opacity of a vector color. Nothing was renamed or removed."
+  },
   "naming": {
     "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
     "fields": "snake_case, as are the flags.",
@@ -12,6 +15,22 @@
   },
   "modes": ["light", "dark"],
   "layers": ["pm-guard", "theme", "base", "components", "utilities", "vendor", "host", "pm-pack", "pm-raw"],
+  "touches": {
+    "rule": "The touches of a manifest names what the pack changes. The host works the list out from the pack by the tests below and refuses a manifest whose list differs (touches_mismatch). The two are compared as sets: the order in the manifest is free.",
+    "counts": "What is there counts, not its value: a token set to the value base has is still set, and an asset the manifest lists counts even where nothing uses it.",
+    "names": {
+      "tokens": "tokens of theme.json holds at least one token, of any group and in any block, custom tokens and the colors of the terminal included.",
+      "fonts": "A token of the group font is set (a font value, with local families or faces, or a reference to a role), terminal.font is set, or the manifest lists an asset of the kind font. Weights, tracking, variation axes and type sizes are tokens only.",
+      "icons": "The manifest names an icon set (icons).",
+      "parts": "parts of theme.json holds at least one part.",
+      "layout": "slots of theme.json holds at least one slot, whatever the slot picks: the arrangement of the shell, an alternative, a voice, the margin notes.",
+      "graph": "graph of theme.json holds at least one field.",
+      "terminal": "terminal of theme.json holds at least one field. A terminal color or terminal.scheme alone is tokens.",
+      "images": "The manifest lists an asset of the kind image, or the pack has drawings (vectors.json).",
+      "sounds": "The manifest lists an asset of the kind sound.",
+      "raw_css": "The manifest names a raw CSS file (raw_css)."
+    }
+  },
   "descriptor": {
     "note": "Every token, property and field of this file is described with these keys.",
     "type": "One of value_types.",
@@ -23,7 +42,7 @@
     "default": "What holds when the value is left out. A token has none here: the built-in pack holds its value.",
     "left_out": "What leaving the value out means, where that is not a default value: usually that nothing of it is drawn.",
     "required": "The value may not be left out.",
-    "only_with": "The field is read only while a sibling field has one of these values. It is then required unless it has a default, and is refused with any other value.",
+    "only_with": "The field is read only while a sibling field has one of these values. It is then required unless it has a default or says left_out, and is refused with any other value.",
     "flag": "The flag a part needs before a theme may set this on it.",
     "value_flags": "The flag a part needs for each value of a choice.",
     "states": "The only states in which this may be set.",
@@ -94,7 +113,8 @@
       }
     },
     "token-color": {
-      "json": "A reference only: {color.<token>} or {custom.<name>}, with an optional alpha. Never a literal color.",
+      "json": "A reference only, in braces: {color.<token>} or {custom.<name>}, with an optional alpha ({color.primary} / 0.4). Never a literal color.",
+      "where": "In theme.json: the color of an effect, of an edge and of a chart series.",
       "why": "The host resolves it per mode and per tone, so a generated picture follows the colors of the theme."
     },
     "easing": {
@@ -160,8 +180,9 @@
             "items": { "type": "number", "min": 1, "max": 200, "css_unit": "%" },
             "min_items": 2,
             "max_items": 2,
-            "note": "Width and height of an ellipse. Left out, the gradient reaches the farthest corner. A circle takes no size: size with shape circle is refused.",
-            "only_with": { "shape": ["ellipse"] }
+            "note": "Width and height of an ellipse. A circle takes no size: size with shape circle is refused.",
+            "only_with": { "shape": ["ellipse"] },
+            "left_out": "The gradient reaches the farthest corner."
           },
           "at": {
             "type": "list",
@@ -192,7 +213,14 @@
       }
     },
     "font": {
-      "json": "An object: where the face comes from, in this order.",
+      "json": "An object: where the face comes from, in this order. Or a reference to another role (reference).",
+      "reference": {
+        "json": "The text {font.<role>} as the whole value: this role is set in the family of that role, whatever a theme makes it.",
+        "roles": "The keys of tokens.font.",
+        "css": "var(<the CSS variable of that role>)",
+        "cycle": "A role that refers to itself, directly or through other roles, is refused.",
+        "note": "How the built-in pack says that heading, display and note are sans. The font of the terminal may refer to a role as well."
+      },
       "fields": {
         "faces": {
           "type": "list",
@@ -286,7 +314,10 @@
     },
     "vector": { "json": "The id of a drawing in vectors.json.", "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
     "vector-color": {
-      "json": "A color by name only: the key of a color token, custom.<name>, current (the color of the text around it) or none."
+      "json": "A color by name only, written bare with no braces and no alpha: the key of a color token (foreground), custom.<name>, current (the color of the text around it) or none.",
+      "where": "In vectors.json: the fill and the stroke of a path.",
+      "examples": ["foreground", "status-running", "custom.glow", "current", "none"],
+      "not": "The braces form of token-color ({color.foreground}) is refused here, and the bare form is refused in theme.json. A drawing color that is partly see-through takes fill_opacity or stroke_opacity."
     }
   },
   "token_blocks": {
@@ -296,7 +327,7 @@
   "token_groups": {
     "color": { "note": "Colors. A color may refer to another color token." },
     "font": {
-      "note": "The five font roles. heading, display and note fall back to sans when a theme leaves them out."
+      "note": "The five font roles. heading, display and note fall back to sans when a theme leaves them out; a theme may say the same in words, with {font.sans}."
     },
     "font-weight": {
       "note": "The weight each role uses for the four weight steps of the UI (font-normal, font-medium, font-semibold, font-bold). Any whole number, so a variable font's 540 is allowed."
@@ -342,6 +373,11 @@
         "css": "--canvas-foreground",
         "type": "color",
         "role": "Text drawn straight on the flow canvas. base gives it the value of foreground."
+      },
+      "canvas-muted-foreground": {
+        "css": "--canvas-muted-foreground",
+        "type": "color",
+        "role": "Secondary text drawn straight on the flow canvas. base gives it the value of muted-foreground."
       },
       "background": { "css": "--background", "type": "color", "role": "The page and the inspector body" },
       "foreground": { "css": "--foreground", "type": "color", "role": "Text on background and on canvas" },
@@ -541,7 +577,7 @@
         "css": "--text-heading-1",
         "type": "length",
         "unit": "px",
-        "min": 16,
+        "min": 14,
         "max": 40,
         "flag": "heading"
       },
@@ -549,7 +585,7 @@
         "css": "--text-heading-2",
         "type": "length",
         "unit": "px",
-        "min": 16,
+        "min": 14,
         "max": 40,
         "flag": "heading"
       },
@@ -557,7 +593,7 @@
         "css": "--text-heading-3",
         "type": "length",
         "unit": "px",
-        "min": 16,
+        "min": 14,
         "max": 40,
         "flag": "heading"
       },
@@ -655,7 +691,12 @@
     "protected": "Drawn only inside a guarded surface, which the part names (surface): it follows the guarded rules."
   },
   "state_matching": "part() writes a state into data-state, a list of names separated by spaces. A state the browser knows also matches its own form, listed with the state: a pseudo-class, or an ARIA attribute that is not false.",
+  "state_order": "A part may be in several states at once. Their blocks lie over one another in the order of states, the later over the earlier: active over hover, attention over current, critical over attention.",
   "states": {
+    "first": {
+      "note": "The first of each row of siblings that the host lays out side by side: columns, tiles, stats. Written by the host; a theme never matches :first-child."
+    },
+    "last": { "note": "The last of each such row." },
     "hover": { "pseudo": ["hover"] },
     "active": { "pseudo": ["active"] },
     "focus": { "pseudo": ["focus-visible"] },
@@ -667,7 +708,10 @@
     "invalid": { "aria": ["invalid"] },
     "busy": { "aria": ["busy"] },
     "current": { "aria": ["current"] },
-    "attention": {},
+    "attention": {
+      "note": "The part asks for the person, or holds the one accent of the view. On nav-item it is set on the current place while something else in its view does: a pending question, the tab of a session. A theme with one accent per view then gives the place a quieter mark."
+    },
+    "critical": { "note": "A meter inside its critical zone (meter.critical-zone). attention is set as well." },
     "dragging": {},
     "drop-target": {},
     "ran": {}
@@ -709,7 +753,7 @@
     "nav-item": {
       "group": "shell",
       "variants": ["sidebar", "rail", "topbar", "dock"],
-      "states": ["hover", "active", "focus", "disabled", "current"],
+      "states": ["hover", "active", "focus", "disabled", "current", "attention"],
       "flags": ["surface", "control", "text", "glow", "markable", "decorable"],
       "only": { "glow": { "state": ["current"] } }
     },
@@ -723,7 +767,7 @@
     "hud": { "group": "shell", "flags": ["surface", "glass", "decorable"] },
     "card": {
       "group": "surfaces",
-      "states": ["hover", "focus", "selected", "attention", "dragging"],
+      "states": ["first", "last", "hover", "focus", "selected", "attention", "dragging"],
       "flags": ["surface", "markable", "decorable"]
     },
     "card-header": { "group": "surfaces", "flags": ["surface", "text", "heading"] },
@@ -737,7 +781,7 @@
       "states": ["hover", "focus", "disabled", "checked"],
       "flags": ["surface", "control", "text"]
     },
-    "dialog": { "group": "surfaces", "states": ["open"], "flags": ["surface", "decorable"] },
+    "dialog": { "group": "surfaces", "states": ["open"], "flags": ["surface", "glass", "decorable"] },
     "drawer": {
       "group": "surfaces",
       "variants": ["inline", "overlay"],
@@ -789,6 +833,18 @@
       "states": ["hover", "focus", "disabled", "checked", "invalid"],
       "flags": ["surface", "control"]
     },
+    "switch": {
+      "group": "controls",
+      "states": ["hover", "focus", "disabled", "checked"],
+      "flags": ["surface", "control"],
+      "note": "The track of an on and off control (role switch)."
+    },
+    "switch-thumb": {
+      "group": "controls",
+      "states": ["disabled", "checked"],
+      "flags": ["surface"],
+      "note": "The knob that slides in the track."
+    },
     "link": { "group": "controls", "states": ["hover", "active", "focus"], "flags": ["control", "text"] },
     "row": {
       "group": "controls",
@@ -816,6 +872,7 @@
     "stat": {
       "group": "data",
       "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "states": ["first", "last"],
       "flags": ["surface", "decorable"]
     },
     "stat-value": {
@@ -841,16 +898,43 @@
     "meter": {
       "group": "data",
       "variants": ["bar", "gauge", "ring", "numeral"],
-      "states": ["attention"],
+      "states": ["first", "last", "attention", "critical"],
       "flags": ["surface", "text", "markable"]
     },
     "meter-fill": {
       "group": "data",
       "variants": ["bar", "gauge", "ring", "numeral"],
-      "states": ["attention"],
+      "states": ["attention", "critical"],
       "flags": ["surface", "glow", "animated"]
     },
-    "meter-numeral": { "group": "data", "states": ["attention"], "flags": ["text", "display"], "display_max": 96 },
+    "meter-numeral": {
+      "group": "data",
+      "states": ["attention", "critical"],
+      "flags": ["text", "display"],
+      "display_max": 96
+    },
+    "meter-zone": {
+      "group": "data",
+      "kinds": ["low", "critical"],
+      "flags": ["surface"],
+      "note": "The stretch of a gauge's scale that is marked as low (meter.low-zone) or as critical (meter.critical-zone)."
+    },
+    "meter-needle": {
+      "group": "data",
+      "states": ["attention", "critical"],
+      "flags": ["surface"],
+      "note": "The needle of a gauge and its hub. Its background is its color."
+    },
+    "meter-scale": {
+      "group": "data",
+      "flags": ["text"],
+      "note": "The ticks and the numbers of a gauge, in the text color."
+    },
+    "meter-note": {
+      "group": "data",
+      "flags": ["text", "label", "note_text"],
+      "note": "The line under a meter: when it resets, or a note."
+    },
     "segments": { "group": "data", "flags": ["surface"] },
     "segment": {
       "group": "data",
@@ -867,8 +951,10 @@
     "status-glyph": {
       "group": "data",
       "variants": ["dot", "mark", "lamp", "block"],
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
       "statuses": ["idle", "running", "blocked", "done", "failed"],
-      "flags": ["glow", "animated"]
+      "flags": ["glow", "animated"],
+      "note": "By run status where there is one. By tone where the host shows a tone and no run status, always beside its word: installed or not, allowed or never, the lamp of a lane."
     },
     "token-chip": { "group": "data", "flags": ["surface", "text", "label"] },
     "port-pill": {
@@ -883,11 +969,37 @@
     "kv-row": { "group": "data", "flags": ["text"] },
     "hero": { "group": "home", "flags": ["surface", "decorable"] },
     "hero-value": { "group": "home", "flags": ["text", "display"], "display_max": 200 },
+    "hero-numeral": {
+      "group": "home",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["text", "display"],
+      "display_max": 200,
+      "note": "A number in a line of the hero, as a figure or as a number word."
+    },
+    "hero-word": {
+      "group": "home",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["text", "display", "markable"],
+      "display_max": 200,
+      "note": "The word in a line of the hero that names the state: running."
+    },
+    "hero-line": {
+      "group": "home",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "text", "display", "markable"],
+      "display_max": 200,
+      "note": "The second line of the hero: what waits on the person, or what failed."
+    },
     "session-tile": {
       "group": "home",
-      "states": ["hover", "focus", "selected", "attention"],
+      "states": ["first", "last", "hover", "focus", "selected", "attention"],
       "statuses": ["idle", "running", "blocked", "done", "failed"],
       "flags": ["surface", "control", "text", "markable", "decorable"]
+    },
+    "session-tile-title": {
+      "group": "home",
+      "flags": ["text", "label", "heading", "note_text"],
+      "note": "The name of the session on its tile."
     },
     "graph-canvas": { "group": "graph", "states": ["drop-target"], "flags": ["surface", "in_canvas"] },
     "node-card": {
@@ -896,7 +1008,7 @@
       "kinds": ["agent", "input", "loop", "gate", "start", "end", "subflow"],
       "states": ["hover", "selected", "disabled", "dragging"],
       "statuses": ["idle", "running", "blocked", "done", "failed"],
-      "flags": ["surface", "glow", "decorable", "animated", "in_canvas"],
+      "flags": ["surface", "glow", "markable", "decorable", "animated", "in_canvas"],
       "only": { "glow": { "status": ["running"] } }
     },
     "node-header": {
@@ -912,9 +1024,14 @@
       "variants": ["plain", "tinted"],
       "states": ["selected", "drop-target"],
       "statuses": ["idle", "running", "blocked", "done", "failed"],
-      "flags": ["surface", "decorable", "in_canvas"]
+      "flags": ["surface", "markable", "decorable", "in_canvas"]
     },
-    "step-title": { "group": "graph", "flags": ["text", "label", "display", "in_canvas"], "display_max": 54 },
+    "step-title": {
+      "group": "graph",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["text", "label", "display", "note_text", "markable", "in_canvas"],
+      "display_max": 54
+    },
     "loop-frame": { "group": "graph", "states": ["selected"], "flags": ["surface", "decorable", "in_canvas"] },
     "port": {
       "group": "graph",
@@ -925,7 +1042,8 @@
     },
     "edge-label": {
       "group": "graph",
-      "kinds": ["handoff", "talk", "loop", "conditional", "data"],
+      "kinds": ["handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back"],
+      "states": ["selected"],
       "flags": ["surface", "text", "label", "note_text", "in_canvas"]
     },
     "minimap": { "group": "graph", "flags": ["surface", "in_canvas"] },
@@ -945,11 +1063,15 @@
       "statuses": ["idle", "running", "blocked", "done", "failed"],
       "flags": ["surface", "control", "text", "markable"]
     },
-    "board-column": { "group": "session", "states": ["drop-target"], "flags": ["surface", "decorable"] },
+    "board-column": {
+      "group": "session",
+      "states": ["first", "last", "drop-target"],
+      "flags": ["surface", "decorable"]
+    },
     "board-column-title": {
       "group": "session",
       "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
-      "flags": ["text", "heading", "markable"]
+      "flags": ["text", "label", "heading", "note_text", "markable"]
     },
     "board-card": {
       "group": "session",
@@ -1003,7 +1125,7 @@
       "status": "The same, for a run status."
     },
     "order": ["base", "size", "kind", "variant", "tone", "status", "state"],
-    "order_note": "Later entries lie over earlier ones. The focus ring is written by the host after every theme rule.",
+    "order_note": "Later entries lie over earlier ones; among the states of a part, state_order holds. The focus ring is written by the host after every theme rule.",
     "properties": {
       "background": {
         "flag": "surface",
@@ -1170,10 +1292,18 @@
         },
         "slice": { "type": "number", "min": 8, "max": 32, "default": 16 },
         "width": { "type": "length", "unit": "px", "min": 8, "max": 32, "default": 16 },
-        "outset": { "type": "length", "unit": "px", "min": 0, "max": 8, "default": 0 },
+        "outset": {
+          "type": "length",
+          "unit": "px",
+          "min": 0,
+          "max": 8,
+          "default": 0,
+          "note": "How far outside the box of the part the frame is laid: the border picture of a vector, or the line the stroke of a sketch follows. It is not a bound on how far a drawn stroke strays (reach)."
+        },
         "color": { "type": "token-color", "required": true }
       },
       "exactly_one_of": ["vector", "sketch"],
+      "reach": "A sketch is drawn in a picture as large as its reach: the box laid out by outset, grown by the overshoot of the stroke (the wobble, the 1.5 px a hand carries a line past a corner, and half the width: up to 6 px). The renderer sizes the picture from the reach the sketch reports, never from outset. The frame takes no room and never changes the size of the part.",
       "generated": "One picture per tone and mode.",
       "reduced": "Unchanged: a still picture."
     },
@@ -1186,6 +1316,50 @@
           "required": true
         },
         "color": { "type": "token-color", "required": true },
+        "sketch": {
+          "type": "object",
+          "note": "How the hand draws the mark: an even line (ink), a pencil that swells and tapers (galley), a brush sampled to pixels (bitfire). Seeded by the part and the mark.",
+          "left_out": "Every field at its default.",
+          "fields": {
+            "wobble": {
+              "type": "length",
+              "unit": "px",
+              "min": 0,
+              "max": 3,
+              "default": 1,
+              "note": "How far the hand strays from the ideal line."
+            },
+            "width": {
+              "type": "length",
+              "unit": "px",
+              "min": 1,
+              "max": 3,
+              "default": 2,
+              "note": "The width of the stroke where the pen presses evenly."
+            },
+            "pressure": {
+              "type": "number",
+              "min": 0,
+              "max": 1,
+              "default": 0,
+              "note": "0 draws a line of even width. Above 0 the stroke is a filled outline that swells and tapers."
+            },
+            "grain": {
+              "type": "choice",
+              "values": ["hand", "pixel"],
+              "default": "hand",
+              "note": "pixel samples the same stroke to square pixels with crisp edges."
+            },
+            "cell": {
+              "type": "integer",
+              "min": 1,
+              "max": 8,
+              "default": 2,
+              "only_with": { "grain": ["pixel"] },
+              "note": "The side of one pixel, in px."
+            }
+          }
+        },
         "when": {
           "type": "choice",
           "values": ["current", "running", "attention", "danger", "selected"],
@@ -1202,6 +1376,7 @@
         "seeds": { "type": "integer", "min": 1, "max": 4, "default": 1 }
       },
       "drawn": "On the ::after of the part.",
+      "reach": "The picture of a mark is as large as the reach of its sketch: the box of the part grown by the overshoot of the stroke (the wobble, the 1.5 px a hand carries a line past a corner, and the widest half of the stroke; on a pixel grain, rounded up to whole pixels plus one). It may lie outside the part, takes no room and ignores the pointer.",
       "reduced": "Shown at once, with no draw-in."
     },
     "corner": {
@@ -1433,7 +1608,22 @@
     "home.sessions": { "values": ["rows", "table", "tiles"] },
     "tiles.columns": { "values": [2, 3, 4], "param_of": "home.sessions", "when": ["tiles"] },
     "meter.quota": { "values": ["bar", "gauge", "ring", "numeral"] },
-    "meter.low-zone": { "type": "number", "min": 0.05, "max": 0.5, "default": 0.2, "param_of": "meter.quota" },
+    "meter.low-zone": {
+      "type": "number",
+      "min": 0.05,
+      "max": 0.5,
+      "default": 0.2,
+      "param_of": "meter.quota",
+      "note": "The share left under which a meter is low: it takes the state attention."
+    },
+    "meter.critical-zone": {
+      "type": "number",
+      "min": 0,
+      "max": 0.3,
+      "default": 0.05,
+      "param_of": "meter.quota",
+      "note": "The share left at or under which a meter is critical: it takes the state critical as well. 0 means no critical zone. A value above meter.low-zone is refused."
+    },
     "meter.turns": { "values": ["bar", "segments"] },
     "status.glyph": { "values": ["dot", "mark", "lamp", "block"] },
     "status.label": { "values": ["auto", "always"] },
@@ -1452,7 +1642,7 @@
     "avatar.model": { "values": ["identicon", "monogram"] },
     "brand.model": { "values": ["mark", "wordmark"] },
     "stop.model": { "values": ["button", "round"], "guarded": true, "surface": "emergency-stop" },
-    "voice.hero": { "values": ["count", "sentence"] },
+    "voice.hero": { "values": ["count", "sentence", "count-sentence"] },
     "voice.output": { "values": ["label", "sentence"] },
     "annotations": { "values": ["off", "on"] },
     "annotations.max-per-view": {
@@ -1488,8 +1678,13 @@
     "scan": {
       "source": "lucide-react",
       "command": "node scripts/export-theme-contract.mjs --scan-icons",
-      "files": 128,
+      "files": 138,
       "identifiers": 136
+    },
+    "drawn": {
+      "names": ["monitor", "moon", "sun"],
+      "file": "packages/ui/src/theme.tsx",
+      "note": "Icons the host draws itself, which the scan does not see: the theme toggle (sun for light, moon for dark, monitor for system). They are icon names like the others."
     },
     "names": [
       "activity", "alert-circle", "alert-triangle", "app-window", "archive", "archive-restore", "arrow-down",
@@ -1502,12 +1697,12 @@
       "git-commit-horizontal", "git-compare", "git-fork", "grip-vertical", "hand", "hard-drive", "help-circle",
       "history", "home", "hourglass", "image", "inbox", "info", "kanban", "layers", "layout-dashboard", "layout-grid",
       "link-2", "list", "lock", "maximize-2", "message-circle", "message-circle-question-mark", "message-square",
-      "message-square-text", "minimize-2", "minus", "network", "octagon-x", "package", "palette", "panel-left-close",
-      "panel-left-open", "paperclip", "pause", "pause-circle", "pencil", "pin", "pin-off", "play", "plus", "power",
-      "puzzle", "redo-2", "refresh-cw", "repeat", "rotate-ccw", "rotate-cw", "save", "scroll-text", "search", "send",
-      "settings", "share-2", "shield-alert", "shield-check", "sliders-horizontal", "sparkles", "square", "stethoscope",
-      "terminal", "timer", "trash-2", "type", "undo-2", "unfold-vertical", "unlock", "upload", "user", "workflow", "x",
-      "x-circle", "zap", "zoom-in", "zoom-out"
+      "message-square-text", "minimize-2", "minus", "monitor", "moon", "network", "octagon-x", "package", "palette",
+      "panel-left-close", "panel-left-open", "paperclip", "pause", "pause-circle", "pencil", "pin", "pin-off", "play",
+      "plus", "power", "puzzle", "redo-2", "refresh-cw", "repeat", "rotate-ccw", "rotate-cw", "save", "scroll-text",
+      "search", "send", "settings", "share-2", "shield-alert", "shield-check", "sliders-horizontal", "sparkles",
+      "square", "stethoscope", "sun", "terminal", "timer", "trash-2", "type", "undo-2", "unfold-vertical", "unlock",
+      "upload", "user", "workflow", "x", "x-circle", "zap", "zoom-in", "zoom-out"
     ]
   },
   "assets": {
@@ -1588,9 +1783,15 @@
           "min": 0,
           "max": 1,
           "default": 0.5,
-          "note": "kiln draws its smoke at full strength. What keeps text readable is the check of readability, not this bound."
+          "note": "How strongly the picture is drawn over the color of its surface. The bound does not keep text readable; the check of readability does. It holds the dark smoke of kiln at about half: at full strength text on its ember band fails."
         },
-        "dim": { "type": "number", "min": 0, "max": 0.6, "default": 0 },
+        "dim": {
+          "type": "number",
+          "min": 0,
+          "max": 0.6,
+          "default": 0,
+          "note": "A black veil laid over the picture and under the content, at this strength. It darkens the picture, so it helps light text and harms dark text."
+        },
         "drift": { "type": "choice", "values": ["none", "slow"], "default": "none" },
         "drift_image": {
           "type": "asset",
@@ -1602,7 +1803,8 @@
       },
       "drift": "Two packaged stills moved by transform only, one loop.",
       "surfaces": { "backdrop.app": "background", "backdrop.canvas": "canvas", "backdrop.nav": "sidebar" },
-      "readability": "Every contrast pair whose surface a backdrop lies under (surfaces) is computed against the lightest and the darkest the picture is at its opacity and dim, in both modes. A pack that fails lowers the opacity, raises dim or changes the picture.",
+      "drawn": "From the bottom: the color of the surface, the picture at opacity, black at dim. Each layer is mixed per channel in sRGB, as a browser does.",
+      "readability": "Every contrast pair whose surface a backdrop lies under (surfaces) is computed against the lightest and the darkest of the picture as drawn (contrast_rules.picture_extremes), in both modes. A pack that fails lowers the opacity, changes dim or changes the picture.",
       "reduced_max": 0.5,
       "reduced": "Still, and drawn at no more than reduced_max."
     },
@@ -1636,7 +1838,21 @@
       "path": {
         "d": { "type": "path", "required": true },
         "fill": { "type": "vector-color", "default": "none" },
+        "fill_opacity": {
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "default": 1,
+          "note": "How strongly the fill is drawn. Has no effect on none."
+        },
         "stroke": { "type": "vector-color", "default": "none" },
+        "stroke_opacity": {
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "default": 1,
+          "note": "How strongly the stroke is drawn. Has no effect on none."
+        },
         "width": {
           "type": "number",
           "min": 0,
@@ -1660,9 +1876,24 @@
     }
   },
   "graph": {
-    "json": "In theme.json, graph: { background, edges: { <kind>: paint and path, with <state>: paint }, ports, charts }.",
-    "edge_kinds": ["handoff", "talk", "loop", "conditional", "data"],
-    "edge_states": ["idle", "ran", "running", "failed"],
+    "json": "In theme.json, graph: { background, edges: { <kind>: paint and path, with <state>: paint }, ports: { shape, lit }, charts }.",
+    "edge_kinds": [
+      "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back"
+    ],
+    "edge_kinds_note": {
+      "handoff": "An output handed on to the next agent or step.",
+      "talk": "A talk line between agents of a step that may talk.",
+      "loop": "The way back of a loop.",
+      "conditional": "A branch taken on a condition.",
+      "data": "A data wire.",
+      "next-round": "From the last step of a round to the first step of the next one.",
+      "internal": "A handoff between two agents inside one loop.",
+      "router-on": "From a loop's Router on into the loop.",
+      "router-back": "Back to a loop's Router."
+    },
+    "edge_states": ["idle", "ran", "running", "failed", "hover", "selected"],
+    "edge_state_order": ["idle", "ran", "hover", "selected", "running", "failed"],
+    "edge_state_rule": "An edge may be in several states. A state sets only what it changes and the rest shows the paint under it, in edge_state_order, the later over the earlier: a selected edge that runs keeps the width of selected and takes the color and dash of running. A state a theme leaves out keeps the value of base.",
     "edge": {
       "path": {
         "json": "The name of a form, or { kind: <form> } with the fields of that form.",
@@ -1697,8 +1928,23 @@
           "max_items": 4,
           "note": "Empty is a solid line."
         },
+        "march": {
+          "type": "one-of",
+          "forms": {
+            "still": { "type": "choice", "values": ["none"] },
+            "period": { "type": "time", "unit": "ms", "min": 200, "max": 4000 }
+          },
+          "note": "The dashes move along the edge, toward its end, by one repeat of the dash pattern in this time (a repeat is the sum of the pattern, or twice that for an odd count of numbers). none: they stand still. Read only on an edge that has a dash. Today the running edge has dash 6 3 and march 325.",
+          "reduced": "The dashes stand still."
+        },
         "cap": { "type": "choice", "values": ["butt", "round", "square"] },
         "color": { "type": "token-color" },
+        "opacity": {
+          "type": "number",
+          "min": 0.25,
+          "max": 1,
+          "note": "Of the line only. The arrowhead and the label keep their full strength."
+        },
         "casing": {
           "type": "object",
           "fields": {
@@ -1723,6 +1969,11 @@
     "edge_label": { "part": "edge-label" },
     "port": {
       "shape": { "type": "choice", "values": ["dot", "square", "ring", "socket"] },
+      "lit": {
+        "type": "choice",
+        "values": ["none", "edge"],
+        "note": "edge: a port with an edge takes the color of that edge in its state, so a socket lights where its cable ran. none: a port keeps its own colors, as today."
+      },
       "target": "Always inside the 14 px target."
     },
     "background": {
@@ -1745,14 +1996,18 @@
         "unit": "px",
         "min": 8,
         "max": 48,
-        "only_with": { "pattern": ["dots", "grid", "lines", "cross"] }
+        "only_with": { "pattern": ["dots", "grid", "lines", "cross"] },
+        "left_out": "The gap of base.",
+        "note": "From one dot or line to the next."
       },
       "size": {
         "type": "length",
         "unit": "px",
         "min": 0.5,
         "max": 4,
-        "only_with": { "pattern": ["dots", "grid", "lines", "cross"] }
+        "only_with": { "pattern": ["dots", "grid", "lines", "cross"] },
+        "left_out": "The size of base.",
+        "note": "The dot, or the width of a line."
       },
       "overlay": {
         "type": "object",
@@ -1786,7 +2041,16 @@
       "series": { "type": "list", "items": { "type": "token-color" }, "min_items": 1, "max_items": 6 },
       "fills": ["solid", "hatch", "dots", "cross", "rows", "outline"]
     },
-    "host": "Node sizes, Step frame padding, the grid snap and saved positions are never a theme value."
+    "host": "Node sizes, Step frame padding, the grid snap and saved positions are never a theme value.",
+    "host_edges": {
+      "note": "Lines of the canvas that are no kind of their own. A theme sets nothing for them: each is drawn in the idle paint of the kind it follows, with the path, the dash and the arrowhead color the host gives it.",
+      "follows": { "step-order": "handoff", "anchor": "handoff" },
+      "lines": {
+        "step-order": "The line of the step order (Start, Inputs, each step, End).",
+        "anchor": "Start and End tied to the first and the last step when every data wire is shown."
+      },
+      "also": "The session graph, the flow of a project and the small flow pictures have no kinds of their own: each of their edges is drawn as the kind it stands for, and where the host gives such an edge a width, a dash, an opacity or a path of its own, that holds. Arrowhead sizes and the second line under a fan-out edge are the host's."
+    }
   },
   "terminal": {
     "json": "In theme.json, terminal: { cursor, blink, font, font_size, line_height }.",
@@ -1816,14 +2080,43 @@
     "plural": ["none", "one", "other"],
     "slots": {
       "voice.hero": {
-        "count": { "keys": ["home.hero.count"], "plural": true },
+        "count": {
+          "keys": ["home.hero.count", "home.hero.waitingCount", "home.hero.failedCount"],
+          "plural": true,
+          "lines": { "first": ["home.hero.count"], "second": ["home.hero.waitingCount", "home.hero.failedCount"] }
+        },
         "sentence": {
           "keys": ["home.hero.running", "home.hero.waiting", "home.hero.failed"],
           "plural": true,
-          "number_words": { "key": "number.word", "from": 0, "to": 12 }
+          "number_words": { "key": "number.word", "from": 0, "to": 12 },
+          "lines": { "first": ["home.hero.running"], "second": ["home.hero.waiting", "home.hero.failed"] }
+        },
+        "count-sentence": {
+          "keys": ["home.hero.count", "home.hero.waiting", "home.hero.failed"],
+          "plural": true,
+          "lines": { "first": ["home.hero.count"], "second": ["home.hero.waiting", "home.hero.failed"] }
         }
       },
       "voice.output": { "label": { "keys": [] }, "sentence": { "keys": ["flow.output.sentence"] } }
+    },
+    "hero": {
+      "lines": {
+        "first": {
+          "part": "hero-value",
+          "says": "How many sessions run.",
+          "status": "running while a session runs, idle otherwise."
+        },
+        "second": {
+          "part": "hero-line",
+          "says": "What waits on the person, or what failed. Which of its texts shows is the host's choice from the facts; a theme picks the voice only.",
+          "status": "blocked while something waits on the person, failed while it says what failed, idle otherwise."
+        }
+      },
+      "marks": {
+        "number": { "part": "hero-numeral", "note": "The number of a line, as a figure or as a number word." },
+        "word": { "part": "hero-word", "note": "The word of a line that names the state: running." }
+      },
+      "rule": "A catalog text of the hero marks its number and its state word, and the host wraps each in its part with the status of the line. A text that marks neither is set whole in the part of its line. With display steps a theme sets the number, the word and the second line at sizes of their own."
     }
   },
   "annotations": {
@@ -1884,7 +2177,18 @@
   "contrast_rules": {
     "never_lowered": "No pair is dropped and no floor is lowered for a pack. A pack that fails tunes its own values.",
     "fills": "Where a part style or an effect puts more than one fill under a text, the check takes the worst of them: an inset shadow that covers the control, a decoration layer, every stop of a gradient, both colors of a pattern, a marker that covers part of the line.",
-    "pictures": "Text over a picture (a backdrop, a picture fill of a part, a decoration image) is checked against the lightest and the darkest the picture is at its opacity, in both modes.",
+    "pictures": "Text over a picture (a backdrop, a picture fill of a part, a decoration image) is checked against the lightest and the darkest of the picture as drawn (picture_extremes), in both modes.",
+    "picture_extremes": {
+      "trim": 0.005,
+      "pixels": "Every pixel of the file counts once, as its bytes decode, read as sRGB. What fit, position or the window show of the picture does not matter.",
+      "as_drawn": "Each pixel is laid over the color of its surface the way the picture is drawn there: at its opacity times the alpha of the pixel, then under the dim of a backdrop.",
+      "measure": "The WCAG relative luminance of each pixel as drawn.",
+      "darkest": "With n pixels and k = floor(trim * n), the luminance number k + 1 from the dark end. The k darkest pixels are left out.",
+      "lightest": "The luminance number k + 1 from the light end. The k lightest pixels are left out.",
+      "check": "The text of the pair is measured against the darkest and against the lightest, and the lower ratio is the result.",
+      "stills": "A picture given per mode is measured in its own mode; a drifting backdrop on both of its stills, and the lower ratio is the result.",
+      "why": "Half a percent at each end keeps noise and a few stray pixels from deciding. A band of a picture is far more than that and still decides."
+    },
     "glass": "Text on glass is checked on the fallback fill, and on the fill laid over the worst case of what lies behind it.",
     "translucent": "A translucent color is laid over the surface it sits on before it is measured."
   },
@@ -1904,11 +2208,33 @@
     { "text": "primary-solid-foreground", "surface": "primary-solid", "floor": "text" },
     { "text": "destructive-foreground", "surface": "destructive", "floor": "text" },
     { "text": "primary", "surface": "background", "floor": "text" },
+    { "text": "canvas-muted-foreground", "surface": "canvas", "floor": "text" },
     { "part": "context-bar", "text": "foreground", "surface": "background", "floor": "text" },
     { "part": "command-line", "text": "foreground", "surface": "background", "floor": "text" },
     { "part": "legend", "text": "foreground", "surface": "background", "floor": "text" },
     {
       "part": "hero-value",
+      "text": "foreground",
+      "surface": "background",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "hero-numeral",
+      "text": "foreground",
+      "surface": "background",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "hero-word",
+      "text": "foreground",
+      "surface": "background",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "hero-line",
       "text": "foreground",
       "surface": "background",
       "floor": "text",
@@ -1922,6 +2248,7 @@
       "display_floor": "display_text"
     },
     { "part": "session-tile", "text": "card-foreground", "surface": "card", "floor": "text" },
+    { "part": "session-tile-title", "text": "card-foreground", "surface": "card", "floor": "text" },
     { "part": "meter", "text": "card-foreground", "surface": "card", "floor": "text" },
     {
       "part": "meter-numeral",
@@ -1930,6 +2257,8 @@
       "floor": "text",
       "display_floor": "display_text"
     },
+    { "part": "meter-scale", "text": "muted-foreground", "surface": "card", "floor": "text" },
+    { "part": "meter-note", "text": "muted-foreground", "surface": "card", "floor": "text" },
     { "part": "kv-row", "text": "muted-foreground", "surface": "card", "floor": "text" },
     {
       "part": "step-title",
@@ -1978,6 +2307,38 @@
     { "signal": "ring", "surface": "card", "floor": "signal" },
     { "signal": "ring", "surface": "popover", "floor": "signal" }
   ],
+  "contrast_advisories": {
+    "rule": "Measured like a contrast pair, in both modes, and reported as a warning with its ratio and its floor: in theme check, also under --strict, and in the report of an install. An advisory never refuses a pack and fails no check.",
+    "why": "These colors are quiet on purpose in many looks: a terminal palette is the choice of its author, and an edge may sit back from the nodes. The numbers are still worth a look.",
+    "terminal": "Each ANSI color on the terminal background. The colors that are meant to sink into it are not reported: term-ansi-0 where term-background is darker than term-foreground, term-ansi-7 and term-ansi-15 where it is lighter.",
+    "pairs": [
+      { "signal": "term-ansi-0", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-1", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-2", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-3", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-4", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-5", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-6", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-7", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-8", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-9", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-10", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-11", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-12", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-13", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-14", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-15", "surface": "term-background", "floor": "signal" },
+      { "signal": "status-idle", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-running", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-warning", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-success", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-error", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-accent", "surface": "canvas", "floor": "signal" },
+      { "signal": "edge-default", "surface": "canvas", "floor": "signal" },
+      { "signal": "edge-internal", "surface": "canvas", "floor": "signal" },
+      { "signal": "edge-active", "surface": "canvas", "floor": "signal" }
+    ]
+  },
   "protected": {
     "levels": {
       "locked": "Always the built-in theme, in the current mode: no token, slot, part style, effect, anchor or art of a theme reaches it. Raw CSS is switched off while it is on screen.",

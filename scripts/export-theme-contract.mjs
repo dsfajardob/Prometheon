@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The tools of the theme contract (EPC-025, task CONTRACT-01).
+ * The tools of the theme contract (EPC-025, tasks CONTRACT-01 and CONTRACT-03).
  *
  * `definitions/theme-contract.json` is the one list of what a theme pack may name: tokens,
  * parts, slots, effects, icons, assets. The daemon reads it as data. The UI reads the
@@ -13,8 +13,9 @@
  *
  * Every mode exits 1, and writes nothing, when the contract holds a name twice in one object.
  *   node scripts/export-theme-contract.mjs --scan-icons          rewrite the contract's icon names from the
- *                                                                `lucide-react` imports of packages/<pkg>/src,
- *                                                                then write the TypeScript
+ *                                                                `lucide-react` imports of packages/<pkg>/src
+ *                                                                and the icons the host draws itself
+ *                                                                (`icons.drawn`), then write the TypeScript
  *   node scripts/export-theme-contract.mjs --scan-icons --check  exit 1 when the icon names are stale
  *   node scripts/export-theme-contract.mjs --format              rewrite the contract in its canonical layout
  *
@@ -199,9 +200,12 @@ export function scanIcons(root = ROOT) {
   return { files, identifiers: [...identifiers].sort(byName) };
 }
 
-/** The contract's icon names for a scan: every identifier's name, less the alias spellings. */
-export function iconNames(identifiers, aliases) {
-  const found = new Set(identifiers.map(iconName));
+/**
+ * The contract's icon names for a scan: every identifier's name and the icons the host draws
+ * itself (`drawn`, which no import shows), less the alias spellings.
+ */
+export function iconNames(identifiers, aliases, drawn = []) {
+  const found = new Set([...identifiers.map(iconName), ...drawn]);
   for (const alias of Object.keys(aliases)) found.delete(alias);
   return [...found].sort(byName);
 }
@@ -286,6 +290,13 @@ export function renderTypes(contract) {
     `/** The version of the theme contract these names belong to. */\nexport const THEME_CONTRACT_VERSION = ${contract.version} as const;`,
 
     ...names('ThemeMode', 'THEME_MODES', contract.modes, 'A color mode a theme pack may carry.', 'The color modes.'),
+    ...names(
+      'ThemeTouch',
+      'THEME_TOUCHES',
+      keys(contract.touches.names),
+      'What a pack changes, as the `touches` of its manifest names it.',
+      'Every name `touches` may hold; the contract says what each counts.',
+    ),
     ...names(
       'ThemeLayerName',
       'THEME_LAYERS',
@@ -447,6 +458,12 @@ export function renderTypes(contract) {
       'Where an icon is drawn; a theme may carry one icon set per context.',
       'The icon contexts.',
     ),
+    listConst(
+      'THEME_DRAWN_ICONS',
+      'ThemeIconName',
+      contract.icons.drawn.names,
+      'The icons the host draws itself, which no `lucide-react` import shows.',
+    ),
     mapConst(
       'THEME_ICON_ALIASES',
       'Readonly<Record<string, ThemeIconName>>',
@@ -471,9 +488,26 @@ export function renderTypes(contract) {
 
     unionType('ThemeEdgeKind', contract.graph.edge_kinds, 'A kind of edge a theme paints.'),
     unionType('ThemeEdgeState', contract.graph.edge_states, 'A state of an edge a theme paints.'),
+    listConst(
+      'THEME_EDGE_STATE_ORDER',
+      'ThemeEdgeState',
+      contract.graph.edge_state_order,
+      'The edge states, lowest first: the paint of a later state lies over that of an earlier one.',
+    ),
+    mapConst(
+      'THEME_HOST_EDGES',
+      'Readonly<Record<string, ThemeEdgeKind>>',
+      Object.entries(contract.graph.host_edges.follows).map(([line, kind]) => [line, quote(kind)]),
+      'Lines of the canvas that are no kind of their own, each with the kind whose idle paint it takes.',
+    ),
     unionType('ThemeEdgePath', keys(contract.graph.edge.path.forms), 'A shape an edge path can take.'),
     unionType('ThemeEdgeArrow', contract.graph.edge.paint.arrow.values, 'An arrowhead.'),
     unionType('ThemePortShape', contract.graph.port.shape.values, 'The shape of a port inside its 14 px target.'),
+    unionType(
+      'ThemePortLit',
+      contract.graph.port.lit.values,
+      'Whether a port with an edge takes the color of that edge.',
+    ),
     unionType(
       'ThemeCanvasPattern',
       contract.graph.background.pattern.values,
@@ -547,8 +581,10 @@ function main(args) {
 
   if (args.includes('--scan-icons')) {
     const scan = scanIcons();
-    const found = iconNames(scan.identifiers, contract.aliases.icons);
-    const counts = `${found.length} icon names from ${scan.identifiers.length} identifiers in ${scan.files} files`;
+    const drawn = contract.icons.drawn?.names ?? [];
+    const found = iconNames(scan.identifiers, contract.aliases.icons, drawn);
+    const scanned = `${scan.identifiers.length} identifiers in ${scan.files} files`;
+    const counts = `${found.length} icon names from ${scanned} and ${drawn.length} drawn by the host`;
     const next = {
       ...contract,
       icons: {

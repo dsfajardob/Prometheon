@@ -10,6 +10,15 @@ export type ThemeMode = 'light' | 'dark';
 /** The color modes. */
 export const THEME_MODES: readonly ThemeMode[] = ['light', 'dark'];
 
+/** What a pack changes, as the `touches` of its manifest names it. */
+export type ThemeTouch =
+  | 'tokens' | 'fonts' | 'icons' | 'parts' | 'layout' | 'graph' | 'terminal' | 'images' | 'sounds' | 'raw_css';
+
+/** Every name `touches` may hold; the contract says what each counts. */
+export const THEME_TOUCHES: readonly ThemeTouch[] = [
+  'tokens', 'fonts', 'icons', 'parts', 'layout', 'graph', 'terminal', 'images', 'sounds', 'raw_css',
+];
+
 /** A cascade layer of the app stylesheet. */
 export type ThemeLayerName =
   | 'pm-guard' | 'theme' | 'base' | 'components' | 'utilities' | 'vendor' | 'host' | 'pm-pack' | 'pm-raw';
@@ -32,13 +41,13 @@ export const THEME_FLAGS: readonly ThemeFlagName[] = [
 
 /** A state a part can be in (`data-state`, or the browser form the contract lists). */
 export type ThemeStateName =
-  | 'hover' | 'active' | 'focus' | 'disabled' | 'pressed' | 'selected' | 'checked' | 'open' | 'invalid' | 'busy'
-  | 'current' | 'attention' | 'dragging' | 'drop-target' | 'ran';
+  | 'first' | 'last' | 'hover' | 'active' | 'focus' | 'disabled' | 'pressed' | 'selected' | 'checked' | 'open'
+  | 'invalid' | 'busy' | 'current' | 'attention' | 'critical' | 'dragging' | 'drop-target' | 'ran';
 
 /** The part states. */
 export const THEME_STATES: readonly ThemeStateName[] = [
-  'hover', 'active', 'focus', 'disabled', 'pressed', 'selected', 'checked', 'open', 'invalid', 'busy', 'current',
-  'attention', 'dragging', 'drop-target', 'ran',
+  'first', 'last', 'hover', 'active', 'focus', 'disabled', 'pressed', 'selected', 'checked', 'open', 'invalid', 'busy',
+  'current', 'attention', 'critical', 'dragging', 'drop-target', 'ran',
 ];
 
 /** A run status a part can show (`data-status`). */
@@ -66,13 +75,14 @@ export const THEME_TOKEN_GROUPS: readonly ThemeTokenGroup[] = [
 
 /** A token, as `<group>.<key>`. */
 export type ThemeTokenName =
-  | 'color.canvas' | 'color.canvas-dots' | 'color.canvas-foreground' | 'color.background' | 'color.foreground'
-  | 'color.card' | 'color.card-foreground' | 'color.popover' | 'color.popover-foreground' | 'color.sidebar'
-  | 'color.sidebar-foreground' | 'color.sidebar-border' | 'color.sidebar-accent' | 'color.sidebar-accent-foreground'
-  | 'color.secondary' | 'color.secondary-foreground' | 'color.muted' | 'color.muted-foreground' | 'color.accent'
-  | 'color.accent-foreground' | 'color.border' | 'color.border-strong' | 'color.input' | 'color.field' | 'color.scrim'
-  | 'color.primary' | 'color.primary-foreground' | 'color.primary-solid' | 'color.primary-solid-foreground'
-  | 'color.ring' | 'color.status-idle' | 'color.status-running' | 'color.status-success' | 'color.status-warning'
+  | 'color.canvas' | 'color.canvas-dots' | 'color.canvas-foreground' | 'color.canvas-muted-foreground'
+  | 'color.background' | 'color.foreground' | 'color.card' | 'color.card-foreground' | 'color.popover'
+  | 'color.popover-foreground' | 'color.sidebar' | 'color.sidebar-foreground' | 'color.sidebar-border'
+  | 'color.sidebar-accent' | 'color.sidebar-accent-foreground' | 'color.secondary' | 'color.secondary-foreground'
+  | 'color.muted' | 'color.muted-foreground' | 'color.accent' | 'color.accent-foreground' | 'color.border'
+  | 'color.border-strong' | 'color.input' | 'color.field' | 'color.scrim' | 'color.primary'
+  | 'color.primary-foreground' | 'color.primary-solid' | 'color.primary-solid-foreground' | 'color.ring'
+  | 'color.status-idle' | 'color.status-running' | 'color.status-success' | 'color.status-warning'
   | 'color.status-error' | 'color.status-accent' | 'color.destructive' | 'color.destructive-foreground'
   | 'color.edge-default' | 'color.edge-hover' | 'color.edge-active' | 'color.edge-internal' | 'color.port-bg'
   | 'color.port-border' | 'color.selection' | 'color.scrollbar' | 'color.minimap-mask' | 'color.minimap-node'
@@ -105,34 +115,35 @@ export type ThemeTokenName =
 
 /** Every token of the contract. */
 export const THEME_TOKEN_NAMES: readonly ThemeTokenName[] = [
-  'color.canvas', 'color.canvas-dots', 'color.canvas-foreground', 'color.background', 'color.foreground', 'color.card',
-  'color.card-foreground', 'color.popover', 'color.popover-foreground', 'color.sidebar', 'color.sidebar-foreground',
-  'color.sidebar-border', 'color.sidebar-accent', 'color.sidebar-accent-foreground', 'color.secondary',
-  'color.secondary-foreground', 'color.muted', 'color.muted-foreground', 'color.accent', 'color.accent-foreground',
-  'color.border', 'color.border-strong', 'color.input', 'color.field', 'color.scrim', 'color.primary',
-  'color.primary-foreground', 'color.primary-solid', 'color.primary-solid-foreground', 'color.ring',
-  'color.status-idle', 'color.status-running', 'color.status-success', 'color.status-warning', 'color.status-error',
-  'color.status-accent', 'color.destructive', 'color.destructive-foreground', 'color.edge-default', 'color.edge-hover',
-  'color.edge-active', 'color.edge-internal', 'color.port-bg', 'color.port-border', 'color.selection',
-  'color.scrollbar', 'color.minimap-mask', 'color.minimap-node', 'color.avatar-0', 'color.avatar-1', 'color.avatar-2',
-  'color.avatar-3', 'color.avatar-4', 'color.avatar-5', 'color.avatar-6', 'color.avatar-7', 'color.avatar-8',
-  'color.avatar-9', 'color.avatar-foreground', 'color.term-background', 'color.term-foreground', 'color.term-cursor',
-  'color.term-selection', 'color.term-ansi-0', 'color.term-ansi-1', 'color.term-ansi-2', 'color.term-ansi-3',
-  'color.term-ansi-4', 'color.term-ansi-5', 'color.term-ansi-6', 'color.term-ansi-7', 'color.term-ansi-8',
-  'color.term-ansi-9', 'color.term-ansi-10', 'color.term-ansi-11', 'color.term-ansi-12', 'color.term-ansi-13',
-  'color.term-ansi-14', 'color.term-ansi-15', 'font.sans', 'font.mono', 'font.heading', 'font.display', 'font.note',
-  'font-weight.sans-normal', 'font-weight.sans-medium', 'font-weight.sans-semibold', 'font-weight.sans-bold',
-  'font-weight.mono-normal', 'font-weight.mono-medium', 'font-weight.mono-semibold', 'font-weight.mono-bold',
-  'font-weight.heading-normal', 'font-weight.heading-medium', 'font-weight.heading-semibold',
-  'font-weight.heading-bold', 'font-weight.display-normal', 'font-weight.display-medium',
-  'font-weight.display-semibold', 'font-weight.display-bold', 'font-weight.note-normal', 'font-weight.note-medium',
-  'font-weight.note-semibold', 'font-weight.note-bold', 'font-variation.sans', 'font-variation.mono',
-  'font-variation.heading', 'font-variation.display', 'font-variation.note', 'font-tracking.sans', 'font-tracking.mono',
-  'font-tracking.heading', 'font-tracking.display', 'font-tracking.note', 'font-min.heading', 'font-min.note',
-  'text.4xs', 'text.3xs', 'text.2xs', 'text.xs', 'text.mid', 'text.sm', 'text.base', 'text.lg', 'text.xl', 'text.2xl',
-  'text.3xl', 'text.display-1', 'text.display-2', 'text.display-3', 'text.display-4', 'text.heading-1',
-  'text.heading-2', 'text.heading-3', 'text.note', 'radius.xs', 'radius.sm', 'radius.md', 'radius.lg', 'radius.xl',
-  'radius.2xl', 'radius.pill', 'density.comfortable', 'density.compact', 'control.height-xs', 'control.height-sm',
+  'color.canvas', 'color.canvas-dots', 'color.canvas-foreground', 'color.canvas-muted-foreground', 'color.background',
+  'color.foreground', 'color.card', 'color.card-foreground', 'color.popover', 'color.popover-foreground',
+  'color.sidebar', 'color.sidebar-foreground', 'color.sidebar-border', 'color.sidebar-accent',
+  'color.sidebar-accent-foreground', 'color.secondary', 'color.secondary-foreground', 'color.muted',
+  'color.muted-foreground', 'color.accent', 'color.accent-foreground', 'color.border', 'color.border-strong',
+  'color.input', 'color.field', 'color.scrim', 'color.primary', 'color.primary-foreground', 'color.primary-solid',
+  'color.primary-solid-foreground', 'color.ring', 'color.status-idle', 'color.status-running', 'color.status-success',
+  'color.status-warning', 'color.status-error', 'color.status-accent', 'color.destructive',
+  'color.destructive-foreground', 'color.edge-default', 'color.edge-hover', 'color.edge-active', 'color.edge-internal',
+  'color.port-bg', 'color.port-border', 'color.selection', 'color.scrollbar', 'color.minimap-mask',
+  'color.minimap-node', 'color.avatar-0', 'color.avatar-1', 'color.avatar-2', 'color.avatar-3', 'color.avatar-4',
+  'color.avatar-5', 'color.avatar-6', 'color.avatar-7', 'color.avatar-8', 'color.avatar-9', 'color.avatar-foreground',
+  'color.term-background', 'color.term-foreground', 'color.term-cursor', 'color.term-selection', 'color.term-ansi-0',
+  'color.term-ansi-1', 'color.term-ansi-2', 'color.term-ansi-3', 'color.term-ansi-4', 'color.term-ansi-5',
+  'color.term-ansi-6', 'color.term-ansi-7', 'color.term-ansi-8', 'color.term-ansi-9', 'color.term-ansi-10',
+  'color.term-ansi-11', 'color.term-ansi-12', 'color.term-ansi-13', 'color.term-ansi-14', 'color.term-ansi-15',
+  'font.sans', 'font.mono', 'font.heading', 'font.display', 'font.note', 'font-weight.sans-normal',
+  'font-weight.sans-medium', 'font-weight.sans-semibold', 'font-weight.sans-bold', 'font-weight.mono-normal',
+  'font-weight.mono-medium', 'font-weight.mono-semibold', 'font-weight.mono-bold', 'font-weight.heading-normal',
+  'font-weight.heading-medium', 'font-weight.heading-semibold', 'font-weight.heading-bold',
+  'font-weight.display-normal', 'font-weight.display-medium', 'font-weight.display-semibold',
+  'font-weight.display-bold', 'font-weight.note-normal', 'font-weight.note-medium', 'font-weight.note-semibold',
+  'font-weight.note-bold', 'font-variation.sans', 'font-variation.mono', 'font-variation.heading',
+  'font-variation.display', 'font-variation.note', 'font-tracking.sans', 'font-tracking.mono', 'font-tracking.heading',
+  'font-tracking.display', 'font-tracking.note', 'font-min.heading', 'font-min.note', 'text.4xs', 'text.3xs',
+  'text.2xs', 'text.xs', 'text.mid', 'text.sm', 'text.base', 'text.lg', 'text.xl', 'text.2xl', 'text.3xl',
+  'text.display-1', 'text.display-2', 'text.display-3', 'text.display-4', 'text.heading-1', 'text.heading-2',
+  'text.heading-3', 'text.note', 'radius.xs', 'radius.sm', 'radius.md', 'radius.lg', 'radius.xl', 'radius.2xl',
+  'radius.pill', 'density.comfortable', 'density.compact', 'control.height-xs', 'control.height-sm',
   'control.height-md', 'elevation.2xs', 'elevation.xs', 'elevation.sm', 'elevation.md', 'elevation.card',
   'elevation.raised', 'elevation.pop', 'elevation.primary', 'elevation.node', 'elevation.node-selected',
   'elevation.port', 'motion.fast', 'motion.slow', 'motion.enter', 'motion.exit', 'motion.ease',
@@ -146,6 +157,7 @@ export const THEME_TOKEN_VARS: Readonly<Record<ThemeTokenName, string>> = {
   'color.canvas': '--canvas',
   'color.canvas-dots': '--canvas-dots',
   'color.canvas-foreground': '--canvas-foreground',
+  'color.canvas-muted-foreground': '--canvas-muted-foreground',
   'color.background': '--background',
   'color.foreground': '--foreground',
   'color.card': '--card',
@@ -322,18 +334,18 @@ export const THEME_TOKEN_VARS: Readonly<Record<ThemeTokenName, string>> = {
 
 /** A color token: the name inside a `{color.<name>}` reference. */
 export type ThemeColorToken =
-  | 'canvas' | 'canvas-dots' | 'canvas-foreground' | 'background' | 'foreground' | 'card' | 'card-foreground'
-  | 'popover' | 'popover-foreground' | 'sidebar' | 'sidebar-foreground' | 'sidebar-border' | 'sidebar-accent'
-  | 'sidebar-accent-foreground' | 'secondary' | 'secondary-foreground' | 'muted' | 'muted-foreground' | 'accent'
-  | 'accent-foreground' | 'border' | 'border-strong' | 'input' | 'field' | 'scrim' | 'primary' | 'primary-foreground'
-  | 'primary-solid' | 'primary-solid-foreground' | 'ring' | 'status-idle' | 'status-running' | 'status-success'
-  | 'status-warning' | 'status-error' | 'status-accent' | 'destructive' | 'destructive-foreground' | 'edge-default'
-  | 'edge-hover' | 'edge-active' | 'edge-internal' | 'port-bg' | 'port-border' | 'selection' | 'scrollbar'
-  | 'minimap-mask' | 'minimap-node' | 'avatar-0' | 'avatar-1' | 'avatar-2' | 'avatar-3' | 'avatar-4' | 'avatar-5'
-  | 'avatar-6' | 'avatar-7' | 'avatar-8' | 'avatar-9' | 'avatar-foreground' | 'term-background' | 'term-foreground'
-  | 'term-cursor' | 'term-selection' | 'term-ansi-0' | 'term-ansi-1' | 'term-ansi-2' | 'term-ansi-3' | 'term-ansi-4'
-  | 'term-ansi-5' | 'term-ansi-6' | 'term-ansi-7' | 'term-ansi-8' | 'term-ansi-9' | 'term-ansi-10' | 'term-ansi-11'
-  | 'term-ansi-12' | 'term-ansi-13' | 'term-ansi-14' | 'term-ansi-15';
+  | 'canvas' | 'canvas-dots' | 'canvas-foreground' | 'canvas-muted-foreground' | 'background' | 'foreground' | 'card'
+  | 'card-foreground' | 'popover' | 'popover-foreground' | 'sidebar' | 'sidebar-foreground' | 'sidebar-border'
+  | 'sidebar-accent' | 'sidebar-accent-foreground' | 'secondary' | 'secondary-foreground' | 'muted'
+  | 'muted-foreground' | 'accent' | 'accent-foreground' | 'border' | 'border-strong' | 'input' | 'field' | 'scrim'
+  | 'primary' | 'primary-foreground' | 'primary-solid' | 'primary-solid-foreground' | 'ring' | 'status-idle'
+  | 'status-running' | 'status-success' | 'status-warning' | 'status-error' | 'status-accent' | 'destructive'
+  | 'destructive-foreground' | 'edge-default' | 'edge-hover' | 'edge-active' | 'edge-internal' | 'port-bg'
+  | 'port-border' | 'selection' | 'scrollbar' | 'minimap-mask' | 'minimap-node' | 'avatar-0' | 'avatar-1' | 'avatar-2'
+  | 'avatar-3' | 'avatar-4' | 'avatar-5' | 'avatar-6' | 'avatar-7' | 'avatar-8' | 'avatar-9' | 'avatar-foreground'
+  | 'term-background' | 'term-foreground' | 'term-cursor' | 'term-selection' | 'term-ansi-0' | 'term-ansi-1'
+  | 'term-ansi-2' | 'term-ansi-3' | 'term-ansi-4' | 'term-ansi-5' | 'term-ansi-6' | 'term-ansi-7' | 'term-ansi-8'
+  | 'term-ansi-9' | 'term-ansi-10' | 'term-ansi-11' | 'term-ansi-12' | 'term-ansi-13' | 'term-ansi-14' | 'term-ansi-15';
 
 /** A font role. */
 export type ThemeFontRole = 'sans' | 'mono' | 'heading' | 'display' | 'note';
@@ -344,28 +356,30 @@ export type ThemePartName =
   | 'nav-section-label' | 'page' | 'page-header' | 'page-title' | 'section-heading' | 'legend' | 'toolbar' | 'hud'
   | 'card' | 'card-header' | 'panel' | 'well' | 'popover' | 'menu' | 'menu-item' | 'dialog' | 'drawer' | 'tooltip'
   | 'toast' | 'scrim' | 'button' | 'field' | 'field-label' | 'toggle-group' | 'toggle-item' | 'tabs' | 'tab'
-  | 'checkbox' | 'radio' | 'link' | 'row' | 'chip' | 'badge' | 'pill' | 'kbd' | 'stat' | 'stat-value' | 'separator'
-  | 'skeleton' | 'empty' | 'alert' | 'progress' | 'meter' | 'meter-fill' | 'meter-numeral' | 'segments' | 'segment'
-  | 'avatar' | 'status' | 'status-glyph' | 'token-chip' | 'port-pill' | 'code' | 'table' | 'table-row' | 'table-cell'
-  | 'kv-row' | 'hero' | 'hero-value' | 'session-tile' | 'graph-canvas' | 'node-card' | 'node-header' | 'node-footer'
-  | 'step-frame' | 'step-title' | 'loop-frame' | 'port' | 'edge-label' | 'minimap' | 'graph-controls' | 'step-rail'
-  | 'step-rail-node' | 'turn-line' | 'turn-node' | 'board-column' | 'board-column-title' | 'board-card'
-  | 'timeline-item' | 'chat-bubble' | 'diff-line' | 'question-title' | 'answer-key' | 'annotation' | 'plugin-surface'
-  | 'view-heading' | 'matrix-cell' | 'terminal';
+  | 'checkbox' | 'radio' | 'switch' | 'switch-thumb' | 'link' | 'row' | 'chip' | 'badge' | 'pill' | 'kbd' | 'stat'
+  | 'stat-value' | 'separator' | 'skeleton' | 'empty' | 'alert' | 'progress' | 'meter' | 'meter-fill' | 'meter-numeral'
+  | 'meter-zone' | 'meter-needle' | 'meter-scale' | 'meter-note' | 'segments' | 'segment' | 'avatar' | 'status'
+  | 'status-glyph' | 'token-chip' | 'port-pill' | 'code' | 'table' | 'table-row' | 'table-cell' | 'kv-row' | 'hero'
+  | 'hero-value' | 'hero-numeral' | 'hero-word' | 'hero-line' | 'session-tile' | 'session-tile-title' | 'graph-canvas'
+  | 'node-card' | 'node-header' | 'node-footer' | 'step-frame' | 'step-title' | 'loop-frame' | 'port' | 'edge-label'
+  | 'minimap' | 'graph-controls' | 'step-rail' | 'step-rail-node' | 'turn-line' | 'turn-node' | 'board-column'
+  | 'board-column-title' | 'board-card' | 'timeline-item' | 'chat-bubble' | 'diff-line' | 'question-title'
+  | 'answer-key' | 'annotation' | 'plugin-surface' | 'view-heading' | 'matrix-cell' | 'terminal';
 
 /** Every part. */
 export const THEME_PART_NAMES: readonly ThemePartName[] = [
   'app-backdrop', 'nav', 'rail', 'dock', 'context-bar', 'command-line', 'nav-header', 'nav-item', 'nav-section-label',
   'page', 'page-header', 'page-title', 'section-heading', 'legend', 'toolbar', 'hud', 'card', 'card-header', 'panel',
   'well', 'popover', 'menu', 'menu-item', 'dialog', 'drawer', 'tooltip', 'toast', 'scrim', 'button', 'field',
-  'field-label', 'toggle-group', 'toggle-item', 'tabs', 'tab', 'checkbox', 'radio', 'link', 'row', 'chip', 'badge',
-  'pill', 'kbd', 'stat', 'stat-value', 'separator', 'skeleton', 'empty', 'alert', 'progress', 'meter', 'meter-fill',
-  'meter-numeral', 'segments', 'segment', 'avatar', 'status', 'status-glyph', 'token-chip', 'port-pill', 'code',
-  'table', 'table-row', 'table-cell', 'kv-row', 'hero', 'hero-value', 'session-tile', 'graph-canvas', 'node-card',
-  'node-header', 'node-footer', 'step-frame', 'step-title', 'loop-frame', 'port', 'edge-label', 'minimap',
-  'graph-controls', 'step-rail', 'step-rail-node', 'turn-line', 'turn-node', 'board-column', 'board-column-title',
-  'board-card', 'timeline-item', 'chat-bubble', 'diff-line', 'question-title', 'answer-key', 'annotation',
-  'plugin-surface', 'view-heading', 'matrix-cell', 'terminal',
+  'field-label', 'toggle-group', 'toggle-item', 'tabs', 'tab', 'checkbox', 'radio', 'switch', 'switch-thumb', 'link',
+  'row', 'chip', 'badge', 'pill', 'kbd', 'stat', 'stat-value', 'separator', 'skeleton', 'empty', 'alert', 'progress',
+  'meter', 'meter-fill', 'meter-numeral', 'meter-zone', 'meter-needle', 'meter-scale', 'meter-note', 'segments',
+  'segment', 'avatar', 'status', 'status-glyph', 'token-chip', 'port-pill', 'code', 'table', 'table-row', 'table-cell',
+  'kv-row', 'hero', 'hero-value', 'hero-numeral', 'hero-word', 'hero-line', 'session-tile', 'session-tile-title',
+  'graph-canvas', 'node-card', 'node-header', 'node-footer', 'step-frame', 'step-title', 'loop-frame', 'port',
+  'edge-label', 'minimap', 'graph-controls', 'step-rail', 'step-rail-node', 'turn-line', 'turn-node', 'board-column',
+  'board-column-title', 'board-card', 'timeline-item', 'chat-bubble', 'diff-line', 'question-title', 'answer-key',
+  'annotation', 'plugin-surface', 'view-heading', 'matrix-cell', 'terminal',
 ];
 
 /** The variants of each part that has any. */
@@ -435,6 +449,7 @@ export interface ThemePartTones {
   readonly 'stat-value': 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
   readonly 'separator': 'neutral' | 'danger';
   readonly 'alert': 'neutral' | 'success' | 'warning' | 'danger';
+  readonly 'status-glyph': 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
   readonly 'board-column-title': 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
   readonly 'matrix-cell': 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
 }
@@ -450,28 +465,31 @@ export const THEME_PART_TONES: { readonly [P in keyof ThemePartTones]: readonly 
   'stat-value': ['neutral', 'info', 'success', 'warning', 'danger', 'accent'],
   'separator': ['neutral', 'danger'],
   'alert': ['neutral', 'success', 'warning', 'danger'],
+  'status-glyph': ['neutral', 'info', 'success', 'warning', 'danger', 'accent'],
   'board-column-title': ['neutral', 'info', 'success', 'warning', 'danger', 'accent'],
   'matrix-cell': ['neutral', 'info', 'success', 'warning', 'danger', 'accent'],
 };
 
 /** The kinds of each part that has any. */
 export interface ThemePartKinds {
+  readonly 'meter-zone': 'low' | 'critical';
   readonly 'port-pill': 'text' | 'json' | 'asset' | 'workspace' | 'any';
   readonly 'node-card': 'agent' | 'input' | 'loop' | 'gate' | 'start' | 'end' | 'subflow';
   readonly 'node-header': 'agent' | 'input' | 'loop' | 'gate' | 'start' | 'end' | 'subflow';
   readonly 'port': 'input' | 'output';
-  readonly 'edge-label': 'handoff' | 'talk' | 'loop' | 'conditional' | 'data';
+  readonly 'edge-label': 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back';
   readonly 'chat-bubble': 'agent' | 'user' | 'system';
   readonly 'diff-line': 'added' | 'removed' | 'context';
 }
 
 /** The kinds of each part, in the contract's order. */
 export const THEME_PART_KINDS: { readonly [P in keyof ThemePartKinds]: readonly ThemePartKinds[P][] } = {
+  'meter-zone': ['low', 'critical'],
   'port-pill': ['text', 'json', 'asset', 'workspace', 'any'],
   'node-card': ['agent', 'input', 'loop', 'gate', 'start', 'end', 'subflow'],
   'node-header': ['agent', 'input', 'loop', 'gate', 'start', 'end', 'subflow'],
   'port': ['input', 'output'],
-  'edge-label': ['handoff', 'talk', 'loop', 'conditional', 'data'],
+  'edge-label': ['handoff', 'talk', 'loop', 'conditional', 'data', 'next-round', 'internal', 'router-on', 'router-back'],
   'chat-bubble': ['agent', 'user', 'system'],
   'diff-line': ['added', 'removed', 'context'],
 };
@@ -479,8 +497,8 @@ export const THEME_PART_KINDS: { readonly [P in keyof ThemePartKinds]: readonly 
 /** The states of each part that has any. */
 export interface ThemePartStates {
   readonly 'command-line': 'focus' | 'open';
-  readonly 'nav-item': 'hover' | 'active' | 'focus' | 'disabled' | 'current';
-  readonly 'card': 'hover' | 'focus' | 'selected' | 'attention' | 'dragging';
+  readonly 'nav-item': 'hover' | 'active' | 'focus' | 'disabled' | 'current' | 'attention';
+  readonly 'card': 'first' | 'last' | 'hover' | 'focus' | 'selected' | 'attention' | 'dragging';
   readonly 'popover': 'open';
   readonly 'menu': 'open';
   readonly 'menu-item': 'hover' | 'focus' | 'disabled' | 'checked';
@@ -493,24 +511,29 @@ export interface ThemePartStates {
   readonly 'tab': 'hover' | 'focus' | 'disabled' | 'selected';
   readonly 'checkbox': 'hover' | 'focus' | 'disabled' | 'checked' | 'invalid';
   readonly 'radio': 'hover' | 'focus' | 'disabled' | 'checked' | 'invalid';
+  readonly 'switch': 'hover' | 'focus' | 'disabled' | 'checked';
+  readonly 'switch-thumb': 'disabled' | 'checked';
   readonly 'link': 'hover' | 'active' | 'focus';
   readonly 'row': 'hover' | 'active' | 'focus' | 'disabled' | 'selected' | 'current' | 'attention' | 'dragging' | 'drop-target';
   readonly 'chip': 'hover' | 'focus' | 'disabled' | 'pressed' | 'selected';
-  readonly 'meter': 'attention';
-  readonly 'meter-fill': 'attention';
-  readonly 'meter-numeral': 'attention';
+  readonly 'stat': 'first' | 'last';
+  readonly 'meter': 'first' | 'last' | 'attention' | 'critical';
+  readonly 'meter-fill': 'attention' | 'critical';
+  readonly 'meter-numeral': 'attention' | 'critical';
+  readonly 'meter-needle': 'attention' | 'critical';
   readonly 'segment': 'current' | 'ran';
   readonly 'table-row': 'hover' | 'selected' | 'current';
-  readonly 'session-tile': 'hover' | 'focus' | 'selected' | 'attention';
+  readonly 'session-tile': 'first' | 'last' | 'hover' | 'focus' | 'selected' | 'attention';
   readonly 'graph-canvas': 'drop-target';
   readonly 'node-card': 'hover' | 'selected' | 'disabled' | 'dragging';
   readonly 'step-frame': 'selected' | 'drop-target';
   readonly 'loop-frame': 'selected';
   readonly 'port': 'hover' | 'drop-target' | 'disabled';
+  readonly 'edge-label': 'selected';
   readonly 'step-rail-node': 'hover' | 'focus' | 'selected' | 'current' | 'ran';
   readonly 'turn-line': 'ran';
   readonly 'turn-node': 'hover' | 'focus' | 'selected' | 'current' | 'ran';
-  readonly 'board-column': 'drop-target';
+  readonly 'board-column': 'first' | 'last' | 'drop-target';
   readonly 'board-card': 'hover' | 'focus' | 'selected' | 'dragging';
   readonly 'timeline-item': 'hover' | 'selected' | 'current';
   readonly 'answer-key': 'hover' | 'active' | 'focus' | 'disabled' | 'selected';
@@ -520,8 +543,8 @@ export interface ThemePartStates {
 /** The states of each part, in the contract's order. */
 export const THEME_PART_STATES: { readonly [P in keyof ThemePartStates]: readonly ThemePartStates[P][] } = {
   'command-line': ['focus', 'open'],
-  'nav-item': ['hover', 'active', 'focus', 'disabled', 'current'],
-  'card': ['hover', 'focus', 'selected', 'attention', 'dragging'],
+  'nav-item': ['hover', 'active', 'focus', 'disabled', 'current', 'attention'],
+  'card': ['first', 'last', 'hover', 'focus', 'selected', 'attention', 'dragging'],
   'popover': ['open'],
   'menu': ['open'],
   'menu-item': ['hover', 'focus', 'disabled', 'checked'],
@@ -534,24 +557,29 @@ export const THEME_PART_STATES: { readonly [P in keyof ThemePartStates]: readonl
   'tab': ['hover', 'focus', 'disabled', 'selected'],
   'checkbox': ['hover', 'focus', 'disabled', 'checked', 'invalid'],
   'radio': ['hover', 'focus', 'disabled', 'checked', 'invalid'],
+  'switch': ['hover', 'focus', 'disabled', 'checked'],
+  'switch-thumb': ['disabled', 'checked'],
   'link': ['hover', 'active', 'focus'],
   'row': ['hover', 'active', 'focus', 'disabled', 'selected', 'current', 'attention', 'dragging', 'drop-target'],
   'chip': ['hover', 'focus', 'disabled', 'pressed', 'selected'],
-  'meter': ['attention'],
-  'meter-fill': ['attention'],
-  'meter-numeral': ['attention'],
+  'stat': ['first', 'last'],
+  'meter': ['first', 'last', 'attention', 'critical'],
+  'meter-fill': ['attention', 'critical'],
+  'meter-numeral': ['attention', 'critical'],
+  'meter-needle': ['attention', 'critical'],
   'segment': ['current', 'ran'],
   'table-row': ['hover', 'selected', 'current'],
-  'session-tile': ['hover', 'focus', 'selected', 'attention'],
+  'session-tile': ['first', 'last', 'hover', 'focus', 'selected', 'attention'],
   'graph-canvas': ['drop-target'],
   'node-card': ['hover', 'selected', 'disabled', 'dragging'],
   'step-frame': ['selected', 'drop-target'],
   'loop-frame': ['selected'],
   'port': ['hover', 'drop-target', 'disabled'],
+  'edge-label': ['selected'],
   'step-rail-node': ['hover', 'focus', 'selected', 'current', 'ran'],
   'turn-line': ['ran'],
   'turn-node': ['hover', 'focus', 'selected', 'current', 'ran'],
-  'board-column': ['drop-target'],
+  'board-column': ['first', 'last', 'drop-target'],
   'board-card': ['hover', 'focus', 'selected', 'dragging'],
   'timeline-item': ['hover', 'selected', 'current'],
   'answer-key': ['hover', 'active', 'focus', 'disabled', 'selected'],
@@ -562,10 +590,14 @@ export const THEME_PART_STATES: { readonly [P in keyof ThemePartStates]: readonl
 export interface ThemePartStatuses {
   readonly 'status': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'status-glyph': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
+  readonly 'hero-numeral': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
+  readonly 'hero-word': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
+  readonly 'hero-line': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'session-tile': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'node-card': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'node-header': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'step-frame': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
+  readonly 'step-title': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'step-rail-node': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'turn-node': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
   readonly 'timeline-item': 'idle' | 'running' | 'blocked' | 'done' | 'failed';
@@ -575,10 +607,14 @@ export interface ThemePartStatuses {
 export const THEME_PART_STATUSES: { readonly [P in keyof ThemePartStatuses]: readonly ThemePartStatuses[P][] } = {
   'status': ['idle', 'running', 'blocked', 'done', 'failed'],
   'status-glyph': ['idle', 'running', 'blocked', 'done', 'failed'],
+  'hero-numeral': ['idle', 'running', 'blocked', 'done', 'failed'],
+  'hero-word': ['idle', 'running', 'blocked', 'done', 'failed'],
+  'hero-line': ['idle', 'running', 'blocked', 'done', 'failed'],
   'session-tile': ['idle', 'running', 'blocked', 'done', 'failed'],
   'node-card': ['idle', 'running', 'blocked', 'done', 'failed'],
   'node-header': ['idle', 'running', 'blocked', 'done', 'failed'],
   'step-frame': ['idle', 'running', 'blocked', 'done', 'failed'],
+  'step-title': ['idle', 'running', 'blocked', 'done', 'failed'],
   'step-rail-node': ['idle', 'running', 'blocked', 'done', 'failed'],
   'turn-node': ['idle', 'running', 'blocked', 'done', 'failed'],
   'timeline-item': ['idle', 'running', 'blocked', 'done', 'failed'],
@@ -608,6 +644,9 @@ export const THEME_PART_DISPLAY_MAX: Readonly<Partial<Record<ThemePartName, numb
   'stat-value': 96,
   'meter-numeral': 96,
   'hero-value': 200,
+  'hero-numeral': 200,
+  'hero-word': 200,
+  'hero-line': 200,
   'step-title': 54,
   'question-title': 128,
   'answer-key': 64,
@@ -638,7 +677,7 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'popover': ['surface', 'glass', 'decorable'],
   'menu': ['surface', 'glass', 'decorable'],
   'menu-item': ['surface', 'control', 'text'],
-  'dialog': ['surface', 'decorable'],
+  'dialog': ['surface', 'glass', 'decorable'],
   'drawer': ['surface', 'glass', 'decorable'],
   'tooltip': ['surface', 'text'],
   'toast': ['surface', 'text', 'glass', 'decorable'],
@@ -652,6 +691,8 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'tab': ['surface', 'control', 'text', 'markable'],
   'checkbox': ['surface', 'control'],
   'radio': ['surface', 'control'],
+  'switch': ['surface', 'control'],
+  'switch-thumb': ['surface'],
   'link': ['control', 'text'],
   'row': ['surface', 'control', 'text', 'markable', 'decorable'],
   'chip': ['surface', 'control', 'text'],
@@ -668,6 +709,10 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'meter': ['surface', 'text', 'markable'],
   'meter-fill': ['surface', 'glow', 'animated'],
   'meter-numeral': ['text', 'display'],
+  'meter-zone': ['surface'],
+  'meter-needle': ['surface'],
+  'meter-scale': ['text'],
+  'meter-note': ['text', 'label', 'note_text'],
   'segments': ['surface'],
   'segment': ['surface', 'glow', 'animated'],
   'avatar': ['surface', 'text'],
@@ -682,13 +727,17 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'kv-row': ['text'],
   'hero': ['surface', 'decorable'],
   'hero-value': ['text', 'display'],
+  'hero-numeral': ['text', 'display'],
+  'hero-word': ['text', 'display', 'markable'],
+  'hero-line': ['surface', 'text', 'display', 'markable'],
   'session-tile': ['surface', 'control', 'text', 'markable', 'decorable'],
+  'session-tile-title': ['text', 'label', 'heading', 'note_text'],
   'graph-canvas': ['surface', 'in_canvas'],
-  'node-card': ['surface', 'glow', 'decorable', 'animated', 'in_canvas'],
+  'node-card': ['surface', 'glow', 'markable', 'decorable', 'animated', 'in_canvas'],
   'node-header': ['surface', 'text', 'in_canvas'],
   'node-footer': ['surface', 'text', 'in_canvas'],
-  'step-frame': ['surface', 'decorable', 'in_canvas'],
-  'step-title': ['text', 'label', 'display', 'in_canvas'],
+  'step-frame': ['surface', 'markable', 'decorable', 'in_canvas'],
+  'step-title': ['text', 'label', 'display', 'note_text', 'markable', 'in_canvas'],
   'loop-frame': ['surface', 'decorable', 'in_canvas'],
   'port': ['surface', 'in_canvas'],
   'edge-label': ['surface', 'text', 'label', 'note_text', 'in_canvas'],
@@ -699,7 +748,7 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'turn-line': ['surface'],
   'turn-node': ['surface', 'control', 'text', 'markable'],
   'board-column': ['surface', 'decorable'],
-  'board-column-title': ['text', 'heading', 'markable'],
+  'board-column-title': ['text', 'label', 'heading', 'note_text', 'markable'],
   'board-card': ['surface', 'control', 'text', 'markable', 'decorable'],
   'timeline-item': ['surface', 'text', 'markable'],
   'chat-bubble': ['surface', 'text', 'decorable'],
@@ -735,6 +784,7 @@ export interface ThemeSlotValues {
   readonly 'tiles.columns': 2 | 3 | 4;
   readonly 'meter.quota': 'bar' | 'gauge' | 'ring' | 'numeral';
   readonly 'meter.low-zone': number;
+  readonly 'meter.critical-zone': number;
   readonly 'meter.turns': 'bar' | 'segments';
   readonly 'status.glyph': 'dot' | 'mark' | 'lamp' | 'block';
   readonly 'status.label': 'auto' | 'always';
@@ -747,7 +797,7 @@ export interface ThemeSlotValues {
   readonly 'avatar.model': 'identicon' | 'monogram';
   readonly 'brand.model': 'mark' | 'wordmark';
   readonly 'stop.model': 'button' | 'round';
-  readonly 'voice.hero': 'count' | 'sentence';
+  readonly 'voice.hero': 'count' | 'sentence' | 'count-sentence';
   readonly 'voice.output': 'label' | 'sentence';
   readonly 'annotations': 'off' | 'on';
   readonly 'annotations.max-per-view': number;
@@ -761,10 +811,10 @@ export type ThemeSlotName = keyof ThemeSlotValues;
 export const THEME_SLOT_NAMES: readonly ThemeSlotName[] = [
   'nav.model', 'nav.side', 'dock.labels', 'node.card', 'node.ports', 'graph.loop.route', 'palette.model',
   'palette.side', 'hud.position', 'hud.align', 'toast.corner', 'inspector.side', 'dialog.placement', 'page.width',
-  'home.layout', 'hero.art', 'home.sessions', 'tiles.columns', 'meter.quota', 'meter.low-zone', 'meter.turns',
-  'status.glyph', 'status.label', 'group.header', 'command.model', 'kbd.hints', 'list.hotkeys', 'question.layout',
-  'question.art', 'avatar.model', 'brand.model', 'stop.model', 'voice.hero', 'voice.output', 'annotations',
-  'annotations.max-per-view', 'glass.max',
+  'home.layout', 'hero.art', 'home.sessions', 'tiles.columns', 'meter.quota', 'meter.low-zone', 'meter.critical-zone',
+  'meter.turns', 'status.glyph', 'status.label', 'group.header', 'command.model', 'kbd.hints', 'list.hotkeys',
+  'question.layout', 'question.art', 'avatar.model', 'brand.model', 'stop.model', 'voice.hero', 'voice.output',
+  'annotations', 'annotations.max-per-view', 'glass.max',
 ];
 
 /** The built-in value of each slot. */
@@ -789,6 +839,7 @@ export const THEME_SLOT_DEFAULTS: ThemeSlotValues = {
   'tiles.columns': 2,
   'meter.quota': 'bar',
   'meter.low-zone': 0.2,
+  'meter.critical-zone': 0.05,
   'meter.turns': 'bar',
   'status.glyph': 'dot',
   'status.label': 'auto',
@@ -850,13 +901,13 @@ export const THEME_SLOT_CHOICES: { readonly [S in ThemeChoiceSlotName]: readonly
   'avatar.model': ['identicon', 'monogram'],
   'brand.model': ['mark', 'wordmark'],
   'stop.model': ['button', 'round'],
-  'voice.hero': ['count', 'sentence'],
+  'voice.hero': ['count', 'sentence', 'count-sentence'],
   'voice.output': ['label', 'sentence'],
   'annotations': ['off', 'on'],
 };
 
 /** A slot that takes a number inside bounds. */
-export type ThemeNumberSlotName = 'meter.low-zone' | 'annotations.max-per-view' | 'glass.max';
+export type ThemeNumberSlotName = 'meter.low-zone' | 'meter.critical-zone' | 'annotations.max-per-view' | 'glass.max';
 
 /** The bounds of a number slot. */
 export interface ThemeSlotRange {
@@ -868,6 +919,7 @@ export interface ThemeSlotRange {
 /** The bounds of each number slot. */
 export const THEME_SLOT_RANGES: Readonly<Record<ThemeNumberSlotName, ThemeSlotRange>> = {
   'meter.low-zone': { min: 0.05, max: 0.5, integer: false },
+  'meter.critical-zone': { min: 0, max: 0.3, integer: false },
   'annotations.max-per-view': { min: 1, max: 3, integer: true },
   'glass.max': { min: 1, max: 8, integer: true },
 };
@@ -915,13 +967,13 @@ export type ThemeIconName =
   | 'gauge' | 'git-branch' | 'git-commit-horizontal' | 'git-compare' | 'git-fork' | 'grip-vertical' | 'hand'
   | 'hard-drive' | 'help-circle' | 'history' | 'home' | 'hourglass' | 'image' | 'inbox' | 'info' | 'kanban' | 'layers'
   | 'layout-dashboard' | 'layout-grid' | 'link-2' | 'list' | 'lock' | 'maximize-2' | 'message-circle'
-  | 'message-circle-question-mark' | 'message-square' | 'message-square-text' | 'minimize-2' | 'minus' | 'network'
-  | 'octagon-x' | 'package' | 'palette' | 'panel-left-close' | 'panel-left-open' | 'paperclip' | 'pause'
-  | 'pause-circle' | 'pencil' | 'pin' | 'pin-off' | 'play' | 'plus' | 'power' | 'puzzle' | 'redo-2' | 'refresh-cw'
-  | 'repeat' | 'rotate-ccw' | 'rotate-cw' | 'save' | 'scroll-text' | 'search' | 'send' | 'settings' | 'share-2'
-  | 'shield-alert' | 'shield-check' | 'sliders-horizontal' | 'sparkles' | 'square' | 'stethoscope' | 'terminal'
-  | 'timer' | 'trash-2' | 'type' | 'undo-2' | 'unfold-vertical' | 'unlock' | 'upload' | 'user' | 'workflow' | 'x'
-  | 'x-circle' | 'zap' | 'zoom-in' | 'zoom-out';
+  | 'message-circle-question-mark' | 'message-square' | 'message-square-text' | 'minimize-2' | 'minus' | 'monitor'
+  | 'moon' | 'network' | 'octagon-x' | 'package' | 'palette' | 'panel-left-close' | 'panel-left-open' | 'paperclip'
+  | 'pause' | 'pause-circle' | 'pencil' | 'pin' | 'pin-off' | 'play' | 'plus' | 'power' | 'puzzle' | 'redo-2'
+  | 'refresh-cw' | 'repeat' | 'rotate-ccw' | 'rotate-cw' | 'save' | 'scroll-text' | 'search' | 'send' | 'settings'
+  | 'share-2' | 'shield-alert' | 'shield-check' | 'sliders-horizontal' | 'sparkles' | 'square' | 'stethoscope' | 'sun'
+  | 'terminal' | 'timer' | 'trash-2' | 'type' | 'undo-2' | 'unfold-vertical' | 'unlock' | 'upload' | 'user'
+  | 'workflow' | 'x' | 'x-circle' | 'zap' | 'zoom-in' | 'zoom-out';
 
 /** Every icon name. */
 export const THEME_ICON_NAMES: readonly ThemeIconName[] = [
@@ -935,11 +987,12 @@ export const THEME_ICON_NAMES: readonly ThemeIconName[] = [
   'git-compare', 'git-fork', 'grip-vertical', 'hand', 'hard-drive', 'help-circle', 'history', 'home', 'hourglass',
   'image', 'inbox', 'info', 'kanban', 'layers', 'layout-dashboard', 'layout-grid', 'link-2', 'list', 'lock',
   'maximize-2', 'message-circle', 'message-circle-question-mark', 'message-square', 'message-square-text', 'minimize-2',
-  'minus', 'network', 'octagon-x', 'package', 'palette', 'panel-left-close', 'panel-left-open', 'paperclip', 'pause',
-  'pause-circle', 'pencil', 'pin', 'pin-off', 'play', 'plus', 'power', 'puzzle', 'redo-2', 'refresh-cw', 'repeat',
-  'rotate-ccw', 'rotate-cw', 'save', 'scroll-text', 'search', 'send', 'settings', 'share-2', 'shield-alert',
-  'shield-check', 'sliders-horizontal', 'sparkles', 'square', 'stethoscope', 'terminal', 'timer', 'trash-2', 'type',
-  'undo-2', 'unfold-vertical', 'unlock', 'upload', 'user', 'workflow', 'x', 'x-circle', 'zap', 'zoom-in', 'zoom-out',
+  'minus', 'monitor', 'moon', 'network', 'octagon-x', 'package', 'palette', 'panel-left-close', 'panel-left-open',
+  'paperclip', 'pause', 'pause-circle', 'pencil', 'pin', 'pin-off', 'play', 'plus', 'power', 'puzzle', 'redo-2',
+  'refresh-cw', 'repeat', 'rotate-ccw', 'rotate-cw', 'save', 'scroll-text', 'search', 'send', 'settings', 'share-2',
+  'shield-alert', 'shield-check', 'sliders-horizontal', 'sparkles', 'square', 'stethoscope', 'sun', 'terminal', 'timer',
+  'trash-2', 'type', 'undo-2', 'unfold-vertical', 'unlock', 'upload', 'user', 'workflow', 'x', 'x-circle', 'zap',
+  'zoom-in', 'zoom-out',
 ];
 
 /** Where an icon is drawn; a theme may carry one icon set per context. */
@@ -947,6 +1000,9 @@ export type ThemeIconContext = 'default' | 'nav';
 
 /** The icon contexts. */
 export const THEME_ICON_CONTEXTS: readonly ThemeIconContext[] = ['default', 'nav'];
+
+/** The icons the host draws itself, which no `lucide-react` import shows. */
+export const THEME_DRAWN_ICONS: readonly ThemeIconName[] = ['monitor', 'moon', 'sun'];
 
 /** Other spellings of an icon name, each with the name it stands for. */
 export const THEME_ICON_ALIASES: Readonly<Record<string, ThemeIconName>> = {
@@ -976,10 +1032,22 @@ export type ThemeSoundSlot = 'notify';
 export const THEME_SOUND_SLOTS: readonly ThemeSoundSlot[] = ['notify'];
 
 /** A kind of edge a theme paints. */
-export type ThemeEdgeKind = 'handoff' | 'talk' | 'loop' | 'conditional' | 'data';
+export type ThemeEdgeKind =
+  | 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back';
 
 /** A state of an edge a theme paints. */
-export type ThemeEdgeState = 'idle' | 'ran' | 'running' | 'failed';
+export type ThemeEdgeState = 'idle' | 'ran' | 'running' | 'failed' | 'hover' | 'selected';
+
+/** The edge states, lowest first: the paint of a later state lies over that of an earlier one. */
+export const THEME_EDGE_STATE_ORDER: readonly ThemeEdgeState[] = [
+  'idle', 'ran', 'hover', 'selected', 'running', 'failed',
+];
+
+/** Lines of the canvas that are no kind of their own, each with the kind whose idle paint it takes. */
+export const THEME_HOST_EDGES: Readonly<Record<string, ThemeEdgeKind>> = {
+  'step-order': 'handoff',
+  'anchor': 'handoff',
+};
 
 /** A shape an edge path can take. */
 export type ThemeEdgePath = 'step' | 'smooth' | 'bezier' | 'straight' | 'cable' | 'sketch';
@@ -989,6 +1057,9 @@ export type ThemeEdgeArrow = 'triangle' | 'block' | 'drawn' | 'none';
 
 /** The shape of a port inside its 14 px target. */
 export type ThemePortShape = 'dot' | 'square' | 'ring' | 'socket';
+
+/** Whether a port with an edge takes the color of that edge. */
+export type ThemePortLit = 'none' | 'edge';
 
 /** The background of the flow canvas. */
 export type ThemeCanvasPattern = 'dots' | 'grid' | 'lines' | 'cross' | 'none' | 'vector' | 'transparent';
