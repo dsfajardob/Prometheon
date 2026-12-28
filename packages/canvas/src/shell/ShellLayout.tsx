@@ -134,7 +134,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
       {effectiveFloatBottom != null ? (
         <div
           data-shell-region="float-bottom"
-          className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center"
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center"
         >
           <IconContext context="nav">{effectiveFloatBottom}</IconContext>
         </div>
