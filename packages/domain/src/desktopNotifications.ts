@@ -34,6 +34,23 @@ export const NOTIFICATION_BURST_CAP = 3;
 export const NOTIFICATION_MORE_TAG = 'prometheon-more';
 /** Set once the person answered the question whether to turn notifications on. */
 export const NOTIFICATION_ASKED_KEY = 'prometheon.notifications.asked.v1';
+/** Maximum duration a custom notification sound is allowed to play (spec SKIN-06). */
+export const NOTIFICATION_SOUND_MAX_MS: number = 5_000;
+
+let customNotificationSoundUrl: string | null = null;
+
+/**
+ * Sets or clears the custom notification sound URL played when notification sound is enabled.
+ * Supplied by the host shell so `@prometheon/domain` stays independent of themes.
+ */
+export function setNotificationSoundUrl(url: string | null): void {
+  customNotificationSoundUrl = url !== null && url.length > 0 ? url : null;
+}
+
+/** Returns the currently configured custom notification sound URL, or `null` for the built-in chime. */
+export function getNotificationSoundUrl(): string | null {
+  return customNotificationSoundUrl;
+}
 
 const KIND_TITLES: Readonly<Record<NotificationKind, string>> = {
   needs_you: 'Needs you',
@@ -167,12 +184,111 @@ function playChime(): void {
   }
 }
 
+const SAFE_AUDIO_DATA_URL = /^data:audio\/[A-Za-z0-9.+-]+(?:;[A-Za-z0-9=.+-]+)*,/u;
+
+/** Decodes a `data:audio/*` URL in JS so playback never violates `media-src 'self' blob:` or `connect-src 'self'`. */
+function decodeAudioDataUrl(url: string): ArrayBuffer | null {
+  if (!SAFE_AUDIO_DATA_URL.test(url)) return null;
+  const comma = url.indexOf(',');
+  if (comma < 0) return null;
+  const meta = url.slice(0, comma);
+  const body = url.slice(comma + 1);
+  try {
+    const binary = meta.toLowerCase().endsWith(';base64') ? atob(body) : decodeURIComponent(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i) & 0xff;
+    }
+    return bytes.buffer;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedSoundFetchUrl(url: string): boolean {
+  if (url.startsWith('/')) return !url.startsWith('//');
+  return url.startsWith('http://') || url.startsWith('https://') || url.startsWith('blob:');
+}
+
+async function loadSoundBytes(url: string): Promise<ArrayBuffer | null> {
+  if (url.startsWith('data:')) {
+    return decodeAudioDataUrl(url);
+  }
+  if (!isAllowedSoundFetchUrl(url) || typeof fetch !== 'function') {
+    return null;
+  }
+  const response = await fetch(url);
+  if (!response.ok) return null;
+  return response.arrayBuffer();
+}
+
+async function playCustomSoundOnContext(ctx: AudioContext, url: string): Promise<void> {
+  let timer: number | undefined;
+  try {
+    const bytes = await loadSoundBytes(url);
+    if (bytes === null || bytes.byteLength === 0) {
+      ctx.close().catch(() => undefined);
+      playChime();
+      return;
+    }
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      await ctx.resume().catch(() => undefined);
+    }
+    const decoded = await ctx.decodeAudioData(bytes);
+    const source = ctx.createBufferSource();
+    source.buffer = decoded;
+    source.connect(ctx.destination);
+    const maxSeconds = NOTIFICATION_SOUND_MAX_MS / 1000;
+    const stopAfterMs =
+      decoded.duration > 0 && Number.isFinite(decoded.duration)
+        ? Math.min(NOTIFICATION_SOUND_MAX_MS, Math.ceil(decoded.duration * 1000) + 100)
+        : NOTIFICATION_SOUND_MAX_MS;
+    let closed = false;
+    const closeOnce = (): void => {
+      if (closed) return;
+      closed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      try { source.stop(); } catch { /* already stopped */ }
+      ctx.close().catch(() => undefined);
+    };
+    source.onended = closeOnce;
+    source.start(ctx.currentTime, 0, maxSeconds);
+    timer = window.setTimeout(closeOnce, stopAfterMs);
+  } catch {
+    if (timer !== undefined) window.clearTimeout(timer);
+    ctx.close().catch(() => undefined);
+    playChime();
+  }
+}
+
+function playNotificationSound(getSoundUrl: () => string | null): void {
+  const url = getSoundUrl();
+  if (url === null || url.length === 0) {
+    playChime();
+    return;
+  }
+  if (typeof AudioContext === 'undefined') return;
+  let ctx: AudioContext;
+  try {
+    ctx = new AudioContext();
+  } catch {
+    return;
+  }
+  void playCustomSoundOnContext(ctx, url);
+}
+
+export interface BrowserNotificationPortOptions {
+  /** Optional custom sound URL provider; defaults to `getNotificationSoundUrl`. */
+  readonly getSoundUrl?: (() => string | null) | undefined;
+}
+
 /**
  * The browser Notification API; where it is missing (an older browser, the desktop shell's web
  * view) the permission is `unsupported` and every call does nothing.
  */
-export function browserNotificationPort(): NotificationPort {
+export function browserNotificationPort(options?: BrowserNotificationPortOptions): NotificationPort {
   const supported = (): boolean => typeof window !== 'undefined' && 'Notification' in window;
+  const getSoundUrl = options?.getSoundUrl ?? getNotificationSoundUrl;
   return {
     permission: () => (supported() ? permissionOf(Notification.permission) : 'unsupported'),
     requestPermission: async () => (supported() ? permissionOf(await Notification.requestPermission()) : 'unsupported'),
@@ -188,7 +304,7 @@ export function browserNotificationPort(): NotificationPort {
     },
     hasFocus: () => document.hasFocus(),
     focusWindow: () => { window.focus(); },
-    playSound: playChime,
+    playSound: (): void => { playNotificationSound(getSoundUrl); },
   };
 }
 

@@ -9,9 +9,11 @@ import {
   createPluginsApiClient,
   createStorageApiClient,
   createWorkerApiClient,
+  setNotificationSoundUrl,
   startDesktopNotifications,
   useAppSettingsStore,
 } from '@prometheon/domain';
+import { getThemeRuntime, subscribeThemeRuntime } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
 import { NotificationPrompt } from './NotificationPrompt';
 import { resolveApiBaseUrl } from './origin';
@@ -27,6 +29,14 @@ startApplyingSettings(workerClient);
 void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
 // The plugin list, so the Settings search finds plugins by name from the start.
 startPluginsSearch(createPluginsApiClient(resolveApiBaseUrl()));
+// Hand the active theme's notification sound URL to `@prometheon/domain` so domain stays theme-free.
+const syncThemeNotificationSound = (): void => {
+  const runtime = getThemeRuntime();
+  const soundId = runtime.sounds['notify'];
+  setNotificationSoundUrl(typeof soundId === 'string' && soundId.length > 0 ? runtime.assetUrl(soundId) : null);
+};
+syncThemeNotificationSound();
+subscribeThemeRuntime(syncThemeNotificationSound);
 // Desktop notifications stay silent until the user turns them on (in Settings or the one question).
 startDesktopNotifications();
 
