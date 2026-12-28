@@ -14,3 +14,4 @@
 - More privacy: `05-live` pictures of ink and ink_2 show an account name, and all six proposals' `html/03-harness.html` hold a local path. Never copy proposal html or pictures anywhere; captures must show only the stand-in identity and stand-in paths.
 - Scratch: use only a folder named after your own task and role (e.g. `scratchpad/rev-PARTS-01/`, `scratchpad/PARTS-01/`); never `rm -rf` or write into a scratch folder you did not create.
 - Keep every `data-testid` the capture driver relies on (list in GAPS.md, KIT-01 fix row); renaming one breaks the screen captures.
+- Privacy, more: galley and faceplate `screens/03-harness-light` also show a local account path. Same rule: never copy proposal pictures.
