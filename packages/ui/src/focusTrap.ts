@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 
 const FOCUSABLE =
@@ -43,14 +43,26 @@ export function useFocusReturn(
   // Read while the surface first renders, before any control of it takes the focus.
   const [opener] = useState<Element | null>(() => document.activeElement);
   const [pickInitial] = useState(() => initial);
+  // The control the cleanup took the focus from. StrictMode (dev) runs the cleanup and the effect again
+  // right after mount but does not replay `autoFocus`, so the second run gives that control the focus back
+  // instead of falling to `initial(panel)`.
+  const handedBack = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (panel !== null && pickInitial !== null && !panel.contains(document.activeElement)) pickInitial(panel)?.focus();
+    const back = handedBack.current;
+    handedBack.current = null;
+    if (panel !== null && !panel.contains(document.activeElement)) {
+      if (back !== null && document.activeElement === opener && panel.contains(back)) back.focus();
+      else if (pickInitial !== null) pickInitial(panel)?.focus();
+    }
     return (): void => {
       const active = document.activeElement;
       const inside = panel?.contains(active) ?? false;
       const lost = inside || (pickInitial !== null && (active === null || active === document.body));
-      if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (lost && opener instanceof HTMLElement && opener.isConnected) {
+        if (inside && active instanceof HTMLElement) handedBack.current = active;
+        opener.focus();
+      }
     };
   }, [opener, panelRef, pickInitial]);
 }

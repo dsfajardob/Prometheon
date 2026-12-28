@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BrowseDirectoryResponse, PluginCopyFailure, PluginPreview, PluginSourceRequest } from '@prometheon/contracts';
 import { pluginErrorSentence } from './pluginErrorWords';
@@ -54,6 +54,17 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
     const loc = location.trim();
     return /^(https?:|ssh:|git@|file:)/.test(loc) ? { kind: 'git', url: loc } : { kind: 'local_folder', path: loc };
   };
+  const rootRef = useRef<HTMLDivElement>(null);
+  // "Look at it" is disabled while the review loads, which drops its focus, and Install takes its place
+  // under any focus left on it: when a look ends, a focus lost that way goes to Cancel, where it started.
+  useLayoutEffect(() => {
+    if (looking) return;
+    const root = rootRef.current;
+    const active = document.activeElement;
+    if (active === null || active === document.body || active === root?.querySelector('[data-testid="plugin-install-confirm"]')) {
+      root?.querySelector<HTMLElement>('[data-testid="plugin-install-cancel"]')?.focus();
+    }
+  }, [looking]);
   const compat = preview?.result.compatibility;
   // Install only what the shown review is for: its source is the location in the field.
   const current = preview !== null && JSON.stringify(preview.source) === JSON.stringify(typed());
@@ -73,7 +84,7 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
   };
   return (
     <Protected level="locked">
-    <div className="space-y-3">
+    <div ref={rootRef} className="space-y-3">
       <div className="flex items-center gap-2">
         <Input value={location} placeholder={t('pluginInstall.location')} ariaLabel={t('pluginInstall.location')} testId="plugin-install-location" onChange={(e): void => { setLocation(e.currentTarget.value); forget(); }} />
         {onBrowseDirectory !== undefined
