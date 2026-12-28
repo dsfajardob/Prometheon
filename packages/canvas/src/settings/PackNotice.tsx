@@ -39,7 +39,7 @@ export function PackNotice(props: PackNoticeProps): ReactElement {
             {kind} · <span className="tabular-nums" data-testid={`${testId}-version`}>{version}</span>
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-2 text-sm text-foreground">
+        <div className="flex flex-col gap-2 overflow-y-auto px-5 py-4 text-sm text-foreground">
           <p data-testid={`${testId}-author`}>{author === null ? t('packNotice.noAuthor') : t('packNotice.author', { author })}</p>
           <p data-testid={`${testId}-not-reviewed`}>{notReviewed}</p>
           {report !== undefined ? <div className="space-y-1 text-xs text-muted-foreground" data-testid={`${testId}-report`}>{report}</div> : null}
