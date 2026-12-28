@@ -45,8 +45,8 @@ export function PinToggle(props: { readonly pinned: boolean; readonly name: stri
       {...part('button', { variant: 'ghost', size: 'icon-sm' })}
       data-testid={props.testId} aria-pressed={props.pinned} aria-label={label} title={label} onClick={props.onToggle}
       className={props.pinned
-        ? 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-foreground transition-colors hover:bg-sidebar-accent'
-        : 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-muted-foreground opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100'}
+        ? 'mt-0.5 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-foreground transition-colors hover:bg-sidebar-accent'
+        : 'mt-0.5 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-muted-foreground opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100'}
     >
       <Icon name="pin" className="h-3 w-3" aria-hidden="true" />
     </button>
@@ -293,7 +293,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                 onClick={(): void => {
                   useNavigationStore.getState().toggleExpandedProject(workspaceProject.id);
                 }}
-                className="mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                className="mt-1 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >
                 {expanded ? <Icon name="chevron-down" className="h-3.5 w-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="h-3.5 w-3.5" aria-hidden="true" />}
               </button>

@@ -899,3 +899,129 @@ fn vector_art_slots_and_graph_backgrounds_emit_safe_compiled_svg_assets() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn preview_excludes_inline_data_url_excess_but_still_caps_css_rules() -> TestResult {
+    let fx = Fx::new()?;
+    let max = fx.contract.assets.limits.compiled_bytes;
+    assert_eq!(max, 262_144);
+
+    // (a) A pack with >200 KiB of packaged font + image inflates `stylesheet.len()` well past
+    // `compiled_bytes` (256 KiB) in `CompileScope::Preview`, yet compiles cleanly because the
+    // base64 `data:` URL excess over root asset URLs is excluded.
+    let mut big_assets = fixture("sentinel")?;
+    for (path, bytes, _) in &mut big_assets {
+        if path == "assets/sentinel-face.woff2" || path == "assets/sentinel-tile.png" {
+            bytes.resize(220 * 1024, 0);
+        }
+    }
+    let root_compiled = fx.compile(&big_assets, CompileScope::Root)?;
+    let preview_compiled = fx.compile(&big_assets, CompileScope::Preview)?;
+    assert!(
+        (preview_compiled.pack.stylesheet.len() as u64) > max,
+        "expected raw preview stylesheet ({}) to exceed compiled_bytes ({max})",
+        preview_compiled.pack.stylesheet.len()
+    );
+    assert!(
+        (root_compiled.pack.stylesheet.len() as u64) < max,
+        "expected root stylesheet ({}) to stay below compiled_bytes ({max})",
+        root_compiled.pack.stylesheet.len()
+    );
+    assert_safe(&fx, &preview_compiled, &big_assets, CompileScope::Preview)?;
+
+    // (b) A pack whose actual CSS rules exceed 256 KiB still fails with `CompileError::TooLarge`
+    // in `CompileScope::Preview` (even with the full 262,144-byte contract cap).
+    let mut parts_obj = serde_json::Map::new();
+    for (part_name, spec) in &fx.contract.parts {
+        if spec.flags.contains("protected") {
+            continue;
+        }
+        let mut block = serde_json::Map::new();
+        block.insert(
+            "transition".to_owned(),
+            json!({ "duration": 150, "easing": "ease-out" }),
+        );
+        if spec.flags.contains("surface") {
+            block.insert(
+                "border".to_owned(),
+                json!({ "width": 1, "style": "solid", "color": "{color.border}" }),
+            );
+            block.insert("radius".to_owned(), json!(6));
+            block.insert(
+                "shadow".to_owned(),
+                json!([
+                    { "x": 0, "y": 2, "blur": 6, "spread": 0, "color": "{color.border}" },
+                    { "x": 0, "y": 4, "blur": 12, "spread": 0, "color": "{color.border-strong}" }
+                ]),
+            );
+        }
+        if spec.flags.contains("text") {
+            block.insert(
+                "text".to_owned(),
+                json!({ "weight": 500, "tracking": 0.01, "transform": "none" }),
+            );
+        }
+        let style_block = Value::Object(block);
+        let mut entry = serde_json::Map::new();
+        entry.insert("base".to_owned(), style_block.clone());
+        for st in &spec.states {
+            entry.insert(st.clone(), style_block.clone());
+        }
+        for (dim, values) in [
+            ("variant", &spec.variants),
+            ("size", &spec.sizes),
+            ("tone", &spec.tones),
+            ("kind", &spec.kinds),
+            ("status", &spec.statuses),
+        ] {
+            if values.is_empty() {
+                continue;
+            }
+            let mut dim_map = serde_json::Map::new();
+            for val in values {
+                let mut val_entry = serde_json::Map::new();
+                val_entry.insert("base".to_owned(), style_block.clone());
+                for st in &spec.states {
+                    val_entry.insert(st.clone(), style_block.clone());
+                }
+                dim_map.insert(val.clone(), Value::Object(val_entry));
+            }
+            entry.insert(dim.to_owned(), Value::Object(dim_map));
+        }
+        parts_obj.insert(part_name.clone(), Value::Object(entry));
+    }
+    let mut bloated_css = hostile("_valid.json")?;
+    bloated_css = with_json(bloated_css, MANIFEST, |m| {
+        m["id"] = json!("css_rules_over_the_preview_cap_test_pack");
+        m["touches"] = json!(["tokens", "parts"]);
+    })?;
+    bloated_css = with_json(bloated_css, "theme.json", |t| {
+        *t = json!({
+            "tokens": { "shared": { "radius": { "md": 4 } } },
+            "parts": Value::Object(parts_obj.clone())
+        });
+    })?;
+    let checked = fx.check(&bloated_css, false)?;
+    let Err(err) = compile_theme(&CompileInput {
+        contract: &fx.contract,
+        base: &fx.base,
+        pack: &checked,
+        files: &entries(&bloated_css),
+        scope: CompileScope::Preview,
+    }) else {
+        return Err("preview stylesheet with >256 KiB of actual CSS rules must fail".into());
+    };
+    match err {
+        CompileError::TooLarge {
+            size,
+            max: reported_max,
+        } => {
+            assert_eq!(reported_max, max);
+            assert!(size > max, "expected size ({size}) > {max}");
+        }
+        CompileError::Unusable(detail) => {
+            return Err(format!("expected TooLarge, got Unusable({detail})").into());
+        }
+    }
+    Ok(())
+}
