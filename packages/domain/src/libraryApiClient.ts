@@ -2,7 +2,7 @@ import type {
   InstallLibrarySourceRequest, LibraryCliSupport, LibraryItemId, LibraryItemKind,
   LibraryScanPreview, LibraryScannedItem, LibrarySourceId, LibrarySourceKind,
   LibrarySourceRecord, LibrarySupportLevel, LibraryUpdateDiff, LibraryWarningKind,
-  LocalMcpServerConfig, PluginActionDef, PluginCapabilityKind, PluginContextProviderDef, PluginContributions,
+  LocalMcpServerConfig, PluginActionDef, PluginActionPresentation, PluginCapabilityKind, PluginContextProviderDef, PluginContributions,
   PluginHostApiRange, PluginInspectorTraceDef, PluginMcpServerDef, PluginPermissions, PluginSessionView,
   PluginSettingField, PluginSettingFieldType, PluginSettingScope, PluginSlot, PluginSurfaceDef, PluginViewKind,
   PreviewLibrarySourceRequest, ProjectId, PrometheonPluginManifest, UpdateLibrarySourceRequest, Value,
@@ -51,7 +51,8 @@ const CAPABILITY_KINDS: readonly PluginCapabilityKind[] = ['mcp_tools', 'skill',
 const FIELD_TYPES: readonly PluginSettingFieldType[] = ['string', 'integer', 'boolean', 'number', 'enum'];
 const SETTING_SCOPES: readonly PluginSettingScope[] = ['app', 'project', 'agent'];
 const SLOTS: readonly PluginSlot[] = ['app_page', 'project_section', 'session_view_section', 'inspector_panel', 'agent_section'];
-const VIEW_KINDS: readonly PluginViewKind[] = ['table', 'key_value', 'cards', 'text', 'diff', 'trace', 'graph'];
+const VIEW_KINDS: readonly PluginViewKind[] = ['table', 'key_value', 'cards', 'text', 'diff', 'trace', 'graph', 'form', 'matrix', 'stack', 'runs', 'proposals'];
+const PRESENTATIONS: readonly PluginActionPresentation[] = ['drawer', 'dialog', 'inline'];
 const SESSION_VIEWS: readonly PluginSessionView[] = ['summary', 'turn', 'board', 'plan', 'graph', 'usage', 'assets', 'timeline', 'replay'];
 
 function parseEnum<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
@@ -146,6 +147,8 @@ function parseAction(value: unknown, field: string): PluginActionDef {
     ...optionalNullable(r, 'description', field, parseStr),
     ...optionalNullable(r, 'timeout_seconds', field, expectNumber),
     ...optionalList(r, 'arguments', field, parseSettingField),
+    ...optionalNullable(r, 'open_arguments', field, expectBoolean),
+    ...optionalNullable(r, 'presents', field, (v, f) => parseEnum(v, PRESENTATIONS, f)),
   };
 }
 

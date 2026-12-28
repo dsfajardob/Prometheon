@@ -1,0 +1,344 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { PluginActionDef, PluginChoiceRequest, PluginFormField, PluginSurfaceDef, PluginToolResult, PluginViewData, Value } from '@prometheon/contracts';
+import { PluginViewRenderer } from './PluginViewRenderer';
+import { createPatternChecker } from './FormView';
+import type { PatternWorker } from './FormView';
+import type { PatternChecker } from './viewParts';
+
+const surface = (view: PluginSurfaceDef['view']): PluginSurfaceDef => ({ id: 's', title: 'Surface', slot: 'app_page', view, data_file: 's.json' });
+const answered = (content: Value = null): PluginToolResult => ({ plugin_id: 'p', tool: 't', reason: 'action', duration_ms: 1, outcome: 'ok', content, is_error: false });
+const json = (value: unknown): Value => [{ type: 'text', text: JSON.stringify(value) }];
+const field = (key: string, kind: PluginFormField['field'], extra: Partial<PluginFormField> = {}): PluginFormField => ({ key, label: key, field: kind, ...extra });
+const action = (id: string, extra: Partial<PluginActionDef> = {}): PluginActionDef => ({ id, label: `Do ${id}`, tool: 't', open_arguments: true, ...extra });
+const matches: PatternChecker = (pattern, flags, value) => Promise.resolve(new RegExp(`^(?:${pattern})$`, flags).test(value) ? 'match' : 'no_match');
+
+function draw(data: PluginViewData, opts: {
+  readonly runAction?: (id: string, args: Value) => Promise<PluginToolResult>;
+  readonly actions?: readonly PluginActionDef[];
+  readonly checkPattern?: PatternChecker;
+  readonly listChoices?: (request: PluginChoiceRequest) => Promise<readonly { value: Value; label: string }[]>;
+  readonly openSurface?: (id: string) => void;
+} = {}): { readonly runAction: ReturnType<typeof vi.fn>; readonly container: HTMLElement } {
+  const runAction = vi.fn(opts.runAction ?? ((): Promise<PluginToolResult> => Promise.resolve(answered())));
+  const loadData = vi.fn(() => Promise.resolve(data));
+  const { container } = render(
+    <PluginViewRenderer
+      surface={surface(data.kind)} actions={[]} declaredActions={opts.actions ?? [action('save'), action('go'), action('undo')]} confirmActions={false}
+      host={{ loadData, runAction, ...(opts.listChoices ? { listChoices: opts.listChoices } : {}), ...(opts.openSurface ? { openSurface: opts.openSurface } : {}) }}
+      checkPattern={opts.checkPattern ?? matches}
+    />,
+  );
+  return { runAction, container };
+}
+
+describe('declared plugin views (1440x900)', () => {
+  beforeEach(() => {
+    Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it('draws every field type, follows visible_when, and sends only the fields shown, checked first', async () => {
+    const listChoices = vi.fn((request: PluginChoiceRequest) => Promise.resolve(
+      request.kind === 'agent' ? [{ value: 'ag_1', label: 'Writer' }] : request.kind === 'definition_setting' ? [{ value: { kind: 'agent_model', agent_id: 'ag_1' }, label: 'Writer: model' }] : [],
+    ));
+    const form: PluginViewData = {
+      kind: 'form', description: 'Edit the case.', values: { mode: 'quick' }, submit: { action: 'save', label: 'Save', arguments: { id: 'case-1' } },
+      secondary: [{ action: 'go', label: 'Remove', tone: 'danger' }],
+      fields: [
+        field('mode', { type: 'select', segmented: true, options: [{ value: 'quick', label: 'Quick' }, { value: 'full', label: 'Full' }] }),
+        field('prompt', { type: 'text', multiline: true, rows: 3, min_length: 2, compare_to: 'one\ntwo' }, { required: true, default_value: 'one\ntwo' }),
+        field('depth', { type: 'number', integer: true, min: 1, max: 5 }, { visible_when: { key: 'mode', is_one_of: ['full'] }, required: true }),
+        field('strict', { type: 'boolean' }, { default_value: true }),
+        field('tags', { type: 'multi_select', options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }], max_items: 1 }),
+        field('model', { type: 'select', options: [{ value: 'm1', label: 'Model 1' }] }),
+        field('agent', { type: 'agent', cli_only: true }),
+        field('setting', { type: 'definition_setting' }),
+        field('input', { type: 'invocation', agent_key: 'agent' }),
+        field('cases', { type: 'list', max_items: 2, add_label: 'Add case', fields: [field('name', { type: 'text' }, { required: true })] }),
+      ],
+    };
+    const { runAction } = draw(form, { listChoices });
+    expect(await screen.findByTestId('plugin-view-form')).toBeTruthy();
+    expect(screen.getByText('Edit the case.')).toBeTruthy();
+    // Hidden until the field it names holds one of its values.
+    expect(screen.queryByTestId('plugin-form-field-depth')).toBeNull();
+    fireEvent.click(within(screen.getByTestId('plugin-form-field-mode')).getByText('Full'));
+    expect(screen.getByTestId('plugin-form-field-depth')).toBeTruthy();
+    // The changed lines against `compare_to`, as the user types.
+    fireEvent.change(screen.getByTestId('plugin-form-field-prompt'), { target: { value: 'one\nthree' } });
+    expect(screen.getByTestId('plugin-form-field-prompt-changes').textContent).toBe('- two+ three');
+    expect(await screen.findByText('Writer')).toBeTruthy();
+    expect(screen.getByText('Writer: model')).toBeTruthy();
+    expect(screen.getByTestId('plugin-form-field-input').textContent).toBe('Nothing to choose here.');
+    expect(listChoices).toHaveBeenCalledWith({ kind: 'agent', cliOnly: true });
+    expect(listChoices).toHaveBeenCalledWith({ kind: 'invocation', agentId: null });
+    // A list adds rows up to its cap, each with its own fields.
+    fireEvent.click(screen.getByText('Add case'));
+    fireEvent.click(screen.getByText('Add case'));
+    expect(screen.getByTestId<HTMLButtonElement>('plugin-form-add-cases').disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('plugin-form-remove-cases-1'));
+    // Every rule is checked before anything is sent.
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    expect((await screen.findByTestId('plugin-form-error-depth')).textContent).toBe('Fill this in.');
+    expect(screen.getByTestId('plugin-form-error-cases[0].name').textContent).toBe('Fill this in.');
+    expect(runAction).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('plugin-form-field-depth'), { target: { value: '2.5' } });
+    expect(screen.getByTestId('plugin-form-error-depth').textContent).toBe('Enter a whole number.');
+    fireEvent.change(screen.getByTestId('plugin-form-field-depth'), { target: { value: '3' } });
+    fireEvent.change(screen.getByTestId('plugin-form-field-cases[0].name'), { target: { value: 'first' } });
+    fireEvent.click(screen.getByLabelText('Alpha'));
+    fireEvent.click(screen.getByLabelText('Beta'));
+    expect(screen.getByTestId('plugin-form-error-tags').textContent).toBe('At most 1.');
+    fireEvent.click(screen.getByLabelText('Beta'));
+    fireEvent.change(screen.getByTestId('plugin-form-field-agent'), { target: { value: JSON.stringify('ag_1') } });
+    fireEvent.change(screen.getByTestId('plugin-form-field-model'), { target: { value: 'm1' } });
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledTimes(1); });
+    expect(runAction).toHaveBeenCalledWith('save', {
+      id: 'case-1', mode: 'full', prompt: 'one\nthree', depth: 3, strict: true, tags: ['a'], model: 'm1', agent: 'ag_1', setting: null, input: null, cases: [{ name: 'first' }],
+    });
+    // Back to the quick mode, the hidden field is neither checked nor sent.
+    fireEvent.click(within(screen.getByTestId('plugin-form-field-mode')).getByText('Quick'));
+    fireEvent.change(screen.getByTestId('plugin-form-field-model'), { target: { value: '' } });
+    await waitFor(() => { expect(screen.getByTestId<HTMLButtonElement>('plugin-form-submit').disabled).toBe(false); });
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledTimes(2); });
+    expect(runAction.mock.calls[1]?.[1]).not.toHaveProperty('depth');
+  });
+
+  it('checks a pattern off the screen\'s thread: a match is sent, a miss says why, a cut check counts as no match', async () => {
+    const form: PluginViewData = {
+      kind: 'form', submit: { action: 'save' },
+      fields: [field('slug', { type: 'text', pattern: '[a-z-]+', pattern_message: 'Lower case and dashes only.' }, { required: true })],
+    };
+    const checks: Array<'match' | 'no_match' | 'cut'> = ['no_match', 'cut', 'match'];
+    const checkPattern = vi.fn<PatternChecker>(() => Promise.resolve(checks.shift() ?? 'match'));
+    const { runAction } = draw(form, { checkPattern });
+    fireEvent.change(await screen.findByTestId('plugin-form-field-slug'), { target: { value: 'Bad Slug' } });
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    expect((await screen.findByTestId('plugin-form-error-slug')).textContent).toBe('Lower case and dashes only.');
+    expect(checkPattern).toHaveBeenCalledWith('[a-z-]+', 'u', 'Bad Slug');
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(screen.getByTestId('plugin-form-error-slug').textContent).toBe('This rule could not be checked.'); });
+    expect(runAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('save', { slug: 'Bad Slug' }); });
+  });
+
+  it('runs patterns in a worker it ends after 50 ms, then starts a new one', async () => {
+    vi.useFakeTimers();
+    const made: FakeWorker[] = [];
+    class FakeWorker extends EventTarget {
+      readonly terminate = vi.fn();
+      constructor(readonly hangs: boolean) { super(); made.push(this); }
+      postMessage(ask: { readonly id: number; readonly pattern: string; readonly flags: string; readonly value: string }): void {
+        if (this.hangs) return;
+        const matched = new RegExp(`^(?:${ask.pattern})$`, ask.flags).test(ask.value);
+        queueMicrotask(() => { this.dispatchEvent(new MessageEvent('message', { data: { id: ask.id, matched } })); });
+      }
+    }
+    const plan = [true, false];
+    const spawn = vi.fn((): PatternWorker => new FakeWorker(plan.shift() ?? false));
+    const check = createPatternChecker(spawn, 50);
+    const cut = check('(a+)+$', 'u', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaab');
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    expect(await cut).toBe('cut');
+    expect(made[0]?.terminate).toHaveBeenCalledTimes(1);
+    expect(await check('[a-z]+', 'u', 'abc')).toBe('match');
+    expect(await check('[a-z]+', 'u', 'ABC')).toBe('no_match');
+    expect(spawn).toHaveBeenCalledTimes(2);
+    // A worker that cannot start cuts every check.
+    expect(await createPatternChecker(() => { throw new Error('no workers'); })('a', 'u', 'a')).toBe('cut');
+  });
+
+  it('draws a matrix: every score its own figure, never added or averaged, with figures, toggles and empty cells', async () => {
+    const view: PluginViewData = {
+      kind: 'matrix', corner_label: 'Case', empty_cell_text: 'Not run',
+      columns: [{ id: 'v1', label: 'Version 1' }, { id: 'v2', label: 'Version 2', badges: [{ label: 'draft', tone: 'warning' }] }],
+      rows: [{ id: 'c1', label: 'Case 1', notes: [{ title: 'Caution', text: 'Small sample.', tone: 'warning' }] }, { id: 'c2', label: 'Case 2' }],
+      cells: [{
+        row: 'c1', column: 'v1', status: { label: 'Done', tone: 'success' }, busy: true,
+        scores: [{ label: 'Judge A', value: 4, out_of: 5, tone: 'success', reason: 'Clear.' }, { label: 'Judge B', value: 2, out_of: 5 }, { label: 'Pairwise', text: 'won' }],
+        metrics: [{ label: 'Cost', value: 0.1, format: 'usd' }, { label: 'Tokens', value: 1200, format: 'tokens' }, { label: 'Time', missing_reason: 'not measured' }],
+        text: '<img src=x onerror=alert(1)>', toggles: [{ label: 'Best', pressed: true, action: { action: 'go', arguments: { pick: 'c1/v1' } } }],
+      }],
+    };
+    const { runAction } = draw(view);
+    const cell = await screen.findByTestId('plugin-matrix-cell-c1-v1');
+    const scores = within(cell).getAllByTestId('plugin-matrix-score').map((s) => s.textContent);
+    expect(scores).toEqual(['Judge A 4 / 5Clear.', 'Judge B 2 / 5', 'Pairwise won']);
+    // No sum (6 / 10), no mean (3 / 5) anywhere.
+    expect(screen.getByTestId('plugin-view-matrix').textContent).not.toMatch(/6 \/ 10|3 \/ 5|\b3\b/);
+    expect(cell.textContent).toContain('≈');
+    expect(cell.textContent).toContain('1,200 tokens');
+    expect(cell.textContent).toContain('—not measured');
+    expect(screen.getAllByText('Not run')).toHaveLength(3);
+    expect(screen.getByText('Small sample.')).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Running' })).toBeTruthy();
+    expect(cell.querySelector('img')).toBeNull();
+    const toggle = screen.getByTestId('plugin-matrix-toggle-c1-v1-0');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle);
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('go', { pick: 'c1/v1' }); });
+  });
+
+  it('draws a stack of views, a folded section on demand, and hides the surface when it has no section', async () => {
+    const view: PluginViewData = {
+      kind: 'stack', sections: [
+        { title: 'Summary', badge: { label: '3', tone: 'info' }, view: { kind: 'key_value', entries: [{ label: 'Notes', value: '3' }], format: 'tiles' }, actions: [{ action: 'go', label: 'Refresh' }] },
+        { title: 'Details', collapsed: true, view: { kind: 'text', text: 'hidden at first' } },
+      ],
+    };
+    draw(view);
+    expect(await screen.findByText('Summary')).toBeTruthy();
+    expect(screen.getByText('Notes')).toBeTruthy();
+    expect(screen.getByTestId('plugin-call-go').textContent).toBe('Refresh');
+    expect(screen.queryByText('hidden at first')).toBeNull();
+    fireEvent.click(screen.getByTestId('plugin-stack-toggle-view/s1'));
+    expect(screen.getByText('hidden at first')).toBeTruthy();
+    cleanup();
+    const { container } = draw({ kind: 'stack', sections: [] });
+    await waitFor(() => { expect(container.innerHTML).toBe(''); });
+  });
+
+  it('presents an action\'s answer in a drawer, a dialog or inline, with its message, its Undo and the surface it opens', async () => {
+    const table: PluginViewData = {
+      kind: 'table', columns: ['Note'], rows: [['a.md'], ['b.md']],
+      row_extras: [{ actions: [{ action: 'history' }, { action: 'graph' }] }, { open: { action: 'preview', arguments: { note: 'b.md' } } }],
+    };
+    const answers: Record<string, unknown> = {
+      history: { view: { kind: 'trace', steps: [{ label: 'Edited' }] }, view_title: 'History of a.md', message: 'Read 1 change.', tone: 'success', undo: { action: 'undo', label: 'Undo it' } },
+      graph: { view: { kind: 'matrix', columns: [], rows: [], cells: [{ row: 'x', column: 'y' }] } },
+      preview: { view: { kind: 'text', text: 'Preview of b' }, open_surface: 'other' },
+    };
+    const openSurface = vi.fn();
+    const actions = [action('history', { presents: 'drawer' }), action('graph', { presents: 'dialog' }), action('preview', { presents: 'inline' }), action('undo')];
+    const { runAction } = draw(table, { actions, openSurface, runAction: (id) => Promise.resolve(answered(json(answers[id] ?? {}))) });
+    fireEvent.click(await screen.findByTestId('plugin-call-history'));
+    const drawer = await screen.findByTestId('plugin-answer-drawer');
+    expect(within(drawer).getByText('History of a.md')).toBeTruthy();
+    expect(within(drawer).getByText('Edited')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('Read 1 change.');
+    fireEvent.click(screen.getByTestId('plugin-answer-undo'));
+    await waitFor(() => { expect(runAction).toHaveBeenLastCalledWith('undo', {}); });
+    fireEvent.click(within(drawer).getByRole('button', { name: /close/i }));
+    // A view the host cannot read is not drawn: the dialog says so.
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for a.md' }));
+    fireEvent.click(await screen.findByTestId('plugin-call-graph'));
+    const dialog = await screen.findByTestId('plugin-answer-dialog');
+    expect(within(dialog).getByText("This plugin's data can't be shown.")).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    // Inline: under the row that was clicked, until hidden; and the surface it names is opened.
+    fireEvent.click(screen.getByTestId('plugin-row-open-1'));
+    const inline = await screen.findByTestId('plugin-inline-answer');
+    expect(inline.textContent).toContain('Preview of b');
+    expect(inline.closest('tr')?.previousElementSibling?.textContent).toContain('b.md');
+    expect(runAction).toHaveBeenLastCalledWith('preview', { note: 'b.md' });
+    expect(openSurface).toHaveBeenCalledWith('other');
+    fireEvent.click(within(inline).getByText('Hide'));
+    expect(screen.queryByTestId('plugin-inline-answer')).toBeNull();
+  });
+
+  it('asks before a call that carries a confirmation, with its own words', async () => {
+    const view: PluginViewData = {
+      kind: 'cards', cards: [{ title: 'Draft', actions: [{ action: 'go', label: 'Delete', tone: 'danger', confirm: { title: 'Delete the draft?', body: 'It cannot be restored.', confirm_label: 'Delete it', destructive: true } }] }],
+    };
+    const { runAction } = draw(view);
+    fireEvent.click(await screen.findByTestId('plugin-call-go'));
+    expect(screen.getByText('Delete the draft?')).toBeTruthy();
+    expect(screen.getByText('It cannot be restored.')).toBeTruthy();
+    expect(runAction).not.toHaveBeenCalled();
+    expect(screen.getByTestId('plugin-action-confirm-run').textContent).toBe('Delete it');
+    fireEvent.click(screen.getByTestId('plugin-action-confirm-run'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('go', {}); });
+  });
+
+  it('draws a form\'s inline answer once inside a stack (review C6-1)', async () => {
+    const view: PluginViewData = {
+      kind: 'stack', sections: [{ title: 'Draft', actions: [{ action: 'go', label: 'Check' }], view: { kind: 'form', submit: { action: 'save' }, fields: [field('t', { type: 'text' })] } }],
+    };
+    const actions = [action('save', { presents: 'inline' }), action('go', { presents: 'inline' })];
+    draw(view, { actions, runAction: (id) => Promise.resolve(answered(json({ view: { kind: 'text', text: `answer of ${id}` } }))) });
+    fireEvent.click(await screen.findByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(screen.getAllByTestId('plugin-inline-answer')).toHaveLength(1); });
+    expect(screen.getByTestId('plugin-inline-answer').textContent).toContain('answer of save');
+    fireEvent.click(screen.getByTestId('plugin-call-go'));
+    await waitFor(() => { expect(screen.getByTestId('plugin-inline-answer').textContent).toContain('answer of go'); });
+    expect(screen.getAllByTestId('plugin-inline-answer')).toHaveLength(1);
+  });
+
+  it('keeps a read-only list as it is, and still sends it (review C6-2)', async () => {
+    const view: PluginViewData = {
+      kind: 'form', submit: { action: 'save' }, values: { crit: [{ label: 'A' }] },
+      fields: [field('crit', { type: 'list', fields: [field('label', { type: 'text' })] }, { read_only: true })],
+    };
+    const { runAction } = draw(view);
+    const input = await screen.findByTestId('plugin-form-field-crit[0].label');
+    expect(input.hasAttribute('readonly')).toBe(true);
+    expect(screen.getByTestId<HTMLButtonElement>('plugin-form-add-crit').disabled).toBe(true);
+    fireEvent.change(input, { target: { value: 'EDITED' } });
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('save', { crit: [{ label: 'A' }] }); });
+  });
+
+  it('shows a deep answer as a view it cannot show, and reads the data again (review C6-3)', async () => {
+    const n = 200_000;
+    const deep: Value = [{ type: 'text', text: `{"message":"Done.","view":${'['.repeat(n)}${']'.repeat(n)}}` }];
+    const loadData = vi.fn(() => Promise.resolve<PluginViewData>({ kind: 'cards', cards: [{ title: 'Note', actions: [{ action: 'graph' }] }] }));
+    render(<PluginViewRenderer surface={surface('cards')} actions={[]} declaredActions={[action('graph', { presents: 'dialog' })]} confirmActions={false} host={{ loadData, runAction: () => Promise.resolve(answered(deep)) }} checkPattern={matches} />);
+    fireEvent.click(await screen.findByTestId('plugin-call-graph'));
+    expect(within(await screen.findByTestId('plugin-answer-dialog')).getByText("This plugin's data can't be shown.")).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('Do graph finished.');
+    await waitFor(() => { expect(loadData).toHaveBeenCalledTimes(2); });
+  });
+
+  it('starts and sends fields keyed like Object.prototype members as any other (review C6-5)', async () => {
+    const view: PluginViewData = {
+      kind: 'form', submit: { action: 'save' },
+      fields: [field('constructor', { type: 'text' }), field('toString', { type: 'boolean' }), field('__proto__', { type: 'text' }, { default_value: 'p' })],
+    };
+    const { runAction } = draw(view);
+    fireEvent.click(await screen.findByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledTimes(1); });
+    const sent: unknown = runAction.mock.calls[0]?.[1];
+    expect(Object.entries(typeof sent === 'object' && sent !== null ? sent : {})).toEqual([['constructor', ''], ['toString', false], ['__proto__', 'p']]);
+  });
+
+  it('hides a field whose controlling field is hidden, and does not send it (review C6-6)', async () => {
+    const options = (...values: string[]): { value: string; label: string }[] => values.map((v) => ({ value: v, label: v }));
+    const view: PluginViewData = {
+      kind: 'form', submit: { action: 'save' }, values: { mode: 'b', sub: 'x' },
+      fields: [
+        field('mode', { type: 'select', options: options('a', 'b') }),
+        field('sub', { type: 'select', options: options('x', 'y') }, { visible_when: { key: 'mode', is_one_of: ['a'] } }),
+        field('detail', { type: 'text' }, { visible_when: { key: 'sub', is_one_of: ['x'] } }),
+      ],
+    };
+    const { runAction } = draw(view);
+    expect(await screen.findByTestId('plugin-form-field-mode')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-form-field-detail')).toBeNull();
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('save', { mode: 'b' }); });
+    fireEvent.change(screen.getByTestId('plugin-form-field-mode'), { target: { value: 'a' } });
+    expect(screen.getByTestId('plugin-form-field-detail')).toBeTruthy();
+  });
+
+  it('never turns a plugin string into HTML, markdown, a link or a colour', async () => {
+    const evil = '<a href="https://x.test" style="color:red">**bold**</a> javascript:alert(1) #ff0000';
+    const view: PluginViewData = {
+      kind: 'stack', sections: [
+        { title: evil, view: { kind: 'table', columns: [evil], rows: [[evil, 'https://x.test']], column_formats: [{ format: 'mono', truncate: true }], row_extras: [{ note: evil, badges: [{ label: evil }] }] } },
+        { view: { kind: 'text', text: evil, title: evil, tone: 'danger' } },
+        { view: { kind: 'graph', summary: evil, nodes: [{ id: 'a', label: evil, subtitle: evil }], edges: [] } },
+        { view: { kind: 'form', submit: { action: 'save', label: evil }, fields: [field('f', { type: 'text', compare_to: evil }, { label: evil, help: evil, default_value: evil })] } },
+      ],
+    };
+    const { container } = draw(view);
+    await screen.findByTestId('plugin-view-stack');
+    expect(container.querySelector('a, img, strong, b, script, iframe')).toBeNull();
+    expect(container.querySelector('[style*="red"], [style*="ff0000"], [href]')).toBeNull();
+    expect(container.textContent).toContain('**bold**');
+  });
+});

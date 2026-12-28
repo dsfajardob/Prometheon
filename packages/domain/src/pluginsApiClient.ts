@@ -4,7 +4,9 @@ import type {
   PluginCopyFailure, PluginDataUsage, PluginEnablementResult, PluginIncompatibility, PluginListEntry,
   PluginPin, PluginPreview, PluginRefusal, PluginSourceRequest, PluginState, PluginTrustReview,
   PluginUpdatePreview, PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
+  PluginActionRequest, PluginCallReason, PluginToolResult,
 } from '@prometheon/contracts';
+import { PLUGIN_VIEW_MAX_BYTES, PluginViewUnreadable, utf8ByteLength } from '@prometheon/contracts';
 import { parseJsonValue, parsePluginManifest } from './libraryApiClient';
 import {
   Spec002ApiError, expectArray, expectBoolean, expectNumber, expectRecord, expectString,
@@ -48,6 +50,17 @@ export interface PluginsApiClient {
   readonly setAgentPlugin: (
     projectId: string, agentId: string, pluginId: string, update: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>,
   ) => Promise<void>;
+}
+
+/** What a plugin's surfaces read and run: its data files and its actions. */
+export interface PluginSurfaceApiClient {
+  /**
+   * One declared data file of a plugin that is on in the project, as JSON. A read only: it never
+   * starts the plugin. A file over 2 MiB, or one that is not JSON, throws `PluginViewUnreadable`.
+   */
+  readonly readData: (id: string, relPath: string, projectId: string) => Promise<unknown>;
+  /** Runs a declared action once, on an explicit click; bounded and logged by the daemon. */
+  readonly runAction: (id: string, actionId: string, req: PluginActionRequest) => Promise<PluginToolResult>;
 }
 
 const STATES: readonly PluginState[] = ['needs_approval', 'incompatible', 'off', 'on'];
@@ -191,26 +204,53 @@ function parseRefusal(v: unknown): PluginRefusal | null {
   return null;
 }
 
+const REASONS: readonly PluginCallReason[] = ['action', 'context_provider', 'tool_relay', 'host_event'];
+
+/** The recorded result of one host-to-plugin call. */
+export function parsePluginToolResult(v: unknown): PluginToolResult {
+  const f = 'PluginToolResult';
+  const r = expectRecord(v, f);
+  const reason = REASONS.find((x) => x === r['reason']);
+  if (reason === undefined) throw new Error(`Invalid PluginCallReason for ${f}.reason`);
+  const base = { plugin_id: str(r, 'plugin_id', f), tool: str(r, 'tool', f), duration_ms: num(r, 'duration_ms', f), reason };
+  switch (r['outcome']) {
+    case 'ok': return { ...base, outcome: 'ok', content: parseJsonValue(r['content'] ?? null, `${f}.content`), is_error: r['is_error'] === true };
+    case 'failed': return { ...base, outcome: 'failed', message: str(r, 'message', f) };
+    case 'timed_out': return { ...base, outcome: 'timed_out' };
+    case 'cancelled': return { ...base, outcome: 'cancelled' };
+    case 'output_too_large': return { ...base, outcome: 'output_too_large' };
+    default: throw new Error(`Invalid PluginToolOutcome for ${f}.outcome`);
+  }
+}
+
 function parseFields(v: unknown): FieldValidationError[] {
   if (!Array.isArray(v)) return [];
   return v.flatMap((e): FieldValidationError[] => (isRecord(e) && typeof e['field'] === 'string' && typeof e['message'] === 'string'
     ? [{ field: e['field'], code: typeof e['code'] === 'string' ? e['code'] : 'invalid', message: e['message'] }] : []));
 }
 
+function refused(res: Response, parsed: unknown): PluginsApiError {
+  const env = isRecord(parsed) ? parsed : {};
+  const detail = typeof env['detail'] === 'string' ? env['detail'] : res.statusText || `HTTP ${String(res.status)}`;
+  return new PluginsApiError(res.status, detail, parseFields(env['fields']), parseRefusal(env['plugin_refusal']));
+}
+
+function readJson(text: string): unknown {
+  try { return text.trim().length > 0 ? JSON.parse(text) : null; } catch { return null; }
+}
+
+async function sendTo(url: string, method: string, body?: unknown): Promise<unknown> {
+  const init: RequestInit = body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const res = await fetch(url, init);
+  const parsed = readJson(await res.text());
+  if (res.ok) return parsed;
+  throw refused(res, parsed);
+}
+
 export function createPluginsApiClient(baseUrl: string): PluginsApiClient {
   const base = `${normalizeBaseUrl(baseUrl)}/api/plugins`;
   const at = (id: string): string => `${base}/${encodeURIComponent(id)}`;
-  const send = async (url: string, method: string, body?: unknown): Promise<unknown> => {
-    const init: RequestInit = body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-    const res = await fetch(url, init);
-    const text = await res.text();
-    let parsed: unknown = null;
-    try { parsed = text.trim().length > 0 ? JSON.parse(text) : null; } catch { parsed = null; }
-    if (res.ok) return parsed;
-    const env = isRecord(parsed) ? parsed : {};
-    const detail = typeof env['detail'] === 'string' ? env['detail'] : res.statusText || `HTTP ${String(res.status)}`;
-    throw new PluginsApiError(res.status, detail, parseFields(env['fields']), parseRefusal(env['plugin_refusal']));
-  };
+  const send = sendTo;
   return {
     list: async () => {
       const r = expectRecord(await send(base, 'GET'), 'PluginsListResponse');
@@ -276,5 +316,21 @@ export function createPluginsApiClient(baseUrl: string): PluginsApiClient {
       const revision = typeof row?.['revision'] === 'number' ? row['revision'] : 0;
       await send(url, 'PUT', { updates: [{ agent_id: agentId, override_patch: patch, expected_revision: revision, replace: true }] });
     },
+  };
+}
+
+export function createPluginSurfaceApiClient(baseUrl: string): PluginSurfaceApiClient {
+  const at = (id: string): string => `${normalizeBaseUrl(baseUrl)}/api/plugins/${encodeURIComponent(id)}`;
+  return {
+    readData: async (id, relPath, projectId) => {
+      const path = relPath.split('/').map(encodeURIComponent).join('/');
+      const res = await fetch(`${at(id)}/data/${path}?project_id=${encodeURIComponent(projectId)}`, { method: 'GET' });
+      const text = await res.text();
+      // The daemon answers 413 over the cap; a body over it is refused here all the same.
+      if (res.status === 413 || utf8ByteLength(text) > PLUGIN_VIEW_MAX_BYTES) throw new PluginViewUnreadable('too_large', relPath);
+      if (!res.ok) throw refused(res, readJson(text));
+      try { return JSON.parse(text); } catch { throw new PluginViewUnreadable('shape', relPath); }
+    },
+    runAction: async (id, actionId, req) => parsePluginToolResult(await sendTo(`${at(id)}/actions/${encodeURIComponent(actionId)}`, 'POST', req)),
   };
 }

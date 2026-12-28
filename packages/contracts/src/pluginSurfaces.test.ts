@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { PluginListEntry, PluginState, PluginSurfaceDef } from './bindings';
+import type { PluginActionCall, PluginBadge, PluginFormField, PluginListEntry, PluginState, PluginSurfaceDef, PluginViewData, Value } from './bindings';
 import { createPluginRegistry } from './plugins';
 import type { NodeKindTag, NodePlugin } from './plugins';
-import { selectPluginSurfaces } from './pluginSurfaces';
+import {
+  PluginViewUnreadable, parsePluginActionAnswer, parsePluginViewData, parsePluginViewText, pluginCharCount, pluginPatternFlags, selectPluginSurfaces,
+} from './pluginSurfaces';
 import type { PluginSurfaceScope, PluginSurfaceSource, PluginUiPlugin } from './pluginSurfaces';
 
 function surface(id: string, slot: PluginSurfaceDef['slot'], sessionView?: 'board' | 'plan'): PluginSurfaceDef {
@@ -90,5 +92,165 @@ describe('registry plugin UI modules', () => {
 
   it('refuses two modules for the same ui_module', () => {
     expect(() => createPluginRegistry(NODES, [], { pluginUis: [pluginUi('k'), pluginUi('k')] })).toThrow('"k"');
+  });
+});
+
+describe('the one view reader (D-094)', () => {
+  const badge: PluginBadge = { label: 'new', tone: 'info' };
+  const kv = { label: 'Model', value: 'm-1' };
+  const call: PluginActionCall = {
+    action: 'go', label: 'Go', arguments: { id: 'a' }, confirm: { title: 'Sure?', body: null, confirm_label: 'Yes', destructive: true }, tone: 'danger', disabled_reason: null,
+  };
+  const field = (key: string, kind: PluginFormField['field'], extra: Partial<PluginFormField> = {}): PluginFormField => ({
+    key, label: key, field: kind, required: false, help: null, placeholder: null, default_value: null, visible_when: null, read_only: false, ...extra,
+  });
+  const views: PluginViewData[] = [
+    {
+      kind: 'table', columns: ['Name', 'Cost'], rows: [['a', 1.5]], empty_text: 'No rows', filter: { column: 0, placeholder: 'Find', prefix: false },
+      column_formats: [{ format: 'text', description: null, truncate: true, sortable: false }, { format: 'usd', description: 'Estimated', truncate: false, sortable: true }],
+      row_extras: [{ tone: 'warning', badges: [badge], note: 'estimate', actions: [call], open: call }],
+    },
+    { kind: 'key_value', entries: [kv], format: 'tiles' },
+    { kind: 'cards', empty_text: null, cards: [{ title: 'C', body: null, badges: ['x'], toned_badges: [badge], tone: 'success', entries: [kv], actions: [call] }] },
+    { kind: 'text', text: 't', title: 'T', tone: 'info', mono: true },
+    { kind: 'diff', before: 'a', after: 'b', path: 'p', unified: '@@ -1 +1 @@', changed_lines_only: false },
+    { kind: 'trace', empty_text: 'none', steps: [{ label: 's', detail: null, at_utc_ms: 5, badges: [badge], entries: [kv], actions: [call] }] },
+    {
+      kind: 'graph', focus: 'a', layout: 'radial', summary: '1 note', empty_text: null, edges: [{ from: 'a', to: 'a', label: null, emphasis: true }],
+      nodes: [{ id: 'a', label: 'A', subtitle: 'a.md', group: 0, badge, tone: 'neutral', open: call }],
+    },
+    {
+      kind: 'form', values: { title: 'Hi' }, description: 'd', secondary: [call], submit: { action: 'save', label: 'Save', arguments: { id: '1' }, confirm: null },
+      fields: [
+        field('title', { type: 'text', multiline: true, rows: 3, min_length: 1, max_length: 80, pattern: '\\p{Lu}.*', pattern_message: 'Capital first', mono: false, compare_to: 'old' }, { required: true, help: 'h', placeholder: 'p' }),
+        field('n', { type: 'number', integer: true, min: 0, max: 9, step: 1 }, { default_value: 3, visible_when: { key: 'title', is_one_of: ['x', null] } }),
+        field('b', { type: 'boolean' }, { read_only: true }),
+        field('s', { type: 'select', options: [{ value: 'a', label: 'A', description: null }], segmented: true }),
+        field('m', { type: 'multi_select', options: [{ value: 'a', label: 'A', description: 'd' }], min_items: 0, max_items: 2 }),
+        field('agent', { type: 'agent', cli_only: true }),
+        field('setting', { type: 'definition_setting', prompts_only: false }),
+        field('inv', { type: 'invocation', agent_key: 'agent' }),
+        field('rows', { type: 'list', fields: [field('x', { type: 'boolean' })], min_items: null, max_items: 5, add_label: 'Add row' }),
+      ],
+    },
+    {
+      kind: 'matrix', corner_label: 'Case', empty_cell_text: 'Not run', empty_text: null,
+      columns: [{ id: 'v1', label: 'V1', description: null, badges: [badge], actions: [call] }],
+      rows: [{ id: 'c1', label: 'Case 1', description: 'd', notes: [{ title: 'Note', text: 't', tone: 'warning', entries: [kv] }], actions: [] }],
+      cells: [{
+        row: 'c1', column: 'v1', status: badge, busy: true, badges: [], text: 'out', actions: [call],
+        scores: [{ label: 'Judge', value: 4, out_of: 5, text: 'won', tone: 'success', reason: 'r' }],
+        metrics: [{ label: 'Cost', value: 0.1, format: 'usd', missing_reason: null }, { label: 'Time', value: null, format: 'duration_ms', missing_reason: 'not run' }],
+        toggles: [{ label: 'Pick', pressed: true, action: call }],
+      }],
+    },
+    { kind: 'runs', group: 'g', empty_text: null },
+    { kind: 'proposals', group: null, statuses: ['pending', 'accepted_after_edit'], empty_text: 'none' },
+  ];
+  const stackOf = (inner: PluginViewData): PluginViewData => ({ kind: 'stack', sections: [{ title: null, description: null, badge: null, view: inner, actions: [], collapsed: false }] });
+  const unreadable = (read: () => unknown): string => {
+    try {
+      read();
+    } catch (err: unknown) {
+      if (err instanceof PluginViewUnreadable) return err.problem;
+      throw err;
+    }
+    return 'read';
+  };
+
+  it('keeps every part of every kind, nested in a stack', () => {
+    const stack: PluginViewData = {
+      kind: 'stack', sections: views.map((view, i) => ({ title: `S${String(i)}`, description: 'd', badge, view, actions: [call], collapsed: i % 2 === 0 })),
+    };
+    expect(parsePluginViewData(JSON.parse(JSON.stringify(stack)))).toEqual(stack);
+    // The first seven kinds still read without any of the parts added since.
+    expect(parsePluginViewData({ kind: 'text', text: 'x' })).toEqual({ kind: 'text', text: 'x', title: null, tone: null, mono: null });
+  });
+
+  it('refuses a view over a cap, so none of it is drawn', () => {
+    const fields = (n: number): PluginFormField[] => Array.from({ length: n }, (_, i) => field(`f${String(i)}`, { type: 'boolean' }));
+    const form = (fs: PluginFormField[], values: Record<string, unknown> | null = null): unknown => ({ kind: 'form', fields: fs, values, submit: { action: 'a' } });
+    const matrix = (rows: number, cols: number): unknown => ({
+      kind: 'matrix', cells: [],
+      rows: Array.from({ length: rows }, (_, i) => ({ id: `r${String(i)}`, label: 'r' })), columns: Array.from({ length: cols }, (_, i) => ({ id: `c${String(i)}`, label: 'c' })),
+    });
+    const text = (pattern: string): unknown => form([field('t', { type: 'text', pattern })]);
+    expect(unreadable(() => parsePluginViewText(JSON.stringify({ kind: 'text', text: 'é'.repeat(1024 * 1024) })))).toBe('too_large');
+    expect(unreadable(() => parsePluginViewText('{"kind":'))).toBe('shape');
+    expect(unreadable(() => parsePluginViewData(stackOf(stackOf(stackOf({ kind: 'text', text: 'x' })))))).toBe('read');
+    expect(unreadable(() => parsePluginViewData(stackOf(stackOf(stackOf(stackOf({ kind: 'text', text: 'x' }))))))).toBe('too_deep');
+    expect(unreadable(() => parsePluginViewData(form(fields(64))))).toBe('read');
+    expect(unreadable(() => parsePluginViewData(form([...fields(60), field('l', { type: 'list', fields: fields(4) })])))).toBe('too_many_fields');
+    expect(unreadable(() => parsePluginViewData(matrix(40, 50)))).toBe('read');
+    expect(unreadable(() => parsePluginViewData(matrix(40, 51)))).toBe('too_many_cells');
+    const list = field('l', { type: 'list', fields: [field('x', { type: 'boolean' })] });
+    expect(unreadable(() => parsePluginViewData(form([list], { l: Array.from({ length: 101 }, () => ({ x: true })) })))).toBe('too_many_items');
+    for (const bad of ['(?=a)a', '(?<!a)b', '(a)\\1', '(?<n>a)\\k<n>', 'a'.repeat(201), '[a-', '(']) expect(unreadable(() => parsePluginViewData(text(bad)))).toBe('bad_pattern');
+    expect(unreadable(() => parsePluginViewData(text('[(?=]\\d+')))).toBe('read');
+  });
+
+  it('refuses a shape it cannot read', () => {
+    const cellsOf = (cells: unknown[]): unknown => ({ kind: 'matrix', rows: [{ id: 'r', label: 'r' }], columns: [{ id: 'c', label: 'c' }], cells });
+    for (const raw of [
+      { kind: 'chart' },
+      { kind: 'text', text: 1 },
+      { kind: 'table', columns: ['a'], rows: [], filter: { column: 1 } },
+      { kind: 'text', text: 'x', tone: 'red' },
+      cellsOf([{ row: 'r', column: 'x' }]),
+      cellsOf([{ row: 'r', column: 'c' }, { row: 'r', column: 'c' }]),
+      { kind: 'form', submit: { action: 'a' }, fields: [field('a', { type: 'boolean' }), field('a', { type: 'boolean' })] },
+      { kind: 'form', submit: { action: 'a' }, fields: [field('a b', { type: 'boolean' })] },
+      { kind: 'form', submit: { action: 'a' }, fields: [field('l', { type: 'list', fields: [field('m', { type: 'list', fields: [] })] })] },
+      { kind: 'form', submit: { action: 'a' }, fields: [{ key: 'k', label: 'k', field: { type: 'password' } }] },
+    ]) {
+      expect(unreadable(() => parsePluginViewData(raw))).toBe('shape');
+    }
+  });
+
+  it('refuses nesting deeper than the daemon reads, as a view it cannot show (review C6-3)', () => {
+    const deep = (n: number): string => `${'['.repeat(n)}${']'.repeat(n)}`;
+    const answer = (n: number): Value => [{ type: 'text', text: `{"message":"Done.","view":${deep(n)}}` }];
+    expect(unreadable(() => parsePluginActionAnswer(answer(200_000), true))).toBe('too_deep');
+    expect(unreadable(() => parsePluginActionAnswer(answer(200_000), false))).toBe('too_deep');
+    expect(unreadable(() => parsePluginViewData(JSON.parse(`{"kind":"table","columns":["a"],"rows":[[${deep(200_000)}]]}`)))).toBe('too_deep');
+    // 128 levels in all, as serde allows: the view (1), its rows (2), a row (3), then 125 more.
+    expect(unreadable(() => parsePluginViewData(JSON.parse(`{"kind":"table","columns":["a"],"rows":[[${deep(125)}]]}`)))).toBe('read');
+    expect(unreadable(() => parsePluginViewData(JSON.parse(`{"kind":"table","columns":["a"],"rows":[[${deep(126)}]]}`)))).toBe('too_deep');
+  });
+
+  it('reads own keys only: a view under a `__proto__` key is not a view (review C6-5)', () => {
+    expect(unreadable(() => parsePluginViewData(JSON.parse('{"__proto__":{"kind":"text","text":"x"}}')))).toBe('shape');
+    const form = parsePluginViewData(JSON.parse('{"kind":"form","submit":{"action":"a"},"values":{"__proto__":"p"},"fields":[{"key":"__proto__","label":"P","field":{"type":"text"}}]}'));
+    expect(form.kind === 'form' && form.values !== null && form.values !== undefined && Object.hasOwn(form.values, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(form.kind === 'form' ? form.values : null)).toBe(Object.prototype);
+  });
+
+  it('refuses a pattern that only compiles inside the wrapper (review C6-4)', () => {
+    expect(pluginPatternFlags('a)|(.*')).toBeNull();
+    expect(pluginPatternFlags(')(')).toBeNull();
+    expect(unreadable(() => parsePluginViewData({ kind: 'form', submit: { action: 'a' }, fields: [field('t', { type: 'text', pattern: 'a)|(.*' })] }))).toBe('bad_pattern');
+  });
+
+  it('knows which patterns may run, and counts characters as the daemon does', () => {
+    expect(pluginPatternFlags('\\p{L}+')).toBe('u');
+    expect(pluginPatternFlags('[a-z]{2,}')).toBe('u');
+    expect(pluginPatternFlags('\\-')).toBe('');
+    expect(pluginPatternFlags('a(?=b)')).toBeNull();
+    expect(pluginCharCount('a😀b')).toBe(3);
+  });
+
+  it('reads an action answer from the tool\'s text, its view only for an action that presents one', () => {
+    const text = (value: unknown): Value => [{ type: 'text', text: JSON.stringify(value) }];
+    const answer = { message: 'Done.', tone: 'success', view: { kind: 'text', text: 'v' }, view_title: 'History', undo: { action: 'undo' }, open_surface: 'page' };
+    expect(parsePluginActionAnswer(text(answer), true)).toEqual({
+      message: 'Done.', tone: 'success', view: { kind: 'text', text: 'v', title: null, tone: null, mono: null }, view_title: 'History',
+      undo: { action: 'undo', label: null, arguments: null, confirm: null, tone: null, disabled_reason: null }, open_surface: 'page',
+    });
+    expect(parsePluginActionAnswer(text(answer), false)?.view).toBeNull();
+    expect(parsePluginActionAnswer([{ type: 'text', text: 'Re-indexed 12 notes.' }], true)).toBeNull();
+    expect(parsePluginActionAnswer(null, true)).toBeNull();
+    // A field that does not fit is left out; a view that does not is not drawn.
+    expect(parsePluginActionAnswer(text({ message: 3, tone: 'loud' }), false)).toMatchObject({ message: null, tone: null });
+    expect(unreadable(() => parsePluginActionAnswer(text({ view: { kind: 'chart' } }), true))).toBe('shape');
   });
 });
