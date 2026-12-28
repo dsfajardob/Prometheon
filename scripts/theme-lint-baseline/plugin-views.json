@@ -1,0 +1,7 @@
+{
+  "area": "plugin-views",
+  "counts": {
+    "packages/inspectors/src/pluginViews/PluginTracePanel.tsx": {"T3":1},
+    "packages/inspectors/src/pluginViews/PluginViewRenderer.tsx": {"T3":1}
+  }
+}

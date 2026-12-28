@@ -1,0 +1,13 @@
+{
+  "area": "ui",
+  "counts": {
+    "packages/ui/src/AgentPerformanceCardPreview.tsx": {"T3":3},
+    "packages/ui/src/AttachmentPasteZone.tsx": {"T3":1},
+    "packages/ui/src/FolderPickerModal.tsx": {"T3":3},
+    "packages/ui/src/ShadcnLayout.tsx": {"T3":1},
+    "packages/ui/src/SkipToContentLink.tsx": {"T3":1},
+    "packages/ui/src/TermHint.tsx": {"T3":1},
+    "packages/ui/src/VirtualList.tsx": {"T3":2},
+    "packages/ui/src/theme.tsx": {"T3":2}
+  }
+}

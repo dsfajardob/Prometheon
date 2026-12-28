@@ -1,0 +1,32 @@
+{
+  "area": "inspectors",
+  "counts": {
+    "packages/inspectors/src/AssetAndDiffPanel.tsx": {"T2":3,"T3":6},
+    "packages/inspectors/src/CodeNodeInspector.tsx": {"T2":9,"T3":7},
+    "packages/inspectors/src/CustomMetricsSection.tsx": {"T3":5},
+    "packages/inspectors/src/HandoverDrawer.tsx": {"T2":1,"T3":2},
+    "packages/inspectors/src/InsideTabPanel.tsx": {"T2":3,"T3":2},
+    "packages/inspectors/src/InvocationInspectorDrawer.tsx": {"T2":2,"T3":5},
+    "packages/inspectors/src/NodeAssetThumbnails.tsx": {"T2":1,"T3":2},
+    "packages/inspectors/src/NodeInspectorDrawer.tsx": {"T2":5,"T3":8},
+    "packages/inspectors/src/NodeReplacementPanel.tsx": {"T2":6,"T3":10},
+    "packages/inspectors/src/PromptSourcesPanel.tsx": {"T3":2},
+    "packages/inspectors/src/SubFlowNodeInspector.tsx": {"T2":3},
+    "packages/inspectors/src/ToolCallsPanel.tsx": {"T2":1,"T3":1},
+    "packages/inspectors/src/TrialRunPanel.tsx": {"T3":1},
+    "packages/inspectors/src/UnknownEventsNotice.tsx": {"T2":1,"T3":1},
+    "packages/inspectors/src/XtermLogViewer.tsx": {"T2":1,"T3":2},
+    "packages/inspectors/src/diff/CardDiffViewer.tsx": {"T2":2,"T3":1},
+    "packages/inspectors/src/diff/InlineCommentThread.tsx": {"T3":3},
+    "packages/inspectors/src/outputs/ArtifactPreviewDrawer.tsx": {"T2":2,"T3":3},
+    "packages/inspectors/src/outputs/AssetOutputRenderer.tsx": {"T2":2,"T3":6},
+    "packages/inspectors/src/outputs/DataOutputRenderer.tsx": {"T2":2,"T3":1},
+    "packages/inspectors/src/outputs/MarkdownDocumentViewer.tsx": {"T2":2,"T3":2},
+    "packages/inspectors/src/outputs/MediaCompareSlider.tsx": {"T3":8},
+    "packages/inspectors/src/outputs/MediaPinOverlay.tsx": {"T2":2},
+    "packages/inspectors/src/outputs/MermaidDiagramBlock.tsx": {"T3":1},
+    "packages/inspectors/src/outputs/PlainOutputRenderer.tsx": {"T2":1},
+    "packages/inspectors/src/outputs/TestResultsPanel.tsx": {"T2":3,"T3":2},
+    "packages/inspectors/src/outputs/UnifiedDiffViewer.tsx": {"T2":1,"T3":1}
+  }
+}
