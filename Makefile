@@ -38,6 +38,7 @@ dev: ## Run flow-daemon and Vite 7 dev server concurrently
 	DAEMON_PID=$$!; \
 	cleanup() { kill $$DAEMON_PID 2>/dev/null || true; wait $$DAEMON_PID 2>/dev/null || true; }; \
 	trap cleanup INT TERM EXIT; \
+	node "$(CURDIR)/scripts/dev/sync-extensions.mjs" --daemon "http://$(HOST):$(PORT)" || true; \
 	FLOW_DAEMON_ORIGIN="http://$(HOST):$(PORT)" pnpm --filter @prometheon/canvas exec vite --host "$(HOST)" --port "$(VITE_PORT)"
 
 prod: ## Build production frontend and run release flow-daemon serving the SPA
