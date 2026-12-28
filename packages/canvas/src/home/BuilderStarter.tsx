@@ -3,8 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import type { ProjectId } from '@prometheon/contracts';
 import { createBuilderApiClient, useBuilderStore, useNavigationStore } from '@prometheon/domain';
 import type { BuilderApiClient } from '@prometheon/domain';
-import { Button, useI18n } from '@prometheon/ui';
-import { Sparkles } from 'lucide-react';
+import { Button, Icon, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { buildInputClassName } from '../workspace/shared';
 
@@ -60,7 +59,7 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
       className="rounded-lg border border-border bg-card p-3.5 shadow-card"
     >
       <form onSubmit={(e): void => { void handleBuilderStarterSubmit(e); }} className="flex flex-wrap items-center gap-2">
-        <Sparkles className="size-4 shrink-0 text-primary" aria-hidden="true" />
+        <Icon name="sparkles" className="size-4 shrink-0 text-primary" aria-hidden="true" />
         <input
           type="text"
           data-testid="home-builder-prompt-input"

@@ -8,8 +8,7 @@ import {
   useNavigationStore,
   useProjectStore,
 } from '@prometheon/domain';
-import { useI18n } from '@prometheon/ui';
-import { Archive, Bot, GitBranch } from 'lucide-react';
+import { Icon, useI18n } from '@prometheon/ui';
 import type { NavSectionProps } from './navPageMeta';
 import { PinToggle } from './NavProjects';
 
@@ -58,7 +57,7 @@ export function NavAgentLibrary(props: NavAgentLibraryProps): ReactElement | nul
           : 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
       }
     >
-      <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <Icon name="bot" className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="truncate">{t('shell.sidebar.agentLibrary')}</span>
       <span
         data-testid="sidebar-global-agent-count"
@@ -109,7 +108,7 @@ export function NavFlows(props: NavFlowsProps): ReactElement | null {
                 : 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
             }
           >
-            <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <Icon name="git-branch" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">{flow.name}</span>
           </button>
           <PinToggle
@@ -143,7 +142,7 @@ export function NavShowArchived(props: NavShowArchivedProps): ReactElement | nul
       onClick={(): void => { useNavigationStore.getState().setShowArchived(!showArchived); }}
       className="mt-2 flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-2xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
     >
-      <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <Icon name="archive" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       {t(showArchived ? 'shell.sidebar.hideArchived' : 'shell.sidebar.showArchived')}
     </button>
   );

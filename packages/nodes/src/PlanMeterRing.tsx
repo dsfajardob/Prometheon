@@ -2,8 +2,7 @@ import { useContext } from 'react';
 import type { ReactElement } from 'react';
 import { PlanWindowsContext, planRing, windowShare } from '@prometheon/contracts';
 import type { PlanText } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
-import { TriangleAlert } from 'lucide-react';
+import { Icon, useI18n } from '@prometheon/ui';
 
 const TONE_TEXT = {
   calm: 'text-muted-foreground',
@@ -34,7 +33,7 @@ export function PlanMeterRing(props: { readonly harnessId: string | null; readon
         <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth={4} />
         <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth={4} pathLength={100} strokeDasharray={`${String(ring.percent ?? 100)} 100`} />
       </svg>
-      {ring.tone === 'red' ? <TriangleAlert className="size-2.5" aria-hidden="true" /> : null}
+      {ring.tone === 'red' ? <Icon name="alert-triangle" className="size-2.5" aria-hidden="true" /> : null}
       {shown === null ? null : `${String(shown)}%`}
     </span>
   );

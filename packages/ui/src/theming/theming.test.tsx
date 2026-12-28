@@ -11,7 +11,7 @@ import {
   THEME_PROTECTED_FILES,
   THEME_SLOT_NAMES,
 } from '@prometheon/contracts';
-import type { ThemePartName, ThemeProtectedLevel } from '@prometheon/contracts';
+import type { CompiledThemePack, ThemePartName, ThemeProtectedLevel } from '@prometheon/contracts';
 import * as ui from '../index';
 import * as effects from '../effects';
 import * as meters from '../meters';
@@ -22,21 +22,28 @@ import {
   AlertDialogFooter,
   AlertDialogTitle,
   Button,
+  ThemeToggle,
 } from '../index';
 import {
   ARMED_CONFIRM_DELAY_MS,
   Icon,
+  IconContext,
   Protected,
+  ThemePreviewProvider,
   anchorFollowsTheme,
+  clearActiveThemePack,
   part,
+  setActiveThemePack,
   slotFollowsTheme,
   useArmedConfirm,
+  useIconContext,
   useProtectedLevel,
 } from './index';
 import { builtinIcon } from './Icon';
 
 afterEach(() => {
   cleanup();
+  clearActiveThemePack();
   vi.useRealTimers();
 });
 
@@ -460,6 +467,134 @@ describe('<Icon>', () => {
     const ref = createRef<SVGSVGElement>();
     render(<Icon name="x" ref={ref} />);
     expect(ref.current?.tagName.toLowerCase()).toBe('svg');
+  });
+
+  it('replaces icons from the active theme icon set by context, falls back to default and built-in, and stays built-in inside Protected', () => {
+    const pack: CompiledThemePack = {
+      id: 'icon-test',
+      version: '1.0.0',
+      compiled_hash: 'h1',
+      modes: ['light', 'dark'],
+      stylesheet: '',
+      runtime: {
+        slots: {},
+        icons: {
+          default: {
+            grid: 16,
+            style: 'stroke',
+            stroke_width: 1.5,
+            icons: {
+              home: ['M2 8 L8 2 L14 8', 'M4 8 L4 14 L12 14 L12 8'],
+              sun: ['M8 3 L8 13'],
+              'octagon-x': ['M1 1 L15 15'],
+            },
+          },
+          nav: {
+            grid: 20,
+            style: 'fill',
+            stroke_width: 2,
+            icons: {
+              home: ['M10 2 L18 10 L10 18 L2 10 Z'],
+            },
+          },
+        },
+      },
+    };
+    setActiveThemePack(pack);
+
+    function ContextProbe(): ReactElement {
+      return <span data-testid="ctx">{useIconContext()}</span>;
+    }
+
+    const { container } = render(
+      <>
+        <ContextProbe />
+        <Icon name="home" data-testid="default-home" className="size-4" aria-hidden="true" />
+        <Icon name="trash-2" data-testid="default-fallback" className="size-4" aria-hidden="true" />
+        <IconContext context="nav">
+          <ContextProbe />
+          <Icon name="home" data-testid="nav-home" className="size-4" aria-hidden="true" />
+          <Icon name="sun" data-testid="nav-fallback-default" className="size-4" aria-hidden="true" />
+          <Icon name="trash-2" data-testid="nav-fallback-builtin" className="size-4" aria-hidden="true" />
+          <Icon name="home" context="default" data-testid="explicit-default" className="size-4" aria-hidden="true" />
+        </IconContext>
+        <Protected level="locked">
+          <div>
+            <Icon name="octagon-x" data-testid="locked-icon" />
+          </div>
+        </Protected>
+        <Protected level="guarded">
+          <div>
+            <Icon name="octagon-x" data-testid="guarded-icon" />
+          </div>
+        </Protected>
+        <ThemeToggle />
+      </>,
+    );
+
+    expect(screen.getAllByTestId('ctx').map((n) => n.textContent)).toEqual(['default', 'nav']);
+
+    // Default context: stroke set, grid 16, stroke_width 1.5, two paths
+    const defaultHome = screen.getByTestId('default-home');
+    expect(defaultHome.getAttribute('viewBox')).toBe('0 0 16 16');
+    expect(defaultHome.getAttribute('fill')).toBe('none');
+    expect(defaultHome.getAttribute('stroke')).toBe('currentColor');
+    expect(defaultHome.getAttribute('stroke-width')).toBe('1.5');
+    expect(defaultHome.getAttribute('data-icon-context')).toBe('default');
+    expect([...defaultHome.querySelectorAll('path')].map((p) => p.getAttribute('d'))).toEqual([
+      'M2 8 L8 2 L14 8',
+      'M4 8 L4 14 L12 14 L12 8',
+    ]);
+
+    // Missing from theme pack -> falls back to built-in Lucide icon
+    expect(screen.getByTestId('default-fallback').classList.contains('lucide')).toBe(true);
+
+    // Nav context: fill set, grid 20, nav override wins over default
+    const navHome = screen.getByTestId('nav-home');
+    expect(navHome.getAttribute('viewBox')).toBe('0 0 20 20');
+    expect(navHome.getAttribute('fill')).toBe('currentColor');
+    expect(navHome.getAttribute('stroke')).toBe('none');
+    expect(navHome.getAttribute('data-icon-context')).toBe('nav');
+    expect([...navHome.querySelectorAll('path')].map((p) => p.getAttribute('d'))).toEqual([
+      'M10 2 L18 10 L10 18 L2 10 Z',
+    ]);
+
+    // Nav context without override -> falls back to theme's default set
+    const navSun = screen.getByTestId('nav-fallback-default');
+    expect(navSun.getAttribute('viewBox')).toBe('0 0 16 16');
+    expect(navSun.getAttribute('data-icon-context')).toBe('default');
+
+    // Nav context missing from both -> falls back to built-in Lucide icon
+    expect(screen.getByTestId('nav-fallback-builtin').classList.contains('lucide')).toBe(true);
+
+    // Explicit context prop overrides inherited nav context
+    expect(screen.getByTestId('explicit-default').getAttribute('data-icon-context')).toBe('default');
+
+    // Protected surfaces (locked and guarded) always draw built-in icons
+    expect(screen.getByTestId('locked-icon').classList.contains('lucide')).toBe(true);
+    expect(screen.getByTestId('guarded-icon').classList.contains('lucide')).toBe(true);
+
+    // ThemeToggle uses <Icon> for sun/moon/monitor so sun picks up the theme icon
+    const lightBtn = screen.getByTestId('theme-option-light');
+    expect(lightBtn.querySelector('svg[data-icon="sun"]')).not.toBeNull();
+    expect(screen.getByTestId('theme-option-dark').querySelector('svg.lucide')).not.toBeNull();
+    expect(screen.getByTestId('theme-option-system').querySelector('svg.lucide')).not.toBeNull();
+
+    // Preview provider scopes icon sets without disturbing outside icons
+    act(() => {
+      clearActiveThemePack();
+    });
+    const preview = render(
+      <>
+        <Icon name="home" data-testid="outside-home" />
+        <ThemePreviewProvider pack={pack}>
+          <Icon name="home" data-testid="preview-home" />
+        </ThemePreviewProvider>
+      </>,
+    );
+    expect(preview.getByTestId('outside-home').classList.contains('lucide')).toBe(true);
+    expect(preview.getByTestId('preview-home').getAttribute('data-icon')).toBe('home');
+    expect(container).toBeDefined();
   });
 
   it('does not compile a name the contract does not list', () => {

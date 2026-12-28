@@ -37,11 +37,11 @@ import {
   Button,
   DropdownMenuItem,
   ErrorBanner,
+  Icon,
   PageContainer,
   PageHeader,
   useI18n,
 } from '@prometheon/ui';
-import { Plus } from 'lucide-react';
 import { PictureRequestDialog } from '../session/PictureRequestDialog';
 import type { ActivityCalendarClient } from './ActivityCalendarSection';
 import { resolveApiBaseUrl } from '../origin';
@@ -223,7 +223,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 }}
                 testId="home-new-session-button"
               >
-                <Plus aria-hidden="true" />
+                <Icon name="plus" aria-hidden="true" />
                 <span>{t('palette.newSession')}</span>
               </Button>
             </>

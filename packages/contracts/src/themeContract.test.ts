@@ -831,10 +831,9 @@ describe('the theme contract', () => {
     expect(THEME_PART_NAMES).toEqual(Object.keys(parts));
     expect(THEME_SLOT_NAMES).toEqual(Object.keys(slots));
     expect(THEME_ICON_NAMES).toEqual(section('icons')['names']);
-    // The icons the host draws itself are names like the others, and the scan keeps them.
-    expect(THEME_DRAWN_ICONS).toEqual(['monitor', 'moon', 'sun']);
+    // ThemeToggle draws monitor, moon and sun through <Icon>, so no host-drawn icons remain.
+    expect(THEME_DRAWN_ICONS).toEqual([]);
     for (const name of THEME_DRAWN_ICONS) expect(THEME_ICON_NAMES).toContain(name);
-    expect(existsSync(join(ROOT, text(record(section('icons')['drawn'], 'drawn')['file'], 'drawn.file')))).toBe(true);
     // What a manifest's touches may name: the spec's nine and raw_css.
     expect(THEME_TOUCHES).toEqual([
       'tokens', 'fonts', 'icons', 'parts', 'layout', 'graph', 'terminal', 'images', 'sounds', 'raw_css',

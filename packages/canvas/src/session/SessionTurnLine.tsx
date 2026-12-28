@@ -4,9 +4,8 @@ import { isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@
 import type { AgentId, FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Diamond, Zap } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
 import { AgentAvatarStack } from '../home/RunningNowSection';
 
@@ -95,7 +94,7 @@ function GateConnector(props: { readonly kind: GateKind | null; readonly auto: b
   return (
     <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} data-started={started ? 'true' : 'false'} data-waiting={waiting ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
       <span className={`w-3 ${line}`} />
-      <Diamond aria-hidden="true" className={diamond} />
+      <Icon name="diamond" aria-hidden="true" className={diamond} />
       {auto ? <span className="text-3xs font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
       <span className={`w-3 ${line}`} />
     </span>
@@ -443,7 +442,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
       ) : null}
       {isYoloOn(yolo) ? (
         <Badge tone="warning" variant="outline" testId="turn-line-yolo-badge" title={tr('turnLine.yoloBadge')} className="ml-2 shrink-0 gap-1">
-          <Zap className="size-3" aria-hidden="true" />
+          <Icon name="zap" className="size-3" aria-hidden="true" />
           YOLO
         </Badge>
       ) : null}

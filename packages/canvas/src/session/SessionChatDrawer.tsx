@@ -7,11 +7,26 @@ import {
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
 import {
-  AttachmentPasteZone, Button, DrawerShell, FIELD_CLASS, PICTURE_TYPES, Select, SelectItem, TermHint, cn, formatNumber, formatTime, getLocale, isDialogOpen, isEditableElementFocused,
-  translate, useAttachmentHost, useI18n,
+  AttachmentPasteZone,
+  Button,
+  DrawerShell,
+  FIELD_CLASS,
+  Icon,
+  PICTURE_TYPES,
+  Select,
+  SelectItem,
+  TermHint,
+  cn,
+  formatNumber,
+  formatTime,
+  getLocale,
+  isDialogOpen,
+  isEditableElementFocused,
+  translate,
+  useAttachmentHost,
+  useI18n,
 } from '@prometheon/ui';
 import type { AttachmentUpload, Locale, MessageKey, MessageParams, PastedAttachment } from '@prometheon/ui';
-import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
 import { readAttachment } from './NewSessionModal';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 
@@ -265,7 +280,7 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
   return (
     <span ref={wrapRef} className="contents">
       <Button variant="ghost" size="sm" testId="session-chat-toggle" ariaPressed={open} title={words.toggleHint} onClick={onToggle}>
-        <MessageSquare />
+        <Icon name="message-square" />
         {words.title}
       </Button>
     </span>
@@ -574,7 +589,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
         </Select>
       )}
       <Button variant="ghost" size="icon-sm" testId="chat-new-thread" ariaLabel={words.newThread} title={words.newThread} onClick={() => { void createThread(); }}>
-        <Plus />
+        <Icon name="plus" />
       </Button>
     </>
   );
@@ -648,7 +663,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                     onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); setNotice(null); composerRef.current?.focus(); }}
                     className={cn('rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', FOCUS_RING)}
                   >
-                    <X className="size-3" aria-hidden="true" />
+                    <Icon name="x" className="size-3" aria-hidden="true" />
                   </button>
                 </li>
               ))}
@@ -680,7 +695,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           <div className="flex items-center gap-2">
             <input ref={fileInputRef} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
             <Button variant="ghost" size="icon-sm" ariaLabel={words.attach} title={words.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
-              <Paperclip />
+              <Icon name="paperclip" />
             </Button>
             {showFiles ? (
               <span data-testid="chat-file-count" className={cn('shrink-0 text-2xs tabular-nums', files.length > (limits?.max_attachments ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>

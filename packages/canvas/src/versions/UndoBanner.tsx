@@ -2,8 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ConcurrencyConflictPayload } from '@prometheon/contracts';
 import { extractConcurrencyConflict } from '@prometheon/domain';
-import { Button, getLocale, translate, useI18n } from '@prometheon/ui';
-import { RotateCcw, X } from 'lucide-react';
+import { Button, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import { ConcurrencyConflictDialog } from './ConcurrencyConflictDialog';
 
 export interface UndoBannerProps {
@@ -18,8 +17,8 @@ export function UndoBanner({ message, busy = false, onUndo, onDismiss, testId = 
   return (
     <div role="status" data-testid={testId} className="pointer-events-auto flex items-center gap-3 rounded-lg border border-border bg-popover/95 px-3.5 py-2 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
       <span className="min-w-0 flex-1 truncate font-medium">{message}</span>
-      <Button variant="secondary" size="xs" disabled={busy} testId="undo-action-button" onClick={(): void => { void onUndo(); }}><RotateCcw className="size-3" aria-hidden="true" /><span>{busy ? t('undoBanner.undoing') : t('builder.undo')}</span></Button>
-      <Button variant="ghost" size="icon-sm" disabled={busy} ariaLabel={t('undoBanner.dismiss')} testId="undo-dismiss-button" onClick={onDismiss} className="size-6"><X className="size-3.5" aria-hidden="true" /></Button>
+      <Button variant="secondary" size="xs" disabled={busy} testId="undo-action-button" onClick={(): void => { void onUndo(); }}><Icon name="rotate-ccw" className="size-3" aria-hidden="true" /><span>{busy ? t('undoBanner.undoing') : t('builder.undo')}</span></Button>
+      <Button variant="ghost" size="icon-sm" disabled={busy} ariaLabel={t('undoBanner.dismiss')} testId="undo-dismiss-button" onClick={onDismiss} className="size-6"><Icon name="x" className="size-3.5" aria-hidden="true" /></Button>
     </div>
   );
 }

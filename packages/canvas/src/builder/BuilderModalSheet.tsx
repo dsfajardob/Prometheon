@@ -19,9 +19,9 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  Icon,
   useI18n,
 } from '@prometheon/ui';
-import { Sparkles } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { BuilderPage } from './BuilderPage';
 
@@ -153,7 +153,7 @@ export function BuilderModalSheet(props: BuilderModalSheetProps): ReactElement |
       >
         <DialogHeader className="pr-10">
           <div className="flex flex-wrap items-center gap-2">
-            <Sparkles className="size-4 text-primary" aria-hidden="true" />
+            <Icon name="sparkles" className="size-4 text-primary" aria-hidden="true" />
             <DialogTitle>Builder</DialogTitle>
             <Badge variant="outline" testId="builder-modal-scope-badge">{scopeBadge}</Badge>
           </div>

@@ -1,9 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps, PluginToolResult, Value } from '@prometheon/contracts';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Panel, StatTile, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, Panel, StatTile, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
-import { AlertTriangle, Database, Network, RefreshCw } from 'lucide-react';
 import type { KnowledgeNoteBacklink, KnowledgeNoteItem, KnowledgeNoteLink } from './KnowledgeGraphView';
 
 const LazyKnowledgeGraphView = lazy(() => import('./KnowledgeGraphView'));
@@ -210,12 +209,12 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
         <div className="flex flex-wrap items-center gap-2">
           {status?.vector_configured === true ? (
             <Button variant="outline" size="sm" disabled={busyAction !== null} testId="knowledge-build-vectors-btn" onClick={(): void => { void handleRunAction('build_vector_index'); }}>
-              <Database aria-hidden="true" />
+              <Icon name="database" aria-hidden="true" />
               {t(busyAction === 'build_vector_index' ? 'knowledge.building' : 'knowledge.buildVectors')}
             </Button>
           ) : null}
           <Button variant="primary" size="sm" disabled={busyAction !== null} testId="knowledge-reindex-btn" onClick={(): void => { void handleRunAction('reindex'); }}>
-            <RefreshCw aria-hidden="true" />
+            <Icon name="refresh-cw" aria-hidden="true" />
             {t(busyAction === 'reindex' ? 'knowledge.reindexing' : 'knowledge.reindex')}
           </Button>
         </div>
@@ -225,7 +224,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
       {actionResult !== null ? <p role="status" data-testid="knowledge-action-result" className={`text-xs ${actionResult.ok ? 'text-status-success' : 'text-status-error'}`}>{actionResult.text}</p> : null}
       {vectorUnusable ? (
         <Alert variant="warning" testId="knowledge-vector-warning">
-          <AlertTitle className="flex items-center gap-1.5"><AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />{t('knowledge.graphOnly')}</AlertTitle>
+          <AlertTitle className="flex items-center gap-1.5"><Icon name="alert-triangle" aria-hidden="true" className="size-3.5 shrink-0" />{t('knowledge.graphOnly')}</AlertTitle>
           <AlertDescription>{vectorReason}</AlertDescription>
         </Alert>
       ) : null}
@@ -309,7 +308,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
                       <div className="flex shrink-0 items-center gap-3 text-2xs text-muted-foreground tabular-nums">
                         <span>{t('knowledge.out', { n: formatNumber(note.outgoing_links.length, locale) })}</span>
                         <span>{t('knowledge.inCount', { n: formatNumber(note.backlinks.length, locale) })}</span>
-                        <Network aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                        <Icon name="network" aria-hidden="true" className="size-3.5 text-muted-foreground" />
                       </div>
                     </button>
                   </li>

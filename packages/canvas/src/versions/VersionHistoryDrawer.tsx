@@ -13,6 +13,7 @@ import {
   Button,
   DrawerShell,
   ErrorBanner,
+  Icon,
   NativeSelect,
   cn,
   formatDateTime,
@@ -21,7 +22,6 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { History, RotateCcw } from 'lucide-react';
 
 const EMPTY_VERSIONS: readonly EntityVersionSummary[] = [];
 
@@ -306,7 +306,7 @@ export function VersionHistoryDrawer(
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <History className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <Icon name="history" className="size-3.5 text-muted-foreground" aria-hidden="true" />
                   <span>{t('versionHistory.saved')}</span>
                   <span className="tabular-nums text-muted-foreground">
                     ({String(versions.length)})
@@ -396,7 +396,7 @@ export function VersionHistoryDrawer(
                 }}
                 testId="version-restore-button"
               >
-                <RotateCcw className="size-3.5" aria-hidden="true" />
+                <Icon name="rotate-ccw" className="size-3.5" aria-hidden="true" />
                 <span>
                   {restoring ? t('versionHistory.restoring') : t('versionHistory.restore')}
                 </span>

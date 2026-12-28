@@ -7,17 +7,9 @@ import type {
   HarnessOverview,
   SlotReadiness,
 } from '@prometheon/contracts';
-import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
-import {
-  CircleAlert,
-  CircleCheck,
-  FileText,
-  FolderOutput,
-  Repeat,
-  TriangleAlert,
-} from 'lucide-react';
 import { AgentCard } from './AgentCard';
 import { getOutputKindBadgeStyle, isAgentCliMissing } from './agentHelpers';
 import { joinClassNames } from './classNames';
@@ -280,7 +272,7 @@ export function BaseFlowSlotNode(
                 tone="accent"
                 testId={`base-flow-loop-badge-${slot.slot_key}`}
               >
-                <Repeat className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <Icon name="repeat" className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                 <span>{t('glossary.loop.label')}</span>
               </Badge>
             ) : null}
@@ -290,7 +282,7 @@ export function BaseFlowSlotNode(
                 tone="success"
                 testId={`base-flow-ready-${slot.slot_key}`}
               >
-                <CircleCheck
+                <Icon name="check-circle-2"
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
@@ -301,7 +293,7 @@ export function BaseFlowSlotNode(
                 tone="danger"
                 testId={`base-flow-status-${slot.slot_key}`}
               >
-                <CircleAlert
+                <Icon name="alert-circle"
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
@@ -312,7 +304,7 @@ export function BaseFlowSlotNode(
                 tone="warning"
                 testId={`base-flow-status-${slot.slot_key}`}
               >
-                <TriangleAlert
+                <Icon name="alert-triangle"
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
@@ -425,12 +417,12 @@ export function BaseFlowSlotNode(
                 )}
               >
                 {issue.severity === 'error' ? (
-                  <CircleAlert
+                  <Icon name="alert-circle"
                     className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-error"
                     aria-hidden="true"
                   />
                 ) : (
-                  <TriangleAlert
+                  <Icon name="alert-triangle"
                     className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning"
                     aria-hidden="true"
                   />
@@ -465,7 +457,7 @@ export function BaseFlowTerminalNode(
       accentBorderClass = selected
         ? 'border-border ring-1 ring-primary/50'
         : 'border-border hover:border-border-strong';
-      icon = <FileText className="h-4 w-4" aria-hidden="true" />;
+      icon = <Icon name="file-text" className="h-4 w-4" aria-hidden="true" />;
       break;
     case 'output':
       badgeLabel = t('outputEditor.title');
@@ -474,7 +466,7 @@ export function BaseFlowTerminalNode(
       accentBorderClass = selected
         ? 'border-border ring-1 ring-primary/50'
         : 'border-border hover:border-border-strong';
-      icon = <FolderOutput className="h-4 w-4" aria-hidden="true" />;
+      icon = <Icon name="folder-output" className="h-4 w-4" aria-hidden="true" />;
       break;
     default:
       return terminalKind satisfies never;

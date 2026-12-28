@@ -14,12 +14,12 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
+  Icon,
   Input,
   cn,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { GripVertical, Layers, Search, Sparkles } from 'lucide-react';
 
 export interface CompactLibraryPanelProps {
   readonly items: readonly LibraryScannedItem[];
@@ -185,7 +185,7 @@ export function CompactLibraryPanel(
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Sparkles
+          <Icon name="sparkles"
             className="h-3.5 w-3.5 shrink-0 text-primary"
             aria-hidden="true"
           />
@@ -207,7 +207,7 @@ export function CompactLibraryPanel(
       </div>
 
       <div className="relative">
-        <Search
+        <Icon name="search"
           className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
           aria-hidden="true"
         />
@@ -245,7 +245,7 @@ export function CompactLibraryPanel(
         )}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="layers" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate font-medium">{t('settingsGeneral.capAll')}</span>
         </span>
         <span className="shrink-0 text-2xs tabular-nums">
@@ -279,7 +279,7 @@ export function CompactLibraryPanel(
                 )}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <GripVertical
+                  <Icon name="grip-vertical"
                     className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground"
                     aria-hidden="true"
                   />

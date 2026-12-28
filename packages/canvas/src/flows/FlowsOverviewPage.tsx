@@ -44,6 +44,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   ErrorBanner,
+  Icon,
   PageContainer,
   PageHeader,
   RelativeTime,
@@ -53,15 +54,6 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
-import {
-  Archive,
-  ArchiveRestore,
-  ArrowUpRight,
-  Copy,
-  FileCode2,
-  Trash2,
-  Upload,
-} from 'lucide-react';
 import { FlowConfigModal } from './FlowConfigModal';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
@@ -487,10 +479,10 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           actions={
             <div className="flex items-center gap-2">
               <Button variant="ghost" size="md" onClick={(): void => { setIsRecentlyDeletedOpen(true); }} testId="flows-recently-deleted-button">
-                <Trash2 aria-hidden="true" /><span>{t('flows.recentlyDeleted')}</span>
+                <Icon name="trash-2" aria-hidden="true" /><span>{t('flows.recentlyDeleted')}</span>
               </Button>
               <Button variant="ghost" size="md" onClick={onOpenActiveGraph} title={t('flows.openCurrentTitle', { name: activeFlowGraph.name })} testId="flows-open-active-graph">
-                <ArrowUpRight aria-hidden="true" /><span>{t('flows.openCurrent')}</span>
+                <Icon name="arrow-up-right" aria-hidden="true" /><span>{t('flows.openCurrent')}</span>
               </Button>
             </div>
           }
@@ -529,7 +521,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                   }}
                   testId="flows-import-json-button"
                 >
-                  <Upload aria-hidden="true" />
+                  <Icon name="upload" aria-hidden="true" />
                   <span>{t('flows.importJson')}</span>
                 </Button>
 
@@ -607,7 +599,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           }}
                         >
                           <span className="inline-flex items-center gap-2">
-                            <Copy aria-hidden="true" />
+                            <Icon name="copy" aria-hidden="true" />
                             <span>{t('flows.duplicate')}</span>
                           </span>
                         </DropdownMenuItem>
@@ -621,7 +613,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             }}
                           >
                             <span className="inline-flex items-center gap-2">
-                              <FileCode2 aria-hidden="true" />
+                              <Icon name="file-code-2" aria-hidden="true" />
                               <span>{t('flows.exportJson')}</span>
                             </span>
                           </DropdownMenuItem>
@@ -634,7 +626,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             }}
                           >
                             <span className="inline-flex items-center gap-2">
-                              {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
+                              {archived ? <Icon name="archive-restore" aria-hidden="true" /> : <Icon name="archive" aria-hidden="true" />}
                               <span>{archived ? t('retention.unarchive') : t('flows.archive')}</span>
                             </span>
                           </DropdownMenuItem>
@@ -648,7 +640,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           }}
                         >
                           <span className="inline-flex items-center gap-2">
-                            <Trash2 aria-hidden="true" />
+                            <Icon name="trash-2" aria-hidden="true" />
                             <span>{t('flows.delete')}</span>
                           </span>
                         </DropdownMenuItem>

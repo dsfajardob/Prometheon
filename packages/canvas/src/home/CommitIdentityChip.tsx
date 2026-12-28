@@ -5,9 +5,8 @@ import {
   describeIdentitySource, differingFolders, folderIdentityState, formatGitIdentity, identityState, useSessionStore,
 } from '@prometheon/domain';
 import type { GitDeliveryApiClient, GitIdentityBlocker } from '@prometheon/domain';
-import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { AlertTriangle, GitCommitHorizontal, RefreshCw } from 'lucide-react';
 
 /** Commands shown as selectable text with a Copy button; the app never runs them. */
 export function CopyCommands(props: { readonly commands: readonly string[]; readonly testId: string }): ReactElement {
@@ -114,7 +113,7 @@ export function CommitIdentityChip(props: {
           ariaLabel={t('home.identity.commitsAs', { label })}
           className={`h-7 max-w-80 gap-1.5 rounded-full border px-2.5 text-xs ${warn ? 'border-status-warning/40 text-status-warning' : 'border-border text-muted-foreground'}`}
         >
-          {warn ? <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" /> : <GitCommitHorizontal className="size-3.5 shrink-0" aria-hidden="true" />}
+          {warn ? <Icon name="alert-triangle" className="size-3.5 shrink-0" aria-hidden="true" /> : <Icon name="git-commit-horizontal" className="size-3.5 shrink-0" aria-hidden="true" />}
           <span className="font-medium">{t('home.identity.commits')}</span>
           <span data-testid="home-commit-identity-label" className="truncate">{label}</span>
         </PopoverTrigger>
@@ -133,7 +132,7 @@ export function CommitIdentityChip(props: {
         <div className="flex items-center justify-between gap-2 pt-1">
           <span className="text-2xs text-muted-foreground">{t('home.identity.neverChanges')}</span>
           <Button variant="secondary" size="xs" disabled={checking} testId="home-commit-identity-check" onClick={onCheckAgain}>
-            <RefreshCw aria-hidden="true" /><span>{t(checking ? 'home.identity.checking' : 'settings.defaults.checkAgain')}</span>
+            <Icon name="refresh-cw" aria-hidden="true" /><span>{t(checking ? 'home.identity.checking' : 'settings.defaults.checkAgain')}</span>
           </Button>
         </div>
       </PopoverContent>
@@ -150,7 +149,7 @@ export function ProjectIdentityNote(props: { readonly projectId: ProjectId; read
     <ul data-testid={`project-identity-${props.projectId}`} className="space-y-0.5 text-2xs text-muted-foreground">
       {shown.map((f) => (
         <li key={f.folder_id} className="flex min-w-0 items-center gap-1">
-          <AlertTriangle className="size-3 shrink-0 text-status-warning" aria-hidden="true" />
+          <Icon name="alert-triangle" className="size-3 shrink-0 text-status-warning" aria-hidden="true" />
           <span className="truncate">{t('home.identity.folderAs', { folder: folderName(f.path), who: f.reading != null ? formatGitIdentity(f.reading) : t('home.identity.noOne') })}</span>
           {f.stale ? <StaleMark /> : null}
         </li>
@@ -184,7 +183,7 @@ export function FolderCommitsCell(props: { readonly folder: LinkedFolder; readon
       ) : state === 'unknown' ? (
         <p className="text-muted-foreground">{t('home.identity.notChecked')}</p>
       ) : state === 'missing' || reading === null ? (
-        <p className="inline-flex items-center gap-1 text-status-warning"><AlertTriangle className="size-3" aria-hidden="true" />{t('home.identity.none')}</p>
+        <p className="inline-flex items-center gap-1 text-status-warning"><Icon name="alert-triangle" className="size-3" aria-hidden="true" />{t('home.identity.none')}</p>
       ) : (
         <>
           <p className="truncate text-foreground" title={reading.identity.name}>{reading.identity.name}</p>
@@ -214,7 +213,7 @@ export function IdentityChangedNotice(props: { readonly sessionId: SessionId; re
     <div role="status" data-testid="session-identity-changed-notice" className="mx-4 mt-1 space-y-0.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
       {entries.map(([folderId, source]) => (
         <p key={folderId} className="flex items-center gap-2">
-          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="alert-triangle" className="size-3.5 shrink-0" aria-hidden="true" />
           <span>{t('identity.changed', { folder: folders.find((f) => f.id === folderId)?.label ?? folderId, source: t(SOURCE_WORDS[source]) })}</span>
         </p>
       ))}

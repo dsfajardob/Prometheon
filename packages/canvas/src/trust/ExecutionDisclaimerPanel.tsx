@@ -3,8 +3,7 @@ import type { ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentProfile, LinkedFolder } from '@prometheon/contracts';
 import { canAgentRunShell, useDisclaimerStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, Protected, useI18n } from '@prometheon/ui';
-import { Terminal } from 'lucide-react';
+import { Button, Dialog, DialogContent, Icon, Protected, useI18n } from '@prometheon/ui';
 
 export interface ExecutionDisclaimerPanelProps {
   /** The dialog variant: the confirm button is the one filled action and the box takes focus. */
@@ -169,7 +168,7 @@ export function ShellFolderWarning(props: ShellFolderWarningProps): ReactElement
   const names = shell.slice(0, NAMED_AGENTS).map((a) => a.name).join(', ');
   return (
     <p role="note" data-testid={testId} className="flex items-start gap-2 rounded-lg bg-status-warning/14 px-3.5 py-2.5 text-xs text-foreground">
-      <Terminal className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+      <Icon name="terminal" className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
       <span>
         {more > 0 ? t('shellWarning.more', { names, n: more }) : t('shellWarning.names', { names })}
       </span>

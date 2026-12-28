@@ -21,8 +21,7 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, useAttachmentHost, useI18n } from '@prometheon/ui';
-import { RotateCcw } from 'lucide-react';
+import { Badge, Button, ErrorBanner, FieldErrorText, Icon, NativeSelect, useAttachmentHost, useI18n } from '@prometheon/ui';
 import { formatOverrideLayerLabel } from './ModelControl';
 import {
   findHarnessOverview,
@@ -229,7 +228,7 @@ function AgentPluginGrantsSection(props: {
               <Badge variant="outline" testId={row.provTestId}>{row.isOverridden ? agentLayer : t('agentForm.default')}</Badge>
               {row.isOverridden ? (
                 <Button type="button" variant="link" size="xs" disabled={submitting} testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-2xs">
-                  <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
+                  <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
                 </Button>
               ) : null}
             </div>

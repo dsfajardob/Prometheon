@@ -17,8 +17,8 @@ export type {
   ProtectedWrapperProps,
 } from './Protected';
 
-export { Icon } from './Icon';
-export type { IconProps } from './Icon';
+export { Icon, IconContext, useIconContext } from './Icon';
+export type { IconContextProps, IconProps } from './Icon';
 
 export { BUILTIN_THEME_RUNTIME } from './builtinRuntime.generated';
 

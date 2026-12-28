@@ -25,12 +25,14 @@ import {
   DialogHeader,
   DialogTitle,
   DrawerShell,
+  Icon,
   Protected,
   Toaster,
   clearActiveThemePack,
   clearToasts,
   setActiveThemePack,
   toast,
+  useIconContext,
 } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
 import { LazyInspectorHost } from './LazyInspectorHost';
@@ -173,6 +175,31 @@ describe('ShellLayout regions and mirror slots', () => {
     const inspectorRegion = screen.getByTestId('r-inspector').parentElement;
     expect(navRegion?.className).toContain('order-5');
     expect(inspectorRegion?.className).toContain('order-2');
+  });
+
+  it('provides nav icon context to top, nav and floatBottom regions while main stays default', () => {
+    function Probe(props: { readonly id: string }): ReactElement {
+      return <span data-testid={props.id}>{useIconContext()}</span>;
+    }
+
+    render(
+      <ShellLayout
+        top={<Probe id="ctx-top" />}
+        nav={<Probe id="ctx-nav" />}
+        main={
+          <>
+            <Probe id="ctx-main" />
+            <Icon name="home" data-testid="main-icon" />
+          </>
+        }
+        floatBottom={<Probe id="ctx-float" />}
+      />,
+    );
+
+    expect(screen.getByTestId('ctx-top').textContent).toBe('nav');
+    expect(screen.getByTestId('ctx-nav').textContent).toBe('nav');
+    expect(screen.getByTestId('ctx-float').textContent).toBe('nav');
+    expect(screen.getByTestId('ctx-main').textContent).toBe('default');
   });
 });
 

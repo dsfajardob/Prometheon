@@ -15,6 +15,7 @@ import {
   ErrorBanner,
   FieldErrorText,
   FolderPickerModal,
+  Icon,
   PageContainer,
   PageHeader,
   Panel,
@@ -25,16 +26,6 @@ import {
   translate,
   useI18n,
 } from '@prometheon/ui';
-import {
-  ArrowRight,
-  Clock,
-  Folder,
-  FolderPlus,
-  GitBranch,
-  HardDrive,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
 import {
   buildInputClassName,
@@ -289,7 +280,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 data-testid="project-home-zero-credential-pill"
                 className="inline-flex items-center gap-1 text-status-success"
               >
-                <ShieldCheck
+                <Icon name="shield-check"
                   className="h-3.5 w-3.5 shrink-0"
                   aria-hidden="true"
                 />
@@ -306,7 +297,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
               }}
               testId="toggle-new-project-form"
             >
-              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="folder-plus" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
                 {isCreateFormVisible ? t('projectHome.hideForm') : t('projectHome.openFolder')}
               </span>
@@ -508,7 +499,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 data-testid="clean-repo-guarantee-note"
                 className="flex items-start gap-2 text-xs text-muted-foreground"
               >
-                <ShieldCheck
+                <Icon name="shield-check"
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success"
                   aria-hidden="true"
                 />
@@ -522,7 +513,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   disabled={submitting}
                   testId="create-project-submit"
                 >
-                  <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon name="folder-plus" className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
                     {submitting ? t('home.newProject.creating') : t('home.newProject.create')}
                   </span>
@@ -606,7 +597,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                               title={project.root_path}
                               className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-2xs text-muted-foreground"
                             >
-                              <Folder
+                              <Icon name="folder"
                                 className="h-3 w-3 shrink-0"
                                 aria-hidden="true"
                               />
@@ -621,7 +612,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                             >
                               {hasGitBranch ? (
                                 <>
-                                  <GitBranch
+                                  <Icon name="git-branch"
                                     className="h-3 w-3 shrink-0"
                                     aria-hidden="true"
                                   />
@@ -629,7 +620,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                 </>
                               ) : (
                                 <>
-                                  <HardDrive
+                                  <Icon name="hard-drive"
                                     className="h-3 w-3 shrink-0"
                                     aria-hidden="true"
                                   />
@@ -649,7 +640,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                               data-testid={`project-updated-${project.id}`}
                               className="inline-flex items-center gap-1 text-2xs tabular-nums text-muted-foreground"
                             >
-                              <Clock
+                              <Icon name="clock"
                                 className="h-3 w-3 shrink-0 text-muted-foreground"
                                 aria-hidden="true"
                               />
@@ -670,7 +661,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                             testId={`open-project-${project.id}`}
                           >
                             <span>{t('projectHome.openWorkspace')}</span>
-                            <ArrowRight
+                            <Icon name="arrow-right"
                               className="h-3.5 w-3.5"
                               aria-hidden="true"
                             />
@@ -692,7 +683,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                 }}
                               >
                                 <span>{t('projectHome.removeFromPrometheon')}</span>
-                                <Trash2 aria-hidden="true" />
+                                <Icon name="trash-2" aria-hidden="true" />
                               </DropdownMenuItem>
                             </ActionMenu>
                           )}

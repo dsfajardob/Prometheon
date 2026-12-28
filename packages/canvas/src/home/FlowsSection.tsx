@@ -3,8 +3,7 @@ import type { ReactElement } from 'react';
 import type { FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { instantiateTemplateWithFallback, useFlowGraphStore, useNavigationStore } from '@prometheon/domain';
 import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
-import { Button, SectionHeading, useI18n } from '@prometheon/ui';
-import { Plus, Upload } from 'lucide-react';
+import { Button, Icon, SectionHeading, useI18n } from '@prometheon/ui';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { FlowRunFacts } from '../flows/FlowsOverviewPage';
 import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
@@ -66,11 +65,11 @@ export function FlowsSection(props: FlowsSectionProps): ReactElement {
           onOpenFlows !== undefined ? (
             <>
               <Button variant="ghost" size="sm" testId="home-import-flow" onClick={(): void => { onOpenFlows('import_json'); }}>
-                <Upload aria-hidden="true" />
+                <Icon name="upload" aria-hidden="true" />
                 <span>{t('home.flows.import')}</span>
               </Button>
               <Button variant="ghost" size="sm" testId="home-new-flow" onClick={(): void => { onOpenFlows('new_flow'); }}>
-                <Plus aria-hidden="true" />
+                <Icon name="plus" aria-hidden="true" />
                 <span>{t('home.flows.new')}</span>
               </Button>
             </>

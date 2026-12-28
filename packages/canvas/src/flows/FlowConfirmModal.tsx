@@ -1,8 +1,7 @@
 import { Fragment, useEffect } from 'react';
 import type { ReactElement } from 'react';
-import { Button, useI18n } from '@prometheon/ui';
+import { Button, Icon, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { X } from 'lucide-react';
 
 export type FlowConfirmAction = 'duplicate' | 'delete' | 'install_update';
 export type FlowConfirmTargetKind = 'flow' | 'template' | 'agent';
@@ -110,7 +109,7 @@ export function FlowConfirmModal(
             onClick={onCancel}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 

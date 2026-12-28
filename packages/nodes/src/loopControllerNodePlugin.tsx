@@ -18,8 +18,7 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Button, FieldDescription, getLocale, translate, useI18n } from '@prometheon/ui';
-import { Plus, X } from 'lucide-react';
+import { Button, FieldDescription, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import { parseContractJson } from './jsonValue';
 import { LoopPackageContainer } from './LoopPackageContainer';
 import { loopEndConditionText } from './loopEndConditionText';
@@ -430,7 +429,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           testId={`loop-remove-predicate-${String(rowIndex)}`}
           className="px-1.5 text-muted-foreground hover:text-status-error"
         >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
+          <Icon name="x" className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
       </div>
       {renderPredicateFields(predicate)}
@@ -749,7 +748,7 @@ function LoopControllerNodeConfigEditor(
             onClick={handleAddPredicate}
             testId="loop-add-predicate"
           >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t('nodes.loopEdit.addPredicate')}</span>
           </Button>
         </div>

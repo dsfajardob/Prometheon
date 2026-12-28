@@ -5,8 +5,7 @@ import type {
 } from '@prometheon/contracts';
 import { computeReplaySnapshot, useSessionStore } from '@prometheon/domain';
 import type { ReplayTurnState, ReplayTurnStatus } from '@prometheon/domain';
-import { ChevronRight } from 'lucide-react';
-import { getLocale, translate } from '@prometheon/ui';
+import { Icon, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatClockTime, formatDurationCompact, formatSessionStatusDotClass } from './sessionFormatters';
 import { PIPELINE_READ_GAP_MS, throttledReads, useLiveNestedPipeline } from './useLiveNestedPipeline';
@@ -114,7 +113,7 @@ function LaneGroup(props: LaneGroupProps): ReactElement {
                 onClick={() => { toggle(step.nodeId); }}
                 className={`col-span-2 pr-2 text-xs font-medium text-foreground ${DISCLOSURE} ${indentOf(depth)}`}
               >
-                <ChevronRight aria-hidden="true" className={`size-3 shrink-0 text-muted-foreground transition-transform ${unfolded ? 'rotate-90' : ''}`} />
+                <Icon name="chevron-right" aria-hidden="true" className={`size-3 shrink-0 text-muted-foreground transition-transform ${unfolded ? 'rotate-90' : ''}`} />
                 <span className="truncate">{step.label}</span>
               </button>
               <div className={TRACK}>
@@ -302,7 +301,7 @@ function ReplayFrame(props: {
         onClick={() => { setOpen((was) => !was); }}
         className={`w-full text-muted-foreground hover:text-foreground ${DISCLOSURE}`}
       >
-        <ChevronRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${unfolded ? 'rotate-90' : ''}`} />
+        <Icon name="chevron-right" aria-hidden="true" className={`size-3 shrink-0 transition-transform ${unfolded ? 'rotate-90' : ''}`} />
         <span className="truncate font-medium text-foreground">{step.label}</span>
         {step.runs.slice(0, 4).map((run) => (
           <span

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DiffFileStatus, ProjectSpecVersion, SpecDiffLineKind, SpecId, SpecVersionDiff } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, NativeSelect, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Icon, NativeSelect, useI18n } from '@prometheon/ui';
 import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
-import { GitCompare } from 'lucide-react';
 
 export interface SpecDiffPanelProps {
   readonly specId: SpecId;
@@ -41,7 +40,7 @@ export function SpecDiffPanel(props: SpecDiffPanelProps): ReactElement {
         <div className="min-w-36 flex-1"><NativeSelect id="spec-diff-from" label={t('specDiff.from')} value={String(fromVersion)} options={opts} disabled={loading || opts.length === 0} testId="spec-diff-from-select" onChange={(v): void => { const n = Number.parseInt(v, 10); if (Number.isInteger(n)) setSel({ key: scopeKey, from: n, to: toVersion }); }} /></div>
         <div className="min-w-36 flex-1"><NativeSelect id="spec-diff-to" label={t('specDiff.to')} value={String(toVersion)} options={opts} disabled={loading || opts.length === 0} testId="spec-diff-to-select" onChange={(v): void => { const n = Number.parseInt(v, 10); if (Number.isInteger(n)) setSel({ key: scopeKey, from: fromVersion, to: n }); }} /></div>
         <Button type="button" variant="secondary" size="sm" disabled={loading || sorted.length === 0} testId="spec-diff-compare-button" onClick={(): void => { lastLoadedRef.current = `${specId}:${String(fromVersion)}:${String(toVersion)}`; void onLoadDiff(specId, fromVersion, toVersion); }}>
-          <GitCompare className="h-3.5 w-3.5" aria-hidden="true" /><span>{loading ? t('specDiff.comparing') : t('assetDetail.compare')}</span>
+          <Icon name="git-compare" className="h-3.5 w-3.5" aria-hidden="true" /><span>{loading ? t('specDiff.comparing') : t('assetDetail.compare')}</span>
         </Button>
       </div>
       {errorMessage != null && errorMessage.trim().length > 0 ? <ErrorBanner title={t('specDiff.error')} messages={[errorMessage]} testId="spec-diff-error" /> : null}

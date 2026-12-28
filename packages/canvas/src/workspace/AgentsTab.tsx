@@ -90,6 +90,7 @@ import {
   DropdownMenuSeparator,
   ErrorBanner,
   FolderPickerModal,
+  Icon,
   Input,
   PageContainer,
   PageHeader,
@@ -101,20 +102,6 @@ import type { MessageKey } from '@prometheon/ui';
 import { newAgentFallbackNoteIn } from '../settings/defaultCliWords';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
-import {
-  ArrowLeft,
-  Check,
-  Download,
-  FileCode2,
-  LayoutGrid,
-  List,
-  RefreshCw,
-  Sparkles,
-  Terminal,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
 import { extractSubmissionError } from './shared';
 import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
@@ -1772,7 +1759,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 onClick={handleCloseEditor}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="arrow-left" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('agentDialogs.back')}</span>
               </button>
               <span aria-hidden="true">/</span>
@@ -1789,7 +1776,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     <span aria-hidden="true">{t('agentDialogs.update')}</span><span className="sr-only tabular-nums">{definitionUpdateLabel(editorPageOffer)}</span>
                   </Badge>
                   <Button type="button" variant="ghost" size="sm" testId="agent-page-install-update" onClick={(): void => { setInstallAgent(editorState.agent); }}>
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t('agentDialogs.installUpdate')}</span>
                   </Button>
                 </>
@@ -1803,12 +1790,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   testId="agent-export-json-button"
                 >
                   {exportedAgentId === editorState.agent.id ? (
-                    <Check
+                    <Icon name="check"
                       className="h-3.5 w-3.5 text-status-success"
                       aria-hidden="true"
                     />
                   ) : (
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
                   <span>
                     {t(exportedAgentId === editorState.agent.id ? 'agentDialogs.exported' : 'agentDialogs.export')}
@@ -1943,7 +1930,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground'
         }
       >
-        <List className="h-3.5 w-3.5" aria-hidden="true" />
+        <Icon name="list" className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{t('agentsPage.list')}</span>
       </button>
       <button
@@ -1961,7 +1948,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground'
         }
       >
-        <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+        <Icon name="layout-grid" className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{t('agentsPage.cards')}</span>
       </button>
     </div>
@@ -1980,7 +1967,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           onSelect={handleOpenImportModal}
         >
           <span>{t('agentsPage.importJson')}</span>
-          <Upload aria-hidden="true" />
+          <Icon name="upload" aria-hidden="true" />
         </DropdownMenuItem>
         <DropdownMenuItem
           testId="agents-recently-deleted-button"
@@ -1991,7 +1978,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           }}
         >
           <span>{t('agentsPage.recentlyDeleted')}</span>
-          <Trash2 aria-hidden="true" />
+          <Icon name="trash-2" aria-hidden="true" />
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
@@ -2002,7 +1989,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         >
           <span>{t('shell.sidebar.showArchived')}</span>
           {showArchived ? (
-            <Check className="text-primary" aria-hidden="true" />
+            <Icon name="check" className="text-primary" aria-hidden="true" />
           ) : null}
         </DropdownMenuItem>
       </ActionMenu>
@@ -2016,7 +2003,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           setIsCustomPyModalOpen(true);
         }}
       >
-        <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+        <Icon name="file-code-2" className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{t('agentsPage.importPython')}</span>
       </Button>
       <Button
@@ -2027,7 +2014,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           setBuilderSheetState({ open: true });
         }}
       >
-        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+        <Icon name="sparkles" className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{t('agentsPage.newByChat')}</span>
       </Button>
       <Button
@@ -2132,7 +2119,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground"
             >
               <span className="inline-flex items-center gap-1.5 tabular-nums">
-                <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="terminal" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
                   {t('agentsPage.hostClis', { installed: installedCount, total: providerStrip.length })}
                 </span>
@@ -2179,7 +2166,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 title={t('agentsPage.refreshHint')}
                 testId="refresh-clis-button"
               >
-                <RefreshCw
+                <Icon name="refresh-cw"
                   className={
                     isRefreshing ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'
                   }
@@ -2284,7 +2271,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     }}
                     testId="load-starter-agents-button"
                   >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Icon name="sparkles" className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t('agentsPage.loadStarter')}</span>
                   </Button>
                 ) : null}
@@ -2456,7 +2443,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 onClick={handleCloseImportModal}
                 className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
               >
-                <X className="h-4 w-4" aria-hidden="true" />
+                <Icon name="x" className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -2475,7 +2462,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   htmlFor="agent-import-file-input"
                   className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground hover:text-primary"
                 >
-                  <Upload
+                  <Icon name="upload"
                     className="h-3.5 w-3.5 text-muted-foreground"
                     aria-hidden="true"
                   />

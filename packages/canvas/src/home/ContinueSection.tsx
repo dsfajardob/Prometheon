@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react';
 import type { Session, SessionId, SessionViewTab } from '@prometheon/contracts';
-import { Button, SectionHeading, VirtualList, formatNumber, useI18n } from '@prometheon/ui';
-import { Play } from 'lucide-react';
+import { Button, Icon, SectionHeading, VirtualList, formatNumber, useI18n } from '@prometheon/ui';
 import { formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
 import { getSessionStatusLightClass, getTurnDotClass, isCurrentTurn } from './homeFormat';
 import { FlowStepSegments, SessionsInsideCount } from './SessionsInside';
@@ -86,7 +85,7 @@ export function ContinueRow(props: ContinueRowProps): ReactElement {
           onOpenSession(session.id);
         }}
       >
-        <Play aria-hidden="true" />
+        <Icon name="play" aria-hidden="true" />
         <span>{t('home.continue')}</span>
       </Button>
     </li>

@@ -2,8 +2,7 @@ import type { ChangeEvent, ReactElement } from 'react';
 import type {
   EffortId, FieldProvenance, HarnessId, HarnessOverview, OverrideLayer,
 } from '@prometheon/contracts';
-import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
-import { RotateCcw } from 'lucide-react';
+import { Badge, Button, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import {
   formatEffortLabel, getAvailableEffortsForProvider, getCatalogModelsForProvider,
   getSupportedEffortsForModel, matchSupportedEffort, parseEffortId, pickDefaultHarnessModel,
@@ -203,7 +202,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
               onClick={onReset}
               className="h-auto px-0 py-0 text-2xs"
             >
-              <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{t('ui.setting.reset')}</span>
             </Button>
           ) : null}

@@ -17,8 +17,7 @@ import {
   buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
-import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
-import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatClockTime,
@@ -126,7 +125,7 @@ const LEGEND_KINDS: readonly TimelineSpanKind[] = [
 function AutoApprovedBadge(props: { readonly testId: string }): ReactElement {
   return (
     <Badge tone="warning" variant="outline" testId={props.testId} title={tr('timeline.yoloApproved')} className="gap-1">
-      <Zap className="size-2.5" aria-hidden="true" />
+      <Icon name="zap" className="size-2.5" aria-hidden="true" />
       {tr('board.autoApproved')}
     </Badge>
   );
@@ -522,7 +521,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             }}
             disabled={zoomIndex <= 0}
           >
-            <ZoomOut />
+            <Icon name="zoom-out" />
           </Button>
           <span className="min-w-9 text-center text-xs tabular-nums text-muted-foreground">
             {String(zoomFactor)}x
@@ -536,7 +535,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             }}
             disabled={zoomIndex >= ZOOM_LEVELS.length - 1}
           >
-            <ZoomIn />
+            <Icon name="zoom-in" />
           </Button>
         </div>
       </div>
@@ -570,7 +569,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   style={firstVersionPct > 60 ? { right: `${(100 - firstVersionPct).toFixed(2)}%` } : { left: `${firstVersionPct.toFixed(2)}%` }}
                   className="absolute top-0 inline-flex items-center gap-1 whitespace-nowrap font-medium tabular-nums text-status-success"
                 >
-                  <Flag aria-hidden="true" className="size-3" />
+                  <Icon name="flag" aria-hidden="true" className="size-3" />
                   {t('timeline.firstVersion')} · {formatDateTimeStamp(firstVersionAt)}
                 </span>
               </div>
@@ -640,7 +639,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           }}
                           className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
                         >
-                          {auto ? <Zap aria-hidden="true" className="size-2.5 shrink-0 text-foreground" /> : null}
+                          {auto ? <Icon name="zap" aria-hidden="true" className="size-2.5 shrink-0 text-foreground" /> : null}
                         </button>
                       );
                     })}
@@ -661,7 +660,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           className="absolute top-1 z-10 inline-flex h-4 cursor-pointer items-center gap-0.5 rounded-sm px-0.5 text-3xs tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                         >
                           {String(count)}
-                          <ChevronDown aria-hidden="true" className={`size-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+                          <Icon name="chevron-down" aria-hidden="true" className={`size-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
                         </button>
                       );
                     })}

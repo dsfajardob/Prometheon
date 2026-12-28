@@ -3,7 +3,6 @@ import type { ReactElement } from 'react';
 import { gateCanSendBack, gateGoOnLabel } from '@prometheon/contracts';
 import type { GateDecision, OpenGate } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
-import { Hand } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -15,6 +14,7 @@ import {
   Button,
   DropdownMenuItem,
   FIELD_CLASS,
+  Icon,
   Protected,
   useI18n,
 } from '@prometheon/ui';
@@ -59,7 +59,7 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
     <Protected level="guarded">
     <div role="region" aria-label={t('gateBanner.region')} data-testid="turn-gate-banner" className="space-y-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
       <div className="flex items-center gap-3">
-        <Hand className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+        <Icon name="hand" className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
         <p className="min-w-0 flex-1 text-foreground">{gate.prompt}</p>
         {choosesCards ? (
           <Button variant="primary" size="sm" testId="turn-gate-choose-cards" onClick={onOpenBoard}>

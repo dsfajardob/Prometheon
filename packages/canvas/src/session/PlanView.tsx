@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCard, SessionViewProps } from '@prometheon/contracts';
 import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
-import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
-import { Button, cn, useI18n } from '@prometheon/ui';
+import { Button, Icon, cn, useI18n } from '@prometheon/ui';
 import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
@@ -304,14 +303,14 @@ export function PlanView(props: SessionViewProps): ReactElement {
             <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
           </div>
           {state === 'running' ? <span data-testid={`plan-card-running-${card.code}`} className="size-2 animate-pulse rounded-full bg-status-running" />
-            : card.column === 'Done' ? <CheckCircle2 className="size-3.5 text-status-success" />
-            : state === 'blocked' ? <AlertTriangle className="size-3.5 text-status-error" /> : null}
+            : card.column === 'Done' ? <Icon name="check-circle-2" className="size-3.5 text-status-success" />
+            : state === 'blocked' ? <Icon name="alert-triangle" className="size-3.5 text-status-error" /> : null}
         </div>
         <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
         <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={estimatesSome} priceInTitle className="mt-1.5" />
         {card.folder_id ? (
           <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
-            <Folder className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}
+            <Icon name="folder" className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}
           </span>
         ) : null}
         <div className="mt-2 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
@@ -341,7 +340,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
                 <span className="truncate font-medium">{bucket.name}</span>
                 {bucket.groupId !== null ? (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-status-accent/14 px-1.5 py-0.5 text-3xs font-medium text-status-accent">
-                    <Link2 className="size-2.5" aria-hidden="true" />{bucket.groupId}
+                    <Icon name="link-2" className="size-2.5" aria-hidden="true" />{bucket.groupId}
                   </span>
                 ) : null}
               </div>
@@ -403,7 +402,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
       {partialGroupWarnings.length > 0 ? (
         <div data-testid="plan-partial-group-warnings" className="space-y-1 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
           {partialGroupWarnings.map((w) => (
-            <div key={w.groupId} className="flex items-center gap-2"><AlertTriangle className="size-3.5 shrink-0" /><span>{t('plan.partialGroup', { group: w.groupId, selected: w.selectedCardCodes.join(', '), missing: w.missingCardCodes.join(', ') })}</span></div>
+            <div key={w.groupId} className="flex items-center gap-2"><Icon name="alert-triangle" className="size-3.5 shrink-0" /><span>{t('plan.partialGroup', { group: w.groupId, selected: w.selectedCardCodes.join(', '), missing: w.missingCardCodes.join(', ') })}</span></div>
           ))}
         </div>
       ) : null}

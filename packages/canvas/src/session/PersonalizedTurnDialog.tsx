@@ -12,8 +12,7 @@ import type {
   TurnOutputRequirement,
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
-import { X } from 'lucide-react';
-import { Button, FIELD_CLASS, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, FIELD_CLASS, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useSessionStore } from '@prometheon/domain';
 
@@ -233,7 +232,7 @@ function PersonalizedTurnDialogBody(
             disabled={submitting}
             ariaLabel={tr('turnDialog.close')}
           >
-            <X className="size-4" />
+            <Icon name="x" className="size-4" />
           </Button>
         </div>
 

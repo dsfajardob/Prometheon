@@ -8,8 +8,7 @@ import {
   useNavigationStore,
 } from '@prometheon/domain';
 import type { PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { cn, part, useI18n, useThemeSlot } from '@prometheon/ui';
-import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Icon, IconContext, cn, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import { resolveApiBaseUrl } from './origin';
 import { PlanMeterStrip } from './plans/PlanMeterStrip';
 import { NavBrand } from './shell/nav/NavBrand';
@@ -147,6 +146,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         />
       )}
       {/* Top Header */}
+      <IconContext context="nav">
       <div
         {...part('nav-header')}
         className={
@@ -171,9 +171,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {sidebarCollapsed ? (
-            <PanelLeftOpen className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
+            <Icon name="panel-left-open" className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
           ) : (
-            <PanelLeftClose className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
+            <Icon name="panel-left-close" className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
           )}
         </button>
       </div>
@@ -206,8 +206,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
 
       {/* Sidebar footer: Stop everything, the local server, Plans, Help, Theme and Settings */}
       <NavFooterActions {...layout} stop={stop} />
+      </IconContext>
 
-      <NavPluginPageDialog dialog={pluginPages} />
+      <IconContext context="default">
+        <NavPluginPageDialog dialog={pluginPages} />
+      </IconContext>
     </aside>
   );
 }

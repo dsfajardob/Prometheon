@@ -1,4 +1,5 @@
-import type { ReactElement, Ref } from 'react';
+import { createContext, useContext } from 'react';
+import type { ReactElement, ReactNode, Ref } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -136,13 +137,14 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { LucideIcon, LucideProps } from 'lucide-react';
-import type { ThemeIconName } from '@prometheon/contracts';
+import type { ThemeIconContext, ThemeIconName, Value } from '@prometheon/contracts';
+import { useProtectedLevel } from './Protected';
+import { useThemeRuntime } from './runtime';
 
 /**
- * The built-in drawing of every icon name of the contract: the `lucide-react` icon the UI imports
- * today under that name (an alias spelling such as `CircleAlert` is the same component). Typed by
- * the contract, so a name added to it does not compile until it has a drawing here. `monitor`, `moon`
- * and `sun` (`THEME_DRAWN_ICONS`) are drawn by ThemeToggle itself; their lucide namesakes stand in here.
+ * The built-in drawing of every icon name of the contract: the `lucide-react` icon the UI uses
+ * under that name (an alias spelling such as `CircleAlert` is the same component). Typed by
+ * the contract, so a name added to it does not compile until it has a drawing here.
  */
 const BUILTIN_ICONS: Readonly<Record<ThemeIconName, LucideIcon>> = {
   activity: Activity,
@@ -286,23 +288,136 @@ export function builtinIcon(name: ThemeIconName): LucideIcon {
   return BUILTIN_ICONS[name];
 }
 
+const IconSetContext = createContext<ThemeIconContext>('default');
+
+export interface IconContextProps {
+  /** Which icon set context (`default` or `nav`) descendants draw from. */
+  readonly context: ThemeIconContext;
+  readonly children: ReactNode;
+}
+
+/** Sets the icon context (`default` or `nav`) for `<Icon>` elements in its subtree. */
+export function IconContext(props: IconContextProps): ReactElement {
+  return <IconSetContext.Provider value={props.context}>{props.children}</IconSetContext.Provider>;
+}
+
+/** Reads the nearest icon context (`default` or `nav`). */
+export function useIconContext(): ThemeIconContext {
+  return useContext(IconSetContext);
+}
+
+interface ResolvedThemeIcon {
+  readonly grid: number;
+  readonly style: 'stroke' | 'fill';
+  readonly strokeWidth: number;
+  readonly paths: readonly string[];
+  readonly context: ThemeIconContext;
+}
+
+function isJsonRecord(value: unknown): value is Readonly<Record<string, Value>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readIconPaths(raw: unknown): readonly string[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.length === 0) return null;
+    out.push(item);
+  }
+  return out;
+}
+
+function lookupContextIcon(
+  icons: Readonly<Record<string, Value>>,
+  context: ThemeIconContext,
+  name: ThemeIconName,
+): ResolvedThemeIcon | null {
+  const rawSet = icons[context];
+  if (!isJsonRecord(rawSet)) return null;
+  const rawIcons = rawSet['icons'];
+  if (!isJsonRecord(rawIcons)) return null;
+  const paths = readIconPaths(rawIcons[name]);
+  if (paths === null) return null;
+  const rawGrid = rawSet['grid'];
+  const grid = typeof rawGrid === 'number' && Number.isFinite(rawGrid) && rawGrid >= 12 && rawGrid <= 48 ? rawGrid : 24;
+  const style = rawSet['style'] === 'fill' ? 'fill' : 'stroke';
+  const rawStroke = rawSet['stroke_width'];
+  const strokeWidth = typeof rawStroke === 'number' && Number.isFinite(rawStroke) && rawStroke > 0 ? rawStroke : 2;
+  return { grid, style, strokeWidth, paths, context };
+}
+
+function resolveThemeIcon(
+  icons: Readonly<Record<string, Value>>,
+  context: ThemeIconContext,
+  name: ThemeIconName,
+): ResolvedThemeIcon | null {
+  const exact = lookupContextIcon(icons, context, name);
+  if (exact !== null) return exact;
+  return context === 'default' ? null : lookupContextIcon(icons, 'default', name);
+}
+
 export interface IconProps extends Omit<LucideProps, 'ref' | 'name'> {
   /** An icon name of the theme contract. */
   readonly name: ThemeIconName;
+  /** Overrides the nearest `<IconContext>` (`default` or `nav`). */
+  readonly context?: ThemeIconContext | undefined;
   readonly ref?: Ref<SVGSVGElement> | undefined;
 }
 
 /**
- * Draws an icon by its contract name (C5). Until a theme can carry an icon set (`ICONS-01`) it
- * renders the same `lucide-react` icon with the same props as the UI does today, so swapping an
- * import for `<Icon name>` changes nothing on screen.
+ * Draws an icon by its contract name (C5). Reads the active (or previewed) theme's icon set for
+ * the nearest `<IconContext>` (`default` or `nav`), falling back to `default` and then to the
+ * built-in `lucide-react` icon. Inside a `<Protected>` surface (`locked` or `guarded`), always
+ * draws the built-in icon.
  *
  * ```tsx
  * <Icon name="trash-2" className="size-3.5" />
  * ```
  */
 export function Icon(props: IconProps): ReactElement {
-  const { name, ...drawing } = props;
-  const Builtin = BUILTIN_ICONS[name];
-  return <Builtin {...drawing} />;
+  const runtime = useThemeRuntime();
+  const protectedLevel = useProtectedLevel();
+  const inheritedContext = useIconContext();
+  const effectiveContext = props.context ?? inheritedContext;
+  const resolved = protectedLevel === null ? resolveThemeIcon(runtime.icons, effectiveContext, props.name) : null;
+
+  if (resolved === null) {
+    const { name, context: _context, ...drawing } = props;
+    const Builtin = BUILTIN_ICONS[name];
+    return <Builtin {...drawing} />;
+  }
+
+  const {
+    name,
+    context: _context,
+    size = 24,
+    color = 'currentColor',
+    strokeWidth: _strokeWidth,
+    absoluteStrokeWidth: _absoluteStrokeWidth,
+    ref,
+    ...svgProps
+  } = props;
+
+  return (
+    <svg
+      {...(ref !== undefined ? { ref } : {})}
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox={`0 0 ${String(resolved.grid)} ${String(resolved.grid)}`}
+      fill={resolved.style === 'fill' ? color : 'none'}
+      stroke={resolved.style === 'fill' ? 'none' : color}
+      {...(resolved.style === 'stroke'
+        ? { strokeWidth: resolved.strokeWidth, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
+        : {})}
+      data-icon={name}
+      data-icon-context={resolved.context}
+      {...svgProps}
+    >
+      {resolved.paths.map((d, index) => (
+        <path key={index} d={d} />
+      ))}
+    </svg>
+  );
 }

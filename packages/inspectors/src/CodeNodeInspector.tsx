@@ -4,8 +4,7 @@ import type {
   AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, DataFieldDef, FlowGraph,
   FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
 } from '@prometheon/contracts';
-import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
-import { Lock, Play, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
+import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Icon, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
 import { dataFieldErrors } from './dataFieldWords';
 
@@ -184,7 +183,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
         {isUnreviewed ? (
           <div role="alert" data-testid="code-node-review-banner" className="space-y-2.5 rounded-lg border border-status-warning/50 bg-status-warning/10 p-3 text-xs">
             <div className="flex items-start gap-2">
-              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
+              <Icon name="lock" className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
               <div className="space-y-1">
                 <p className="font-semibold text-foreground">{t('codeInspector.reviewTitle')}</p>
                 <p className="text-muted-foreground">{t('codeInspector.reviewBody')}</p>
@@ -197,7 +196,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
         ) : null}
 
         <div data-testid="code-node-safety-notice" className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-2xs text-muted-foreground">
-          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+          <Icon name="shield-alert" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />
           <span>{t('codeInspector.safety')}</span>
         </div>
 
@@ -278,7 +277,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
                     <Badge variant="outline" testId={row.provTestId}>{row.overridden ? t('codeInspector.flowNode') : t('inspector.default')}</Badge>
                     {row.overridden ? (
                       <Button type="button" variant="link" size="xs" testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-2xs">
-                        <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
+                        <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
                       </Button>
                     ) : null}
                   </div>
@@ -296,7 +295,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
                 onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); handleAddEnvName(); } }}
                 placeholder={t('codeInspector.env.placeholder')} className={cn(FIELD_CLASS, 'flex-1 font-mono')}
               />
-              <Button variant="secondary" size="sm" testId="code-node-env-add-button" onClick={handleAddEnvName}><Plus className="h-3 w-3" aria-hidden="true" />{t('codeInspector.env.add')}</Button>
+              <Button variant="secondary" size="sm" testId="code-node-env-add-button" onClick={handleAddEnvName}><Icon name="plus" className="h-3 w-3" aria-hidden="true" />{t('codeInspector.env.add')}</Button>
             </div>
             {envError !== null ? <p role="alert" data-testid="code-node-env-error" className="text-2xs text-status-error">{envError}</p> : null}
             {envNames.length === 0 ? <p className="text-2xs text-muted-foreground">{t('codeInspector.env.none')}</p> : (
@@ -307,7 +306,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
                     <button type="button" aria-label={t('codeInspector.env.remove', { name })} data-testid={`code-node-env-remove-${name}`}
                       onClick={(): void => { updateCode({ env_names: envNames.filter((item) => item !== name) }); }}
                       className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm hover:text-status-error"
-                    ><X className="h-2.5 w-2.5" aria-hidden="true" /></button>
+                    ><Icon name="x" className="h-2.5 w-2.5" aria-hidden="true" /></button>
                   </Badge>
                 ))}
               </div>
@@ -331,7 +330,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
         </Panel>
 
         <Panel title={t('codeInspector.testRun')} testId="code-node-test-run-panel"
-          headerRight={<Button variant="primary" size="sm" disabled={isRunning} testId="code-node-test-run-button" onClick={(): void => { void handleTestRun(); }}><Play className="h-3 w-3" aria-hidden="true" />{t(isRunning ? 'codeInspector.running' : 'codeInspector.testRunButton')}</Button>}
+          headerRight={<Button variant="primary" size="sm" disabled={isRunning} testId="code-node-test-run-button" onClick={(): void => { void handleTestRun(); }}><Icon name="play" className="h-3 w-3" aria-hidden="true" />{t(isRunning ? 'codeInspector.running' : 'codeInspector.testRunButton')}</Button>}
         >
           <div className="space-y-3 text-xs">
             <label className="block space-y-1">

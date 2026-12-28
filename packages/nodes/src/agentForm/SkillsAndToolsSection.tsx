@@ -1,6 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { Badge, useI18n } from '@prometheon/ui';
-import { TriangleAlert } from 'lucide-react';
+import { Badge, Icon, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import type { AgentFormValues, AgentNamedItem } from './shared';
 
@@ -141,7 +140,7 @@ export function SkillsAndToolsSection(
             data-testid="agent-shell-warning"
             className="mt-2 flex items-start gap-2.5 rounded-md bg-status-warning/10 px-3 py-2.5 text-xs leading-relaxed text-status-warning"
           >
-            <TriangleAlert
+            <Icon name="alert-triangle"
               className="mt-0.5 h-4 w-4 shrink-0 text-status-warning"
               aria-hidden="true"
             />

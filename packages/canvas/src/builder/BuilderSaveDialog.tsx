@@ -19,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
   ErrorBanner,
+  Icon,
   cn,
   formatNumber,
   getLocale,
@@ -26,7 +27,6 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
-import { AlertTriangle, ShieldAlert } from 'lucide-react';
 
 export interface BuilderSaveDialogProps {
   readonly open: boolean;
@@ -175,7 +175,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
           {(savePreview?.warnings.length ?? 0) > 0 ? (
             <div data-testid="builder-save-warnings" className="space-y-1 rounded-lg border border-status-warning/40 bg-status-warning/10 p-3 text-foreground">
               <div className="flex items-center gap-1.5 font-semibold text-status-warning">
-                <AlertTriangle className="size-3.5" aria-hidden="true" />
+                <Icon name="alert-triangle" className="size-3.5" aria-hidden="true" />
                 <span>{t('builder.saveDialog.warnings')}</span>
               </div>
               {savePreview?.warnings.map((w, idx) => <p key={`${String(idx)}:${w}`}>{w}</p>)}
@@ -260,7 +260,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
           {permissions.length > 0 ? (
             <section data-testid="builder-save-permissions" className="space-y-2">
               <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                <ShieldAlert className="size-3.5 text-status-warning" aria-hidden="true" />
+                <Icon name="shield-alert" className="size-3.5 text-status-warning" aria-hidden="true" />
                 <span>{t('builder.saveDialog.permissions')}</span>
               </div>
               <div className="space-y-1.5">

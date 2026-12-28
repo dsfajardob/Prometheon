@@ -28,6 +28,7 @@ import {
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
+  Icon,
   PageContainer,
   SectionHeading,
   getLocale,
@@ -35,7 +36,6 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { Hourglass, Play, Plus } from 'lucide-react';
 import { TriggerEditorModal } from './TriggerEditorModal';
 
 /** The trigger calls of the daemon client this tab uses. */
@@ -169,7 +169,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
           hint={say('triggersTab.hint')}
           actions={
             <Button variant="primary" size="sm" testId="trigger-new" onClick={(): void => { setEditing('new'); }}>
-              <Plus className="size-3.5" aria-hidden="true" /> {say('triggerEditor.new')}
+              <Icon name="plus" className="size-3.5" aria-hidden="true" /> {say('triggerEditor.new')}
             </Button>
           }
         />
@@ -206,12 +206,12 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
                 <span className="tabular-nums text-muted-foreground">{allowed ? say('triggersTab.upTo', { n: t.daily_ceiling }) : say('triggersTab.noCeiling')}</span>
                 {history.some((r) => r.outcome === 'queued') ? (
                   <span data-testid={`trigger-waiting-${t.id}`} className="inline-flex items-center gap-1 text-status-running">
-                    <Hourglass className="size-3" aria-hidden="true" /> {say('triggersTab.waiting')}
+                    <Icon name="hourglass" className="size-3" aria-hidden="true" /> {say('triggersTab.waiting')}
                   </span>
                 ) : null}
                 <div className="ml-auto flex gap-1.5">
                   <Button variant="outline" size="sm" testId={`trigger-start-${t.id}`} disabled={!t.enabled} onClick={(): void => { void act(t, async () => { const r = await client?.runTrigger?.(t.id, { idempotency_key: `ui-${String(Date.now())}` }); return r === undefined ? undefined : translate(getLocale(), OUTCOME[r.outcome].label); }); }}>
-                    <Play className="size-3" aria-hidden="true" /> {say('triggersTab.startNow')}
+                    <Icon name="play" className="size-3" aria-hidden="true" /> {say('triggersTab.startNow')}
                   </Button>
                   <Button variant="ghost" size="sm" testId={`trigger-try-${t.id}`} onClick={(): void => { void act(t, async () => { const d = await client?.dryRunTrigger?.(t.id, {}); if (d !== undefined) setPreviews((p) => ({ ...p, [t.id]: d })); return undefined; }); }}>{say('triggersTab.try')}</Button>
                   <ActionMenu ariaLabel={say('triggersTab.more', { name: t.name })} testId={`trigger-menu-${t.id}`} align="end">

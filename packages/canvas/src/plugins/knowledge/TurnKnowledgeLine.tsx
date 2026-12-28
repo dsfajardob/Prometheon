@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps } from '@prometheon/contracts';
-import { Badge, Button, formatNumber, useI18n } from '@prometheon/ui';
-import { BookOpen } from 'lucide-react';
+import { Badge, Button, Icon, formatNumber, useI18n } from '@prometheon/ui';
 import { parseKnowledgeTrace, summarizeKnowledgeUsage, traceFileForScope } from './KnowledgePathPanel';
 import type { KnowledgeTrace } from './KnowledgePathPanel';
 
@@ -39,7 +38,7 @@ export function TurnKnowledgeLine({ host, scope }: PluginSurfaceProps): ReactEle
     >
       <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 font-medium text-card-foreground">
-          <BookOpen aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          <Icon name="book-open" aria-hidden="true" className="size-3.5 text-muted-foreground" />
           {t('knowledgePath.used')}
         </span>
         <span className="tabular-nums" data-testid="turn-knowledge-notes">{notesText}</span>

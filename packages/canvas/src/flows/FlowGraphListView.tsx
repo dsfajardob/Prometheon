@@ -29,20 +29,12 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { Badge, formatNumber, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, formatNumber, getLocale, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
 import { connectionErrorText } from '../connectionErrorText';
 import { resolveFlowEdgePresentation } from './FlowEdgeRenderers';
-import {
-  ArrowRight,
-  LayoutGrid,
-  List,
-  Plus,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
 
 export interface FlowGraphListViewProps {
   readonly rosterAgents: readonly AgentProfile[];
@@ -608,7 +600,7 @@ export function FlowGraphListView(
                 }}
                 className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('flowList.addAgent')}</span>
               </button>
             ) : null}
@@ -622,7 +614,7 @@ export function FlowGraphListView(
               }}
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="sparkles" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('flowList.tidy')}</span>
             </button>
 
@@ -640,7 +632,7 @@ export function FlowGraphListView(
                 }}
                 className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
               >
-                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="layout-grid" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('flowCanvas.graph')}</span>
               </button>
               <button
@@ -652,7 +644,7 @@ export function FlowGraphListView(
                 }}
                 className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm bg-card px-2.5 text-xs font-medium text-foreground shadow-card"
               >
-                <List className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="list" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('flowCanvas.list')}</span>
               </button>
             </div>
@@ -883,7 +875,7 @@ export function FlowGraphListView(
                               }}
                               className="inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                             >
-                              <Plus className="h-3 w-3" aria-hidden="true" />
+                              <Icon name="plus" className="h-3 w-3" aria-hidden="true" />
                               <span>{t('flowList.connectNext')}</span>
                             </button>
                           ) : null}
@@ -906,7 +898,7 @@ export function FlowGraphListView(
                               }}
                               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                             >
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              <Icon name="trash-2" className="h-3 w-3" aria-hidden="true" />
                               <span>{t('flowList.remove')}</span>
                             </button>
                           ) : null}
@@ -948,7 +940,7 @@ export function FlowGraphListView(
                     </option>
                   ))}
                 </select>
-                <ArrowRight
+                <Icon name="arrow-right"
                   className="h-3 w-3 shrink-0 text-muted-foreground"
                   aria-hidden="true"
                 />
@@ -990,7 +982,7 @@ export function FlowGraphListView(
                   onClick={handleCreateManualConnection}
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <Icon name="plus" className="h-3 w-3" aria-hidden="true" />
                   <span>{t('flowList.connect')}</span>
                 </button>
               </div>
@@ -1040,7 +1032,7 @@ export function FlowGraphListView(
                         </td>
                         <td className="px-4 py-2.5">
                           <span className="inline-flex items-center gap-1.5">
-                            <ArrowRight
+                            <Icon name="arrow-right"
                               className="h-3 w-3 text-muted-foreground"
                               aria-hidden="true"
                             />
@@ -1087,7 +1079,7 @@ export function FlowGraphListView(
                             }}
                             className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
-                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            <Icon name="trash-2" className="h-3 w-3" aria-hidden="true" />
                             <span>{t('flowList.delete')}</span>
                           </button>
                         </td>

@@ -13,13 +13,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  Icon,
   Textarea,
   getLocale,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { ChevronDown } from 'lucide-react';
 import { CardDiffPage } from './CardDiffPage';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { AnswerGatePanel } from './AnswerGatePanel';
@@ -393,7 +393,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
             className="flex w-full cursor-pointer items-center justify-between text-left font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             <span className="tabular-nums">{tr('cardReview.history', { n: reviews.length })}</span>
-            <ChevronDown className={`size-3.5 transition-transform ${showHistory ? 'rotate-180' : ''}`} aria-hidden="true" />
+            <Icon name="chevron-down" className={`size-3.5 transition-transform ${showHistory ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
           {showHistory ? (
             <>

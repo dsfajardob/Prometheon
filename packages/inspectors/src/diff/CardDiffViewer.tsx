@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import type {
   AssetCatalogRecord,
   Blake3Hash,
@@ -16,7 +15,7 @@ import type {
   ReviewCommentPatch,
   SpecDiffLine,
 } from '@prometheon/contracts';
-import { Button, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Button, Icon, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, useI18n } from '@prometheon/ui';
 import { DIFF_LINE_CLASS, DiffLineRow } from '../outputs/UnifiedDiffViewer';
 import { getHighlightTokenClassName, tokenizeCodeLine } from '../codeHighlight';
 import { CardMediaDiffBlock, isMediaDiffFile, matchCatalogAsset } from './CardMediaDiffBlock';
@@ -717,14 +716,14 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
               <section key={listed.path} aria-label={listed.path} data-path={listed.path}>
                 <header className="sticky top-0 z-10 flex items-center gap-2 bg-background py-1.5">
                   <Button variant="ghost" size="icon-sm" ariaLabel={t(open ? 'cardDiffViewer.collapse' : 'cardDiffViewer.expand', { path: listed.path })} onClick={(): void => { setState((s) => ({ ...s, open: { ...s.open, [listed.path]: !open } })); }}>
-                    {open ? <ChevronDown /> : <ChevronRight />}
+                    {open ? <Icon name="chevron-down" /> : <Icon name="chevron-right" />}
                   </Button>
                   <span className="min-w-0 truncate font-mono text-foreground">
                     {listed.old_path != null && listed.old_path !== listed.path ? <><bdi>{listed.old_path}</bdi>{' → '}</> : null}
                     <bdi>{listed.path}</bdi>
                   </span>
                   <Button variant="ghost" size="icon-sm" ariaLabel={t('cardDiff.copyPath', { path: listed.path })} onClick={(): void => { navigator.clipboard?.writeText(listed.path).catch(() => undefined); }}>
-                    <Copy />
+                    <Icon name="copy" />
                   </Button>
                   <span className="text-2xs">{counts(listed.insertions, listed.deletions)}</span>
                   {!open && fileComments.length > 0 ? (

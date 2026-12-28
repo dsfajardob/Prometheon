@@ -83,6 +83,7 @@ import {
   Button,
   DropdownMenuItem,
   ErrorBoundary,
+  Icon,
   NodeStatusBadge,
   PageContainer,
   PageHeader,
@@ -95,10 +96,6 @@ import {
 } from '@prometheon/ui';
 import { SearchPage } from '../search/SearchPage';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
-import {
-  Activity,
-  ArrowRight,
-} from 'lucide-react';
 import { BuilderPage } from '../builder';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
@@ -608,7 +605,7 @@ function DashboardActiveRunCard(props: {
         className="ml-auto"
       >
         <span>{t('workspacePages.inspectInFlows')}</span>
-        <ArrowRight aria-hidden="true" />
+        <Icon name="arrow-right" aria-hidden="true" />
       </Button>
     </section>
   );
@@ -784,7 +781,7 @@ function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactEl
                             }}
                           >
                             <span>{t('workspacePages.openUsage')}</span>
-                            <ArrowRight aria-hidden="true" />
+                            <Icon name="arrow-right" aria-hidden="true" />
                           </Button>
                         </td>
                       </tr>
@@ -851,7 +848,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 actions: (
                   <Button variant="primary" onClick={props.onOpenFlows}>
                     <span>{t('workspacePages.inspectInFlows')}</span>
-                    <ArrowRight aria-hidden="true" />
+                    <Icon name="arrow-right" aria-hidden="true" />
                   </Button>
                 ),
               }
@@ -865,7 +862,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
               aria-label={t('workspacePages.activeRun')}
               className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
             >
-              <Activity
+              <Icon name="activity"
                 className="size-4 shrink-0 text-status-running"
                 aria-hidden="true"
               />
@@ -976,7 +973,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
               </p>
               <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
                 <span>{t('workspacePages.goToFlows')}</span>
-                <ArrowRight aria-hidden="true" />
+                <Icon name="arrow-right" aria-hidden="true" />
               </Button>
             </div>
 
@@ -1012,7 +1009,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                         }}
                       >
                         <span>{t('workspacePages.openGraph')}</span>
-                        <ArrowRight aria-hidden="true" />
+                        <Icon name="arrow-right" aria-hidden="true" />
                       </Button>
                     </li>
                   ))}

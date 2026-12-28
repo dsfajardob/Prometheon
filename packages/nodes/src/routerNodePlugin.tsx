@@ -11,8 +11,7 @@ import type {
   PortSchema,
   RouterBranchRule,
 } from '@prometheon/contracts';
-import { Badge, Button, FIELD_CLASS, getLocale, translate, useI18n } from '@prometheon/ui';
-import { GitFork, Plus, X } from 'lucide-react';
+import { Badge, Button, FIELD_CLASS, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
 
 const ROUTER_ACCENT_CLASS: string = 'border-status-accent/40 bg-status-accent/12 text-status-accent';
@@ -52,7 +51,7 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
         kindLabel={t('nodes.router.kind')}
         kindBadgeTone="accent"
         accentClass={ROUTER_ACCENT_CLASS}
-        icon={<GitFork className="h-3.5 w-3.5" aria-hidden="true" />}
+        icon={<Icon name="git-fork" className="h-3.5 w-3.5" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         disabled={isDisabled}
@@ -81,7 +80,7 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
       kindLabel={t('nodes.router.kind')}
       kindBadgeTone="accent"
       accentClass={ROUTER_ACCENT_CLASS}
-      icon={<GitFork className="h-3.5 w-3.5" aria-hidden="true" />}
+      icon={<Icon name="git-fork" className="h-3.5 w-3.5" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
       disabled={isDisabled}
@@ -200,7 +199,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               emitRouterUpdate(routeField, [...routes, { id: nextId, label: `Branch ${String(routes.length + 1)}`, when: null, is_default: false, target_port: nextId }]);
             }}
           >
-            <Plus className="h-3 w-3" aria-hidden="true" />
+            <Icon name="plus" className="h-3 w-3" aria-hidden="true" />
             {t('nodes.router.addBranch')}
           </Button>
         </div>
@@ -222,7 +221,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                     onClick={(): void => emitRouterUpdate(routeField, routes.filter((_, ruleIndex) => ruleIndex !== index))}
                     className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-card hover:text-status-error"
                   >
-                    <X className="h-3 w-3" aria-hidden="true" />
+                    <Icon name="x" className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </div>
                 <input

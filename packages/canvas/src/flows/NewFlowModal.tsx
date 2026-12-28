@@ -3,8 +3,7 @@ import type { ChangeEvent, ReactElement } from 'react';
 import type { FlowConfigFile, FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { FlowApiError, Spec002ApiError, instantiateTemplateWithFallback } from '@prometheon/domain';
 import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
-import { Button, ErrorBanner, Input, useI18n } from '@prometheon/ui';
-import { Plus, Workflow, X } from 'lucide-react';
+import { Button, ErrorBanner, Icon, Input, useI18n } from '@prometheon/ui';
 import { FlowTemplateGallery } from './FlowTemplateGallery';
 import { FromFlowsWizardModal } from './FromFlowsWizardModal';
 
@@ -129,7 +128,7 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
             onClick={handleClose}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -158,7 +157,7 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
               <p className="text-xs text-muted-foreground">{t('flows.newModal.blankDescription')}</p>
             </div>
             <Button variant="primary" size="sm" disabled={isBusy} onClick={(): void => { void handleStartBlank(); }} testId="new-flow-start-blank">
-              <Plus aria-hidden="true" />
+              <Icon name="plus" aria-hidden="true" />
               <span>{isCreatingBlank ? t('flows.gallery.creating') : t('flows.newModal.startBlank')}</span>
             </Button>
           </section>
@@ -170,7 +169,7 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
                 <p className="text-xs text-muted-foreground">{t('flows.newModal.fromFlowsDescription')}</p>
               </div>
               <Button variant="secondary" size="sm" disabled={isBusy || flows.length === 0} onClick={(): void => { setIsFromFlowsOpen(true); }} testId="new-flow-from-flows">
-                <Workflow aria-hidden="true" />
+                <Icon name="workflow" aria-hidden="true" />
                 <span>{t('flows.newModal.chooseFlows')}</span>
               </Button>
             </section>

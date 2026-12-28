@@ -18,22 +18,7 @@ import {
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { TurnContainerTone } from '@prometheon/domain';
-import {
-  AlertCircle,
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  CornerDownLeft,
-  HelpCircle,
-  MessageSquare,
-  Play,
-  Plus,
-  Repeat,
-  Square,
-  X,
-} from 'lucide-react';
-import { formatNumber, translate, useI18n } from '@prometheon/ui';
+import { Icon, formatNumber, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import { FlowRepeatDrawer } from './FlowRepeatDrawer';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
@@ -265,7 +250,7 @@ function StepRail(props: {
       {gateTurn !== undefined ? <TimelineGateDiamond turn={gateTurn} /> : null}
       {waitTurn !== undefined ? <TimelineGateDiamond turn={waitTurn} waits /> : null}
       {hasGate ? <span className={`h-px min-w-1 flex-1 transition-colors ${lineClass}`} /> : null}
-      {withArrow ? <ChevronRight className={`-ml-2 h-3 w-3 shrink-0 transition-colors ${arrowClass}`} /> : null}
+      {withArrow ? <Icon name="chevron-right" className={`-ml-2 h-3 w-3 shrink-0 transition-colors ${arrowClass}`} /> : null}
     </span>
   );
 }
@@ -760,9 +745,9 @@ export function FlowUpperTimelineHeader(
             <span className="absolute -inset-[3px] animate-pulse rounded-full ring-2 ring-status-running/70" />
           ) : null}
           {runState === 'done' ? (
-            <Check className="h-3.5 w-3.5" strokeWidth={3} />
+            <Icon name="check" className="h-3.5 w-3.5" strokeWidth={3} />
           ) : runState === 'failed' ? (
-            <X className="h-3.5 w-3.5" strokeWidth={3} />
+            <Icon name="x" className="h-3.5 w-3.5" strokeWidth={3} />
           ) : (
             stepNumber
           )}
@@ -789,13 +774,13 @@ export function FlowUpperTimelineHeader(
               </span>
             ) : null}
             {hasLoop ? (
-              <Repeat
+              <Icon name="repeat"
                 className="h-3 w-3 shrink-0 text-status-warning"
                 aria-hidden="true"
               />
             ) : null}
             {isConversation ? (
-              <MessageSquare
+              <Icon name="message-square"
                 className="h-3 w-3 shrink-0 text-status-accent"
                 aria-hidden="true"
               />
@@ -806,7 +791,7 @@ export function FlowUpperTimelineHeader(
                 title={t(`flowGraph.validation.${turnDiag.severity === 'error' ? 'errors' : 'warnings'}.${turnDiag.count === 1 ? 'one' : 'other'}`, { count: formatNumber(turnDiag.count, locale) })}
                 className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-px text-3xs font-semibold tabular-nums ${turnDiag.severity === 'error' ? 'bg-status-error/14 text-status-error' : 'bg-status-warning/14 text-status-warning'}`}
               >
-                {turnDiag.severity === 'error' ? <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" /> : <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />}
+                {turnDiag.severity === 'error' ? <Icon name="alert-circle" className="h-2.5 w-2.5" aria-hidden="true" /> : <Icon name="alert-triangle" className="h-2.5 w-2.5" aria-hidden="true" />}
                 <span>{String(turnDiag.count)}</span>
               </span>
             ) : null}
@@ -904,7 +889,7 @@ export function FlowUpperTimelineHeader(
               }}
               className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <X className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              <Icon name="x" className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
               <span>{t('flowGraph.timeline.allTurns')}</span>
             </button>
           ) : null}
@@ -923,7 +908,7 @@ export function FlowUpperTimelineHeader(
               title={t('flowGraph.timeline.start')}
               className="flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground"
             >
-              <Play className="h-2.5 w-2.5" fill="currentColor" />
+              <Icon name="play" className="h-2.5 w-2.5" fill="currentColor" />
             </span>
 
             {timelineSegments.map((segment, segIndex) => {
@@ -997,7 +982,7 @@ export function FlowUpperTimelineHeader(
                             {`${segment.round.short_label} · ${segment.round.title}`}
                           </span>
                           <span className="inline-flex items-center gap-0.5 text-4xs text-muted-foreground">
-                            <Repeat
+                            <Icon name="repeat"
                               className="h-2.5 w-2.5 text-status-warning"
                               aria-hidden="true"
                             />
@@ -1078,7 +1063,7 @@ export function FlowUpperTimelineHeader(
                 aria-hidden="true"
                 className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong text-muted-foreground transition-[border-color,color,transform] duration-150 group-hover:scale-105 group-hover:border-primary group-hover:text-primary"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Icon name="plus" className="h-3.5 w-3.5" />
               </span>
               {timelineSegments.length === 0 ? (
                 <span className="text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
@@ -1094,7 +1079,7 @@ export function FlowUpperTimelineHeader(
               title={t('flowGraph.timeline.end')}
               className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-secondary text-muted-foreground"
             >
-              <Square className="h-2.5 w-2.5" fill="currentColor" />
+              <Icon name="square" className="h-2.5 w-2.5" fill="currentColor" />
             </span>
             </div>
 
@@ -1113,7 +1098,7 @@ export function FlowUpperTimelineHeader(
                     }}
                     className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-full border border-dashed border-status-warning/65 bg-status-warning/8 px-2 text-3xs font-medium text-status-warning transition-colors hover:bg-status-warning/16 disabled:cursor-default disabled:hover:bg-status-warning/8"
                   >
-                    <CornerDownLeft className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <Icon name="corner-down-left" className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                     <span>{t('flowGraph.timeline.nextRound')}</span>
                     <span className="text-muted-foreground">{connector.detail}</span>
                   </button>
@@ -1153,9 +1138,9 @@ export function FlowUpperTimelineHeader(
                   : 'border-border bg-card text-foreground hover:bg-accent'
               }`}
             >
-              {errorCount > 0 ? <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                : warningCount > 0 ? <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                : <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />}
+              {errorCount > 0 ? <Icon name="alert-circle" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                : warningCount > 0 ? <Icon name="alert-triangle" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                : <Icon name="check-circle-2" className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />}
               <span>
                 {[...(errorCount > 0 ? ['errors' as const] : []), ...(warningCount > 0 ? ['warnings' as const] : [])]
                   .map((noun) => { const n = noun === 'errors' ? errorCount : warningCount; return t(`flowGraph.validation.${noun}.${n === 1 ? 'one' : 'other'}`, { count: formatNumber(n, locale) }); })
@@ -1179,7 +1164,7 @@ export function FlowUpperTimelineHeader(
                   : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
               }
             >
-              <HelpCircle
+              <Icon name="help-circle"
                 className="h-3 w-3 text-status-warning"
                 aria-hidden="true"
               />

@@ -17,9 +17,8 @@ import type {
 import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
-import { Button, DrawerShell, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { ChevronRight } from 'lucide-react';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './SummaryView';
@@ -177,7 +176,7 @@ function SubAgentsEntry(props: { readonly invocationId: string; readonly count: 
   return (
     <li data-testid={`card-timeline-sub-${invocationId}`}>
       <button type="button" aria-expanded={open} data-testid={`card-timeline-sub-open-${invocationId}`} onClick={toggle} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
-        <ChevronRight aria-hidden="true" className={`mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
+        <Icon name="chevron-right" aria-hidden="true" className={`mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
         <span className="min-w-0 flex-1 tabular-nums text-foreground">{agentName !== null ? `${agentName} ${label}` : label}</span>
       </button>
       {open ? (

@@ -13,12 +13,12 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  Icon,
   getLocale,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { ChevronDown, Repeat } from 'lucide-react';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { formatSessionStop, formatTokensCompact, isSessionEnded, repeatRoundCount, sessionRepeat } from './sessionFormatters';
 
@@ -101,7 +101,7 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
   return (
     <div data-testid="session-rounds-bar" className="mx-4 mt-1 flex min-h-8 items-center justify-between gap-3 text-xs text-muted-foreground">
       <span className="flex min-w-0 items-center gap-2">
-        <Repeat className="size-3.5 shrink-0" aria-hidden="true" />
+        <Icon name="repeat" className="size-3.5 shrink-0" aria-hidden="true" />
         <span data-testid="session-rounds-text" title={parts.join(' · ')} className={`truncate tabular-nums ${stopped !== null ? 'text-foreground' : ''}`}>
           {parts.join(' · ')}
         </span>
@@ -126,7 +126,7 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
         <DropdownMenu>
           <DropdownMenuTrigger variant="ghost" testId="session-rounds-stop" className="h-7 px-2">
             {tr('pause.cost.stop')}
-            <ChevronDown className="size-3 opacity-70" />
+            <Icon name="chevron-down" className="size-3 opacity-70" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" testId="session-rounds-stop-menu">
             <DropdownMenuItem testId="session-rounds-stop-after" disabled={busy || stopAsked || offline} onSelect={(): void => { onStop('after_round'); }}>

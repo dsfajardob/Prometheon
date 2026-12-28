@@ -7,10 +7,9 @@ import type {
   EnableCustomAgentRequest,
   PrepareCustomAgentResponse,
 } from '@prometheon/contracts';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { Download, Play, RefreshCw, ShieldAlert } from 'lucide-react';
 
 const FRAMEWORK_OPTIONS: readonly NativeSelectOption[] = [
   { value: 'Python', label: 'Python' },
@@ -126,13 +125,13 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
         <div className="flex flex-wrap items-center gap-2">
           {helperDownloadUrl !== undefined ? (
             <a href={helperDownloadUrl} download="factory_agent.py" data-testid="custom-agent-download-helper-link" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground">
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('customAgent.download')}</span>
             </a>
           ) : null}
           {onLoadCode !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={loadingCode || disabled} testId="custom-agent-reload-code-btn" onClick={(): void => { void loadCode(); }}>
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="refresh-cw" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t(loadingCode ? 'customAgent.loading' : 'customAgent.reload')}</span>
             </Button>
           ) : null}
@@ -140,7 +139,7 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
       </div>
 
       <Alert className="border-status-warning/35 bg-status-warning/10 text-foreground">
-        <ShieldAlert className="h-4 w-4 text-status-warning" aria-hidden="true" />
+        <Icon name="shield-alert" className="h-4 w-4 text-status-warning" aria-hidden="true" />
         <AlertTitle>{t('customAgent.hostTitle')}</AlertTitle>
         <AlertDescription>{t('customAgent.hostNotice')}</AlertDescription>
       </Alert>
@@ -226,7 +225,7 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
           ) : null}
           {onPrepare !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={disabled || preparing} testId="custom-agent-prepare-btn" onClick={(): void => { void handlePrepareClick(); }}>
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="play" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t(preparing ? 'customAgent.preparing' : 'customAgent.prepare')}</span>
             </Button>
           ) : null}

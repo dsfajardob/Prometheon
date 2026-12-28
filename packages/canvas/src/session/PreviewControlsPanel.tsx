@@ -6,11 +6,21 @@ import type {
 import { Spec002ApiError } from '@prometheon/domain';
 import type { PreviewListQuery } from '@prometheon/domain';
 import {
-  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button, FIELD_CLASS, Textarea,
-  getLocale, translate, useI18n,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  FIELD_CLASS,
+  Icon,
+  Textarea,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { ExternalLink, Image, Play, Square, Terminal, X } from 'lucide-react';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -202,10 +212,10 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-start`} disabled={busy || isActive || needsAccept || client?.startPreview === undefined} onClick={() => { if (previewCmd.length > 0 && !isWarned) { setError(null); setWarningOpen(true); } else { void executeStart(false); } }}><Play className="size-3" aria-hidden="true" /><span>{tr('preview.start')}</span></Button>
-          {canOpen ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-open`} disabled={busy} onClick={() => { const open = client.openPreview; if (open !== undefined) void runAction(async () => { setInstance(await open(instance.id)); }); }}><ExternalLink className="size-3" aria-hidden="true" /><span>{openLabel(instance.mode)}</span></Button> : null}
-          {isActive && client?.stopPreview !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-stop`} disabled={busy} onClick={() => { const stop = client.stopPreview; if (stop !== undefined) void runAction(async () => { setInstance(await stop(instance.id)); }); }}><Square className="size-3" aria-hidden="true" /><span>{tr('preview.stop')}</span></Button> : null}
-          {activeInstanceId !== null && client?.getPreviewLogs !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-logs-toggle`} onClick={() => { setLogsOpen((p) => !p); }}><Terminal className="size-3" aria-hidden="true" /><span>{tr(logsOpen ? 'preview.hideLogs' : 'preview.showLogs')}</span></Button> : null}
+          <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-start`} disabled={busy || isActive || needsAccept || client?.startPreview === undefined} onClick={() => { if (previewCmd.length > 0 && !isWarned) { setError(null); setWarningOpen(true); } else { void executeStart(false); } }}><Icon name="play" className="size-3" aria-hidden="true" /><span>{tr('preview.start')}</span></Button>
+          {canOpen ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-open`} disabled={busy} onClick={() => { const open = client.openPreview; if (open !== undefined) void runAction(async () => { setInstance(await open(instance.id)); }); }}><Icon name="external-link" className="size-3" aria-hidden="true" /><span>{openLabel(instance.mode)}</span></Button> : null}
+          {isActive && client?.stopPreview !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-stop`} disabled={busy} onClick={() => { const stop = client.stopPreview; if (stop !== undefined) void runAction(async () => { setInstance(await stop(instance.id)); }); }}><Icon name="square" className="size-3" aria-hidden="true" /><span>{tr('preview.stop')}</span></Button> : null}
+          {activeInstanceId !== null && client?.getPreviewLogs !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-logs-toggle`} onClick={() => { setLogsOpen((p) => !p); }}><Icon name="terminal" className="size-3" aria-hidden="true" /><span>{tr(logsOpen ? 'preview.hideLogs' : 'preview.showLogs')}</span></Button> : null}
         </div>
       </div>
       {needsAccept ? (
@@ -234,10 +244,10 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
             <div className="flex flex-wrap gap-1.5">
               {attachments.map((att, idx) => (
                 <span key={`${att.hash}-${String(idx)}`} data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-2xs text-secondary-foreground">
-                  <Image className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="font-medium text-foreground">{att.name}</span>
+                  <Icon name="image" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="font-medium text-foreground">{att.name}</span>
                   <span className="tabular-nums text-muted-foreground">{att.sizeBytes < 1024 ? `${String(att.sizeBytes)} B` : `${(att.sizeBytes / 1024).toFixed(1)} KB`}</span>
                   <span className="font-mono text-muted-foreground">{att.assetUrl.slice(0, 24)}</span>
-                  <button type="button" aria-label={tr('preview.remove', { name: att.name })} onClick={() => { setAttachments((prev) => prev.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground"><X className="size-3" aria-hidden="true" /></button>
+                  <button type="button" aria-label={tr('preview.remove', { name: att.name })} onClick={() => { setAttachments((prev) => prev.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground"><Icon name="x" className="size-3" aria-hidden="true" /></button>
                 </span>
               ))}
             </div>

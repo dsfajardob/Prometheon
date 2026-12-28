@@ -22,6 +22,7 @@ import {
   ErrorBanner,
   FIELD_CLASS,
   FieldErrorText,
+  Icon,
   Input,
   PageContainer,
   Panel,
@@ -34,7 +35,6 @@ import {
   translate,
   useI18n,
 } from '@prometheon/ui';
-import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginScopeRow, ScopedPluginSlot, defaultPluginsClient, pluginFields, pluginRows, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
@@ -435,7 +435,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
               <Badge tone="warning" testId="project-settings-dirty-badge">{t('projectSettings.unsaved')}</Badge>
             ) : savedFeedback ? (
               <Badge tone="success" testId="project-settings-saved-badge">
-                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                <Icon name="check-circle-2" className="h-3 w-3" aria-hidden="true" />
                 <span>{t('projectSettings.saved')}</span>
               </Badge>
             ) : undefined
@@ -628,7 +628,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                     testId="project-settings-env-add"
                     onClick={handleAddEnvName}
                   >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t('projectSettings.add')}</span>
                   </Button>
                 </div>
@@ -650,7 +650,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                           onClick={(): void => { updateDraft({ envNames: draft.envNames.filter((item) => item !== envName) }); }}
                           className="inline-flex size-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:text-foreground"
                         >
-                          <X className="size-2.5" aria-hidden="true" />
+                          <Icon name="x" className="size-2.5" aria-hidden="true" />
                         </button>
                       </Badge>
                     ))}
@@ -662,18 +662,18 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Button type="button" variant="ghost" size="sm" disabled={isBusy || !isDirty} testId="project-settings-discard" onClick={handleDiscard}>
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="rotate-ccw" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('projectSettings.discard')}</span>
             </Button>
             <div className="flex items-center gap-2.5">
               {savedFeedback ? (
                 <span role="status" data-testid="project-settings-saved-feedback" className="inline-flex items-center gap-1.5 text-xs text-status-success">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon name="check-circle-2" className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t('projectSettings.settingsSaved')}</span>
                 </span>
               ) : null}
               <Button type="submit" variant="primary" size="sm" disabled={isBusy || !isDirty} testId="project-settings-save">
-                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="save" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t(isBusy ? 'agentForm.saving' : 'pluginScope.saveSettings')}</span>
               </Button>
             </div>

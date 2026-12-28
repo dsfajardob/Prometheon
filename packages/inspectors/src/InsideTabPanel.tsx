@@ -4,9 +4,8 @@ import type {
   InsideChangedEvent, InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessCommandLineRequest, ProcessCommandLineResponse,
   ProcessKind, RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
 } from '@prometheon/contracts';
-import { Badge, Button, Popover, PopoverContent, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Popover, PopoverContent, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Check, ChevronRight, Copy } from 'lucide-react';
 
 // The Inside tab of a run's inspector: the sub-agents the run started, the questions it asked and
 // the processes it left behind. This package never reads the domain: the host passes the read, the
@@ -348,7 +347,7 @@ function CommandBody(props: { readonly state: CommandState; readonly testId: str
           {args.map((arg, i) => <span key={`${String(i)}-${arg}`} className="mr-1 inline-block max-w-full rounded-sm bg-muted px-1 [overflow-wrap:anywhere]">{arg}</span>)}
         </p>
         <Button variant="ghost" size="icon-sm" ariaLabel={copied ? tr('output.copied') : tr('insideTab.command.copy')} onClick={copy} testId={`${testId}-copy`}>
-          {copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
+          {copied ? <Icon name="check" aria-hidden="true" className="size-3.5" /> : <Icon name="copy" aria-hidden="true" className="size-3.5" />}
         </Button>
       </div>
       {facts.length > 0 ? <p className="tabular-nums text-muted-foreground">{facts.join(' · ')}</p> : null}
@@ -447,7 +446,7 @@ function ProcessList(props: ProcessListProps): ReactElement {
   return (
     <section data-testid="inside-processes" className="space-y-1 border-t border-border pt-3">
       <button type="button" aria-expanded={open} onClick={(): void => { setOpen(!open); }} data-testid="inside-processes-toggle" className={cn(ROW, 'pl-1')}>
-        <ChevronRight aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open ? 'rotate-90' : '')} />
+        <Icon name="chevron-right" aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open ? 'rotate-90' : '')} />
         <span className="font-medium text-foreground">{tr('insideTab.processes')}</span>
         <span className="tabular-nums text-muted-foreground">{count(processes.length + more)}</span>
         {left > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${tr('insideTab.leftRunningCount', { n: count(left) })}`}</span> : null}

@@ -1,11 +1,10 @@
 import { memo } from 'react';
 import type { ComponentType, MouseEvent, ReactElement, ReactNode } from 'react';
 import type { FlowNode, NodeCardProps, NodeId, OutputKind, PortSpec } from '@prometheon/contracts';
-import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
-import { ChevronDown, ChevronRight, Workflow } from 'lucide-react';
 import { joinClassNames } from './classNames';
 import type { ZoomDetailTier } from './NodeCardShell';
 import { subflowVersionLabel } from './subflowNodePlugin';
@@ -198,7 +197,7 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
         onClick={stopped(props.onToggleOpen)}
         className="nodrag nopan inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
-        {open ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
+        {open ? <Icon name="chevron-down" className="size-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="size-3.5" aria-hidden="true" />}
       </button>
       <button
         type="button" data-testid={`subflow-frame-header-${frameId}`} aria-pressed={focused} title={tr(live === undefined ? 'nodes.subflow.focusHint' : 'nodes.subflow.openSession')}
@@ -206,7 +205,7 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
         className="nodrag nopan min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <span className={joinClassNames('flex min-w-0 items-center gap-1.5 font-semibold text-foreground', far ? 'text-3xl leading-10' : 'text-xs leading-5')}>
-          {live === undefined ? <Workflow className="size-3.5 shrink-0 text-primary" aria-hidden="true" /> : <Light light={live.light} testId={`subflow-frame-light-${frameId}`} />}
+          {live === undefined ? <Icon name="workflow" className="size-3.5 shrink-0 text-primary" aria-hidden="true" /> : <Light light={live.light} testId={`subflow-frame-light-${frameId}`} />}
           <span className="truncate" title={title}>{title}</span>
           <Badge tone="neutral" testId={`subflow-frame-version-${frameId}`} className="px-1.5 py-0 font-mono text-2xs tabular-nums">
             {subflowVersionLabel(props.pinnedVersion)}

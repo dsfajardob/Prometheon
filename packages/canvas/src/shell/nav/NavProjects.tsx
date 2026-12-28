@@ -10,20 +10,8 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { StatusIndicator, useI18n } from '@prometheon/ui';
+import { Icon, StatusIndicator, useI18n } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
-import {
-  ChevronDown,
-  ChevronRight,
-  Folder,
-  FolderGit2,
-  FolderPlus,
-  GitBranch,
-  HardDrive,
-  Pin,
-  Search,
-  Zap,
-} from 'lucide-react';
 import { resolveApiBaseUrl } from '../../origin';
 import { FolderUnavailableNote } from '../../workspace/FolderUnavailableNote';
 import { getPrimaryFolder, sortProjectsByRecency } from '../../workspace/shared';
@@ -58,7 +46,7 @@ export function PinToggle(props: { readonly pinned: boolean; readonly name: stri
         ? 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-foreground transition-colors hover:bg-sidebar-accent'
         : 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-muted-foreground opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100'}
     >
-      <Pin className="h-3 w-3" aria-hidden="true" />
+      <Icon name="pin" className="h-3 w-3" aria-hidden="true" />
     </button>
   );
 }
@@ -107,7 +95,7 @@ export function ProjectRowDetail(props: {
           key={trigger.id} type="button" data-testid={`sidebar-trigger-${trigger.id}`} data-enabled={trigger.enabled ? 'true' : 'false'}
           onClick={(): void => { useProjectStore.getState().focusTrigger(trigger.id); onOpenProject(project.id); }} className={ROW_LINK}
         >
-          <Zap className={trigger.enabled ? 'h-3 w-3 shrink-0 text-status-accent' : 'h-3 w-3 shrink-0'} aria-hidden="true" />
+          <Icon name="zap" className={trigger.enabled ? 'h-3 w-3 shrink-0 text-status-accent' : 'h-3 w-3 shrink-0'} aria-hidden="true" />
           <span className="truncate">{trigger.name}</span>
         </button>
       ))}
@@ -211,7 +199,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
           onClick={onExpand}
           className={`flex h-8 ${orientation === 'vertical' ? 'w-full' : 'w-8'} cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`}
         >
-          <Folder className="h-4 w-4" aria-hidden="true" />
+          <Icon name="folder" className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
     );
@@ -237,13 +225,13 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
           aria-label={t('shell.sidebar.openFolderLabel')}
           className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
         >
-          <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+          <Icon name="folder-plus" className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
 
       {projects.length + flowCount > SEARCH_FROM_ITEMS ? (
         <div className="relative flex items-center px-0.5 pb-1">
-          <Search className="pointer-events-none absolute left-2.5 h-3 w-3 text-muted-foreground" aria-hidden="true" />
+          <Icon name="search" className="pointer-events-none absolute left-2.5 h-3 w-3 text-muted-foreground" aria-hidden="true" />
           <input
             type="text"
             data-testid="sidebar-search-input"
@@ -267,7 +255,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
           }}
           className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
         >
-          <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <Icon name="folder-plus" className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="truncate">{t('shell.sidebar.openFolder')}</span>
         </button>
       ) : null}
@@ -294,7 +282,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                 }}
                 className="mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >
-                {expanded ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                {expanded ? <Icon name="chevron-down" className="h-3.5 w-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="h-3.5 w-3.5" aria-hidden="true" />}
               </button>
               <button
                 type="button"
@@ -314,7 +302,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
               >
                 <div className="flex min-w-0 items-center justify-between gap-1.5">
                   <span className="inline-flex min-w-0 items-center gap-2">
-                    <FolderGit2
+                    <Icon name="folder-git-2"
                       className={
                         isWorkspaceActive
                           ? 'h-4 w-4 shrink-0 text-primary'
@@ -337,7 +325,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                   >
                     {hasGitBranch ? (
                       <>
-                        <GitBranch
+                        <Icon name="git-branch"
                           className="h-2.5 w-2.5 shrink-0"
                           aria-hidden="true"
                         />
@@ -347,7 +335,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                       </>
                     ) : (
                       <>
-                        <HardDrive
+                        <Icon name="hard-drive"
                           className="h-2.5 w-2.5 shrink-0"
                           aria-hidden="true"
                         />

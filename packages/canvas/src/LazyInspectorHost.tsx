@@ -53,15 +53,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, ErrorBoundary, cn, getLocale, toast, translate, trapTab, useFocusReturn, useI18n, useThemeSlot } from '@prometheon/ui';
-import {
-  ArrowLeftRight,
-  Copy,
-  Plus,
-  SlidersHorizontal,
-  Terminal,
-  Trash2,
-} from 'lucide-react';
+import { Button, DrawerShell, ErrorBoundary, Icon, cn, getLocale, toast, translate, trapTab, useFocusReturn, useI18n, useThemeSlot } from '@prometheon/ui';
 
 export interface LazyInspectorHostProps {
   readonly node: FlowNode;
@@ -447,7 +439,7 @@ export function LazyInspectorHost(
                 : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
             }
           >
-            <Terminal className="h-3 w-3" aria-hidden="true" />
+            <Icon name="terminal" className="h-3 w-3" aria-hidden="true" />
             <span>{t('lazyInspector.inspect')}</span>
           </button>
 
@@ -466,7 +458,7 @@ export function LazyInspectorHost(
                   : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
-              <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+              <Icon name="sliders-horizontal" className="h-3 w-3" aria-hidden="true" />
               <span>{t('lazyInspector.configure')}</span>
             </button>
           ) : null}
@@ -486,7 +478,7 @@ export function LazyInspectorHost(
                   : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
-              <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+              <Icon name="arrow-left-right" className="h-3 w-3" aria-hidden="true" />
               <span>{t('nodeReplace.replace')}</span>
             </button>
           ) : null}
@@ -523,7 +515,7 @@ export function LazyInspectorHost(
             title={t('lazyInspector.addAgent')}
             testId="inspector-connect-agent"
           >
-            <Plus aria-hidden="true" />
+            <Icon name="plus" aria-hidden="true" />
           </Button>
 
           <Button
@@ -540,7 +532,7 @@ export function LazyInspectorHost(
             title={t('lazyInspector.duplicateTitle')}
             testId="inspector-duplicate-node"
           >
-            <Copy aria-hidden="true" />
+            <Icon name="copy" aria-hidden="true" />
           </Button>
 
           {onDeleteNode !== undefined ? (
@@ -563,7 +555,7 @@ export function LazyInspectorHost(
               testId="inspector-delete-node"
               className="hover:bg-destructive/12 hover:text-destructive"
             >
-              <Trash2 aria-hidden="true" />
+              <Icon name="trash-2" aria-hidden="true" />
             </Button>
           ) : null}
         </div>

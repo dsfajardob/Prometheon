@@ -1,21 +1,7 @@
 import type { ReactElement } from 'react';
 import type { AppPage } from '@prometheon/domain';
+import { Icon } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import {
-  BookA,
-  BookOpen,
-  Bot,
-  Eye,
-  Gauge,
-  GitBranch,
-  GitCompare,
-  Home,
-  LayoutDashboard,
-  Search,
-  Settings,
-  Sparkles,
-  Stethoscope,
-} from 'lucide-react';
 
 /** How a navigation lays out its sections: a column (sidebar, rail) or a bar (top bar, dock). */
 export type NavOrientation = 'vertical' | 'horizontal';
@@ -42,81 +28,81 @@ export function getNavPageMeta(page: AppPage): NavPageMeta {
       return {
         label: 'shell.page.home',
         testId: 'nav-item-home',
-        icon: <Home className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="home" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'search':
       return {
         label: 'shell.page.search',
         testId: 'nav-item-search',
-        icon: <Search className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="search" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'dashboard':
       return {
         label: 'shell.page.dashboard',
         testId: 'nav-item-dashboard',
         icon: (
-          <LayoutDashboard className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <Icon name="layout-dashboard" className="h-4 w-4 shrink-0" aria-hidden="true" />
         ),
       };
     case 'watch':
       return {
         label: 'shell.page.watch',
         testId: 'nav-item-watch',
-        icon: <Eye className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="eye" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'agents':
       return {
         label: 'shell.page.agents',
         testId: 'nav-item-agents',
-        icon: <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="bot" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'library':
       return {
         label: 'shell.page.library',
         testId: 'nav-item-library',
-        icon: <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="book-open" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'flows':
       return {
         label: 'shell.page.flows',
         testId: 'nav-item-flows',
-        icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="git-branch" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'builder':
       return {
         label: 'shell.page.builder',
         testId: 'nav-item-builder',
-        icon: <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="sparkles" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'settings':
       return {
         label: 'shell.page.settings',
         testId: 'nav-item-settings',
-        icon: <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="settings" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'glossary':
       return {
         label: 'shell.page.glossary',
         testId: 'nav-item-glossary',
-        icon: <BookA className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="book-a" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'plans':
       return {
         label: 'shell.page.plans',
         testId: 'nav-item-plans',
-        icon: <Gauge className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="gauge" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'diagnostics':
       return {
         label: 'shell.page.diagnostics',
         testId: 'nav-item-diagnostics',
-        icon: <Stethoscope className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="stethoscope" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'compare':
       return {
         label: 'shell.page.compare',
         testId: 'nav-item-compare',
-        icon: <GitCompare className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="git-compare" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     default:
       return page satisfies never;

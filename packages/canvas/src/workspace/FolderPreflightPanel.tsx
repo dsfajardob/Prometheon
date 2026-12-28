@@ -1,8 +1,7 @@
 import type { ReactElement } from 'react';
 import type { FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
-import { AlertTriangle, CheckCircle2, RefreshCw, X, XCircle } from 'lucide-react';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -21,9 +20,9 @@ const categoryHint = (c: FolderPreflightCategory): string => tr(`preflight.hint.
 const statusWord = (s: FolderPreflightStatus): string => tr(`preflight.status.${s}`);
 const statusTone = (s: FolderPreflightStatus): BadgeTone => (s === 'Pass' ? 'success' : s === 'Warn' ? 'warning' : 'danger');
 function StatusIcon({ status }: { readonly status: FolderPreflightStatus }): ReactElement {
-  if (status === 'Pass') return <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />;
-  if (status === 'Warn') return <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />;
-  return <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-error" aria-hidden="true" />;
+  if (status === 'Pass') return <Icon name="check-circle-2" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />;
+  if (status === 'Warn') return <Icon name="alert-triangle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />;
+  return <Icon name="x-circle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-error" aria-hidden="true" />;
 }
 
 export function FolderPreflightPanel(props: FolderPreflightPanelProps): ReactElement {
@@ -51,9 +50,9 @@ export function FolderPreflightPanel(props: FolderPreflightPanelProps): ReactEle
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <Button type="button" variant="secondary" size="xs" disabled={loading} testId="preflight-refresh-button" onClick={onRefresh}>
-            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /><span>{loading ? tr('preflight.checking') : tr('preflight.refresh')}</span>
+            <Icon name="refresh-cw" className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /><span>{loading ? tr('preflight.checking') : tr('preflight.refresh')}</span>
           </Button>
-          {onClose !== undefined ? <Button type="button" variant="ghost" size="icon-sm" ariaLabel={tr('preflight.close')} testId="preflight-close-button" onClick={onClose}><X className="h-3.5 w-3.5" aria-hidden="true" /></Button> : null}
+          {onClose !== undefined ? <Button type="button" variant="ghost" size="icon-sm" ariaLabel={tr('preflight.close')} testId="preflight-close-button" onClick={onClose}><Icon name="x" className="h-3.5 w-3.5" aria-hidden="true" /></Button> : null}
         </div>
       </div>
       {errorMessage !== undefined && errorMessage !== null && errorMessage.trim().length > 0 ? <div className="mt-2.5"><ErrorBanner title={tr('preflight.failed')} messages={[errorMessage]} testId="preflight-error-banner" /></div> : null}

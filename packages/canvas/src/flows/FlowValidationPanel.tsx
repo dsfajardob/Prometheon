@@ -1,8 +1,7 @@
 import type { ReactElement } from 'react';
 import type { FlowNode, FlowTurnDef, ValidationDiagnostic } from '@prometheon/contracts';
 import type { ValidationFinding } from '@prometheon/domain';
-import { Badge, formatNumber, useI18n } from '@prometheon/ui';
-import { AlertCircle, AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { Badge, Icon, formatNumber, useI18n } from '@prometheon/ui';
 import { diagnosticText } from './validationWords';
 
 export interface FlowValidationPanelProps {
@@ -43,13 +42,13 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
           {isValidating ? <span className="text-3xs text-muted-foreground">{t('flowGraph.validation.checking')}</span> : null}
         </div>
         <button type="button" data-testid="flow-validation-panel-close" aria-label={t('flowGraph.validation.close')} onClick={onClose} className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
+          <Icon name="x" className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {ordered.length === 0 ? (
           <div data-testid="flow-validation-empty" className="flex items-center gap-2 rounded-lg bg-status-success/10 px-3 py-2.5 text-xs text-status-success">
-            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <Icon name="check-circle-2" className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t('flowGraph.validation.empty')}</span>
           </div>
         ) : (
@@ -65,7 +64,7 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
                     disabled={!clickable} onClick={(): void => { onSelectDiagnostic(d); }}
                     className={`flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${isErr ? 'border-status-error/35 bg-status-error/8 hover:bg-status-error/14' : 'border-status-warning/35 bg-status-warning/8 hover:bg-status-warning/14'} ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
                   >
-                    {isErr ? <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-error" aria-hidden="true" /> : <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />}
+                    {isErr ? <Icon name="alert-circle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-error" aria-hidden="true" /> : <Icon name="alert-triangle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />}
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge tone={isErr ? 'danger' : 'warning'}>{t(isErr ? 'flowGraph.validation.error' : 'flowGraph.validation.warning')}</Badge>

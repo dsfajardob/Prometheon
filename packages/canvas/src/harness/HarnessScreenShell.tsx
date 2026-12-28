@@ -17,13 +17,13 @@ import {
   AlertTitle,
   Badge,
   Button,
+  Icon,
   PageContainer,
   PageHeader,
   SectionHeading,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { ArrowLeft } from 'lucide-react';
 import {
   DefaultHarnessCommandDisplay,
   ReportMeterItem,
@@ -224,7 +224,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
             ? {
                 eyebrow: (
                   <Button variant="ghost" size="sm" onClick={onBack} testId="harness-back-to-agents" className="-ml-2.5">
-                    <ArrowLeft aria-hidden="true" />
+                    <Icon name="arrow-left" aria-hidden="true" />
                     <span>{t('harnessScreen.back')}</span>
                   </Button>
                 ),

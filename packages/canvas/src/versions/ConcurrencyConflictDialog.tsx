@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ConcurrencyConflictPayload } from '@prometheon/contracts';
-import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, useI18n } from '@prometheon/ui';
-import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react';
+import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, Icon, useI18n } from '@prometheon/ui';
 
 export interface ConcurrencyConflictDialogProps {
   readonly open: boolean;
@@ -26,7 +25,7 @@ export function ConcurrencyConflictDialog(p: ConcurrencyConflictDialogProps): Re
       <DialogContent testId="concurrency-conflict-dialog" showCloseButton={!busy} className="max-w-xl">
         <DialogHeader>
           <div className="flex items-center gap-2">
-            <AlertTriangle className="size-4 shrink-0 text-status-warning" aria-hidden="true" />
+            <Icon name="alert-triangle" className="size-4 shrink-0 text-status-warning" aria-hidden="true" />
             <DialogTitle>{t(`conflictDialog.title.${p.entityKindLabel}`)}</DialogTitle>
             <Badge tone="warning" variant="outline" className="ml-auto tabular-nums">{`v${String(p.conflict.current_revision)}`}</Badge>
           </div>
@@ -38,7 +37,7 @@ export function ConcurrencyConflictDialog(p: ConcurrencyConflictDialogProps): Re
           {p.conflict.changes.length > 0 ? (
             <div className="space-y-1.5">
               <button type="button" data-testid="concurrency-conflict-toggle-changes" onClick={(): void => { setDetailsOpen((d) => !d); }} className="inline-flex cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground hover:text-foreground">
-                {detailsOpen ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
+                {detailsOpen ? <Icon name="chevron-down" className="size-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="size-3.5" aria-hidden="true" />}
                 <span className="tabular-nums">{t(p.conflict.changes.length === 1 ? 'conflictDialog.fields.one' : 'conflictDialog.fields.other', { n: p.conflict.changes.length })}</span>
               </button>
               {detailsOpen ? (

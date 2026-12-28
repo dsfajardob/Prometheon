@@ -9,9 +9,8 @@ import { createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, r
 import type { AssetCatalogApiClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
-import { Badge, Button, DrawerShell, FIELD_CLASS, getLocale, isDialogOpen, isEditableElementFocused, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Maximize2, Minimize2 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { formatCardKindLabel } from './sessionFormatters';
 
@@ -377,7 +376,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
           <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{card.title}</h2>
           {controls}
           <Button variant="ghost" size="sm" testId="card-diff-collapse" className="ml-auto" onClick={() => { expandCardDiff(false); }}>
-            <Minimize2 />
+            <Icon name="minimize-2" />
             {tr('cardDiff.collapse')}
           </Button>
         </div>
@@ -400,7 +399,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
           <>
             {controls}
             <Button variant="ghost" size="icon-sm" testId="card-diff-expand" ariaLabel={tr('cardDiff.expand')} title={tr('cardDiff.expand')} onClick={() => { expandCardDiff(true); }}>
-              <Maximize2 />
+              <Icon name="maximize-2" />
             </Button>
           </>
         )}

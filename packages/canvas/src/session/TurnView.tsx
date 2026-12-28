@@ -39,8 +39,7 @@ import {
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
@@ -296,7 +295,7 @@ function FlowStepChildren(props: { readonly session: Session; readonly steps: re
               <>
                 <Button variant="secondary" size="xs" testId={`turn-flow-step-go-on-${step.node_id}`} onClick={open}>{t('turn.goOnInside')}</Button>
                 <Button variant="ghost" size="xs" testId={`turn-flow-step-restart-${step.node_id}`} disabled={busyNode !== null} onClick={() => { restart(step.node_id); }}>
-                  <RotateCcw />
+                  <Icon name="rotate-ccw" />
                   {t('turn.startAgain')}
                 </Button>
               </>
@@ -623,7 +622,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <div className="flex flex-wrap items-center gap-1.5">
             {canReviseSpec ? (
               <Button variant="secondary" testId="turn-revise-spec-button" onClick={() => { setReviseError(null); setReviseOpen(true); }}>
-                <FileText />
+                <Icon name="file-text" />
                 {t('turn.reviseSpec')}
               </Button>
             ) : null}
@@ -635,7 +634,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 onEditTurn(turn);
               }}
             >
-              <Pencil />
+              <Icon name="pencil" />
               {t('turn.edit')}
             </Button>
 
@@ -647,7 +646,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   handleCompleteTurn(turn.id, null);
                 }}
               >
-                <Check />
+                <Icon name="check" />
                 {t('turn.completeNoOutput')}
               </Button>
             ) : null}
@@ -662,7 +661,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   });
                 }}
               >
-                <Play />
+                <Icon name="play" />
                 {t('turn.start')}
               </Button>
             ) : null}
@@ -676,7 +675,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   handleCompleteTurn(turn.id, null);
                 }}
               >
-                <Check />
+                <Icon name="check" />
                 {t('turn.approveContinue')}
               </Button>
             ) : null}
@@ -692,7 +691,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   });
                 }}
               >
-                <RotateCcw />
+                <Icon name="rotate-ccw" />
                 {t('turn.retry')}
               </Button>
             ) : null}
@@ -761,7 +760,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {/* Metadata */}
         {reviseNotice !== null ? (
           <div role="status" data-testid="turn-revise-spec-notice" className="flex items-center gap-2 rounded-md border border-status-success/30 bg-status-success/10 px-3 py-1.5 text-xs text-status-success">
-            <Check className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon name="check" className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{reviseNotice}</span>
           </div>
         ) : null}
@@ -796,7 +795,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <div className="col-span-2">
             <dt className="text-xs text-muted-foreground">{t('turn.meta.requires')}</dt>
             <dd className="mt-1 flex items-center gap-1.5 text-foreground">
-              <Check className="size-3.5 text-status-success" />
+              <Icon name="check" className="size-3.5 text-status-success" />
               <span>{turn.requires || t('turn.workspaceReady')}</span>
             </dd>
           </div>
@@ -935,12 +934,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   data-testid="turn-cards-sync-error"
                   className="inline-flex items-center gap-1.5 text-status-error"
                 >
-                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <Icon name="alert-triangle" className="size-3.5 shrink-0" />
                   <span>{cardsSyncError}</span>
                 </span>
               ) : cardsSyncSuccess !== null ? (
                 <span className="inline-flex items-center gap-1.5 text-status-success">
-                  <Check className="size-3.5 shrink-0" />
+                  <Icon name="check" className="size-3.5 shrink-0" />
                   <span>{cardsSyncSuccess}</span>
                 </span>
               ) : null}
@@ -953,7 +952,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 void handleSyncCards();
               }}
             >
-              <Kanban />
+              <Icon name="kanban" />
               {t('turn.syncCards')}
             </Button>
           </div>
@@ -1189,7 +1188,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             variant="secondary"
             disabled={messageText.trim().length === 0}
           >
-            <Send />
+            <Icon name="send" />
             {t('turn.send')}
           </Button>
         </form>

@@ -65,7 +65,6 @@ import {
   withYoloSwitch,
 } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -73,6 +72,7 @@ import {
   Badge,
   Button,
   FIELD_CLASS,
+  Icon,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -1005,7 +1005,7 @@ function NewSessionModalBody(
             disabled={submitting}
             ariaLabel={tr('newSession.close')}
           >
-            <X className="size-4" />
+            <Icon name="x" className="size-4" />
           </Button>
         </div>
 
@@ -1107,7 +1107,7 @@ function NewSessionModalBody(
               {flowLaunch ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 <label className="inline-flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground transition-colors hover:text-foreground">
-                  <Paperclip className="size-3" aria-hidden="true" />
+                  <Icon name="paperclip" className="size-3" aria-hidden="true" />
                   {tr('newSession.attach')}
                   <input
                     type="file"
@@ -1130,7 +1130,7 @@ function NewSessionModalBody(
                   <span key={`${a.name}-${String(idx)}`} data-testid="new-session-attachment" className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-2 text-2xs text-secondary-foreground">
                     {a.name}
                     <button type="button" aria-label={tr('ui.attachment.remove', { name: a.name })} onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))} className="inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground">
-                      <X className="size-2.5" aria-hidden="true" />
+                      <Icon name="x" className="size-2.5" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
@@ -1235,7 +1235,7 @@ function NewSessionModalBody(
                   <p data-testid="new-session-launch-summary" className="text-xs text-muted-foreground">{launchSummary.join(' ')}</p>
                   <Button variant="ghost" size="sm" testId="new-session-change-toggle" ariaPressed={showChange} onClick={() => setShowChange((prev) => !prev)}>
                     {tr('newSession.change')}
-                    <ChevronDown />
+                    <Icon name="chevron-down" />
                   </Button>
                 </div>
                 {showChange ? (
@@ -1270,7 +1270,7 @@ function NewSessionModalBody(
                                 <Badge variant="outline" testId={`new-session-node-${g.slug}-provenance-${node.id}`}>{formatOverrideLayerLabel(g.layer)}</Badge>
                                 {g.layer === 'session' ? (
                                   <Button type="button" variant="link" size="xs" testId={`new-session-node-${g.slug}-reset-${node.id}`} onClick={(): void => { setChoices((c) => setSessionNodeGrant(c, node.id, g.key, null)); }} className="h-auto px-0 py-0 text-2xs">
-                                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('ui.setting.reset')}</span>
+                                    <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('ui.setting.reset')}</span>
                                   </Button>
                                 ) : null}
                               </div>
@@ -1309,7 +1309,7 @@ function NewSessionModalBody(
                       setImportTemplateError(null);
                     }}
                   >
-                    <FileUp />
+                    <Icon name="file-up" />
                     {tr('newSession.importTemplateJson')}
                   </Button>
                 }
@@ -1350,7 +1350,7 @@ function NewSessionModalBody(
                     data-testid={`new-session-template-kanban-${selectedTemplateDoc.template_id}`}
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-status-running/14 px-2 text-2xs font-medium text-status-running"
                   >
-                    <Kanban className="size-3" aria-hidden="true" />
+                    <Icon name="kanban" className="size-3" aria-hidden="true" />
                     <span>{tr('newSession.kanban')}</span>
                   </span>
                 ) : null}
@@ -1361,7 +1361,7 @@ function NewSessionModalBody(
                   data-testid="new-session-templates-error"
                   className="flex items-center gap-1.5 text-2xs text-status-error"
                 >
-                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <Icon name="alert-triangle" className="size-3.5 shrink-0" />
                   <span>{templatesLoadError}</span>
                 </div>
               ) : null}
@@ -1386,7 +1386,7 @@ function NewSessionModalBody(
                           data-testid="new-session-import-template-error"
                           className="flex items-center gap-1.5 text-2xs text-status-error"
                         >
-                          <AlertTriangle className="size-3.5 shrink-0" />
+                          <Icon name="alert-triangle" className="size-3.5 shrink-0" />
                           <span>{importTemplateError}</span>
                         </div>
                       ) : null}
@@ -1431,7 +1431,7 @@ function NewSessionModalBody(
                             const nextChecked = e.target.checked;
                             setCheckedFolderIds((prev) => { const n = new Set(prev); if (nextChecked) n.add(folder.id); else n.delete(folder.id); return n; });
                           }} />
-                          <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                          <Icon name="folder" className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="truncate font-medium text-foreground">{folder.label}</span>
                           <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">{folder.access}</span>
                           {folder.link_status && folder.link_status !== 'Ready' ? (
@@ -1453,7 +1453,7 @@ function NewSessionModalBody(
               )}
               {folderScopeError !== null ? (
                 <div data-testid="new-session-folder-scope-error" className="flex items-center gap-1.5 text-2xs text-status-error">
-                  <AlertTriangle className="size-3.5 shrink-0" /><span>{folderScopeError}</span>
+                  <Icon name="alert-triangle" className="size-3.5 shrink-0" /><span>{folderScopeError}</span>
                 </div>
               ) : null}
             </section>
@@ -1474,7 +1474,7 @@ function NewSessionModalBody(
                       ...deliveryFolders.map((f) => `${f.label} → ${targetBranchByFolderId[f.id] || tr('newSession.itsDefaultBranch')}`),
                     ].join(' · ')}
                   </span>
-                  <ChevronDown className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${workOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+                  <Icon name="chevron-down" className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${workOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
                 {workOpen ? (
                   <div className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
@@ -1521,7 +1521,7 @@ function NewSessionModalBody(
                     testId="new-session-add-turn"
                     onClick={addDraftTurn}
                   >
-                    <Plus />
+                    <Icon name="plus" />
                     {tr('session.addTurn')}
                   </Button>
                 }
@@ -1614,7 +1614,7 @@ function NewSessionModalBody(
                           ariaLabel={tr('ui.attachment.remove', { name: turn.title })}
                           className="hover:text-status-error"
                         >
-                          <Trash2 />
+                          <Icon name="trash-2" />
                         </Button>
                       </div>
                     </div>
@@ -1674,7 +1674,7 @@ function NewSessionModalBody(
                               }}
                               className="inline-flex size-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-primary/20 hover:text-foreground"
                             >
-                              <X className="size-2.5" aria-hidden="true" />
+                              <Icon name="x" className="size-2.5" aria-hidden="true" />
                             </button>
                           </span>
                         ))}
@@ -1686,7 +1686,7 @@ function NewSessionModalBody(
                               testId={`new-session-turn-add-agent-${String(idx)}`}
                               className="h-6 gap-1 rounded-sm px-2 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
                             >
-                              <Plus className="size-3" aria-hidden="true" />
+                              <Icon name="plus" className="size-3" aria-hidden="true" />
                               <span>{tr('newSession.addAgent')}</span>
                             </PopoverTrigger>
                             <PopoverContent
@@ -1709,7 +1709,7 @@ function NewSessionModalBody(
                                   >
                                     <span className="truncate">{agent.name}</span>
                                     {selected ? (
-                                      <Check
+                                      <Icon name="check"
                                         className="size-3.5 shrink-0 text-primary"
                                         aria-hidden="true"
                                       />

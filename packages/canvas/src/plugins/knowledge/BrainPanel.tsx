@@ -2,11 +2,32 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps } from '@prometheon/contracts';
 import {
-  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Badge, Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, ErrorBanner, Field, FieldDescription, FieldLabel,
-  Input, Panel, ToggleGroup, ToggleGroupItem, formatNumber, getLocale, translate, useI18n,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+  ErrorBanner,
+  Field,
+  FieldDescription,
+  FieldLabel,
+  Icon,
+  Input,
+  Panel,
+  ToggleGroup,
+  ToggleGroupItem,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
-import { History, RotateCcw, Search, Trash2 } from 'lucide-react';
 import {
   BRAIN_STATE_NAME_RE, BrainHistoryDrawer, EMPTY_BRAIN_ENTRIES, extractActionError, formatBrainTimestamp,
   formatBrainValue, formatBrainWriter, isNewestActiveWrite, matchesBrainPrefix, parseBrainHistory, parseBrainSnapshot,
@@ -116,7 +137,7 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-56">
-            <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+            <Icon name="search" aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
             <Input type="search" value={prefixFilter} onChange={(e): void => { setPrefixFilter(e.target.value); }} placeholder={t('brain.filterPlaceholder')} ariaLabel={t('brain.filterLabel')} testId="brain-prefix-filter" className="pl-8" />
           </div>
           <Button variant="outline" size="sm" testId="brain-clear-open" onClick={(): void => {
@@ -125,7 +146,7 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
             setClearScopeInput(trimmed.length > 0 ? trimmed : (selectedName ?? ''));
             setClearOpen(true);
           }}>
-            <Trash2 aria-hidden="true" />
+            <Icon name="trash-2" aria-hidden="true" />
             {t('brain.clear')}
           </Button>
         </div>
@@ -173,12 +194,12 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
                   <td className="px-3 py-2 align-top text-right whitespace-nowrap" onClick={(event): void => { event.stopPropagation(); }}>
                     <div className="inline-flex items-center gap-1">
                       <Button variant="ghost" size="xs" ariaLabel={t('brain.historyFor', { name: row.name })} testId={`brain-row-history-${row.name}`} onClick={(): void => { setSelectedName(row.name); }}>
-                        <History aria-hidden="true" />
+                        <Icon name="history" aria-hidden="true" />
                         {t('brain.historyShort')}
                       </Button>
                       {row.canUndo ? (
                         <Button variant="outline" size="xs" disabled={busySeq !== null} testId={`brain-row-undo-${row.name}`} onClick={(): void => { void handleUndo(row.name, row.snapshot.seq); }}>
-                          <RotateCcw aria-hidden="true" />
+                          <Icon name="rotate-ccw" aria-hidden="true" />
                           {t('brain.undo')}
                         </Button>
                       ) : null}

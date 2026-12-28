@@ -7,10 +7,9 @@ import {
   subRunTokensTotal, useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
-import { Button, getLocale, isEditableElementFocused, translate } from '@prometheon/ui';
+import { Button, Icon, getLocale, isEditableElementFocused, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useStoreApi } from '@xyflow/react';
-import { ChevronDown } from 'lucide-react';
 import { formatDurationCompact, formatInsideNotice, formatSubRunStatus, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -248,7 +247,7 @@ export function InsideNodeMark(props: InsideNodeMarkProps): ReactElement {
               ))}
           </span>
         ) : null}
-        <ChevronDown aria-hidden="true" className={`h-2.5 w-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <Icon name="chevron-down" aria-hidden="true" className={`h-2.5 w-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open ? <InsideNodeFrame sessionId={sessionId} invocationId={invocationId} nodeLabel={nodeLabel} anchor={chevron} testId={testId} onClose={close} /> : null}
     </>

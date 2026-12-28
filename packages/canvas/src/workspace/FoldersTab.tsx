@@ -6,15 +6,31 @@ import type {
 } from '@prometheon/contracts';
 import type { GitDeliveryApiClient, Spec002ApiClient } from '@prometheon/domain';
 import {
-  ActionMenu, Badge, Button,
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-  DropdownMenuItem, ErrorBanner, FIELD_CLASS, FieldErrorText, FolderPickerModal, NativeSelect, PageContainer,
-  Panel, SectionHeading, SettingRow, getLocale, translate, useI18n,
+  ActionMenu,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenuItem,
+  ErrorBanner,
+  FIELD_CLASS,
+  FieldErrorText,
+  FolderPickerModal,
+  Icon,
+  NativeSelect,
+  PageContainer,
+  Panel,
+  SectionHeading,
+  SettingRow,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams, NativeSelectOption } from '@prometheon/ui';
-import {
-  CheckCircle2, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, RefreshCw, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
-} from 'lucide-react';
 import { FolderAssetRulesFields } from './FolderAssetRulesFields';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
 import { FolderCommitsCell, useProjectIdentity } from '../home/CommitIdentityChip';
@@ -591,7 +607,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Folder
+                  <Icon name="folder"
                     className="h-4 w-4 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
@@ -613,12 +629,12 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                   {isPrimaryWritableOnDisk ? (
                     <Badge tone="success" testId="primary-writable-indicator">
-                      <Unlock className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="unlock" className="h-3 w-3" aria-hidden="true" />
                       <span>{tr('folders.writable')}</span>
                     </Badge>
                   ) : (
                     <Badge tone="danger" testId="primary-writable-indicator">
-                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="lock" className="h-3 w-3" aria-hidden="true" />
                       <span>{tr('folders.readOnly')}</span>
                     </Badge>
                   )}
@@ -628,7 +644,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       data-testid="primary-git-branch-pill"
                       className="inline-flex items-center gap-1 text-2xs text-muted-foreground"
                     >
-                      <GitBranch className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="git-branch" className="h-3 w-3" aria-hidden="true" />
                       <span className="font-mono">{primaryGitBranch}</span>
                     </span>
                   ) : (
@@ -636,7 +652,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       data-testid="primary-git-branch-pill"
                       className="inline-flex items-center gap-1 text-2xs text-muted-foreground"
                     >
-                      <HardDrive className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="hard-drive" className="h-3 w-3" aria-hidden="true" />
                       <span>{tr('folders.nonGitWorkspace')}</span>
                     </span>
                   )}
@@ -694,7 +710,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   testId="save-subdir-button"
                   className="shrink-0"
                 >
-                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon name="save" className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{savingSubdir ? tr('folders.saving') : tr('folders.saveSubdir')}</span>
                 </Button>
               </div>
@@ -716,7 +732,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     data-testid="subdir-saved-feedback"
                     className="inline-flex items-center gap-1 text-2xs text-status-success"
                   >
-                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                    <Icon name="check-circle-2" className="h-3 w-3" aria-hidden="true" />
                     <span>{tr('folders.subdirSaved')}</span>
                   </span>
                 ) : null}
@@ -839,10 +855,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           headerRight={
             <div className="flex items-center gap-1.5">
               <Button type="button" variant="ghost" size="xs" testId="folders-identity-check" title={tr('folders.checkAgainHint')} onClick={identity.checkAgain}>
-                <RefreshCw className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.checkAgain')}</span>
+                <Icon name="refresh-cw" className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.checkAgain')}</span>
               </Button>
               <Button type="button" variant="secondary" size="xs" disabled={isBusy} testId="add-folder-dialog-button" onClick={(): void => openFolderDialog()}>
-                <Plus className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.add')}</span>
+                <Icon name="plus" className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.add')}</span>
               </Button>
             </div>
           }
@@ -878,7 +894,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Folder
+                        <Icon name="folder"
                           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                           aria-hidden="true"
                         />
@@ -904,11 +920,11 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         </Badge>
                         {targetBranch !== null && targetBranch.trim().length > 0 ? (
                           <Badge variant="outline" testId={`linked-folder-target-branch-${folder.id}`}>
-                            <GitBranch className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.target', { branch: targetBranch })}</span>
+                            <Icon name="git-branch" className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.target', { branch: targetBranch })}</span>
                           </Badge>
                         ) : hasFolderGit ? (
                           <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
-                            <GitBranch
+                            <Icon name="git-branch"
                               className="h-3 w-3"
                               aria-hidden="true"
                             />
@@ -938,7 +954,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                       {checkCmd !== null && checkCmd.trim().length > 0 ? (
                         <p data-testid={`linked-folder-check-cmd-${folder.id}`} className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
-                          <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.check')}</span><code className="font-mono text-foreground">{checkCmd}</code>
+                          <Icon name="terminal" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.check')}</span><code className="font-mono text-foreground">{checkCmd}</code>
                         </p>
                       ) : null}
 
@@ -950,7 +966,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                       {previewCmd.length > 0 || previewPath.length > 0 ? (
                         <p data-testid={`linked-folder-preview-cmd-${folder.id}`} className="inline-flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-                          <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.preview')}</span>
+                          <Icon name="terminal" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.preview')}</span>
                           {previewCmd.length > 0 ? <code className="font-mono text-foreground">{previewCmd}</code> : null}
                           {previewPath.length > 0 ? <code className="font-mono text-foreground">{previewPath}</code> : null}
                         </p>
@@ -978,11 +994,11 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`preflight-trigger-${folder.id}`} onClick={(): void => { if (openPreflightId === folder.id) { setOpenPreflightId(null); } else { void runPreflight(folder.id); } }}>
-                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('folders.canWork')}</span>
+                        <Icon name="shield-check" className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('folders.canWork')}</span>
                       </Button>
                       {offersGitInit(folder) ? (
                         <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`git-init-offer-${folder.id}`} onClick={(): void => setGitInitFolder(folder)}>
-                          <GitBranch className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('folders.setUpGit')}</span>
+                          <Icon name="git-branch" className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('folders.setUpGit')}</span>
                         </Button>
                       ) : null}
                       {isRemoving ? (
@@ -995,7 +1011,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                           testId={`linked-folder-menu-${folder.id}`}
                         >
                           <DropdownMenuItem disabled={isBusy} testId={`edit-linked-folder-${folder.id}`} onSelect={(): void => openFolderDialog(folder)}>
-                            <span>{tr('folders.edit')}</span><Pencil aria-hidden="true" />
+                            <span>{tr('folders.edit')}</span><Icon name="pencil" aria-hidden="true" />
                           </DropdownMenuItem>
                           {!folder.is_primary_output ? (
                             <DropdownMenuItem
@@ -1007,7 +1023,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                               }}
                             >
                               <span>{tr('folders.remove')}</span>
-                              <Trash2 aria-hidden="true" />
+                              <Icon name="trash-2" aria-hidden="true" />
                             </DropdownMenuItem>
                           ) : null}
                         </ActionMenu>
@@ -1187,7 +1203,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 disabled={isBusy}
                 testId="link-folder-submit"
               >
-                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="folder-plus" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
                   {addingFolder ? tr('folders.linking') : tr('folders.linkButton')}
                 </span>
@@ -1287,7 +1303,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     {dialogDraft.ignoredFilesToCopy.map((relPath, idx) => (
                       <span key={relPath} data-testid={`ignored-file-item-${String(idx)}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted px-2 py-0.5 font-mono text-2xs text-foreground">
                         <span>{relPath}</span>
-                        <button type="button" aria-label={tr('folders.removePath', { path: relPath })} data-testid={`ignored-file-remove-${String(idx)}`} onClick={(): void => setDialogDraft((p) => ({ ...p, ignoredFilesToCopy: p.ignoredFilesToCopy.filter((item) => item !== relPath) }))} className="text-muted-foreground hover:text-foreground"><X className="h-3 w-3" aria-hidden="true" /></button>
+                        <button type="button" aria-label={tr('folders.removePath', { path: relPath })} data-testid={`ignored-file-remove-${String(idx)}`} onClick={(): void => setDialogDraft((p) => ({ ...p, ignoredFilesToCopy: p.ignoredFilesToCopy.filter((item) => item !== relPath) }))} className="text-muted-foreground hover:text-foreground"><Icon name="x" className="h-3 w-3" aria-hidden="true" /></button>
                       </span>
                     ))}
                   </div>

@@ -23,19 +23,8 @@ import {
   usePluginsStore,
 } from '@prometheon/domain';
 import type { FlowApiClient } from '@prometheon/domain';
-import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, cn, getLocale, part, translate, useI18n, useThemeSlot } from '@prometheon/ui';
+import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, cn, getLocale, part, translate, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import {
-  Bot,
-  Diamond,
-  FileInput,
-  GitFork,
-  Info,
-  Plus,
-  Repeat,
-  Search,
-  Workflow,
-} from 'lucide-react';
 import { FlowChoiceList } from './FromFlowsWizardModal';
 import { groupPluginAgents } from './paletteHelpers';
 import { formatSubflowTreeFinding } from './subflowProblemWords';
@@ -197,7 +186,7 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     subtitle: 'palette.sub.Input',
     testId: 'palette-add-input',
     icon: (
-      <FileInput
+      <Icon name="file-input"
         className="h-3.5 w-3.5 text-status-running"
         aria-hidden="true"
       />
@@ -208,7 +197,7 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     label: 'inspector.kind.Agent',
     subtitle: 'palette.sub.Agent',
     testId: 'palette-add-harness',
-    icon: <Bot className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
+    icon: <Icon name="bot" className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
     kind: 'LoopController',
@@ -216,7 +205,7 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     subtitle: 'palette.sub.LoopController',
     testId: 'palette-add-loop',
     icon: (
-      <Repeat
+      <Icon name="repeat"
         className="h-3.5 w-3.5 text-status-warning"
         aria-hidden="true"
       />
@@ -228,7 +217,7 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     subtitle: 'palette.sub.Router',
     testId: 'palette-add-router',
     icon: (
-      <GitFork
+      <Icon name="git-fork"
         className="h-3.5 w-3.5 text-status-accent"
         aria-hidden="true"
       />
@@ -239,7 +228,7 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     label: 'inspector.kind.SubFlow',
     subtitle: 'palette.sub.SubFlow',
     testId: 'palette-add-flow',
-    icon: <Workflow className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
+    icon: <Icon name="workflow" className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
     kind: 'AutoGate',
@@ -247,7 +236,7 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     subtitle: 'palette.sub.AutoGate',
     testId: 'palette-add-gate',
     icon: (
-      <Diamond
+      <Icon name="diamond"
         className="h-3.5 w-3.5 text-muted-foreground"
         aria-hidden="true"
       />
@@ -531,7 +520,7 @@ export function FlowGraphPaletteSidebar(
               }}
               className={`inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[opacity,background-color,color] hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${isCardOpen ? 'opacity-100 bg-card text-foreground' : 'opacity-0 group-hover:opacity-100'}`}
             >
-              <Info className="h-3 w-3" aria-hidden="true" />
+              <Icon name="info" className="h-3 w-3" aria-hidden="true" />
             </button>
 
             <button
@@ -544,7 +533,7 @@ export function FlowGraphPaletteSidebar(
               }}
               className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <Plus className="h-3 w-3" aria-hidden="true" />
+              <Icon name="plus" className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -618,7 +607,7 @@ export function FlowGraphPaletteSidebar(
                   </div>
                 </div>
               </div>
-              <Plus
+              <Icon name="plus"
                 className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
                 aria-hidden="true"
               />
@@ -640,7 +629,7 @@ export function FlowGraphPaletteSidebar(
         </div>
 
         <div className="relative flex items-center">
-          <Search
+          <Icon name="search"
             className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground"
             aria-hidden="true"
           />
