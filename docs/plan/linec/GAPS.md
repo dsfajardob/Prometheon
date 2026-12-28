@@ -22,3 +22,4 @@ Merge target for Line C tasks: `epic/EPC-026-line-c` (cut from dev f094c9d5). On
 | C3 review | `plugin check` notice output untested; plugin_check_integration.rs is in no row | C10's row gains crates/flow-daemon/tests/plugin_check_integration.rs |
 | C6 fix check | Notes 7–9: draw caps and moving a destructive first button into the menu → C7; raw <button> → themes SWEEP (PLUGVIEW-01); worker cold start only if a plain pattern is ever cut | as listed |
 | C1-FIX | pack_store API changed: write_lock() → store.writing(); read/record → store.open(id).read()/.record(); check_source_folder → open_source_folder | PACK-01 brief uses the new API when it reuses pack_store.rs for themes |
+| C3 fix round | Command-line caps chosen by the builder: 200 chars a part, 1,000 a command line; ZWNJ/ZWJ stay allowed in notice texts | Accepted (orchestrator); documented in PLUGINS.md by C8 |
