@@ -1,18 +1,4 @@
 {
   "area": "session-s-z",
-  "counts": {
-    "packages/canvas/src/session/SessionChatDrawer.tsx": {"T2":6,"T3":3},
-    "packages/canvas/src/session/SessionGraphView.tsx": {"T2":20,"T3":20},
-    "packages/canvas/src/session/SessionTreeBreadcrumb.tsx": {"T2":1},
-    "packages/canvas/src/session/SessionTurnLine.tsx": {"T2":3,"T3":1},
-    "packages/canvas/src/session/SessionWorkspace.tsx": {"T2":7,"T3":3},
-    "packages/canvas/src/session/ShareableReportModal.tsx": {"T2":1},
-    "packages/canvas/src/session/SpecChecksPanel.tsx": {"T2":1,"T3":1},
-    "packages/canvas/src/session/SummaryView.tsx": {"T2":2,"T3":5},
-    "packages/canvas/src/session/TimelineView.tsx": {"T2":3,"T3":5},
-    "packages/canvas/src/session/TurnGateBanner.tsx": {"T2":1},
-    "packages/canvas/src/session/TurnView.tsx": {"T2":10,"T3":6},
-    "packages/canvas/src/session/UsageView.tsx": {"T2":1},
-    "packages/canvas/src/session/YoloSwitchesPopover.tsx": {"T2":3,"T3":2}
-  }
+  "counts": {}
 }

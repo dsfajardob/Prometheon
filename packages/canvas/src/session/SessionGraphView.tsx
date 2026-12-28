@@ -58,6 +58,7 @@ import {
   PopoverContent,
   PopoverTrigger,
   getLocale,
+  part,
   toast,
   translate,
   useI18n,
@@ -150,7 +151,7 @@ function PauseChecklist(props: { readonly session: Session }): ReactElement {
       <div className="px-1.5 text-2xs font-medium text-muted-foreground">{title}</div>
       {rows.map((row) => (
         <label key={row.key} className={PAUSE_ROW_CLASS}>
-          <input type="checkbox" data-testid={`graph-pause-${row.key}`} checked={targets.some((t) => sameTarget(t, row.target))} onChange={() => { toggle(row.target); }} className="size-3.5 accent-primary" />
+          <input type="checkbox" {...part('checkbox', { state: { checked: targets.some((t) => sameTarget(t, row.target)) } })} data-testid={`graph-pause-${row.key}`} checked={targets.some((t) => sameTarget(t, row.target))} onChange={() => { toggle(row.target); }} className="size-3.5 accent-primary" />
           <span className="truncate">{row.label}</span>
         </label>
       ))}
@@ -165,7 +166,7 @@ function PauseChecklist(props: { readonly session: Session }): ReactElement {
       <PopoverContent align="end" className="w-64 space-y-2 p-2.5">
         <p className="px-1.5 text-2xs text-muted-foreground">{tr('graph.pauses.hint')}</p>
         <label className={PAUSE_ROW_CLASS}>
-          <input type="checkbox" data-testid="graph-pause-every-step" checked={stepMode} onChange={() => { set(targets, !stepMode); }} className="size-3.5 accent-primary" />
+          <input type="checkbox" {...part('checkbox', { state: { checked: stepMode } })} data-testid="graph-pause-every-step" checked={stepMode} onChange={() => { set(targets, !stepMode); }} className="size-3.5 accent-primary" />
           <span>{tr('graph.pauses.everyStep')}</span>
         </label>
         {section(tr('graph.pauses.step'), nodes)}
@@ -534,7 +535,7 @@ const GraphTerminalNode: ComponentType<NodeProps<GraphTerminalFlowNode>> =
     const { t } = useI18n();
     const isStart = data.terminalKind === 'start';
     return (
-      <div className="prometheon-node-card relative flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-card-foreground shadow-card">
+      <div {...part('node-card', { kind: isStart ? 'start' : 'end' })} className="prometheon-node-card relative flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-card-foreground shadow-card">
         <Handle
           type="target"
           position={Position.Left}
@@ -847,6 +848,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       return (
         <div
           key={agentKey}
+          {...part('row', { state: { selected: isAgentSelected } })}
           role="button"
           tabIndex={0}
           data-testid={`graph-turn-agent-${turn.id}-${agentKey}`}
@@ -899,7 +901,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={t('graph.agentInTurn', { agent: exec.agent_name, turn: turn.title })} testId={`graph-inside-${turn.id}-${agentKey}`} recordedCount={liveInvocationId === undefined ? consultInfo?.subAgentCount : null} /> : null}
           </div>
           {offRound ? (
-            <span data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-4xs text-muted-foreground">{t('graph.noCardThisRound')}</span>
+            <span {...part('pill', { tone: 'neutral' })} data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-4xs text-muted-foreground">{t('graph.noCardThisRound')}</span>
           ) : null}
           {working !== undefined ? renderActiveCards(working, `${turn.id}-${agentKey}`) : null}
           {queueAhead?.[agentKey] !== undefined ? (
@@ -918,7 +920,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 </span>
               ) : <span />}
               {agentInvocationId !== undefined && data.onInspectInvocation !== undefined ? (
-                <button type="button" data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { e.stopPropagation(); }} className="inline-flex cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
+                <button type="button" {...part('button', { variant: 'secondary', size: 'xs' })} data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { e.stopPropagation(); }} className="inline-flex cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
               ) : null}
             </div>
           ) : null}
@@ -953,6 +955,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                   <button
                     key={target}
                     type="button"
+                    {...part('chip', { tone: 'accent', state: { selected: isTargetActive || isMatchedTarget } })}
                     data-testid={chipTestId}
                     data-consult-active={isTargetActive ? 'true' : undefined}
                     title={t('graph.jumpTo', { name: target })}
@@ -1071,7 +1074,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             <span>{t('graph.autoGate')}</span>
           </div>
         ) : turn.human_gate || data.needsYou ? (
-          <div data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-2xs text-secondary-foreground">
+          <div {...part('well')} data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-2xs text-secondary-foreground">
             <div className="flex items-center gap-2">
               <Icon name="user" className="h-3.5 w-3.5 text-status-warning" />
               <span>{t(data.needsYou ? 'palette.needsYou' : 'graph.waitsForYou')}</span>
@@ -1083,7 +1086,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             )}
           </div>
         ) : hasLoop ? (
-          <div className="mt-2.5 rounded-lg border border-dashed border-border-strong bg-muted/50 p-2.5">
+          <div {...part('loop-frame')} className="mt-2.5 rounded-lg border border-dashed border-border-strong bg-muted/50 p-2.5">
             <div className="mb-2 flex items-center justify-between gap-2 text-3xs">
               <div className="flex items-center gap-1.5 font-medium text-card-foreground">
                 <Icon name="repeat" className="h-3 w-3 text-status-warning" />
@@ -1100,6 +1103,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             </div>
             <div className="flex items-center gap-0.5">
               <div
+                {...part('card')}
                 data-testid={`session-graph-loop-router-${turn.id}`}
                 className="flex shrink-0 items-center gap-0.5 rounded-md bg-card px-1.5 py-1 text-3xs font-medium text-card-foreground shadow-card"
               >
@@ -1153,6 +1157,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               <button
                 key={chip.childSessionId}
                 type="button"
+                {...part('chip', { tone: 'neutral' })}
                 data-testid={`graph-handover-chip-${chip.childSessionId}`}
                 title={t('graph.handedBack', { name: chip.label })}
                 onClick={(e) => { e.stopPropagation(); data.onOpenHandover?.(chip.childSessionId); }}
@@ -2052,11 +2057,13 @@ function SessionGraphCanvasInner(props: {
       className={`relative h-[clamp(480px,60vh,760px)] min-h-[480px] w-full overflow-hidden rounded-lg border border-border ${canvasBgClass}`}
     >
       <div
+        {...part('hud')}
         data-testid="session-graph-hud"
         className="absolute right-3 top-3 z-10 flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-pop backdrop-blur-md"
       >
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'xs', state: { pressed: followActive } })}
           data-testid="session-graph-follow"
           aria-pressed={followActive}
           title={t('graph.followTitle')}
@@ -2071,6 +2078,7 @@ function SessionGraphCanvasInner(props: {
         </button>
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'xs' })}
           data-testid="session-graph-reset-layout"
           title={t('graph.tidyTitle')}
           onClick={handleResetLayout}
@@ -2081,6 +2089,7 @@ function SessionGraphCanvasInner(props: {
         </button>
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'xs' })}
           data-testid="session-graph-fit"
           title={t('graph.fitTitle')}
           onClick={() => {
@@ -2101,6 +2110,7 @@ function SessionGraphCanvasInner(props: {
         <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
           data-testid="session-graph-zoom-out"
           aria-label={t('graph.zoomOut')}
           title={t('graph.zoomOut')}
@@ -2115,6 +2125,7 @@ function SessionGraphCanvasInner(props: {
         </button>
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'xs' })}
           data-testid="session-graph-zoom-reset"
           aria-label={t('graph.zoomReset')}
           title={t('graph.zoomReset')}
@@ -2130,6 +2141,7 @@ function SessionGraphCanvasInner(props: {
         </button>
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
           data-testid="session-graph-zoom-in"
           aria-label={t('graph.zoomIn')}
           title={t('graph.zoomIn')}
@@ -2159,6 +2171,7 @@ function SessionGraphCanvasInner(props: {
                   {t('graph.heat')}
                 </span>
                 <select
+                  {...part('field', { size: 'sm' })}
                   aria-label={t('graph.heatLabel')}
                   value={heatMode}
                   onChange={(e) => {
@@ -2180,6 +2193,7 @@ function SessionGraphCanvasInner(props: {
               </label>
               <button
                 type="button"
+                {...part('button', { variant: 'ghost', size: 'sm', state: { pressed: !showTalkLines } })}
                 data-testid="graph-toggle-talk-lines"
                 aria-pressed={!showTalkLines}
                 onClick={onToggleTalkLines}
@@ -2665,12 +2679,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="text-xs text-muted-foreground">{tr('graph.focus')}</span>
           <div
+            {...part('toggle-group', { size: 'xs' })}
             role="group"
             aria-label={tr('graph.focusLabel')}
             className="inline-flex flex-wrap gap-0.5 rounded-md bg-muted p-0.5"
           >
             <button
               type="button"
+              {...part('toggle-item', { size: 'xs', state: { pressed: filterMode === 'ALL' } })}
               data-testid="graph-filter-all"
               aria-pressed={filterMode === 'ALL'}
               onClick={() => {
@@ -2698,6 +2714,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 <button
                   key={turn.id}
                   type="button"
+                  {...part('toggle-item', { size: 'xs', state: { pressed: active } })}
                   data-testid={`graph-filter-turn-${turn.id}`}
                   aria-pressed={active}
                   aria-label={tr('flowGraph.timeline.focusRound', { round: turn.title })}
@@ -2727,6 +2744,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 <button
                   key={round}
                   type="button"
+                  {...part('toggle-item', { size: 'xs', state: { pressed: active } })}
                   data-testid={`graph-filter-round-${String(round)}`}
                   aria-pressed={active}
                   onClick={() => {
@@ -2750,12 +2768,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         <LiveOverflowNote />
         <PauseChecklist session={session} />
         <div
+          {...part('toggle-group', { size: 'xs' })}
           role="group"
           aria-label={tr('graph.graphOrList')}
           className="inline-flex gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
             type="button"
+            {...part('toggle-item', { size: 'xs', state: { pressed: viewMode === 'graph' } })}
             aria-pressed={viewMode === 'graph'}
             onClick={() => {
               setViewMode('graph');
@@ -2769,6 +2789,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           </button>
           <button
             type="button"
+            {...part('toggle-item', { size: 'xs', state: { pressed: viewMode === 'list' } })}
             aria-pressed={viewMode === 'list'}
             onClick={() => {
               setViewMode('list');
@@ -2881,6 +2902,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       {/* Interactive Turn & Agent Detail Panel */}
       {inspectedTurn !== null ? (
         <div
+          {...part('panel')}
           data-testid="graph-inspector-strip"
           className="space-y-3 rounded-lg border border-border bg-card px-4 py-3.5 text-xs text-card-foreground shadow-card"
         >
@@ -2943,6 +2965,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   <button
                     key={agentKey}
                     type="button"
+                    {...part('chip', { tone: 'neutral', state: { selected: isSelected } })}
                     data-testid={`graph-inspector-agent-chip-${agentKey}`}
                     aria-pressed={isSelected}
                     onClick={() => {
@@ -2966,6 +2989,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
 
           {resolvedSelectedAgent !== null ? (
             <div
+              {...part('well')}
               data-testid="graph-agent-detail-panel"
               className="grid gap-4 rounded-md bg-muted/50 p-3 md:grid-cols-2"
             >
@@ -2975,7 +2999,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     <span className="text-xs font-semibold text-foreground">
                       {resolvedSelectedAgent.agent_name}
                     </span>
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs text-secondary-foreground">
+                    <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs text-secondary-foreground">
                       {resolvedSelectedAgent.agent_role}
                     </span>
                     {selectedAgentTurnCount >= 2 ? (
@@ -3049,6 +3073,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                         <button
                           key={target}
                           type="button"
+                          {...part('chip', { tone: 'accent' })}
                           data-testid={`graph-consult-target-${target}`}
                           onClick={() => {
                             handleJumpToConsultTarget(inspectedTurn.id, target);
@@ -3062,6 +3087,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                       ) : (
                         <span
                           key={target}
+                          {...part('chip', { tone: 'neutral' })}
                           data-testid={`graph-consult-target-${target}`}
                           className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 text-2xs text-muted-foreground"
                         >
@@ -3085,7 +3111,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                           <span className="font-medium text-foreground">
                             {output.label}
                           </span>
-                          <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">
+                          <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">
                             {output.kind}
                           </span>
                         </div>
@@ -3103,7 +3129,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               </div>
             </div>
           ) : inspectedTurn.outputs.length > 0 ? (
-            <div className="space-y-1.5 rounded-md bg-muted/50 p-3">
+            <div {...part('well')} className="space-y-1.5 rounded-md bg-muted/50 p-3">
               <div className="text-xs font-medium text-muted-foreground">
                 {tr('graph.recordedOutputs')}
               </div>
@@ -3114,7 +3140,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                       <span className="font-medium text-foreground">
                         {output.label}
                       </span>
-                      <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">
+                      <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">
                         {output.kind}
                       </span>
                     </div>

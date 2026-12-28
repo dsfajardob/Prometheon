@@ -17,7 +17,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import { PromptSourcesSummary } from '@prometheon/inspectors';
-import { Badge, Button, SectionHeading, StatTile, useI18n } from '@prometheon/ui';
+import { Badge, Button, SectionHeading, StatTile, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatDurationCompact,
@@ -368,6 +368,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                   <td className="px-3 py-1.5">
                     <button
                       type="button"
+                      {...part('link')}
                       data-testid={`usage-session-inside-${row.session_id}`}
                       onClick={() => { openTreeSession(client, row.session_id, 'usage'); }}
                       className="cursor-pointer rounded-sm py-1 text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"

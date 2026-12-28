@@ -22,6 +22,7 @@ import {
   getLocale,
   isDialogOpen,
   isEditableElementFocused,
+  part,
   translate,
   useAttachmentHost,
   useI18n,
@@ -165,6 +166,7 @@ function AttributionLink(props: { readonly text: string; readonly testId: string
   return (
     <button
       type="button"
+      {...part('link')}
       data-testid={props.testId}
       title={words.changeAnswers}
       onClick={openOrchestratorSettings}
@@ -206,11 +208,11 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
         return (
           <li key={id} className="min-w-0 max-w-full">
             {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : fileNames[id]?.picture === true ? (
-              <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block rounded-md', FOCUS_RING)}>
+              <a {...part('link')} href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block rounded-md', FOCUS_RING)}>
                 <img src={artifacts.contentUrl(id)} alt={name} loading="lazy" data-testid={`chat-picture-${id}`} className="max-h-32 max-w-full rounded-md border border-border" />
               </a>
             ) : (
-              <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block truncate rounded-sm text-primary underline-offset-2 hover:underline', FOCUS_RING)}>{name}</a>
+              <a {...part('link')} href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block truncate rounded-sm text-primary underline-offset-2 hover:underline', FOCUS_RING)}>{name}</a>
             )}
           </li>
         );
@@ -636,10 +638,11 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
 
         <div className="relative mt-3 flex flex-col gap-2">
           {listOpen ? (
-            <ul id={listId} role="listbox" aria-label={words.mentions} data-testid="chat-mention-list" className="absolute inset-x-0 bottom-full z-10 mb-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-pop">
+            <ul {...part('popover', { state: 'open' })} id={listId} role="listbox" aria-label={words.mentions} data-testid="chat-mention-list" className="absolute inset-x-0 bottom-full z-10 mb-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-pop">
               {candidates.map((target, index) => (
                 <li
                   key={target.node_id}
+                  {...part('row', { state: { selected: index === active } })}
                   id={`${listId}-${String(index)}`}
                   role="option"
                   aria-selected={index === active}
@@ -655,10 +658,11 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           {files.length === 0 ? null : (
             <ul className="flex flex-wrap gap-1" data-testid="chat-composer-files">
               {files.map((file, index) => (
-                <li key={`${file.name}-${String(index)}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
+                <li key={`${file.name}-${String(index)}`} {...part('chip', { tone: 'neutral' })} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
                   <span className="truncate" title={file.name}>{file.name}</span>
                   <button
                     type="button"
+                    {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                     aria-label={words.remove(file.name)}
                     onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); setNotice(null); composerRef.current?.focus(); }}
                     className={cn('rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', FOCUS_RING)}
@@ -676,6 +680,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           <AttachmentPasteZone upload={uploadPicture} attachments={pictures} onAttachmentsChange={setPictures} disabled={sending} testId="chat-pictures">
           <textarea
             ref={composerRef}
+            {...part('field')}
             rows={3}
             value={draft}
             data-testid="chat-composer"
@@ -693,7 +698,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           />
           </AttachmentPasteZone>
           <div className="flex items-center gap-2">
-            <input ref={fileInputRef} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+            <input ref={fileInputRef} {...part('field')} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
             <Button variant="ghost" size="icon-sm" ariaLabel={words.attach} title={words.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
               <Icon name="paperclip" />
             </Button>

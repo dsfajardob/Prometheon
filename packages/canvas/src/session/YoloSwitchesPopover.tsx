@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardId, SessionCard, YoloConfig } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, Icon, Popover, PopoverContent, PopoverTrigger, TermHint, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, Icon, Popover, PopoverContent, PopoverTrigger, TermHint, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { isYoloOn } from '@prometheon/domain';
 import type { YoloSwitchKind } from '@prometheon/domain';
@@ -69,6 +69,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
                 <input
                   type="checkbox"
                   role="switch"
+                  {...part('switch', { state: { checked } })}
                   aria-checked={checked}
                   data-testid={`${testId}-switch-${s.kind}`}
                   checked={checked}
@@ -134,6 +135,7 @@ export function ReviewLater(props: { readonly cards: readonly SessionCard[] }): 
                 <li key={c.id}>
                   <button
                     type="button"
+                    {...part('row')}
                     data-testid={`session-review-later-card-${c.code}`}
                     onClick={() => { setDetailId(c.id); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -185,6 +187,7 @@ export function BlockedBanner(props: {
               {onOpenBoard !== undefined ? (
                 <button
                   type="button"
+                  {...part('chip', { tone: 'warning' })}
                   data-testid={`session-blocked-card-${c.code}`}
                   onClick={onOpenBoard}
                   className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -192,7 +195,7 @@ export function BlockedBanner(props: {
                   <BlockedCardLabel card={c} />
                 </button>
               ) : (
-                <span data-testid={`session-blocked-card-${c.code}`} className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground">
+                <span {...part('chip', { tone: 'warning' })} data-testid={`session-blocked-card-${c.code}`} className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground">
                   <BlockedCardLabel card={c} />
                 </span>
               )}

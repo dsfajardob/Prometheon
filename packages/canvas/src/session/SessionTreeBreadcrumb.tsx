@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { Session, SessionId, SessionTreeResponse, SessionTreeRow, SessionViewTab } from '@prometheon/contracts';
 import { useNavigationStore, useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { getLocale, translate } from '@prometheon/ui';
+import { getLocale, part, translate } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { formatSessionStop } from './sessionFormatters';
 
@@ -107,6 +107,7 @@ export function SessionTreeBreadcrumb(props: {
         <Fragment key={id}>
           <button
             type="button"
+            {...part('button', { variant: 'ghost', size: 'xs' })}
             data-testid={`session-tree-crumb-${id}`}
             onClick={() => { openTreeSession(client, id); }}
             className="max-w-56 cursor-pointer truncate rounded-sm px-1 py-0.5 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"

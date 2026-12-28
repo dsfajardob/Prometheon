@@ -17,7 +17,7 @@ import {
   buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
-import { Badge, Button, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatClockTime,
@@ -332,7 +332,7 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
     words.doing,
     `${formatClockTime(subRun.started_at_utc_ms)}–${ended === null ? '…' : formatClockTime(ended)}`,
     node.hiddenBelow > 0 ? translate(getLocale(), 'usage.moreInside', { n: node.hiddenBelow }) : null,
-  ].filter((part): part is string => part !== null).join(' · ');
+  ].filter((item): item is string => item !== null).join(' · ');
   // The words sit after the bar, else before it, else on it.
   const metaPlace = endPct <= 70 ? { left: `${endPct.toFixed(2)}%` } : leftPct >= 30 ? { right: `${(100 - leftPct).toFixed(2)}%` } : { left: `${leftPct.toFixed(2)}%` };
   return (
@@ -341,7 +341,7 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
         <span className="truncate">{title}</span>
         {mode !== null ? <span data-testid={`timeline-sub-mode-${subRun.id}`} className="shrink-0 text-2xs text-muted-foreground">{mode}</span> : null}
       </div>
-      <div className="relative col-span-10 h-6 rounded-sm bg-muted/30">
+      <div {...part('well')} className="relative col-span-10 h-6 rounded-sm bg-muted/30">
         <span
           role="img"
           data-testid={`timeline-sub-bar-${subRun.id}`}
@@ -597,7 +597,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   <div className="col-span-2 truncate pr-2 text-xs font-medium text-foreground">
                     {agentName}
                   </div>
-                  <div className="relative col-span-10 h-6 rounded-sm bg-muted/50">
+                  <div {...part('well')} className="relative col-span-10 h-6 rounded-sm bg-muted/50">
                     {agentSpans.map((span) => {
                       const leftPct = Math.max(
                         0,
@@ -621,6 +621,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         <button
                           key={span.id}
                           type="button"
+                          {...part('timeline-item', { state: { selected: isSelected } })}
                           data-testid={`timeline-span-${span.id}`}
                           data-span-kind={span.kind}
                           data-auto-approved={auto ? 'true' : undefined}
@@ -652,6 +653,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         <button
                           key={`sub-${span.id}`}
                           type="button"
+                          {...part('button', { variant: 'ghost', size: 'xs', state: { open } })}
                           data-testid={`timeline-sub-open-${span.id}`}
                           aria-expanded={open}
                           aria-label={t(`timeline.sub${open ? 'Hide' : 'Show'}.${count === 1 ? 'one' : 'other'}`, { n: count, name: `${span.agent_name} · ${span.label}` })}
@@ -667,6 +669,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                     {agentSpans.filter((span) => span.id === hoveredSpanId).map((span) => (
                       <div
                         key={`tip-${span.id}`}
+                        {...part('tooltip')}
                         role="tooltip"
                         data-testid="timeline-tooltip"
                         style={{ left: `${Math.max(0, Math.min(80, ((span.start_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
@@ -735,7 +738,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
 
       {/* Selected span inspector */}
       {selectedSpan !== null ? (
-        <div className="flex items-center justify-between gap-4 rounded-md bg-muted/50 px-4 py-3 text-xs">
+        <div {...part('well')} className="flex items-center justify-between gap-4 rounded-md bg-muted/50 px-4 py-3 text-xs">
           <div>
             <div className="font-medium text-foreground">
               {selectedSpan.agent_name} &middot; {selectedSpan.label}
@@ -772,7 +775,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {activityEntries.length > 0 ? (
-        <section data-testid="timeline-activity-section" className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
+        <section {...part('card')} data-testid="timeline-activity-section" className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-foreground">{t('turn.activity')}</h3>
             <span className="text-2xs tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
@@ -809,7 +812,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
 
       {/* Collapsible table */}
       <details className="text-xs">
-        <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
+        <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
           {t('timeline.asTable')}
         </summary>
         <div className="mt-3 overflow-x-auto">

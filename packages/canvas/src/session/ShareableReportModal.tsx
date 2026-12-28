@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { SessionId, ShareableReportPart, ShareableReportPreview, ShareableReportRequest } from '@prometheon/contracts';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatByteSize } from './sessionFormatters';
 
@@ -50,10 +50,10 @@ export function ShareableReportModal(props: ShareableReportModalProps): ReactEle
 
   const sections = loaded?.sessionId === sessionId ? loaded.preview.sections : [];
   const kept = sections.filter((s) => !excluded.has(s.part));
-  const toggle = (part: ShareableReportPart, on: boolean): void => {
+  const toggle = (reportPart: ShareableReportPart, on: boolean): void => {
     setExcluded((prev) => {
       const next = new Set(prev);
-      if (on) next.delete(part); else next.add(part);
+      if (on) next.delete(reportPart); else next.add(reportPart);
       return next;
     });
   };
@@ -90,7 +90,7 @@ export function ShareableReportModal(props: ShareableReportModalProps): ReactEle
           {sections.map((s) => (
             <li key={s.part}>
               <label className="flex items-center gap-2 text-xs text-foreground">
-                <input type="checkbox" data-testid={`shareable-report-part-${s.part}`} checked={!excluded.has(s.part)} disabled={busy} onChange={(e): void => { toggle(s.part, e.currentTarget.checked); }} className="size-4 accent-primary" />
+                <input type="checkbox" {...part('checkbox', { state: { checked: !excluded.has(s.part), disabled: busy } })} data-testid={`shareable-report-part-${s.part}`} checked={!excluded.has(s.part)} disabled={busy} onChange={(e): void => { toggle(s.part, e.currentTarget.checked); }} className="size-4 accent-primary" />
                 <span className="flex-1">{tr(PART_LABELS[s.part])}</span>
                 <span className="tabular-nums text-muted-foreground">{`${String(s.items)} · ${formatByteSize(s.bytes)}`}</span>
               </label>

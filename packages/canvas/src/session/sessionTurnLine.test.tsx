@@ -45,7 +45,7 @@ describe('Session turn line (1440x900)', () => {
     const older = screen.getByTestId('turn-line-round-1');
     expect(older.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByTestId('turn-line-node-trn_b1')).toBeNull();
-    expect(screen.getByTestId('turn-line-node-trn_b2').getAttribute('data-status')).toBe('Running');
+    expect(screen.getByTestId('turn-line-node-trn_b2').getAttribute('data-status')).toBe('running');
     fireEvent.click(older);
     expect(screen.getByTestId('turn-line-node-trn_b1')).toBeDefined();
     expect(screen.getByTestId('turn-line-round-1').getAttribute('aria-expanded')).toBe('true');
