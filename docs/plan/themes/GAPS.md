@@ -28,3 +28,4 @@
 | CONTRACT-01 fix | Kiln backdrop at full strength fails readability (3.70:1 / 2.12:1 on ember band) | THEME-01: dim, darker picture, or text surfaces over backdrop |
 | CONTRACT-01 fix | Plan wording: §B.2 tape is an effect; anchors are 15 (FX-03, PACK-04); ALTS-04 status `blocked`; Q1 delete-impact dialog is guarded not locked | Briefs carry the contract as truth |
 | CONTRACT-01 fix | v1.1 left: muted canvas text (before TOKENS-03), nav-item state (NAV-03), bored graph edge kinds/states (GRAPH-02), page.width builder (sweep), hero numeral parts + count voice (ALTS-02) | Contract edits by orchestrator before those waves |
+| GRAPH-01 review | Running-edge paint is `!important` CSS in styles.css:404-409; `session/useLiveNestedPipeline.ts:218,227` and the knowledge plugin graph paint edges from literals in no GRAPH row | GRAPH-02 owns the running-edge CSS and useLiveNestedPipeline; knowledge graph leaves core with C6 |
