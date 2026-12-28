@@ -117,7 +117,8 @@ impl Env {
             .await?;
         assert_eq!(status, StatusCode::OK, "{shown}");
         let req = json!({ "source": source, "approved_review_hash": shown["review_hash"],
-                          "expected_pin": shown["pin"] });
+                          "expected_pin": shown["pin"],
+                          "confirmed_notice_hash": shown["notice"]["notice_hash"] });
         let (status, body) = self
             .call(Method::POST, "/api/plugins/install", Some(req))
             .await?;

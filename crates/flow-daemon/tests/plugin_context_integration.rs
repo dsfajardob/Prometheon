@@ -92,7 +92,8 @@ async fn providers_run_only_for_opted_in_work_and_never_fail_the_run() -> TestRe
     std::fs::write(pkg.join("start.sh"), start)?;
     let source = json!({ "kind": "local_folder", "path": pkg });
     let (_, shown) = call(Method::POST, "/api/plugins/preview", source.clone()).await?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let (status, body) = call(Method::POST, "/api/plugins/install", install).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let ws = tmp.path().join("proj");
@@ -398,7 +399,8 @@ async fn a_running_context_provider_holds_its_plugin_so_uninstall_waits_and_keep
     std::fs::write(pkg.join("start.sh"), start)?;
     let source = json!({ "kind": "local_folder", "path": pkg });
     let (_, shown) = call(Method::POST, "/api/plugins/preview", source.clone()).await?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let (status, body) = call(Method::POST, "/api/plugins/install", install).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let ws = tmp.path().join("proj");

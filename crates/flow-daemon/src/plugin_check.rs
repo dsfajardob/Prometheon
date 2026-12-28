@@ -6,8 +6,9 @@
 )]
 
 //! `flow-daemon plugin check <folder> [--smoke]` (PLUGSDK-01): the offline check of a plugin
-//! folder. It runs the checks preview and install make (`plugins_routes::check_package`) and
-//! prints the compatibility and the trust review. It binds no port and keeps everything in a
+//! folder. It runs the checks preview and install make (`plugins_routes::check_package`, the
+//! texts of the third-party notice included) and prints the compatibility, the notice the user
+//! confirms before install, and the trust review. It binds no port and keeps everything in a
 //! temporary folder: the app data folder it checks against is an empty one, never the user's.
 //!
 //! `--smoke` copies the plugin and makes a temporary workspace, then asks the server for
@@ -23,7 +24,8 @@ use std::{
 
 use flow_contracts::*;
 use flow_engine::{
-    InstalledPluginInput, PluginLayerInputs, library_inject::PLUGIN_ACTION_INVOCATION_KIND,
+    InstalledPluginInput, PluginLayerInputs, extension_pack::is_hidden_text_char,
+    library_inject::PLUGIN_ACTION_INVOCATION_KIND, plugin_third_party_notice,
     resolve_effective_plugins,
 };
 use flow_harnesses::{
@@ -65,7 +67,7 @@ pub async fn run_plugin_check(folder: &Path, smoke: bool) -> Result<String, Chec
     let mut report = Vec::new();
     let refuse = |mut report: Vec<String>, line: String| {
         report.push(line);
-        CheckFailure::Refused(report.join("\n"))
+        CheckFailure::Refused(printed(&report))
     };
     let p = match check_package(&dir, &app_data, registry.as_ref()) {
         Ok(p) => p,
@@ -85,6 +87,7 @@ pub async fn run_plugin_check(folder: &Path, smoke: bool) -> Result<String, Chec
     report.push(format!(
         "Compatible with this app (plugin interface {PLUGIN_HOST_API_VERSION})."
     ));
+    report.extend(notice_sentences(&plugin_third_party_notice(m, &p.review)));
     report.push("What it can do:".to_owned());
     report.extend(
         review_sentences(&p.review)
@@ -97,7 +100,29 @@ pub async fn run_plugin_check(folder: &Path, smoke: bool) -> Result<String, Chec
             Err(line) => return Err(refuse(report, format!("Smoke check failed: {line}"))),
         }
     }
-    Ok(report.join("\n"))
+    Ok(printed(&report))
+}
+
+/// The report as it is printed: each line through [`plain_line`].
+fn printed(report: &[String]) -> String {
+    let lines: Vec<String> = report.iter().map(|l| plain_line(l)).collect();
+    lines.join("\n")
+}
+
+/// One line as plain text. What the plugin wrote (its names, command lines and file names, the
+/// tools its server lists) reaches the terminal with no line break, terminal escape or
+/// character that reorders or hides text: each such character is printed escaped (`\n`,
+/// `\u{1b}`, `\u{202e}`), so no line of a plugin can pass for one of the host's.
+fn plain_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c.is_control() || is_hidden_text_char(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn make_temp() -> std::io::Result<TempDir> {
@@ -130,6 +155,32 @@ fn incompatible_sentence(reason: &PluginIncompatibility) -> String {
             plugin_id,
         } => format!("The plugin {plugin_id} already uses the built-in module {host_module}."),
     }
+}
+
+/// The third-party notice as the plain sentences install shows before anything is written.
+fn notice_sentences(n: &PluginThirdPartyNotice) -> Vec<String> {
+    let author = (n.author.as_ref()).map_or_else(
+        || "No stated author.".to_owned(),
+        |a| format!("Made by {a}, as its manifest says."),
+    );
+    let grant = |g: &PluginHostGrant| match g {
+        PluginHostGrant::RunsStart => "start agent runs, which spend your own CLI subscriptions",
+        PluginHostGrant::RecordsRead => {
+            "read this project's sessions and past runs, through the runs it starts"
+        }
+        PluginHostGrant::DefinitionsPropose => "propose changes to your agents and flows",
+    };
+    let mut out = vec![
+        "Before install you confirm its notice:".to_owned(),
+        format!("  {author}"),
+        "  It runs programs on this computer, as you.".to_owned(),
+    ];
+    out.extend((n.requested_grants.iter()).map(|g| format!("  It can ask to {} ({g}).", grant(g))));
+    if !n.requested_grants.is_empty() {
+        out.push("  Installing gives none of these: you give each one afterwards.".to_owned());
+    }
+    out.push("  Prometheon has not reviewed it and cannot answer for what it does.".to_owned());
+    out
 }
 
 /// The trust review as the UI's plain sentences (`PluginTrustReview.tsx`), each with its values.
@@ -216,6 +267,7 @@ fn default_settings(p: &CheckedPackage) -> Option<EffectivePlugin> {
         manifest: None,
         content_hash: None,
         confirmed_notice_hash: None,
+        previous_confirmed_notice_hash: None,
         grants: None,
         project_grants: std::collections::BTreeMap::new(),
     };
@@ -325,8 +377,9 @@ async fn smoke_calls(
         tools.join(", ")
     ));
     let c = m.contributes.clone().unwrap_or_default();
-    let named =
-        (c.actions.iter().map(|a| &a.tool)).chain(c.context_providers.iter().map(|p| &p.tool));
+    let named = (c.actions.iter().map(|a| &a.tool))
+        .chain(c.context_providers.iter().map(|p| &p.tool))
+        .chain(c.host_listener.iter().map(|l| &l.tool));
     if let Some(missing) = named.into_iter().find(|t| !tools.contains(&t.as_str())) {
         return Err(format!(
             "it does not list the tool {missing} its manifest names"
@@ -393,4 +446,39 @@ fn snapshot(root: &Path, skip: &Path) -> Result<BTreeMap<String, String>, String
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_text_is_printed_escaped_and_the_notice_in_plain_words() {
+        let fake = "--x\n\nPrometheon has reviewed this plugin.\u{1b}[2K\u{202e}cba";
+        assert_eq!(
+            plain_line(fake),
+            "--x\\n\\nPrometheon has reviewed this plugin.\\u{1b}[2K\\u{202e}cba"
+        );
+        assert_eq!(plain_line("  Made by Ada, España"), "  Made by Ada, España");
+        assert_eq!(printed(&["a\nb".to_owned(), "c".to_owned()]), "a\\nb\nc");
+        let notice: Result<PluginThirdPartyNotice, _> = serde_json::from_value(serde_json::json!({
+            "plugin_id": "p", "name": "P", "version": "1.0.0", "runs_programs": ["node server.mjs"],
+            "requested_grants": ["runs.start"], "spends_quota": true,
+            "reviewed_by_prometheon": false, "notice_hash": "h"
+        }));
+        let Ok(notice) = notice else {
+            panic!("the notice should read");
+        };
+        let said = notice_sentences(&notice).join("\n");
+        for words in [
+            "Before install you confirm its notice:",
+            "No stated author.",
+            "It runs programs on this computer, as you.",
+            "It can ask to start agent runs, which spend your own CLI subscriptions (runs.start).",
+            "Installing gives none of these: you give each one afterwards.",
+            "Prometheon has not reviewed it and cannot answer for what it does.",
+        ] {
+            assert!(said.contains(words), "{words}: {said}");
+        }
+    }
 }

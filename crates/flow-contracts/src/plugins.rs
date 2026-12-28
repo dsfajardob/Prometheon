@@ -502,7 +502,8 @@ pub struct PluginTrustReview {
     pub host_module: Option<PluginHostModuleId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_module: Option<String>,
-    /// Each action and context provider as `<kind>:<id>-><tool>`.
+    /// Each action and context provider as `<kind>:<id>-><tool>`, and the host listener as
+    /// `host_listener:-><tool>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
     /// Contributed agent, flow and session template files.
@@ -568,6 +569,11 @@ pub struct InstalledPluginRecord {
     /// as needing approval until the user confirms it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_notice_hash: Option<Blake3Hash>,
+    /// The confirmed notice hash of the version at `previous_pin`, kept for a roll back: that
+    /// version's notice counts as confirmed again only when it is this hash. None when that
+    /// version's notice was never confirmed (installed before the notice existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_confirmed_notice_hash: Option<Blake3Hash>,
     /// The user's answers to the plugin's host grants for the whole app
     /// (`PUT /api/plugins/{id}/grants`, app scope). Installing gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

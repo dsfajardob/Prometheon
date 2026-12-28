@@ -764,6 +764,7 @@ async fn install_skill_plugin(fx: &Fixture, id: &str, skill: &str) -> TestResult
     assert_eq!(status, StatusCode::OK, "{shown}");
     let install = serde_json::json!({
         "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"],
     });
     let (status, body): (StatusCode, serde_json::Value) = send_json(
         &fx.daemon,

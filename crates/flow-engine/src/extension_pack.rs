@@ -124,6 +124,7 @@ pub enum PackTextProblem {
     Empty,
     /// Over [`PACK_MANIFEST_TEXT_MAX_CHARS`].
     TooLong,
+    /// A control character, or one that reorders or hides text ([`is_hidden_text_char`]).
     ControlCharacter,
     /// It looks like a credential (`definitions/secret-patterns.json`).
     Secret {
@@ -145,9 +146,33 @@ impl PackTextProblem {
     }
 }
 
+/// Whether `c` changes how the text around it reads without being seen: the bidi controls
+/// (which can make an author read as someone else), the line and paragraph separators, the
+/// zero-width space, word joiner and invisible operators, the byte order mark, the interlinear
+/// annotation marks and the tag characters. The zero-width non-joiner and joiner stay allowed:
+/// Persian, the Indic scripts and emoji need them, and they reorder nothing.
+#[must_use]
+pub const fn is_hidden_text_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 /// Checks one text of a pack's manifest that the user will read (a name, an author, a version,
 /// a homepage, a license): not blank, [`PACK_MANIFEST_TEXT_MAX_CHARS`] at most, no control
-/// character and nothing that looks like a credential.
+/// character, nothing that reorders or hides text ([`is_hidden_text_char`]) and nothing that
+/// looks like a credential.
 ///
 /// # Errors
 /// The first [`PackTextProblem`] the text has.
@@ -158,7 +183,10 @@ pub fn check_pack_manifest_text(text: &str) -> Result<(), PackTextProblem> {
     if text.chars().count() > PACK_MANIFEST_TEXT_MAX_CHARS {
         return Err(PackTextProblem::TooLong);
     }
-    if text.chars().any(char::is_control) {
+    if text
+        .chars()
+        .any(|c| c.is_control() || is_hidden_text_char(c))
+    {
         return Err(PackTextProblem::ControlCharacter);
     }
     match collect_secret_pattern_hits(text).into_iter().next() {
@@ -299,6 +327,62 @@ mod tests {
             check_pack_manifest_text(&secret),
             Err(PackTextProblem::Secret { .. })
         ));
+        // What reorders or hides text is refused like a control character.
+        for hidden in [
+            "Prometheon\u{202E} nhoJ\u{202C}",
+            "Notes\u{2028}Official by Prometheon",
+            "exa\u{200B}mple.org",
+            "x\u{2066}y\u{2069}",
+            "\u{FEFF}Ada",
+            "Ada\u{E0041}",
+        ] {
+            assert_eq!(
+                check_pack_manifest_text(hidden),
+                Err(PackTextProblem::ControlCharacter),
+                "{}",
+                hidden.escape_unicode()
+            );
+        }
+        // Joiners that scripts and emoji need are not hidden text.
+        for written in [
+            "می\u{200C}خواهم",
+            "\u{1F469}\u{200D}\u{1F4BB} Ada",
+            "Español",
+        ] {
+            assert_eq!(check_pack_manifest_text(written), Ok(()), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_language_pack_and_a_plugin_notice_refuse_hidden_text_alike() {
+        use flow_contracts::{LanguagePackManifest, LanguagePackRefusal};
+        let pack = |author: &str| -> Result<(), LanguagePackRefusal> {
+            let manifest: LanguagePackManifest = serde_json::from_value(serde_json::json!({
+                "schema_version": 1, "language": "es", "name": "Español", "version": "1.0.0",
+                "author": author, "core": { "min": "0.1.0" }, "catalog": "catalog.json"
+            }))
+            .map_err(|e| LanguagePackRefusal::InvalidManifest {
+                field: "test".to_owned(),
+                reason: e.to_string(),
+            })?;
+            crate::language_pack::validate_language_manifest(&manifest)
+        };
+        assert_eq!(pack("Ada"), Ok(()));
+        assert!(matches!(
+            pack("Ada\u{202E}"),
+            Err(LanguagePackRefusal::InvalidManifest { field, .. }) if field == "author"
+        ));
+        let plugin = |author: &str| {
+            let manifest: Result<flow_contracts::PrometheonPluginManifest, _> =
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": 2, "plugin_id": "p", "name": "P", "version": "1.0.0",
+                    "description": "D", "capabilities": [], "env_names": [],
+                    "settings_schema": [], "author": author
+                }));
+            manifest.map(|m| crate::plugin_notice_text_problem(&m).map(|(field, _)| field))
+        };
+        assert!(matches!(plugin("Ada"), Ok(None)));
+        assert!(matches!(plugin("Ada\u{2067}"), Ok(Some("author"))));
     }
 
     #[test]

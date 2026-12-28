@@ -14,6 +14,11 @@
 //! `.prometheon/settings.json` and those copies; uninstall may also delete the plugin's data
 //! folders `<workspace>/.prometheon/plugins/<id>/`. No route runs a script of the plugin. Every
 //! refusal is one [`ApiErrorEnvelope`] (`status`, `detail`, `fields`, `plugin_refusal`).
+//!
+//! A plugin is someone else's program: preview shows its third-party notice, and install and
+//! every update that changes the notice need its hash (`notice_not_confirmed`). The user's
+//! answers to its host grants (`GET`/`PUT /api/plugins/{id}/grants`) are kept on its install
+//! record only (`library_db`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,9 +35,10 @@ use axum::{
 };
 use flow_contracts::*;
 use flow_engine::{
-    PluginManifestError, ScannedFileEntry, build_trust_review, check_plugin_compatibility,
-    collect_secret_pattern_hits, diff_trust_reviews, invalid_plugin_settings, trust_review_hash,
-    validate_plugin_manifest,
+    PackTextProblem, PluginManifestError, ScannedFileEntry, build_trust_review,
+    check_plugin_compatibility, collect_secret_pattern_hits, diff_trust_reviews,
+    invalid_plugin_settings, plugin_notice_text_problem, plugin_third_party_notice,
+    requested_host_grants, trust_review_hash, validate_plugin_manifest,
 };
 use serde_json::Value;
 
@@ -40,7 +46,10 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_flow_template_graphs,
-    library_db::LibraryConfigStore,
+    library_db::{
+        GrantsWrite, LibraryConfigStore, keep_requested_grants, plugin_grants_view,
+        record_requested_grants,
+    },
     library_fetch::{fetch_pinned_source, shallow_clone_git},
     plugin_definitions::{
         Contributed, check_contributed, check_contributed_in, live_ids, read_contributed, reindex,
@@ -61,6 +70,9 @@ const MAX_ENTRIES: usize = 20_000;
 const FILES_CHANGED: &str = "files changed since approved";
 pub(crate) const NOT_FETCHED: &str = "not fetched into this project yet";
 const WAS_ON: &str = "was on before plugins needed approval; approve it to turn it back on";
+const NOTICE_UNCONFIRMED: &str =
+    "installed before the third-party notice; confirm it to turn it on";
+const NOTICE_CHANGED: &str = "its third-party notice changed since confirmed";
 
 struct ApiErr(Response);
 impl IntoResponse for ApiErr {
@@ -231,7 +243,21 @@ fn read_manifest(raw: &str, id: &str) -> Result<ReadManifest, Box<Unfit>> {
         }
     }
     match validate_plugin_manifest(&value.to_string()) {
-        Ok(manifest) => Ok((manifest, compatibility, field)),
+        // The texts the notice shows are checked before any notice is built from them.
+        Ok(manifest) => match plugin_notice_text_problem(&manifest) {
+            None => Ok((manifest, compatibility, field)),
+            Some((text, problem)) => {
+                let code = match problem {
+                    PackTextProblem::Secret { .. } => "forbidden_secret",
+                    PackTextProblem::Empty
+                    | PackTextProblem::TooLong
+                    | PackTextProblem::ControlCharacter => "invalid_manifest",
+                };
+                let field = format!("manifest.{text}");
+                let reason = format!("The plugin's {field} is refused: {}", problem.sentence());
+                Err(unfit(Some(&original), id, &field, code, reason))
+            }
+        },
         Err(e) => {
             let (field, code) = match e {
                 PluginManifestError::Malformed => (String::new(), "invalid_manifest"),
@@ -598,10 +624,20 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> Pl
         PluginApproval::Approved { review_hash, .. } => *review_hash == p.review_hash,
         PluginApproval::Pending => false,
     };
+    let notice = plugin_third_party_notice(&p.manifest, &p.review);
+    // A plugin installed before the notice existed, or whose notice changed, waits for the user.
+    let unconfirmed = |r: &InstalledPluginRecord| match &r.confirmed_notice_hash {
+        None => Some(NOTICE_UNCONFIRMED),
+        Some(hash) => (*hash != notice.notice_hash).then_some(NOTICE_CHANGED),
+    };
     let (state, reason) = match (&p.compatibility, &record) {
         (PluginCompatibility::Incompatible { .. }, _) => (PluginState::Incompatible, None),
         (PluginCompatibility::Compatible, Some(_)) if drifted => {
             (PluginState::NeedsApproval, Some(FILES_CHANGED.to_owned()))
+        }
+        (PluginCompatibility::Compatible, Some(r)) if approved(r) && unconfirmed(r).is_some() => {
+            let reason = unconfirmed(r).map(str::to_owned);
+            (PluginState::NeedsApproval, reason)
         }
         (PluginCompatibility::Compatible, Some(r)) if approved(r) => (
             if r.app_enabled {
@@ -621,6 +657,13 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> Pl
         name: name.clone(),
         is_set: std::env::var_os(name).is_some_and(|v| !v.is_empty()),
     });
+    // The grants of the manifest the user reviewed, not of the files as they are now.
+    let requested = (record.as_ref()).map_or_else(
+        || requested_host_grants(&p.manifest),
+        record_requested_grants,
+    );
+    let grants =
+        (!requested.is_empty()).then(|| plugin_grants_view(requested, record.as_ref(), None));
     PluginListEntry {
         env: env.collect(),
         manifest: p.manifest,
@@ -633,8 +676,8 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> Pl
         state_reason: reason,
         copy_failures: None,
         app_settings: None,
-        notice: None,
-        grants: None,
+        notice: Some(notice),
+        grants,
     }
 }
 
@@ -955,11 +998,11 @@ async fn preview_plugin(
             check_contributed(&st, &p.manifest.plugin_id, &p.contributed)?;
             Ok(Json(PluginPreview {
                 pin: Some(pin),
+                notice: Some(plugin_third_party_notice(&p.manifest, &p.review)),
                 manifest: p.manifest,
                 compatibility: p.compatibility,
                 trust_review: p.review,
                 review_hash: p.review_hash,
-                notice: None,
             }))
         }
         Err(u) if !is_unreadable(&u.incompatibility) => {
@@ -983,6 +1026,16 @@ fn is_unreadable(i: &PluginIncompatibility) -> bool {
     matches!(i, PluginIncompatibility::PackageUnreadable { .. })
 }
 
+/// 409 `notice_not_confirmed`: the request did not carry the hash of the notice as it is now.
+fn notice_not_confirmed() -> ApiErr {
+    let detail = "Read and confirm the plugin's third-party notice as it is now.";
+    refused(
+        StatusCode::CONFLICT,
+        detail,
+        PluginRefusal::NoticeNotConfirmed,
+    )
+}
+
 fn incompatible(reason: PluginIncompatibility) -> ApiErr {
     let detail = "This plugin does not fit this app.";
     let refusal = PluginRefusal::Incompatible { reason };
@@ -1003,11 +1056,13 @@ fn unfit_refusal(u: Unfit) -> ApiErr {
     ApiErr(err.into_response())
 }
 
-/// The install record of a package the user approved as it is now, off.
+/// The install record of a package the user approved as it is now, off, with the hash of the
+/// notice the user confirmed.
 fn approved_record(
     p: &Package,
     pin: PluginPin,
     source_id: LibrarySourceId,
+    confirmed_notice_hash: Option<Blake3Hash>,
 ) -> InstalledPluginRecord {
     InstalledPluginRecord {
         plugin_id: PluginId::new(p.manifest.plugin_id.clone()),
@@ -1023,7 +1078,8 @@ fn approved_record(
         previous_pin: None,
         manifest: Some(p.manifest.clone()),
         content_hash: Some(p.content_hash.clone()),
-        confirmed_notice_hash: None,
+        confirmed_notice_hash,
+        previous_confirmed_notice_hash: None,
         grants: None,
         project_grants: BTreeMap::new(),
     }
@@ -1044,7 +1100,8 @@ pub(crate) async fn install_approved(
         Ok(Err(u)) => return Err(u.reason),
         Err(_) => return Err("the package cannot be read".to_owned()),
     };
-    let mut record = approved_record(&p, pin, src.id.clone());
+    let notice = plugin_third_party_notice(&p.manifest, &p.review).notice_hash;
+    let mut record = approved_record(&p, pin, src.id.clone(), Some(notice));
     record.app_enabled = app_enabled;
     match store.record_plugin_install(src, record) {
         Ok(true) => Ok(()),
@@ -1087,7 +1144,11 @@ async fn install_plugin(
             PluginRefusal::ReviewChanged,
         ));
     }
-    let record = approved_record(&p, pin, source.id.clone());
+    let notice = plugin_third_party_notice(&p.manifest, &p.review).notice_hash;
+    if req.confirmed_notice_hash.as_ref() != Some(&notice) {
+        return Err(notice_not_confirmed());
+    }
+    let record = approved_record(&p, pin, source.id.clone(), Some(notice));
     let store = LibraryConfigStore::new(&st.data_dir);
     if !store.record_plugin_install(source, record.clone())? {
         let detail = "A plugin with this id is already installed.";
@@ -1619,6 +1680,86 @@ fn api(e: impl Into<Spec002ApiError>) -> ApiErr {
     spec_err(e.into())
 }
 
+#[derive(serde::Deserialize)]
+struct GrantsQuery {
+    #[serde(default)]
+    project_id: Option<ProjectId>,
+}
+
+/// 404 unless the app lists the project `id` (a removed project is not listed).
+async fn listed_project(st: &AppState, id: &ProjectId) -> Res<()> {
+    let known = st.db.list_workspaces().await.map_err(api)?;
+    if known.iter().any(|w| &w.id == id) {
+        return Ok(());
+    }
+    Err(api(DaemonError::NotFound(format!("No project '{id}'"))))
+}
+
+/// `GET /api/plugins/{id}/grants?project_id=<id>`: the grants the plugin asks for, the answers
+/// kept on its install record and what holds. Reads only.
+async fn get_grants(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<GrantsQuery>,
+) -> Res<Json<PluginGrantsView>> {
+    check_id(&id).map_err(spec_err)?;
+    if let Some(project) = &q.project_id {
+        listed_project(&st, project).await?;
+    }
+    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    let (record, _) = installed_plugin(&cfg, &id).map_err(spec_err)?;
+    let requested = record_requested_grants(&record);
+    let view = plugin_grants_view(requested, Some(&record), q.project_id.as_ref());
+    Ok(Json(view))
+}
+
+/// `PUT /api/plugins/{id}/grants`: replaces one scope's answers on the plugin's install record,
+/// the only place an answer is kept. A project is named by its id: a body naming a folder does
+/// not fit and is refused. A grant the manifest does not ask for is refused.
+async fn put_grants(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
+) -> Res<Json<PluginGrantsView>> {
+    check_id(&id).map_err(spec_err)?;
+    let req: SetPluginGrantsRequest = serde_json::from_slice(&body).map_err(|e| {
+        let message = format!("The answers do not fit: {e}");
+        field_err("body", "invalid_body", message)
+    })?;
+    let mut seen = BTreeSet::new();
+    if let Some(i) = req.grants.iter().position(|a| !seen.insert(a.grant)) {
+        let message = "Each grant is answered once.";
+        return Err(field_err(
+            format!("grants[{i}]"),
+            "duplicate_grant",
+            message,
+        ));
+    }
+    let project = match &req.scope {
+        PluginGrantScope::App => None,
+        PluginGrantScope::Project { project_id } => {
+            listed_project(&st, project_id).await?;
+            Some(project_id)
+        }
+    };
+    let store = LibraryConfigStore::new(&st.data_dir);
+    match store.set_plugin_grants(&PluginId::new(id.as_str()), &req.scope, &req.grants)? {
+        GrantsWrite::Written(record) => {
+            let requested = record_requested_grants(&record);
+            Ok(Json(plugin_grants_view(requested, Some(&record), project)))
+        }
+        GrantsWrite::NotRequested(grant) => {
+            let detail = format!("The plugin does not ask for {grant}, so it takes no answer.");
+            let refusal = PluginRefusal::GrantNotRequested { grant };
+            Err(refused(StatusCode::UNPROCESSABLE_ENTITY, &detail, refusal))
+        }
+        GrantsWrite::NotInstalled => {
+            let detail = format!("Plugin '{id}' is not installed");
+            Err(api(DaemonError::NotFound(detail)))
+        }
+    }
+}
+
 /// The install record of `id` and its source (missing when the registry lost it), else 404.
 fn installed_plugin(
     cfg: &LibrarySourcesConfigFile,
@@ -1652,31 +1793,41 @@ fn source_request(
     })
 }
 
-/// Moves the installed plugin to the package `p` at `pin`, approved as it is now and on or off as
-/// before, keeping the pin it leaves for a roll back. 409 when the record moved meanwhile.
+/// Moves the installed plugin to the package `p` at `pin`, approved as it is now with the notice
+/// `confirmed`, on or off as before, keeping the pin it leaves and that version's confirmed
+/// notice for a roll back, and the answers to the grants the new version still asks for. 409
+/// when the record moved meanwhile.
 fn switch(
     store: &LibraryConfigStore,
     from: &InstalledPluginRecord,
     p: &Package,
     pin: PluginPin,
+    confirmed: Option<Blake3Hash>,
 ) -> Res<InstalledPluginRecord> {
     let commit = match &pin {
         PluginPin::Commit { commit } => Some(commit.clone()),
         PluginPin::ContentHash { .. } => None,
     };
-    let previous_pin = if pin == from.pin {
-        from.previous_pin.clone()
+    // The confirmed notice goes with the pin it belongs to.
+    let (previous_pin, previous_notice) = if pin == from.pin {
+        let notice = from.previous_confirmed_notice_hash.clone();
+        (from.previous_pin.clone(), notice)
     } else {
-        Some(from.pin.clone())
+        (Some(from.pin.clone()), from.confirmed_notice_hash.clone())
     };
-    let mut next = approved_record(p, pin, from.source_id.clone());
+    let mut next = approved_record(p, pin, from.source_id.clone(), confirmed);
     next.previous_pin = previous_pin;
+    next.previous_confirmed_notice_hash = previous_notice;
+    let requested = requested_host_grants(&p.manifest);
     let saved = store.mutate(|c| {
         let mut list = c.installed_plugins.iter_mut().flatten();
         let Some(slot) = list.find(|r| r.plugin_id == from.plugin_id && r.pin == from.pin) else {
             return (false, false);
         };
         next.app_enabled = slot.app_enabled;
+        (next.grants, next.project_grants) =
+            (slot.grants.take(), std::mem::take(&mut slot.project_grants));
+        keep_requested_grants(&mut next, &requested);
         *slot = next.clone();
         let sources = c.sources.iter_mut().filter(|s| s.id == next.source_id);
         sources.for_each(|s| s.pinned_commit.clone_from(&commit));
@@ -1720,6 +1871,10 @@ async fn update_plugin(
         PluginApproval::Pending => PluginTrustReview::default(),
     };
     let diff = diff_trust_reviews(&approved, &p.review);
+    // Every version is a notice of its own: one that differs from the confirmed one is shown and
+    // must be confirmed again.
+    let notice = plugin_third_party_notice(&p.manifest, &p.review);
+    let notice_current = record.confirmed_notice_hash.as_ref() == Some(&notice.notice_hash);
     if !req.apply {
         let preview = PluginUpdatePreview {
             from_version: record.version,
@@ -1729,7 +1884,7 @@ async fn update_plugin(
             diff,
             compatibility: p.compatibility,
             review_hash: Some(p.review_hash),
-            notice: None,
+            notice: (!notice_current).then_some(notice),
         };
         return Ok(Json(preview).into_response());
     }
@@ -1752,16 +1907,24 @@ async fn update_plugin(
             PluginRefusal::ReviewChanged,
         ));
     }
+    // A hash that is sent must be the notice as it is now, even when it did not change.
+    let confirmed = match &req.confirmed_notice_hash {
+        Some(hash) => *hash == notice.notice_hash,
+        None => notice_current,
+    };
+    if !confirmed {
+        return Err(notice_not_confirmed());
+    }
     let current = matches!(&record.approval,
         PluginApproval::Approved { review_hash, .. } if *review_hash == p.review_hash);
-    if current && pin == record.pin {
+    if current && notice_current && pin == record.pin {
         return Ok(Json(entry(p, Some(record), false)).into_response());
     }
     let gone = live_ids(&st.data_dir, record.manifest.as_ref(), Some(&p.manifest));
     ensure_unused(&st, &id, gone, false)
         .await
         .map_err(spec_err)?;
-    let next = switch(&store, &record, &p, pin)?;
+    let next = switch(&store, &record, &p, pin, Some(notice.notice_hash))?;
     reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
@@ -1808,7 +1971,15 @@ async fn rollback_plugin(
     ensure_unused(&st, &id, gone, false)
         .await
         .map_err(spec_err)?;
-    let next = switch(&store, &record, &p, previous)?;
+    // Only a notice the user confirmed counts: the earlier version's, when the record kept it
+    // and it is that version's notice. Otherwise (a version installed before the notice
+    // existed) the version left keeps its hash, and the earlier one waits for the user.
+    let notice = plugin_third_party_notice(&p.manifest, &p.review).notice_hash;
+    let confirmed = match &record.previous_confirmed_notice_hash {
+        Some(hash) if *hash == notice => Some(notice),
+        Some(_) | None => record.confirmed_notice_hash.clone(),
+    };
+    let next = switch(&store, &record, &p, previous, confirmed)?;
     reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
@@ -2202,4 +2373,5 @@ pub fn plugins_router() -> Router<AppState> {
         .route("/plugins/{id}/data-usage", get(data_usage))
         .route("/plugins/{id}/enablement", put(put_enablement))
         .route("/plugins/{id}/settings", put(put_settings))
+        .route("/plugins/{id}/grants", get(get_grants).put(put_grants))
 }

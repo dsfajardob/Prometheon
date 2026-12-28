@@ -162,7 +162,8 @@ async fn boot(tmp: &Path) -> TestResult<(RunningDaemon, PathBuf, AgentProfile)> 
         Some(source.clone()),
     )
     .await?;
-    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"]});
+    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"]});
     api(&d, Method::POST, "/api/plugins/install", Some(install)).await?;
     let on = json!({"scope": {"kind": "project", "workspace": ws}, "enabled": true});
     api(

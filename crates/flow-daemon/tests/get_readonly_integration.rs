@@ -452,7 +452,8 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     let shown: serde_json::Value = serde_json::from_slice(&shown)?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let (install_st, _) =
         send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
     assert_eq!(install_st, StatusCode::CREATED);
@@ -476,7 +477,8 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     let preview = Some(source.clone());
     let (_, shown) = send_raw(&daemon, Method::POST, "/api/plugins/preview", preview).await?;
     let shown: serde_json::Value = serde_json::from_slice(&shown)?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let (lab_st, _) =
         send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
     assert_eq!(lab_st, StatusCode::CREATED);
@@ -1435,6 +1437,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/plugins/{id}/data-usage",
             "/api/plugins/fixture-notes/data-usage".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/grants",
+            format!("/api/plugins/echo-plugin/grants?project_id={}", project.id),
             StatusCode::OK,
         ),
         (

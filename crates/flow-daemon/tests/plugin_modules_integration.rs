@@ -150,7 +150,8 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
         json!({ "status": "compatible" }),
         "{shown}"
     );
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     assert_eq!(
         call(Method::POST, "/api/plugins/install", install, None)
             .await?
