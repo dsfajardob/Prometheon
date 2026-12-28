@@ -1369,18 +1369,28 @@ mod tests {
                 let fg = mv.token_color(fg_key).ok_or(fg_key)?;
                 let bg = mv.token_color(bg_key).ok_or(bg_key)?;
                 let r = contrast_ratio(luminance_oklch(&fg), luminance_oklch(&bg));
-                assert!(r >= 4.5, "{} {fg_key}/{bg_key} = {r:.3}", mv.mode);
+                assert!(r >= 7.0, "{} {fg_key}/{bg_key} = {r:.3}", mv.mode);
             }
         }
-        // Light status-warning on background (~3.08, CONTRACT-01 review).
-        let warn_fg = light
-            .token_color("status-warning")
-            .ok_or("status-warning")?;
-        let warn_bg = light.token_color("background").ok_or("background")?;
-        assert!(
-            (contrast_ratio(luminance_oklch(&warn_fg), luminance_oklch(&warn_bg)) - 3.08).abs()
-                < 0.05
-        );
+        // High-contrast plain base keeps every signal well above 3:1 on its surfaces.
+        for mv in [&light, &dark] {
+            for signal in [
+                "status-idle",
+                "status-running",
+                "status-success",
+                "status-warning",
+                "status-error",
+                "status-accent",
+                "ring",
+            ] {
+                let fg = mv.token_color(signal).ok_or(signal)?;
+                for surface in ["background", "card", "popover"] {
+                    let bg = mv.token_color(surface).ok_or(surface)?;
+                    let r = contrast_ratio(luminance_oklch(&fg), luminance_oklch(&bg));
+                    assert!(r >= 3.0, "{} {signal}/{surface} = {r:.3}", mv.mode);
+                }
+            }
+        }
 
         // Terminal ANSI advisories under 3:1 are reported without refusal; sink-in colors excluded.
         assert!(!report.advisories.is_empty());
@@ -1898,10 +1908,11 @@ mod tests {
             "{card_fail:?}"
         );
 
-        // Translucent `field` (`base` dark `field` has `alpha = 0.26`) styled with text color
+        // Translucent `field` (`alpha = 0.26`) styled with text color
         // over a bright `backdrop.app` is refused on `field`.
         let field_theme = json!({
             "tokens": { "dark": { "color": {
+                "field": "oklch(0 0 0 / 0.26)",
                 "status-idle": "oklch(0.92 0 0)",
                 "muted-foreground": "oklch(0.92 0 0)",
                 "primary": "oklch(0.90 0.08 278)"

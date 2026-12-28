@@ -85,6 +85,30 @@ const TEXT_PAIRS: readonly (readonly [string, string])[] = [
   ['primary', 'background'],
 ];
 
+const SIGNAL_PAIRS: readonly (readonly [string, string])[] = [
+  ['status-idle', 'background'],
+  ['status-idle', 'card'],
+  ['status-idle', 'popover'],
+  ['status-running', 'background'],
+  ['status-running', 'card'],
+  ['status-running', 'popover'],
+  ['status-success', 'background'],
+  ['status-success', 'card'],
+  ['status-success', 'popover'],
+  ['status-warning', 'background'],
+  ['status-warning', 'card'],
+  ['status-warning', 'popover'],
+  ['status-error', 'background'],
+  ['status-error', 'card'],
+  ['status-error', 'popover'],
+  ['status-accent', 'background'],
+  ['status-accent', 'card'],
+  ['status-accent', 'popover'],
+  ['ring', 'background'],
+  ['ring', 'card'],
+  ['ring', 'popover'],
+];
+
 /** Every custom property of a block, with its value as written. */
 function declarations(source: string, header: string): Map<string, string> {
   const found = new Map<string, string>();
@@ -167,8 +191,8 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-describe('theme tokens (SHELL-02)', () => {
-  it('keeps text at >= 4.5:1 on its surface in light and dark', () => {
+describe('theme tokens (SHELL-02, BASE-02)', () => {
+  it('keeps base text at >= 7:1 and signals at >= 3:1 on their surfaces in light and dark', () => {
     const light = tokens(LIGHT_HEADER);
     const dark = new Map([...light, ...tokens(DARK_HEADER)]);
     const failures: string[] = [];
@@ -178,8 +202,17 @@ describe('theme tokens (SHELL-02)', () => {
         const b = set.get(bg);
         expect(f, `${theme} --${fg}`).toBeDefined();
         expect(b, `${theme} --${bg}`).toBeDefined();
-        if (f !== undefined && b !== undefined && contrast(f, b) < 4.5) {
-          failures.push(`${theme} ${fg} on ${bg}: ${contrast(f, b).toFixed(2)}`);
+        if (f !== undefined && b !== undefined && contrast(f, b) < 7) {
+          failures.push(`${theme} text ${fg} on ${bg}: ${contrast(f, b).toFixed(2)} < 7`);
+        }
+      }
+      for (const [fg, bg] of SIGNAL_PAIRS) {
+        const f = set.get(fg);
+        const b = set.get(bg);
+        expect(f, `${theme} --${fg}`).toBeDefined();
+        expect(b, `${theme} --${bg}`).toBeDefined();
+        if (f !== undefined && b !== undefined && contrast(f, b) < 3) {
+          failures.push(`${theme} signal ${fg} on ${bg}: ${contrast(f, b).toFixed(2)} < 3`);
         }
       }
     }

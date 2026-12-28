@@ -32,7 +32,7 @@ Prometheon is a host-native **AI Agents Flow Orchestrator**. Its aesthetic proje
 1. **Zero "AI-Slop" Chrome:** Never use neon purple-to-cyan gradients, glowing cyberpunk borders, heavy pastel card washes, decorative eyebrow kickers, or unstyled generic templates.
 2. **Strict Semantic OKLCH Token Discipline:**
    - **Zero** hardcoded hex values (`#0b0b0d`, `#121215`, `#ffffff`, `#000000`) or raw Tailwind neutral/gray palette utilities (`bg-zinc-*`, `bg-slate-*`, `bg-gray-*`, `bg-neutral-*`, `bg-black`, `bg-white`, `text-zinc-*`, `border-slate-*`) inside component JSX.
-   - Every surface, ink tier, hairline border, port handle, graph wire, and execution status indicator MUST reference semantic `OKLCH` CSS variables registered in `packages/canvas/src/styles.css` (`@theme inline`).
+   - Every surface, ink tier, hairline border, port handle, graph wire, and execution status indicator MUST reference semantic `OKLCH` CSS variables registered in the layered runtime stylesheet (`packages/canvas/src/theme.generated.css` in `@layer theme`, declared to Tailwind via `@theme reference` and color-only `@theme inline` mappings in `packages/canvas/src/styles.css`).
    - Never write manual `dark:` color overrides in JSX; semantic tokens resolve light and dark themes automatically.
 3. **Dual-Theme Architecture (Light Default + First-Class Dark Mode):**
    - **Machined Titanium (`:root` default):** Recessed low-glare cool-gray infinite graph viewport (`--canvas`) paired with pure white (`--card`) elevated node cards, translucent `1px` `--border` hairlines, deep charcoal ink (`--foreground`), and subtle multi-layered ambient node shadows. Never place white cards on a pure `#FFFFFF` canvas.
@@ -62,17 +62,23 @@ Prometheon is a host-native **AI Agents Flow Orchestrator**. Its aesthetic proje
   - **No header rules.** Page titles, panel titles and toolbar rows separate from content by spacing, not by a `border-b` under every heading. Stacked toolbar rows share one surface without rules between them.
   - **Empty states are a quiet line of text**, not a bordered box, unless they are a real drop zone.
   - **Paths, IDs and counts are plain text** (`font-mono text-muted-foreground`), not boxed pills.
-- **Radii (`@theme inline`):**
-  - `--radius-xs` (`3px`): Micro port-type tags.
-  - `--radius-sm` (`4px`): Technical badges, `<Kbd>` shortcut pills, segmented toggle items.
-  - `--radius-md` (`6px`): Buttons, text inputs, selects, menu items, compact controls.
-  - `--radius-lg` (`8px`): Flow node cards (`NodeCardShell`), panels (`Card`, `Panel`), minimap, React Flow controls.
-  - `--radius-xl` (`12px`): Modal dialogs, floating Quick-Add command palette, floating canvas HUD bars.
-  - `--radius-2xl` (`16px`): Visual `Turn` group containers framing multiple nodes on the canvas.
+- **Radii (layered runtime tokens via `theme.generated.css` and `@theme reference` in `styles.css`):**
+  - The built-in `base` pack (`definitions/themes/base/theme.json`, plain achromatic high-contrast fallback) sets every radius step (`--radius-xs` through `--radius-2xl` and `--radius-pill`) to `6px`, uses system font stacks, emits zero shadows/blur/ambient effects, and keeps every text contrast pair >= 7:1 and every signal pair >= 3:1 in both modes. Theme packs (such as `bored`, the former Machined Titanium / Carbon Graphite look) override these tokens at runtime in `@layer pm-pack` without changing component classes.
+  - Token roles for theme packs:
+    - `--radius-xs`: Micro port-type tags.
+    - `--radius-sm`: Technical badges, `<Kbd>` shortcut pills, segmented toggle items.
+    - `--radius-md`: Buttons, text inputs, selects, menu items, compact controls.
+    - `--radius-lg`: Flow node cards (`NodeCardShell`), panels (`Card`, `Panel`), minimap, React Flow controls.
+    - `--radius-xl`: Modal dialogs, floating Quick-Add command palette, floating canvas HUD bars.
+    - `--radius-2xl`: Visual `Turn` group containers framing multiple nodes on the canvas.
+    - `--radius-pill`: Pill badges and rounded chips.
+- **Stylesheet layer order (`styles.css`):** `@layer pm-guard, theme, base, components, utilities, vendor, host, pm-pack, pm-raw;` — runtime tokens from `theme.generated.css` live in `theme`, Tailwind emits color utilities from `@theme inline` (`--color-<token>: var(--<token>)`) and non-color utilities from `@theme reference` (referencing `--font-*`, `--text-*`, `--radius-*`, `--ease-*`, and `--elevation-*` as `var(...)`), `@theme` binds Tailwind's two transition defaults, vendor sheets (`@xyflow/react`, `@xterm/xterm`) load in `vendor`, and active theme packs apply in `pm-pack` (with optional developer-enabled raw CSS in `pm-raw`). Locked and guarded surfaces reset tokens back to `base`.
 
 ---
 
-## 3. Semantic OKLCH Token Reference (`packages/canvas/src/styles.css`)
+## 3. Semantic OKLCH Token Reference (`definitions/themes/base/theme.json` & `themes/bored`)
+
+> **Note (`BASE-02`):** The table below records the **Machined Titanium / Carbon Graphite** token palette moving into `themes/bored/DESIGN.md` at epic merge. The core's built-in `base` pack (`definitions/themes/base/theme.json` → `packages/canvas/src/theme.generated.css`) now uses the plain achromatic, system-font, `6px`-radius, zero-effect, high-contrast (`>= 7:1` text, `>= 3:1` signals) fallback palette.
 
 | Token | Machined Titanium (`:root`) | Carbon Graphite (`.dark`) | Role |
 | :--- | :--- | :--- | :--- |
@@ -114,7 +120,7 @@ All native `@xyflow/react` CSS variables (`--xy-background-color`, `--xy-backgro
 
 ## 4. Standardized `shadcn/ui` Component Primitives (`@prometheon/ui`)
 
-Configured via root `components.json` (`style: "nova"`, Tailwind CSS v4 `@theme inline`, `lucide-react` icons) and implemented in `packages/ui/src` with strict TypeScript 7 types (`isolatedDeclarations: true`, `exactOptionalPropertyTypes: true`, zero `any` or unsafe `as`):
+Configured via root `components.json` (`style: "nova"`, Tailwind CSS v4 layered runtime tokens in `styles.css`, `lucide-react` icons) and implemented in `packages/ui/src` with strict TypeScript 7 types (`isolatedDeclarations: true`, `exactOptionalPropertyTypes: true`, zero `any` or unsafe `as`):
 
 - **Theme & Focus Utilities:** `ThemeProvider`, `useTheme`, `ThemeToggle` (`Light / Dark / System` full segmented pill or `compact` icon button), `cn()`, `isEditableElementFocused()`, `FIELD_CLASS` (the one shared recipe for raw `input` / `select` / `textarea` elements: hairline on `bg-field` with the standard focus ring).
 - **Actions & Telemetry:** `Button` (`primary | default | secondary | outline | danger | destructive | ghost | link`, sizes `xs | sm | md | icon | icon-sm`), `Badge` (`neutral | info | success | warning | danger | accent`), `ToggleGroup` + `ToggleGroupItem`, `Kbd`, `RunStatusBadge`, `NodeStatusBadge`, `QuotaStatusBadge`, `TokenChip`, `PortPill`.
