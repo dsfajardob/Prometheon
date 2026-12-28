@@ -73,3 +73,50 @@ The edit does what its summary says, adds without renaming or removing, and clos
 - ink 06-graph and bitfire 06-graph were not opened for a state on the order line; ink_2 06-graph draws plain stepped lines with none.
 - Whether the session graph can tell which stretch of the order line ran is the host's to answer in GRAPH-02.
 - The new parts were checked against the pictures named above, not against every screen of every design.
+
+## Fix check (6c16df1b)
+
+Checked 2026-12-27. The delta is `git diff fd006b61 6c16df1b`: two commits, 4 files, +201 −55. Same method as above: in the worktree only the generator's check forms ran and the tree stayed clean; the gate and the vitest file were not run here.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| CONTRACT-03 | `6c16df1b` | **BLOCK**, one number: `step-title` at 104 px goes against D-098 and Q2. Both findings are fixed and every other change holds |
+
+The contract now holds 176 variables, 106 parts, 39 slots, 13 effects, 11 edge kinds, 59 pairs, 26 advisories and 88 exports. Against the merged v1 nothing is renamed or removed.
+
+### The two findings
+
+1. **The step order line: fixed.** `step-order` is a kind with a path form, a paint and states like any other, and `edge-label` takes it, so the line's own label chip has a place. `graph.step_order` names the states the host gives it (idle and hover in the flow editor; idle, ran, running, failed and selected in the session graph) and today's numbers, which agree with `graphSkin.ts`: `edge-default` at 1.75 px, a step path with the corner 8, arrowheads in `edge-internal` and in `status-success` into End, the lines of the picked step in `edge-active` at 2.25 px. An arrowhead is a shape in the color of its line, or an object with `color` and `end_color`, and a theme that names a shape drops base's colors with it; so base keeps today's arrowheads and no theme inherits a green one at End. The anchors follow `step-order` with the host's dash. faceplate's cables on 04-flow and its lit cable on 06-graph, kiln's glowing line and galley's pencil arrows can be written.
+   - One descriptor of the merged v1 changed shape for this: `edge.paint.arrow` went from a choice to a one-of whose first form is that choice. A pack that names a shape reads as before, the exported `ThemeEdgeArrow` is unchanged, and the generator is the only reader of that descriptor on the epic branch.
+2. **The hero's second line: fixed.** `marked_lines` is `["first"]`, the rule and the notes of `hero-numeral`, `hero-word` and `hero-line` say that a text of the second line is set whole, and the test ties the list to the lines. faceplate's "0 waiting on you" keeps its 30 px.
+
+### The fold-in and the follow-ups taken
+
+- **`meter-numeral`: in.** `markable`, 128 px. The build plan says the same number (§A.6, "quota as 128 px numerals").
+- **`all` in `graph.edges`: sound.** A field is read from the kind, then from `all`, then from base. A theme writes its cable or its arrowhead once, and a kind it never names is drawn like the rest. The note is honest about the sharp edge: a state of base still lies over a theme's idle paint, so a theme says in the running block of `all` what its running edge is.
+- **Backdrop `opacity` and `dim` per mode: sound.** One number or `{ light, dark }`, as the descriptor now says for every `per_mode` field. kiln can keep 0.82 in light.
+- **The good stretch of a gauge: sound.** faceplate's band from about 40 % fits `meter.good-zone` (0.2 to 1, where 1 means none), and a value under `meter.low-zone` is refused.
+- **`conditional-default`: sound.** Its numbers agree with `FlowEdgeRenderers.tsx`: `status-warning`, dash `6 4`, 1.75 px, 2.25 px when selected in the same color.
+- **Advisories: sound.** `edge-hover` on `canvas` is in (today 5.86:1 and 6.47:1), and an edge is measured at its opacity over the canvas. On today's values that adds, in light, the loop at 0.72 (2.13:1), the way back to a Router at 0.5 (1.68:1) and the default branch (2.88:1); in dark none (the lowest is 3.50:1). The talk line at 0.72 is 3.18:1 in light.
+- **`page-title` at 128 px and heading steps to 48 px: sound.** galley sets its page titles at 124 px (02-agents, 03-harness) and its panel titles at 48 px ("Deployer" on 05-live, "Key Planner" on 06-graph, "Chat" on 09-summary). Neither part is drawn inside the canvas.
+- **The two sketch pressures** say in both notes that their defaults differ.
+
+### Blocking
+
+1. **`step-title` at 104 px.** The build plan holds this part to the header of a Step. Its token table reads "`step-title` (clamped to the 54 px Step header)", its galley row "`step-title` on the display scale (inside the 54 px header band)", §G "Galley's word-sized steps, faceplate's modules and kiln's nodes keep the standard node size", and Q2, which is the user's, answers "Not in this epic" to a theme changing the size of nodes and steps (D-098). A 104 px title does not fit a 54 px band, so the ceiling either lies or moves the Step's geometry, and saved positions with it.
+   - My follow-up 6 gave galley's 64 and 104 px as a limit to record and named `page-title` as the one to raise; the round raised both.
+   - Fix: 54 again in the part, in the "Widened" sentence of `changes`, and in the test (the pair `['step-title', 104]` and its comment), then regenerate. galley's step names are then drawn at 54 px where its pictures show 64 px (04-flow) and 104 px (05-live, 06-graph). That is the limit Q2 chose; the gap log should carry it for the galley pack.
+   - Nothing else of this delta needs a second look.
+
+### The two galley texts without a part
+
+- **The 60 px "%" beside the 128 px numerals (03-harness): the pack can do without, and a part is the right end.** Without one "49%" is set whole at 128 px. It fits: about 240 px of a 338 px column at 1440. Add `meter-unit` (text, display) before ALTS-03 builds `Meter`, since the host has to split the formatted number there, and the sign moves by language. It can ride with the fix above or with the next edit; it does not hold v1.1.
+- **The 64 px brief under "What was asked" (09-summary): no part now.** That text is `session.brief`, the person's own words at any length; the picture shows one short sentence. A display size there needs a host rule first (set large only while it fits a few lines), which makes it an alternative of the Summary view and not a flag. galley shows the brief at the host's size until then. Log it for the sweep of the session views.
+
+### `ThemeTouch`
+
+The generated file exports `ThemeTouch` and `THEME_TOUCHES`, and `packages/contracts/src/index.ts` re-exports this file and `bindings` with `export *`. Of the 88 names only `ThemeTouch` is also in the bindings of `task/CONTRACT-02` (`a07d3532`); none is in the bindings of the epic branch. Renaming the Rust side to `ThemePackTouch` is the right side to rename: this file's names are the public interface (D-097). Its ten variants equal the contract's names.
+
+### Checks
+
+`--check` 0, `--scan-icons --check` 0, `--format --check` 0, unknown option 2. On a scratch tree: the regenerated TypeScript is byte-identical, `--format` is idempotent, a stale generated file exits 1. `tsc` 7.1.1-rc exits 0 on the generated file: 88 exports, no `any`. The 59 pairs are the same list as at `fd006b61` and today's values pass all of them in both modes. No field with `only_with` lacks a default or a `left_out` but the four that stay required; no default lies outside its bounds.
