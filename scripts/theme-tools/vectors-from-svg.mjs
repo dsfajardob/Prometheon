@@ -115,7 +115,7 @@ export function buildVectors(files, contract, lookup) {
     notes.push(...parsed.warnings);
     for (const drawing of parsed.drawings) {
       const result = buildDrawing(drawing, contract, lookup);
-      notes.push(...[...new Set(result.notes)].map((n) => `${drawing.id}: ${n}`));
+      notes.push(...[...new Set(result.notes)].map((n) => `${drawing.id}: ${String(n)}`));
       if (!new RegExp(contract.assets.vectors.id.pattern).test(drawing.id)) refused[drawing.id || file] = ['no usable drawing id'];
       else if (result.problems) refused[drawing.id] = [...new Set(result.problems)];
       else built[drawing.id] = result.drawing;

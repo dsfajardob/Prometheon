@@ -83,6 +83,8 @@ import {
   MessageSquareText,
   Minimize2,
   Minus,
+  Monitor,
+  Moon,
   Network,
   OctagonX,
   Package,
@@ -116,6 +118,7 @@ import {
   Sparkles,
   Square,
   Stethoscope,
+  Sun,
   Terminal,
   Timer,
   Trash2,
@@ -138,7 +141,8 @@ import type { ThemeIconName } from '@prometheon/contracts';
 /**
  * The built-in drawing of every icon name of the contract: the `lucide-react` icon the UI imports
  * today under that name (an alias spelling such as `CircleAlert` is the same component). Typed by
- * the contract, so a name added to it does not compile until it has a drawing here.
+ * the contract, so a name added to it does not compile until it has a drawing here. `monitor`, `moon`
+ * and `sun` (`THEME_DRAWN_ICONS`) are drawn by ThemeToggle itself; their lucide namesakes stand in here.
  */
 const BUILTIN_ICONS: Readonly<Record<ThemeIconName, LucideIcon>> = {
   activity: Activity,
@@ -224,6 +228,8 @@ const BUILTIN_ICONS: Readonly<Record<ThemeIconName, LucideIcon>> = {
   'message-square-text': MessageSquareText,
   'minimize-2': Minimize2,
   minus: Minus,
+  monitor: Monitor,
+  moon: Moon,
   network: Network,
   'octagon-x': OctagonX,
   package: Package,
@@ -257,6 +263,7 @@ const BUILTIN_ICONS: Readonly<Record<ThemeIconName, LucideIcon>> = {
   sparkles: Sparkles,
   square: Square,
   stethoscope: Stethoscope,
+  sun: Sun,
   terminal: Terminal,
   timer: Timer,
   'trash-2': Trash2,

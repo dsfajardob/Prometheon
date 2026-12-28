@@ -144,7 +144,7 @@ function same(args) {
   }
   const pngs = (dir) => readdirSync(dir).filter((f) => /\.png$/i.test(f)).sort();
   const a = resolve(aArg), b = resolve(bArg);
-  const names = [...new Set([...pngs(a), ...pngs(b)])].sort();
+  const names = [...new Set([...pngs(a), ...pngs(b)])].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
   const differ = [];
   let identical = 0;
   for (const name of names) {
@@ -212,7 +212,7 @@ ${rows}
 </body></html>
 `;
   writeFileSync(out, html);
-  writeFileSync(out.replace(/\.html?$/i, '') + '.json', JSON.stringify(pairs.map(({ grid, ...p }) => ({ ...p, proposal: shortName(p.proposal), capture: p.capture && shortName(p.capture) })), null, 2));
+  writeFileSync(out.replace(/\.html?$/i, '') + '.json', JSON.stringify(pairs.map(({ grid: _grid, ...p }) => ({ ...p, proposal: shortName(p.proposal), capture: p.capture && shortName(p.capture) })), null, 2));
   console.log(`wrote ${out}: ${pairs.length} pairs, ${pairs.filter((p) => !p.capture).length} without a capture`);
 }
 

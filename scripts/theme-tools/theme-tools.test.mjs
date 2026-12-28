@@ -135,9 +135,9 @@ void test("the pen runs a line's ends on or stops them short, and overlaps a clo
   const line = { points: [[4, 12], [20, 12]], closed: false };
   const ends = Array.from({ length: 12 }, (_, i) => parsePath(drawStroke(line, rng(`end:${i}`), { ...INK_PEN, wobble: 0, grid: 24 })));
   const firstX = ends.map((segs) => segs[0].p[0]);
-  assert.ok(firstX.some((x) => x < 3.9) && firstX.some((x) => x > 4.05), `starts ${firstX}`);
+  assert.ok(firstX.some((x) => x < 3.9) && firstX.some((x) => x > 4.05), `starts ${firstX.join(',')}`);
   const lastX = ends.map((segs) => segs[segs.length - 1].p[0]);
-  assert.ok(lastX.some((x) => x > 20.1) && lastX.some((x) => x < 19.95), `ends ${lastX}`);
+  assert.ok(lastX.some((x) => x > 20.1) && lastX.some((x) => x < 19.95), `ends ${lastX.join(',')}`);
   const square = flatten(parsePath('M6 6L18 6L18 18L6 18Z'));
   for (let i = 0; i < 6; i += 1) {
     const segs = parsePath(drawStroke(square, rng(`loop:${i}`), { ...INK_PEN, wobble: 0, grid: 24 }));

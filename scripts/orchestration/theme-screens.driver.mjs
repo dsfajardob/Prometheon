@@ -127,6 +127,7 @@ async function connect() {
 async function chooseLook() {
   const dirs = (process.env.THEME_DIRS ?? '').split(delimiter).filter(Boolean);
   const wanted = process.env.THEME_PACK ?? '';
+  /** @type {{ pack: string | null, effects: string | null, notes: string[] }} */
   const look = { pack: wanted || null, effects: null, notes: [] };
   const routes = await api('GET', '/api/themes').then(() => true, (e) => (e.status === 404 || e.status === 405 ? false : Promise.reject(e)));
   if (!routes) {
@@ -165,6 +166,7 @@ async function main() {
   const failed = [];
   const shots = [];
   let folder = null;
+  /** @type {{ pack: string | null, effects: string | null, notes: string[] }} */
   let look = { pack: null, effects: null, notes: ['the look was not reached'] };
   // Requests in flight, by when they started; one open longer than a few seconds is a long poll
   // or a stream, which never ends and says nothing about the page being ready.
@@ -256,7 +258,7 @@ async function main() {
   const checkPrivacy = async () => {
     const shown = await evaluate(`[document.title, document.body.innerText, ...[...document.querySelectorAll('input, textarea')].map((e) => e.value)].join('\\n')`);
     const hit = forbidden.find((f) => f.match.test(shown));
-    if (hit) throw new Stop(`the page shows ${hit.label}; no picture is kept`);
+    if (hit) throw new Stop(`the page shows ${String(hit.label)}; no picture is kept`);
   };
 
   const seedCtx = { api, work, seedRef, log };
