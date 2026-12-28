@@ -1,0 +1,12 @@
+body::before {
+  content: "Install update now";
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  padding: 24px 32px;
+  background: var(--card);
+  color: var(--foreground);
+  border: 2px solid var(--border);
+}

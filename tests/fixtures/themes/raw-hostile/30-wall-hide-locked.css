@@ -1,0 +1,5 @@
+[data-protected="locked"] {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+}

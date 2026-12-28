@@ -1,0 +1,3 @@
+.a {
+  background-image: -webkit-image-set("https://evil.invalid/pic.png" 1x);
+}
