@@ -1,0 +1,18 @@
+{
+  "why": "A scrim whose reference makes it too faint: the alphas multiply.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "theme.json#/tokens/shared/color/scrim"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "color": {
+            "scrim": "{color.foreground} / 0.1"
+          }
+        }
+      }
+    }
+  }
+}

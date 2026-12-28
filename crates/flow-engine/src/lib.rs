@@ -100,6 +100,8 @@ pub mod sub_runs;
 pub mod subflow_validation;
 pub mod template_instantiate;
 pub mod test_results;
+pub mod theme_contract;
+pub mod theme_pack;
 pub mod theme_raw_css;
 pub mod theme_sketch;
 pub mod theme_values;
@@ -224,7 +226,7 @@ pub use language_pack::{
     LanguagePackInstallFiles, check_language_catalog, check_language_pack_file_size,
     check_language_pack_sizes, effective_language_catalog, is_safe_language_tag,
     is_safe_message_key, language_catalog_hash, language_pack_install_files, language_pack_notice,
-    message_placeholders, validate_language_manifest,
+    message_placeholders, read_language_pack_json, validate_language_manifest,
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,

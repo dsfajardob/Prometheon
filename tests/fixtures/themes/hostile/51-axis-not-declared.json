@@ -1,0 +1,20 @@
+{
+  "why": "A variation axis no font file of the role declares.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/font-variation/sans/wght"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "font-variation": {
+            "sans": {
+              "wght": 500
+            }
+          }
+        }
+      }
+    }
+  }
+}

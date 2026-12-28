@@ -1,0 +1,23 @@
+{
+  "why": "A terminal font that falls back to a sans face.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/terminal/font/fallback"
+  },
+  "patch": {
+    "theme.json": {
+      "terminal": {
+        "font": {
+          "fallback": "system-sans"
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "fonts",
+        "terminal"
+      ]
+    }
+  }
+}

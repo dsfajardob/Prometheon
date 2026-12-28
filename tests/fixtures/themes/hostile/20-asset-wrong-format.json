@@ -1,0 +1,26 @@
+{
+  "why": "A GIF named .png.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "smoke",
+    "cause": "wrong_format"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": {
+      "$hex": "47494638396101000100800000000000ffffff3b"
+    }
+  }
+}

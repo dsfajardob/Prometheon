@@ -1,0 +1,36 @@
+{
+  "why": "A custom length whose value passes the field it stands for.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "theme.json#/parts/button/base/border/width",
+    "max": 4
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "custom": {
+            "length": {
+              "thick": 9
+            }
+          }
+        }
+      },
+      "parts": {
+        "button": {
+          "base": {
+            "border": {
+              "width": "{custom.thick}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

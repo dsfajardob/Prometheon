@@ -1,0 +1,26 @@
+{
+  "why": "An asset that is a link.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "smoke",
+    "cause": "link"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": {
+      "$link": true
+    }
+  }
+}

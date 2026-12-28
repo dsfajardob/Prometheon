@@ -1,0 +1,18 @@
+{
+  "why": "Made for a newer core, with a touch this core does not know: the core range answers first.",
+  "expect": {
+    "code": "needs_newer_core",
+    "min": "9.0.0"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "core": {
+        "min": "9.0.0"
+      },
+      "touches": [
+        "tokens",
+        "holograms"
+      ]
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "why": "A pattern size on a vector pattern, where size is not read.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/background/size"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "background": {
+              "kind": "vector",
+              "size": 8,
+              "color": "{color.primary}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

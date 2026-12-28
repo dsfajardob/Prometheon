@@ -1,0 +1,26 @@
+{
+  "why": "D09: a WAV whose byte rate is not its sample rate times its frame size.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "chime",
+    "cause": "wrong_format"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "chime",
+          "kind": "sound",
+          "file": "assets/chime.wav"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "sounds"
+      ]
+    },
+    "assets/chime.wav": {
+      "$hex": "524946462800000057415645666d74201000000001000100401f000000350c0001000800646174610400000000000000"
+    }
+  }
+}

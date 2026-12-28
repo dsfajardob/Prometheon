@@ -1,0 +1,35 @@
+{
+  "why": "I02/I03: fps and frames written as text still meet the three-flashes rule.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "theme.json#/sprites/walker/fps",
+    "max": 6
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": {
+      "$hex": "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000000000000049444154000000000000000049454e44ae426082"
+    },
+    "theme.json": {
+      "sprites": {
+        "walker": {
+          "image": "smoke",
+          "frames": "2",
+          "fps": "12"
+        }
+      }
+    }
+  }
+}

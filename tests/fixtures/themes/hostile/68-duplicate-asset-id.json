@@ -1,0 +1,27 @@
+{
+  "why": "Two assets with one id.",
+  "expect": {
+    "code": "invalid_manifest",
+    "field": "assets[1].id"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        },
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/other.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    }
+  }
+}

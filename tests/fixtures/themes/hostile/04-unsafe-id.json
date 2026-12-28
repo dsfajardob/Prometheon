@@ -1,0 +1,12 @@
+{
+  "why": "An id that is not a safe folder name.",
+  "expect": {
+    "code": "unsafe_id",
+    "id": "Fixture Pack"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "id": "Fixture Pack"
+    }
+  }
+}

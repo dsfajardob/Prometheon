@@ -1,0 +1,28 @@
+{
+  "why": "A picture wider than the contract allows.",
+  "expect": {
+    "code": "too_large",
+    "path": "smoke",
+    "size": 5000,
+    "max": 4096,
+    "unit": "pixels"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": {
+      "$hex": "89504e470d0a1a0a0000000d49484452000013880000000a0806000000000000000000000049444154000000000000000049454e44ae426082"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "why": "A property the style language never sets.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/position"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "position": "absolute"
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "why": "More font files than the contract allows.",
+  "expect": {
+    "code": "too_large",
+    "path": "prometheon-theme.json#/assets",
+    "size": 9,
+    "max": 8,
+    "unit": "entries"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "font-0",
+          "kind": "font",
+          "file": "assets/font-0.woff2"
+        },
+        {
+          "id": "font-1",
+          "kind": "font",
+          "file": "assets/font-1.woff2"
+        },
+        {
+          "id": "font-2",
+          "kind": "font",
+          "file": "assets/font-2.woff2"
+        },
+        {
+          "id": "font-3",
+          "kind": "font",
+          "file": "assets/font-3.woff2"
+        },
+        {
+          "id": "font-4",
+          "kind": "font",
+          "file": "assets/font-4.woff2"
+        },
+        {
+          "id": "font-5",
+          "kind": "font",
+          "file": "assets/font-5.woff2"
+        },
+        {
+          "id": "font-6",
+          "kind": "font",
+          "file": "assets/font-6.woff2"
+        },
+        {
+          "id": "font-7",
+          "kind": "font",
+          "file": "assets/font-7.woff2"
+        },
+        {
+          "id": "font-8",
+          "kind": "font",
+          "file": "assets/font-8.woff2"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "fonts"
+      ]
+    }
+  }
+}

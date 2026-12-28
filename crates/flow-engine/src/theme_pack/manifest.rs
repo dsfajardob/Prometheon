@@ -1,0 +1,336 @@
+//! The manifest: its format, texts, files and list of assets.
+
+use std::collections::BTreeSet;
+
+use flow_contracts::{
+    ExtensionCoreRange, THEME_MANIFEST_FILE, THEME_PACK_ID_MAX_CHARS, THEME_PACK_ID_MIN_CHARS,
+    THEME_PACK_SCHEMA_VERSION, ThemeAssetKind, ThemeBadAssetCause, ThemePackAsset,
+    ThemePackManifest, ThemePackMode, ThemePackRefusal, ThemePackTouch, ThemeSizeUnit,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use crate::extension_pack::{
+    NOT_A_VERSION, PackTextProblem, check_pack_core_range, check_pack_manifest_text,
+    check_pack_text, is_safe_pack_file_name, is_windows_device_name, parse_core_version,
+    parse_pack_json, parse_running_core_version,
+};
+
+use super::{
+    At, Notes, R, THEME_DESCRIPTION_MAX_CHARS, ThemeCheckContext, ThemePackEntry, is_pack_name,
+    manifest_invalid, secret_in, too_large, unreadable,
+};
+
+/// The fields a manifest has, each with whether it is required and how its JSON is read.
+/// Whether a JSON value reads as the type of one manifest field.
+pub(super) type FieldReader = fn(&Value) -> bool;
+
+pub(super) const MANIFEST_FIELDS: [(&str, bool, FieldReader); 18] = [
+    ("schema_version", true, reads_as::<u32>),
+    ("id", true, reads_as::<String>),
+    ("name", true, reads_as::<String>),
+    ("description", false, reads_as::<String>),
+    ("version", true, reads_as::<String>),
+    ("author", true, reads_as::<String>),
+    ("homepage", false, reads_as::<String>),
+    ("license", false, reads_as::<String>),
+    ("core", true, reads_as::<ExtensionCoreRange>),
+    ("contract", true, reads_as::<u32>),
+    ("modes", true, reads_as::<Vec<ThemePackMode>>),
+    ("theme", true, reads_as::<String>),
+    ("icons", false, reads_as::<String>),
+    ("vectors", false, reads_as::<String>),
+    ("raw_css", false, reads_as::<String>),
+    ("touches", true, reads_as::<Vec<ThemePackTouch>>),
+    ("assets", false, reads_as::<Vec<ThemePackAsset>>),
+    ("preview", false, reads_as::<String>),
+];
+
+pub(super) fn reads_as<T: DeserializeOwned>(value: &Value) -> bool {
+    serde_json::from_value::<T>(value.clone()).is_ok()
+}
+
+pub(super) fn manifest_text(field: &str, text: &str, max_chars: Option<usize>) -> R<()> {
+    let checked = match max_chars {
+        Some(max) => check_pack_text(text, max),
+        None => check_pack_manifest_text(text),
+    };
+    checked.map_err(|problem| match problem {
+        PackTextProblem::Secret { pattern_id } => ThemePackRefusal::SecretFound {
+            location: field.to_owned(),
+            pattern_id,
+        },
+        PackTextProblem::Empty | PackTextProblem::TooLong | PackTextProblem::ControlCharacter => {
+            manifest_invalid(field, problem.sentence())
+        }
+    })
+}
+
+/// `^[a-z][a-z0-9_-]{1,39}$`, and not a device name of Windows.
+pub(super) fn is_safe_theme_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    (THEME_PACK_ID_MIN_CHARS..=THEME_PACK_ID_MAX_CHARS).contains(&id.len())
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && !is_windows_device_name(id)
+}
+
+pub(super) enum PackPath {
+    Inside,
+    Outside,
+    Unsafe,
+}
+
+/// A path inside the pack: relative parts of safe names joined by `/`. A path that climbs out
+/// (`..`) or starts at a root leads outside the pack.
+pub(super) fn pack_path(path: &str) -> PackPath {
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let rooted = path.starts_with(['/', '\\']) || path.as_bytes().get(1) == Some(&b':');
+    if rooted || parts.contains(&"..") {
+        return PackPath::Outside;
+    }
+    let Some((last, folders)) = parts.split_last() else {
+        return PackPath::Unsafe;
+    };
+    // A folder name that ends in a dot is stored without it on Windows, so `a.` and `a`
+    // would be one folder there.
+    let safe_folder = |part: &&str| {
+        !part.is_empty()
+            && part.len() <= 64
+            && !part.starts_with('.')
+            && !part.ends_with('.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && !is_windows_device_name(part)
+    };
+    let extension = last.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if path.contains('\\')
+        || !folders.iter().all(safe_folder)
+        || !is_safe_pack_file_name(last, extension)
+    {
+        return PackPath::Unsafe;
+    }
+    PackPath::Inside
+}
+
+/// Reads a JSON file of the pack. An object that names one key twice is refused: a reader
+/// keeps one of the two, and the other would travel with the pack unscanned.
+pub(super) fn json_document(bytes: &[u8], name: &str) -> R<Value> {
+    parse_pack_json(bytes).map_err(|problem| unreadable(format!("{name} {}", problem.sentence())))
+}
+
+pub(super) fn clip(text: &str) -> String {
+    text.chars().take(64).collect()
+}
+
+/// The first field of a manifest that does not read as its type.
+pub(super) fn manifest_shape_problem(object: &Map<String, Value>) -> ThemePackRefusal {
+    for (field, required, reads) in MANIFEST_FIELDS {
+        match object.get(field) {
+            None | Some(Value::Null) if required => {
+                return manifest_invalid(field, "It is missing.");
+            }
+            None | Some(Value::Null) => {}
+            Some(value) if !reads(value) => {
+                return manifest_invalid(field, "It is not in the form the manifest gives it.");
+            }
+            Some(_) => {}
+        }
+    }
+    manifest_invalid("", "It is not in the form of a theme manifest.")
+}
+
+/// Reads and checks the manifest, its texts and its list of assets.
+pub(super) fn read_manifest(
+    entry: &ThemePackEntry<'_>,
+    cx: &ThemeCheckContext<'_>,
+    notes: &mut Notes,
+) -> R<(Value, ThemePackManifest)> {
+    let c = cx.contract;
+    if entry.link {
+        return Err(unreadable(format!("{THEME_MANIFEST_FILE} is a link.")));
+    }
+    let size = entry.bytes.len() as u64;
+    if size > c.assets.limits.manifest_bytes {
+        return Err(too_large(
+            THEME_MANIFEST_FILE.to_owned(),
+            size,
+            c.assets.limits.manifest_bytes,
+            ThemeSizeUnit::Bytes,
+        ));
+    }
+    let raw = json_document(entry.bytes, THEME_MANIFEST_FILE)?;
+    let object = raw
+        .as_object()
+        .ok_or_else(|| unreadable(format!("{THEME_MANIFEST_FILE} is not a JSON object.")))?;
+    let schema = object
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            manifest_invalid("schema_version", "It is missing, or not a whole number.")
+        })?;
+    if schema != u64::from(THEME_PACK_SCHEMA_VERSION) {
+        return Err(ThemePackRefusal::UnsupportedSchemaVersion {
+            schema_version: u32::try_from(schema).unwrap_or(u32::MAX),
+        });
+    }
+    if let Some(min) = object
+        .get("core")
+        .and_then(|core| core.get("min"))
+        .and_then(Value::as_str)
+        && let Some(needed) = parse_core_version(min)
+        && let Some(running) = parse_running_core_version(cx.core_version)
+        && running < needed
+    {
+        return Err(ThemePackRefusal::NeedsNewerCore {
+            core: cx.core_version.to_owned(),
+            min: min.to_owned(),
+        });
+    }
+    let manifest: ThemePackManifest =
+        serde_json::from_value(raw.clone()).map_err(|_| manifest_shape_problem(object))?;
+    let root = At::root(THEME_MANIFEST_FILE);
+    for (i, key) in object.keys().enumerate() {
+        if !MANIFEST_FIELDS.iter().any(|(field, _, _)| field == key) {
+            notes.unknown.push(root.key(key, i).text());
+        }
+    }
+
+    let id = manifest.id.0.as_str();
+    if !is_safe_theme_id(id) {
+        secret_in("id", id)?;
+        return Err(ThemePackRefusal::UnsafeId { id: clip(id) });
+    }
+    if c.is_reserved_id(id) && !cx.builtin {
+        return Err(ThemePackRefusal::BuiltinTheme { id: id.to_owned() });
+    }
+    manifest_text("name", &manifest.name, None)?;
+    manifest_text("author", &manifest.author, None)?;
+    manifest_text("version", &manifest.version, None)?;
+    if parse_core_version(&manifest.version).is_none() {
+        return Err(manifest_invalid("version", NOT_A_VERSION));
+    }
+    if let Some(description) = &manifest.description {
+        manifest_text(
+            "description",
+            description,
+            Some(THEME_DESCRIPTION_MAX_CHARS),
+        )?;
+    }
+    for (field, value) in [
+        ("homepage", &manifest.homepage),
+        ("license", &manifest.license),
+    ] {
+        if let Some(value) = value {
+            manifest_text(field, value, None)?;
+        }
+    }
+    check_pack_core_range(&manifest.core)
+        .map_err(|(field, reason)| manifest_invalid(field, reason))?;
+    if manifest.contract == 0 {
+        return Err(manifest_invalid(
+            "contract",
+            "It is not a contract version: they start at 1.",
+        ));
+    }
+    if manifest.modes.is_empty() {
+        return Err(manifest_invalid(
+            "modes",
+            "A theme carries at least one mode.",
+        ));
+    }
+    if manifest.modes.iter().collect::<BTreeSet<_>>().len() != manifest.modes.len() {
+        return Err(manifest_invalid("modes", "A mode is named twice."));
+    }
+    // Names compared case-folded: on a disk that ignores case, two of them would be one file.
+    let mut names: BTreeSet<String> = BTreeSet::from([THEME_MANIFEST_FILE.to_ascii_lowercase()]);
+    let files = [
+        ("theme", Some(&manifest.theme), "json"),
+        ("icons", manifest.icons.as_ref(), "json"),
+        ("vectors", manifest.vectors.as_ref(), "json"),
+        ("raw_css", manifest.raw_css.as_ref(), "css"),
+    ];
+    for (field, name, extension) in files {
+        let Some(name) = name else { continue };
+        secret_in(field, name)?;
+        if !is_safe_pack_file_name(name, extension) {
+            return Err(manifest_invalid(
+                field,
+                "It is not a safe file name at the top of the pack, with its extension.",
+            ));
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(manifest_invalid(
+                field,
+                "Two files of the manifest have one name.",
+            ));
+        }
+    }
+    let axes: BTreeSet<String> = c
+        .raw
+        .pointer("/value_types/font-axes/axes")
+        .and_then(Value::as_object)
+        .map(|axes| axes.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut ids = BTreeSet::new();
+    for (i, asset) in manifest.assets.iter().enumerate() {
+        let field = |name: &str| format!("assets[{i}].{name}");
+        secret_in(&field("id"), &asset.id)?;
+        if !is_pack_name(&asset.id) {
+            return Err(manifest_invalid(
+                &field("id"),
+                "It is not a pack name: a lowercase letter, then lowercase letters, digits, - or _.",
+            ));
+        }
+        if !ids.insert(asset.id.as_str()) {
+            return Err(manifest_invalid(&field("id"), "Two assets have one id."));
+        }
+        secret_in(&field("file"), &asset.file)?;
+        match pack_path(&asset.file) {
+            PackPath::Outside => {
+                return Err(ThemePackRefusal::BadAsset {
+                    asset: asset.id.clone(),
+                    cause: ThemeBadAssetCause::OutsidePack,
+                });
+            }
+            PackPath::Unsafe => {
+                return Err(manifest_invalid(
+                    &field("file"),
+                    "It is not a safe path inside the pack.",
+                ));
+            }
+            PackPath::Inside => {}
+        }
+        if !names.insert(asset.file.to_ascii_lowercase()) {
+            return Err(manifest_invalid(
+                &field("file"),
+                "Two files of the manifest have one name.",
+            ));
+        }
+        if asset.kind != ThemeAssetKind::Font && !asset.axes.is_empty() {
+            return Err(manifest_invalid(&field("axes"), "Only a font has axes."));
+        }
+        if asset.axes.iter().any(|a| !axes.contains(a))
+            || asset.axes.iter().collect::<BTreeSet<_>>().len() != asset.axes.len()
+        {
+            return Err(manifest_invalid(
+                &field("axes"),
+                "It names an axis the contract does not have, or one axis twice.",
+            ));
+        }
+    }
+    if let Some(preview) = &manifest.preview
+        && !manifest
+            .assets
+            .iter()
+            .any(|a| a.id == *preview && a.kind == ThemeAssetKind::Image)
+    {
+        secret_in("preview", preview)?;
+        return Err(manifest_invalid(
+            "preview",
+            "It names no picture the manifest lists.",
+        ));
+    }
+    Ok((raw, manifest))
+}

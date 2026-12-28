@@ -15,10 +15,11 @@
 //!
 //! What is installed is what these functions saw: [`language_pack_install_files`] writes the
 //! two files again from the parsed manifest and catalog, and the daemon stores exactly those
-//! bytes, never the source's.
+//! bytes, never the source's. The daemon reads the source with [`read_language_pack_json`],
+//! which refuses an object that names one key twice, so no text of a pack is left unscanned.
 //!
 //! The checks every pack kind shares (the core range, file names, manifest texts, the notice
-//! hash) live in `extension_pack`.
+//! hash) live in `extension_pack`, which the theme pack checks (`theme_pack`) use too.
 
 use std::collections::BTreeMap;
 
@@ -32,8 +33,9 @@ use flow_contracts::{
 
 use crate::{
     extension_pack::{
-        PackTextProblem, check_pack_manifest_text, is_safe_pack_file_name, is_windows_device_name,
-        pack_notice_hash, parse_core_version,
+        NOT_A_VERSION, PackTextProblem, check_pack_core_range, check_pack_manifest_text,
+        is_safe_pack_file_name, is_windows_device_name, pack_notice_hash, parse_core_version,
+        read_pack_json,
     },
     flow_portability::collect_secret_pattern_hits,
 };
@@ -138,7 +140,7 @@ pub fn validate_language_manifest(
     check_manifest_text("author", &manifest.author)?;
     check_manifest_text("version", &manifest.version)?;
     if parse_core_version(&manifest.version).is_none() {
-        return Err(invalid("version", "It is not MAJOR.MINOR.PATCH."));
+        return Err(invalid("version", NOT_A_VERSION));
     }
     for (field, text) in [
         ("english_name", &manifest.english_name),
@@ -149,15 +151,7 @@ pub fn validate_language_manifest(
             check_manifest_text(field, text)?;
         }
     }
-    let min = parse_core_version(&manifest.core.min)
-        .ok_or_else(|| invalid("core.min", "It is not MAJOR.MINOR.PATCH."))?;
-    if let Some(max) = &manifest.core.max {
-        let max = parse_core_version(max)
-            .ok_or_else(|| invalid("core.max", "It is not MAJOR.MINOR.PATCH."))?;
-        if max < min {
-            return Err(invalid("core.max", "It is older than core.min."));
-        }
-    }
+    check_pack_core_range(&manifest.core).map_err(|(field, reason)| invalid(field, reason))?;
     secret_in("catalog", &manifest.catalog)?;
     if !is_safe_pack_file_name(&manifest.catalog, "json") {
         return Err(invalid(
@@ -208,6 +202,21 @@ pub fn check_language_pack_file_size(bytes: usize) -> Result<(), LanguagePackRef
         });
     }
     Ok(())
+}
+
+/// Reads one JSON file of a pack (the single file, the manifest or the catalog) as `T`. An
+/// object that names one key twice is refused: a reader keeps one of the two, and the other
+/// would pass the secret scan unread.
+///
+/// # Errors
+/// `Unreadable`, naming the file and never quoting it.
+pub fn read_language_pack_json<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    file: &str,
+) -> Result<T, LanguagePackRefusal> {
+    read_pack_json(bytes).map_err(|problem| LanguagePackRefusal::Unreadable {
+        detail: format!("{file} {}", problem.sentence()),
+    })
 }
 
 /// Whether `key` has the shape of a message key: 1 to [`LANGUAGE_KEY_MAX_CHARS`] of
@@ -755,6 +764,14 @@ mod tests {
                    "catalog": "catalog.json", "note": "{secret}" }},
                  "catalog": {{ "a.title": "{secret}", "a.title": "Ejecuciones" }} }}"#
         );
+        // The daemon's reader refuses the pack for the key named twice.
+        assert_eq!(
+            read_language_pack_json::<LanguagePackFile>(source.as_bytes(), "es.json"),
+            Err(LanguagePackRefusal::Unreadable {
+                detail: "es.json names one key twice in an object.".to_owned()
+            })
+        );
+        // Read by a plain reader, what is installed is still only what was checked.
         let pack: LanguagePackFile = serde_json::from_str(&source).map_err(|e| e.to_string())?;
         let english = catalog(&[("a.title", "Runs")]);
         assert_eq!(validate_language_manifest(&pack.manifest), Ok(()));

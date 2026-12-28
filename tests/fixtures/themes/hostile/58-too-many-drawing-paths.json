@@ -1,0 +1,132 @@
+{
+  "why": "33 paths in one drawing.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "vectors.json#/drawings/corner/paths",
+    "min": 1,
+    "max": 32,
+    "items": true
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "vectors": "vectors.json",
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "vectors.json": {
+      "drawings": {
+        "corner": {
+          "view_box": [
+            0,
+            0,
+            32,
+            32
+          ],
+          "paths": [
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            },
+            {
+              "d": "M0 0 H32"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

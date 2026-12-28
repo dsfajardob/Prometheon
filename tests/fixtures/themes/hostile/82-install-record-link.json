@@ -1,0 +1,13 @@
+{
+  "why": "C16: an install record that is a link.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "install.json",
+    "cause": "link"
+  },
+  "patch": {
+    "install.json": {
+      "$link": true
+    }
+  }
+}

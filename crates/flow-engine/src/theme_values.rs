@@ -23,6 +23,13 @@ pub const MAX_SHADOWS: usize = 6;
 pub const MAX_GRADIENT_STOPS: usize = 8;
 /// The longest token name, asset id or font family, in bytes.
 pub const MAX_NAME_BYTES: usize = 64;
+/// The width and height of a radial ellipse, in percent (contract `gradient.kinds.radial.size`).
+pub const RADIAL_SIZE: Bounds = Bounds::new(1.0, 200.0);
+/// The centre of a radial gradient, in percent: it may lie outside the box, as today's ambient
+/// wash does (contract `gradient.kinds.radial.at`).
+pub const RADIAL_AT: Bounds = Bounds::new(-50.0, 150.0);
+/// The centre of a conic gradient and the position of a stop, in percent.
+pub const GRADIENT_POSITION: Bounds = Bounds::new(0.0, 100.0);
 
 /// Why a value was refused. It holds no input text, so it can be shown and logged as it is.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
@@ -1056,6 +1063,9 @@ pub enum GradientShape {
     },
     Radial {
         shape: RadialShape,
+        /// The width and height of an ellipse; missing, it reaches the farthest corner.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<[Decimal; 2]>,
         at: [Decimal; 2],
     },
     Conic {
@@ -1082,43 +1092,60 @@ pub struct Gradient {
 
 impl Gradient {
     /// Reads `{ kind: linear, angle?, stops }`, `{ kind: radial, shape?: ellipse | circle,
-    /// at?: [x, y], stops }` or `{ kind: conic, angle?, at?, stops }`, each stop
-    /// `{ color, at? }`. Angles run from 0 to 360 (linear defaults to 180), positions from 0 to
-    /// 100 (the centre by default).
+    /// size?: [w, h], at?: [x, y], stops }` or `{ kind: conic, angle?, at?, stops }`, each stop
+    /// `{ color, at? }`. Angles run from 0 to 360 (linear defaults to 180). The centre is the
+    /// middle by default; a radial one may lie from -50 to 150 percent, a conic one from 0 to
+    /// 100. Only an ellipse takes a size, each side from 1 to 200 percent.
     pub fn from_json(value: &Value) -> Result<Self, ValueError> {
         const KIND: ValueKind = ValueKind::Gradient;
         const INVALID: ValueError = ValueError::Invalid(KIND);
-        let map = fields(value, &["kind", "angle", "shape", "at", "stops"], KIND)?;
-        let pct = Bounds::new(0.0, 100.0);
+        let map = fields(
+            value,
+            &["kind", "angle", "shape", "size", "at", "stops"],
+            KIND,
+        )?;
         let angle = |default: i32| {
             let degrees = Bounds::new(0.0, 360.0);
             (map.get("angle")).map_or(Ok(Decimal::from_int(default)), |a| {
                 number_from_json(a, degrees)
             })
         };
-        let at = match map.get("at").map(|a| list(a, 2, KIND)).transpose()? {
-            None => [Decimal::from_int(50); 2],
-            Some([x, y]) => [number_from_json(x, pct)?, number_from_json(y, pct)?],
-            Some(_) => return Err(INVALID),
+        let pair = |key: &str, bounds: Bounds| match map.get(key).map(|a| list(a, 2, KIND)) {
+            None => Ok(None),
+            Some(Ok([x, y])) => Ok(Some([
+                number_from_json(x, bounds)?,
+                number_from_json(y, bounds)?,
+            ])),
+            Some(Ok(_)) => Err(INVALID),
+            Some(Err(e)) => Err(e),
         };
+        let middle = [Decimal::from_int(50); 2];
         let kind = map.get("kind").and_then(Value::as_str);
         let (has_angle, has_at) = (map.contains_key("angle"), map.contains_key("at"));
+        let has_size = map.contains_key("size");
         let shape = match (kind, map.get("shape").map(Value::as_str)) {
-            (Some("linear"), None) if !has_at => GradientShape::Linear { angle: angle(180)? },
+            (Some("linear"), None) if !has_at && !has_size => {
+                GradientShape::Linear { angle: angle(180)? }
+            }
             (Some("radial"), None | Some(Some("ellipse"))) if !has_angle => GradientShape::Radial {
                 shape: RadialShape::Ellipse,
-                at,
+                size: pair("size", RADIAL_SIZE)?,
+                at: pair("at", RADIAL_AT)?.unwrap_or(middle),
             },
-            (Some("radial"), Some(Some("circle"))) if !has_angle => GradientShape::Radial {
-                shape: RadialShape::Circle,
-                at,
-            },
-            (Some("conic"), None) => GradientShape::Conic {
+            (Some("radial"), Some(Some("circle"))) if !has_angle && !has_size => {
+                GradientShape::Radial {
+                    shape: RadialShape::Circle,
+                    size: None,
+                    at: pair("at", RADIAL_AT)?.unwrap_or(middle),
+                }
+            }
+            (Some("conic"), None) if !has_size => GradientShape::Conic {
                 angle: angle(0)?,
-                at,
+                at: pair("at", GRADIENT_POSITION)?.unwrap_or(middle),
             },
             _ => return Err(INVALID),
         };
+        let pct = GRADIENT_POSITION;
         let stops = list(
             map.get("stops").unwrap_or(&Value::Null),
             MAX_GRADIENT_STOPS,
@@ -1147,11 +1174,17 @@ impl Gradient {
     pub fn to_css(&self, var_of: VarOf<'_>) -> Result<String, ValueError> {
         let mut css = match self.shape {
             GradientShape::Linear { angle } => format!("linear-gradient({angle}deg"),
-            GradientShape::Radial { shape, at: [x, y] } => {
+            GradientShape::Radial {
+                shape,
+                size,
+                at: [x, y],
+            } => {
                 let shape = if shape == RadialShape::Circle {
-                    "circle"
+                    "circle".to_owned()
+                } else if let Some([w, h]) = size {
+                    format!("ellipse {w}% {h}%")
                 } else {
-                    "ellipse"
+                    "ellipse".to_owned()
                 };
                 format!("radial-gradient({shape} at {x}% {y}%")
             }
@@ -1865,6 +1898,8 @@ mod tests {
             json!({ "kind": "radial", "shape": "circle", "at": [30, 70.5],
                     "stops": [{ "color": "transparent" }, { "color": "oklch(0.5 0.1 120 / 0.5)" }] }),
             json!({ "kind": "conic", "angle": 45, "stops": [{ "color": "#f00" }, { "color": "#00f" }] }),
+            json!({ "kind": "radial", "shape": "ellipse", "size": [70, 42], "at": [50, -14],
+                    "stops": [{ "color": "#fff" }, { "color": "transparent", "at": 72 }] }),
         ];
         for value in gradients {
             let gradient = Gradient::from_json(&value)?;
@@ -1922,6 +1957,24 @@ mod tests {
                 .to_css(&vars)?
                 .starts_with("radial-gradient(circle at 50% 50%, ")
         );
+        // Today's ambient wash: an ellipse of its own size, centred above the box.
+        let ambient =
+            json!({ "kind": "radial", "size": [70, 42], "at": [50, -14], "stops": stops });
+        assert!(
+            Gradient::from_json(&ambient)?
+                .to_css(&vars)?
+                .starts_with("radial-gradient(ellipse 70% 42% at 50% -14%, ")
+        );
+        for refused in [
+            json!({ "kind": "radial", "shape": "circle", "size": [10, 10], "stops": stops }),
+            json!({ "kind": "radial", "size": [0, 10], "stops": stops }),
+            json!({ "kind": "radial", "size": [10], "stops": stops }),
+            json!({ "kind": "radial", "at": [-51, 0], "stops": stops }),
+            json!({ "kind": "conic", "at": [-1, 0], "stops": stops }),
+            json!({ "kind": "linear", "size": [10, 10], "stops": stops }),
+        ] {
+            assert!(Gradient::from_json(&refused).is_err(), "{refused}");
+        }
         let axes = FontAxes::from_json(&json!({ "wght": 650, "wdth": 112.5 }))?;
         assert_eq!(axes.to_css(), "\"wdth\" 112.5, \"wght\" 650");
         assert_eq!(FontAxes::default().to_css(), "normal");
