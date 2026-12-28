@@ -57,6 +57,7 @@ pub mod sessions_turns;
 pub mod settings;
 pub mod storage;
 pub mod studio;
+pub mod themes;
 pub mod tools;
 pub mod traits;
 pub mod trials;
@@ -69,7 +70,8 @@ pub use dashboard::{
 };
 pub use diagnostics::{
     DiagnosticCheckId, DiagnosticCheckItem, DiagnosticLanguagePackEntry, DiagnosticPluginEntry,
-    DiagnosticSeverity, DiagnosticsExtensions, DiagnosticsReport,
+    DiagnosticRefusedThemePack, DiagnosticSeverity, DiagnosticThemePackEntry,
+    DiagnosticsExtensions, DiagnosticsReport, DiagnosticsThemes,
 };
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
@@ -194,10 +196,11 @@ pub use plugins::{
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
-    DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
-    LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
-    ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
-    SettingsStorageInfo, StartPage, ThemePreference, UserProfile, preference_app_defaults,
+    DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences,
+    EffectsPreference, HourCycle, LocalePreferences, MotionPreference, NotificationKind,
+    NotificationPreferences, ProjectPreferenceOverrides, SettingSource, SettingsExportFile,
+    SettingsImportPreview, SettingsStorageInfo, StartPage, ThemePreference, UserProfile,
+    preference_app_defaults,
 };
 pub use processes::{
     OrphanSweepDecision, OsProcessIdentity, TrackedProcessRecord, TrackedProcessState,
@@ -299,6 +302,7 @@ pub use storage::{
     UndeliveredBranch, UnknownKeys, UpdateStorageSettingsRequest,
 };
 pub use studio::*;
+pub use themes::*;
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, AskForPictureToolArgs,
     FillTemplateToolArgs, GetArtifactToolArgs, MakePictureToolArgs, ReportKpiToolArgs, RunTicket,

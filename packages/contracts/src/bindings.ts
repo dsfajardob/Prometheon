@@ -724,6 +724,8 @@ export type ApiErrorEnvelope = {
 	plugin_refusal?: PluginRefusal | null,
 	/**  Set when a language route refused the request: the structured reason. */
 	language_refusal?: LanguagePackRefusal | null,
+	/**  Set when a theme route refused the request: the structured reason. */
+	theme_refusal?: ThemePackRefusal | null,
 };
 
 export type ApiErrorResponse = {
@@ -815,9 +817,33 @@ export type AppSettings = {
 };
 
 export type AppearancePreferences = {
+	/**
+	 *  The mode: light, dark or the system's. A theme pack with one mode decides the mode while
+	 *  it is active and leaves this alone.
+	 */
 	theme?: ThemePreference | null,
 	density?: DensityPreference | null,
 	motion?: MotionPreference | null,
+	/**
+	 *  The theme pack the app wears (D-102), or `base` for the built-in look. While it was
+	 *  never set, the app wears the configured default pack if that one is installed and
+	 *  usable, else the built-in look (D-108).
+	 * 
+	 *  An id whose pack is not installed, or cannot be used by this core, shows the built-in
+	 *  look and the setting is kept, so installing the pack later brings the theme back.
+	 */
+	theme_pack?: ThemePackId | null,
+	effects?: EffectsPreference | null,
+	/**
+	 *  The developer switch for raw theme CSS (D-104). Off when missing. On, a pack's raw CSS
+	 *  is still unused until the user confirms that pack version's raw CSS notice; turning it
+	 *  off drops raw CSS from every pack at once.
+	 * 
+	 *  It is turned on in Settings, behind its warning, and never by a file: where it is off,
+	 *  an imported settings file that holds `true` is applied without it, and the import says
+	 *  so. A file may turn it off.
+	 */
+	raw_theme_css?: boolean | null,
 };
 
 /**
@@ -1697,6 +1723,15 @@ export type BuiltinLanguage = {
 	keys: number,
 };
 
+/**  The look built into the core. */
+export type BuiltinTheme = {
+	/**  [`BUILTIN_THEME_ID`]. */
+	id: ThemePackId,
+	/**  Its name in English. The app words the built-in look from its own catalog. */
+	name: string,
+	modes: ThemePackMode[],
+};
+
 /**  One flow a bundled import wrote. */
 export type BundledFlowImportEntry = {
 	/**  The id and name it was written under. */
@@ -2507,6 +2542,33 @@ export type ComparedTurn = {
 	right?: CompareTurnSide | null,
 	/**  Status, verdicts or outputs differ, or a side is missing. */
 	differs: boolean,
+};
+
+/**
+ *  A theme as the host compiled it: the stylesheet it wrote and the runtime object. Derived on
+ *  read and never stored. The app keeps a first-paint copy of it, which never holds raw CSS.
+ */
+export type CompiledThemePack = {
+	id: ThemePackId,
+	version: string,
+	modes: ThemePackMode[],
+	/**
+	 *  Changes when the pack changes and when a core update compiles it differently. The app
+	 *  keeps its first-paint copy under this hash. It never covers the raw CSS: whether that
+	 *  is in use is read from `report.raw_css.used`.
+	 */
+	compiled_hash: Blake3Hash,
+	stylesheet: string,
+	/**  Every asset the stylesheet or the runtime object names. */
+	assets?: ThemeCompiledAsset[],
+	/**  The ids of the fonts in `assets` to load before first paint. */
+	preload_fonts?: string[],
+	runtime: ThemePackRuntime,
+	/**
+	 *  Where the daemon serves the pack's raw CSS (`/api/themes/<id>/raw/<hash>.css`). Set only
+	 *  while the developer switch is on and the user confirmed this version's raw CSS.
+	 */
+	raw_css_path?: string | null,
 };
 
 /**  The system and main prompts of one invocation, each kept as source-attributed parts. */
@@ -3623,6 +3685,15 @@ export type DiagnosticPluginEntry = {
 	projects_with_own_grants?: number | null,
 };
 
+/**
+ *  A pack that came with the app and that the first start did not install, with the reason,
+ *  which holds no path of this computer either.
+ */
+export type DiagnosticRefusedThemePack = {
+	id: ThemePackId,
+	refusal: ThemePackRefusal,
+};
+
 /**  How bad one finding is. Ordered: the report's overall status is the worst item. */
 export type DiagnosticSeverity = "ok" | 
 /**  Prometheon runs, but something is missing or degraded. */
@@ -3630,13 +3701,37 @@ export type DiagnosticSeverity = "ok" |
 /**  Prometheon cannot work until this is fixed. */
 "error";
 
+/**  One installed theme pack, as a problem report names it. */
+export type DiagnosticThemePackEntry = {
+	id: ThemePackId,
+	name: string,
+	version: string,
+	/**  The author as the manifest states it. Not checked by anyone. */
+	author: string,
+	origin: ThemePackOrigin,
+	compatibility: ExtensionCompatibility,
+	/**  What it changes, as the host found it. */
+	touches: ThemePackTouch[],
+	/**  It is the look the app wears. */
+	active: boolean,
+	/**  Its raw CSS is loaded: the look on screen is then not one Prometheon checked. */
+	raw_css_used: boolean,
+	/**
+	 *  Why it cannot be used although it is installed. Like everything in a problem report it
+	 *  holds no path of this computer and no URL: a refusal's free text is left out where it
+	 *  could hold one.
+	 */
+	unusable?: ThemePackRefusal | null,
+};
+
 /**
  *  Everything installed that Prometheon did not write, by id and by tag. A kind added later
- *  (theme packs) joins as one more list with a serde default, so an older report still reads.
+ *  joins with a serde default, as `themes` did, so an older report still reads.
  */
 export type DiagnosticsExtensions = {
 	plugins: DiagnosticPluginEntry[],
 	language_packs: DiagnosticLanguagePackEntry[],
+	themes?: DiagnosticsThemes,
 };
 
 /**  The whole diagnostics answer. */
@@ -3647,11 +3742,23 @@ export type DiagnosticsReport = {
 	/**  Every distinct remediation, errors before warnings. */
 	remediation_steps: string[],
 	/**
-	 *  What is installed that Prometheon did not write: plugins and language packs. A problem
-	 *  report shows with it when outside code or text is involved. Never a check: it changes
-	 *  neither `overall` nor `checks`.
+	 *  What is installed that Prometheon did not write: plugins, language packs and theme
+	 *  packs. A problem report shows with it when outside code, text or a look is involved.
+	 *  Never a check: it changes neither `overall` nor `checks`.
 	 */
 	extensions?: DiagnosticsExtensions | null,
+};
+
+/**
+ *  The theme packs of this install and what decides whether the look on screen is
+ *  Prometheon's. Whether the safe theme is on is a fact of one window, which the Diagnostics
+ *  page adds itself.
+ */
+export type DiagnosticsThemes = {
+	packs: DiagnosticThemePackEntry[],
+	/**  The developer switch `appearance.raw_theme_css` is on. */
+	raw_css_enabled: boolean,
+	refused_bundled?: DiagnosticRefusedThemePack[],
 };
 
 export type DiffFileStat = {
@@ -3800,6 +3907,14 @@ export type EffectivePreferences = {
 	sources: { [key in string]: SettingSource },
 	default_cli: DefaultCliResolution,
 };
+
+/**
+ *  How much of a theme's effects the app draws: blur, glow, a drifting backdrop, sprites and
+ *  animation. `auto` draws them all unless the system asks for less motion or transparency, or
+ *  the app measured that this computer draws them too slowly. The safe theme is always
+ *  `reduced`.
+ */
+export type EffectsPreference = "auto" | "full" | "reduced";
 
 /**
  *  An effort level as a CLI names it (`low`, `high`, `xhigh`, `minimal`). Open, because each
@@ -5911,6 +6026,35 @@ export type InstallPluginRequest = {
 };
 
 /**
+ *  Installs a pack the user confirmed. Refused with `NoticeNotConfirmed` when the pack no
+ *  longer has the hash of the notice the user saw.
+ * 
+ *  Everything the request needs comes from the preview, so a client without a screen (a
+ *  developer's own script) can install too: preview the source, send the same source back with
+ *  `notice.notice_hash`, and set `replace` when the preview names a `replaces_version`.
+ *  Installing content that is already installed changes nothing and answers the installed pack.
+ */
+export type InstallThemePackRequest = {
+	source: ThemePackSource,
+	confirmed_notice_hash: Blake3Hash,
+	/**  Put this pack in the place of an installed one with the same id. */
+	replace?: boolean,
+	/**
+	 *  The consent to the pack's raw CSS: `notice.raw_css.notice_hash`, sent only when the user
+	 *  ticked it. Without it the pack installs and its raw CSS stays unused. Refused as
+	 *  `raw_css_off` while the developer switch is off.
+	 */
+	confirmed_raw_css_notice_hash?: Blake3Hash | null,
+	/**
+	 *  The dev build's sync of a sibling folder: the pack is recorded with the origin `dev`,
+	 *  which tells that sync which packs are its own to refresh. It is a label and grants
+	 *  nothing: the notice hash, every check and the raw CSS consent hold as for any install.
+	 *  No request can ask for `bundled`.
+	 */
+	dev?: boolean,
+};
+
+/**
  *  One installed pack, as the list shows it. The report is computed on every read against this
  *  core's English catalog, so it is right after a core update too.
  */
@@ -5966,6 +6110,34 @@ export type InstalledPluginRecord = {
 	 *  the answers of a project the app forgets are dropped with it.
 	 */
 	project_grants?: { [key in ProjectId]: PluginGrantSetting[] },
+};
+
+/**
+ *  One installed pack, as the list shows it. It is checked and its report computed on every
+ *  read against this core's contract, so both are right after a core update too.
+ */
+export type InstalledThemePack = {
+	manifest: ThemePackManifest,
+	compatibility: ExtensionCompatibility,
+	report: ThemePackReport,
+	record: ThemePackInstallRecord,
+	/**
+	 *  [`CompiledThemePack::compiled_hash`], so the app sees a changed pack without fetching
+	 *  the stylesheet. Missing when the pack cannot be used.
+	 */
+	compiled_hash?: Blake3Hash | null,
+	/**
+	 *  Where the daemon serves the manifest's `preview` picture: a path on the daemon, the
+	 *  first form of [`ThemeCompiledAsset::path`].
+	 */
+	preview_path?: string | null,
+	/**  The pack carries raw CSS: the notice to confirm before it is used. */
+	raw_css?: ThemeRawCssNotice | null,
+	/**
+	 *  Why the pack cannot be used although it is installed: it no longer passes the checks,
+	 *  after a core update or a change by hand. The app shows the built-in look.
+	 */
+	unusable?: ThemePackRefusal | null,
 };
 
 export type InstantiateTemplateRequest = {
@@ -14010,7 +14182,540 @@ export type TextAnchor = "start" | "middle" | "end";
 
 export type TextWeight = "normal" | "bold";
 
+/**
+ *  A name the pack reaches through an alias of the contract. It works; `name` is the one to
+ *  write today.
+ */
+export type ThemeAliasUse = {
+	path: string,
+	name: string,
+};
+
+export type ThemeAssetKind = "font" | "image" | "sound";
+
+export type ThemeAssetReport = {
+	id: string,
+	kind: ThemeAssetKind,
+	bytes: number,
+};
+
+/**  Why an asset is refused. Closed, so that the app words each cause in its own language. */
+export type ThemeBadAssetCause = 
+/**  Its first bytes are not those of a format its kind allows. */
+"wrong_format" | 
+/**  A picture that moves. */
+"animated" | 
+/**  A link, not a file. */
+"link" | 
+/**  Its path leads outside the pack. */
+"outside_pack" | 
+/**  A file in the pack that the manifest does not list. */
+"unlisted" | 
+/**  The manifest lists it and the pack does not hold it. */
+"missing";
+
+/**
+ *  A packaged asset, or a picture the compiler generated from path data (a frame, a mark, a
+ *  tile), as the app loads it.
+ */
+export type ThemeCompiledAsset = {
+	/**  The asset's id in the manifest; for a generated picture, the name the compiler gave it. */
+	id: string,
+	hash: Blake3Hash,
+	media_type: string,
+	/**
+	 *  Where the app loads it from, in one of two forms.
+	 * 
+	 *  - An installed pack: a path on the daemon that starts with `/`
+	 *    (`/api/themes/<id>/assets/<hash>.<ext>`). The app puts the daemon's address before it.
+	 *  - A preview, where nothing is installed and no route serves the pack: a whole `data:`
+	 *    URL. The app uses it as it is and never puts an address before it.
+	 * 
+	 *  `packages/ui` is handed the result of either.
+	 */
+	path: string,
+	generated?: boolean,
+};
+
+/**
+ *  The contrast of one pair in one mode, as the engine measured it: a pair of the contract
+ *  (`contrast_pairs`), or one it derived from a part style, an effect or a picture.
+ */
+export type ThemeContrastResult = {
+	mode: ThemePackMode,
+	/**
+	 *  The text or the signal: the name of its color token, or the path of the value when the
+	 *  pack writes the color itself.
+	 */
+	color: string,
+	/**  What lies under it, named the same way. */
+	surface: string,
+	/**  The part the pair holds for, when it is not every use of the two. */
+	part?: string | null,
+	/**  The worst ratio found, to 1: `4.5` is 4.5:1. */
+	ratio: number,
+	/**  The floor the pair is held to. */
+	floor: number,
+};
+
+/**  How many entries of one layer of a pack this core applies. */
+export type ThemeLayerCount = {
+	layer: ThemePackTouch,
+	applied: number,
+};
+
+/**
+ *  One packaged file of a pack, as its manifest lists it. A file the manifest does not list is
+ *  refused.
+ */
+export type ThemePackAsset = {
+	/**  The name the theme refers to it by; a pack name of the contract (`naming.pack_names`). */
+	id: string,
+	kind: ThemeAssetKind,
+	/**  Its path inside the pack, with `/` between the parts (`assets/fonts/Mono.woff2`). */
+	file: string,
+	/**
+	 *  A variable font only: the axes it has (`wght`, `wdth`, `slnt`, `opsz`, `ital`). A theme
+	 *  may set no other axis on it.
+	 */
+	axes?: string[],
+};
+
+/**
+ *  A whole pack in one JSON file (`<id>.prometheon-theme-pack.json`): what a user picks when a
+ *  pack is passed around as a single file, and what an install sends inline. It is the only
+ *  archive form.
+ */
+export type ThemePackFile = {
+	manifest: ThemePackManifest,
+	theme: ThemePackTheme,
+	/**  `icons.json`: `{ sets: { <context>: set } }`. */
+	icons?: { [key in string]: Value } | null,
+	/**  `vectors.json`: `{ drawings: { <id>: drawing } }`. */
+	vectors?: { [key in string]: Value } | null,
+	/**  The raw CSS as text. */
+	raw_css?: string | null,
+	/**  The bytes of each asset the manifest lists, by asset id, as standard base64. */
+	assets?: { [key in string]: string },
+};
+
+/**
+ *  A theme pack's id: 2 to 40 characters, a lowercase letter first, then lowercase letters,
+ *  digits, `-` and `_` ([`THEME_PACK_ID_PATTERN`]), such as `kiln` or `ink_2`. It is also the
+ *  pack's folder name once installed, so the pure check in `flow-engine` allows nothing else.
+ * 
+ *  Two kinds of id match the grammar and are refused all the same: the ids the contract
+ *  reserves (`reserved_ids`, answered `builtin_theme`), and the device names of Windows (`con`,
+ *  `prn`, `aux`, `nul`, `com0` to `com9`, `lpt0` to `lpt9`, answered `unsafe_id`).
+ */
+export type ThemePackId = string;
+
+/**
+ *  `install.json` of a theme pack: the record every pack kind keeps and, beside it, what only
+ *  a theme keeps.
+ */
+export type ThemePackInstallRecord = {
+	origin: ThemePackOrigin,
+	/**
+	 *  The raw CSS notice the user confirmed for this version. The raw CSS is used only while
+	 *  this equals the hash of the pack's raw CSS notice as it is now, and the developer switch
+	 *  is on. Missing: not used.
+	 */
+	confirmed_raw_css_notice_hash?: Blake3Hash | null,
+} & PackInstallRecord;
+
+/**
+ *  `prometheon-theme.json`: what a pack is, who made it and what it changes. A field this core
+ *  does not know is read past and is not installed.
+ * 
+ *  A mode, a touch or an asset kind this core does not know is not read past: the manifest
+ *  then does not read as this type. The engine therefore reads `schema_version` and `core.min`
+ *  from the plain JSON first, so that a pack written for a newer core answers
+ *  `needs_newer_core` and not `unreadable`.
+ */
+export type ThemePackManifest = {
+	/**  [`THEME_PACK_SCHEMA_VERSION`]. */
+	schema_version: number,
+	id: ThemePackId,
+	name: string,
+	description?: string | null,
+	/**  The pack's own version, `MAJOR.MINOR.PATCH`. */
+	version: string,
+	/**  Who made it. Shown in the notice before install: the pack is theirs, not Prometheon's. */
+	author: string,
+	/**  Shown as text. The app never opens or fetches it. */
+	homepage?: string | null,
+	/**  An SPDX license identifier. */
+	license?: string | null,
+	/**
+	 *  A core newer than `max` still uses the pack: what the core added since keeps the
+	 *  built-in look.
+	 */
+	core: ExtensionCoreRange,
+	/**  The version of the theme contract the author wrote against. */
+	contract: number,
+	/**  One or both. */
+	modes: ThemePackMode[],
+	/**
+	 *  The theme's file name beside the manifest: a plain `.json` file name, no folder. So
+	 *  are `icons` and `vectors`.
+	 */
+	theme: string,
+	icons?: string | null,
+	vectors?: string | null,
+	/**
+	 *  The raw CSS's file name beside the manifest: a plain `.css` file name. A pack that has
+	 *  one lists `raw_css` in `touches`.
+	 */
+	raw_css?: string | null,
+	touches: ThemePackTouch[],
+	assets?: ThemePackAsset[],
+	/**  The id of a packaged picture shown in the theme list. */
+	preview?: string | null,
+};
+
+/**
+ *  A color mode a pack carries. A pack with one mode decides the mode while it is active; the
+ *  saved mode (`AppearancePreferences::theme`) is left alone.
+ */
+export type ThemePackMode = "light" | "dark";
+
+/**
+ *  What the user reads and confirms before a pack is installed. Every field is worked out by
+ *  the host from the pack's content; the words around them are the host's own.
+ */
+export type ThemePackNotice = {
+	id: ThemePackId,
+	name: string,
+	version: string,
+	/**  The pack's author as its manifest states it. Not checked by anyone. */
+	author: string,
+	/**  Always false: no one at Prometheon reviews a pack. */
+	reviewed_by_prometheon: boolean,
+	/**  What the pack changes, as the host found it. */
+	touches: ThemePackTouch[],
+	modes: ThemePackMode[],
+	/**  How many of its names this core does not know and will ignore. */
+	ignored: number,
+	/**  The pack carries raw CSS: the block the notice adds about it. */
+	raw_css?: ThemeRawCssNotice | null,
+	/**
+	 *  Covers every file of the pack, the raw CSS and the assets included: an install confirms
+	 *  exactly this content.
+	 */
+	notice_hash: Blake3Hash,
+};
+
+/**  How a pack came to be installed. */
+export type ThemePackOrigin = 
+/**  The user installed it from a source they picked. */
+"user" | 
+/**
+ *  It came with the app and the first start installed it, through the same checks. The
+ *  user can remove it.
+ */
+"bundled" | 
+/**  The dev build installed it from a sibling folder. */
+"dev";
+
+/**  What installing a pack would bring, shown before the user confirms. */
+export type ThemePackPreview = {
+	manifest: ThemePackManifest,
+	compatibility: ExtensionCompatibility,
+	report: ThemePackReport,
+	notice: ThemePackNotice,
+	/**  The installed pack with this id that the install would replace, when there is one. */
+	replaces_version?: string | null,
+	/**  An update only: the installed pack's author, when this one's differs. */
+	replaces_author?: string | null,
+	/**  An update only: what this pack touches that the installed one does not. */
+	new_touches?: ThemePackTouch[],
+	/**
+	 *  The installed pack with this id is exactly this content: the notice worked out from the
+	 *  installed files, not from their record, has this notice's hash. Installing it again
+	 *  would change nothing. An install damaged by hand is therefore never `unchanged`, and a
+	 *  second install repairs it.
+	 */
+	unchanged?: boolean,
+	/**
+	 *  The theme compiled for a preview subtree, for the specimen. Its data layers only: raw
+	 *  CSS is never previewed. Its assets are `data:` URLs ([`ThemeCompiledAsset::path`]), so a
+	 *  preview may weigh a third more than the pack. Missing when this core cannot use the
+	 *  pack.
+	 */
+	compiled?: CompiledThemePack | null,
+};
+
+/**
+ *  Why a pack is refused. Nothing is written when one is answered.
+ * 
+ *  Every cause the app has to word is a code, a unit or a member of a closed list, never
+ *  English text. The two `reason` fields that stay text (`invalid_manifest`, `invalid_value`)
+ *  are details for the pack's author, shown as written, as for language packs.
+ */
+export type ThemePackRefusal = 
+/**
+ *  The source cannot be read as a pack: a missing file, a link, a path that is not
+ *  absolute, something that is not JSON. `detail` never quotes the file's content.
+ */
+{ code: "unreadable"; detail: string } | 
+/**  The id is not a safe folder name. */
+{ code: "unsafe_id"; id: string } | 
+/**  The id is one the contract reserves: a pack may not replace the built-in look. */
+{ code: "builtin_theme"; id: string } | { code: "unsupported_schema_version"; schema_version: number } | 
+/**  A manifest field is missing, too long or not in its form; `field` names it. */
+{ code: "invalid_manifest"; field: string; reason: string } | { code: "needs_newer_core"; core: string; min: string } | 
+/**
+ *  A cap of the contract is passed (`assets.limits`, `assets.kinds`, the most drawings).
+ *  `path` is the file, the asset's id, or the path of what is over its cap; `size` is what
+ *  was found and `max` the limit, both counted in `unit`. Raw CSS over its cap answers this
+ *  code, in bytes.
+ * 
+ *  The count of a list that is a value (a dash, the layers of a shadow, the paths of an
+ *  icon: whatever the contract bounds with `min_items` and `max_items`) is not answered
+ *  here: it answers `out_of_bounds` with `items`, which can also say too few.
+ */
+{ code: "too_large"; path: string; size: number; max: number; unit: ThemeSizeUnit } | 
+/**
+ *  A value is not in one of the forms the contract gives its type. `reason` never quotes
+ *  the value.
+ */
+{ code: "invalid_value"; path: string; reason: string } | 
+/**
+ *  A number is outside the bounds the contract gives it. With `items`, the number is how
+ *  many items a list holds, and the bounds are the fewest and the most it may hold.
+ */
+{ code: "out_of_bounds"; path: string; min: number; max: number; items?: boolean } | 
+/**
+ *  An asset cannot be used. `asset` is its id, or its path inside the pack when it has
+ *  none. One over a cap of its kind (bytes, pixels, seconds) answers `too_large`.
+ */
+{ code: "bad_asset"; asset: string; cause: ThemeBadAssetCause } | 
+/**  A pair is under its floor. A pack tunes its own values; no floor is lowered for a pack. */
+{ code: "low_contrast"; pair: ThemeContrastResult } | 
+/**  `touches` is not what the pack changes. */
+{ code: "touches_mismatch"; stated: ThemePackTouch[]; found: ThemePackTouch[] } | 
+/**
+ *  A text of the pack, its raw CSS included, looks like a credential
+ *  (`definitions/secret-patterns.json`). `location` is a manifest field or a path; the
+ *  refusal never repeats the text.
+ */
+{ code: "secret_found"; location: string; pattern_id: string } | 
+/**  The raw CSS holds a construct that takes an address or is not well formed, at `line`. */
+{ code: "raw_css_invalid"; line: number; cause: ThemeRawCssCause } | 
+/**  A consent to raw CSS was sent while the developer switch is off. */
+{ code: "raw_css_off" } | 
+/**  Nothing in the pack is something this core can apply. */
+{ code: "nothing_to_use" } | 
+/**
+ *  The install did not confirm the notice, or the pack changed since the notice was shown.
+ *  The same holds for a raw CSS notice.
+ */
+{ code: "notice_not_confirmed" } | 
+/**  A pack with this id is installed; send `replace` to put this one in its place. */
+{ code: "already_installed"; id: ThemePackId } | { code: "not_installed"; id: ThemePackId } | { code: "too_many_packs"; max: number };
+
+/**
+ *  What a pack brings to this core. Nothing here refuses a pack: an unknown name is ignored.
+ *  Each list names at most [`THEME_REPORT_MAX_LISTED`] entries; the counts are whole.
+ */
+export type ThemePackReport = {
+	/**  The layers the pack sets something in, each with how many of its entries apply. */
+	applied: ThemeLayerCount[],
+	/**  Names this core's contract does not have: reported and ignored. */
+	unknown: number,
+	/**  Their paths, in path order. */
+	unknown_names: string[],
+	aliased: number,
+	aliases: ThemeAliasUse[],
+	/**
+	 *  The pairs measured, lowest ratio first. Each meets its floor: one that does not is a
+	 *  refusal.
+	 */
+	contrast: ThemeContrastResult[],
+	/**
+	 *  The advisory pairs of the contract (`contrast_advisories`: the terminal's ANSI colors on
+	 *  its background) that are under their floor, lowest ratio first. Warnings, each with its
+	 *  ratio and its floor: an advisory never refuses a pack and fails no check.
+	 */
+	advisories?: ThemeContrastResult[],
+	/**  The assets and their sizes, by id. */
+	assets: ThemeAssetReport[],
+	raw_css?: ThemeRawCssReport | null,
+};
+
+/**
+ *  What of a compiled theme a stylesheet cannot carry, read by the app's code. Each section is
+ *  an object keyed by the contract's names, holding only what the pack sets and this core
+ *  knows: the app answers the built-in value for the rest.
+ */
+export type ThemePackRuntime = {
+	/**
+	 *  Slot name to the value the pack picks. A voice is a slot: its words are the host's own
+	 *  catalog keys, never the pack's (D-111).
+	 */
+	slots?: { [key in string]: Value },
+	/**  The anchors of margin notes that may show. Missing: every anchor may. */
+	annotations?: string[] | null,
+	/**
+	 *  The graph section as the contract shapes it (background, edges, ports, charts), every
+	 *  value checked.
+	 */
+	graph?: { [key in string]: Value },
+	/**
+	 *  The terminal section as the contract shapes it. Its colors are handed over as
+	 *  `#rrggbb`, the form xterm reads.
+	 */
+	terminal?: { [key in string]: Value },
+	/**  Icon context to the set the host draws from. */
+	icons?: { [key in string]: Value },
+	/**
+	 *  Art slot to what fills it (a picture, a drawing or a sprite), each naming an entry of
+	 *  [`CompiledThemePack::assets`] by id.
+	 */
+	art?: { [key in string]: Value },
+	/**  Sound slot to the id of its asset. */
+	sounds?: { [key in string]: Value },
+};
+
+/**
+ *  Where a pack to preview or install comes from. Always something the user picked: there is no
+ *  catalog of packs and nothing is fetched. A path is absolute; a relative one is refused as
+ *  `unreadable`. No zip and no tar: a pack passed around as one file is the single-file form.
+ */
+export type ThemePackSource = 
+/**  A folder on this computer holding the manifest and the files it names. */
+{ kind: "folder"; path: string } | 
+/**  A single-file pack on this computer. */
+{ kind: "file"; path: string } | 
+/**  A single-file pack the app read itself (a file picked in the browser). */
+{ kind: "inline"; pack: ThemePackFile };
+
+/**
+ *  `theme.json`: the theme as its author wrote it, one object per section. The sections named
+ *  today are `tokens`, `parts` (an effect is a property of a part's style block), `slots` (a
+ *  voice and the margin-note switch are slots), `graph`, `terminal`, `art` (what fills each art
+ *  slot), `sprites`, `annotations` and `sounds`. Whatever a theme leaves out keeps the built-in
+ *  value.
+ */
+export type ThemePackTheme = { [key in string]: Value };
+
+/**
+ *  One thing a pack changes, as the `touches` of its manifest names it. A manifest states its
+ *  list and the host works the list out itself: a manifest whose list differs, compared as
+ *  sets, is refused, so the notice is true.
+ * 
+ *  The names are the contract's (`touches.names`, from contract 1.1), and so is what each one
+ *  counts: the engine follows the contract, and the lines below only say it in short.
+ */
+export type ThemePackTouch = 
+/**  A token of any group, the custom tokens and the terminal's colors included. */
+"tokens" | 
+/**
+ *  A font token (local families, packaged faces or a reference to a role), the terminal's
+ *  font, or a packaged font file.
+ */
+"fonts" | 
+/**  An icon set. */
+"icons" | 
+/**  A part style. */
+"parts" | 
+/**
+ *  A slot, whatever it picks: the shell's arrangement, an alternative, a voice, the margin
+ *  notes.
+ */
+"layout" | 
+/**  A field of the graph section. */
+"graph" | 
+/**  A field of the terminal section. A terminal color alone is `tokens`. */
+"terminal" | 
+/**  A packaged picture, or drawings. */
+"images" | 
+/**  A packaged sound. */
+"sounds" | 
+/**  A raw CSS file. */
+"raw_css";
+
 export type ThemePreference = "light" | "dark" | "system";
+
+/**  Why a pack's raw CSS is refused. Closed, as [`ThemeBadAssetCause`] is. */
+export type ThemeRawCssCause = 
+/**
+ *  A construct that takes an address: `url()`, `src()`, a string inside `image-set()` or
+ *  `image()`, `@import`, `@font-face`, `@namespace`.
+ */
+"takes_address" | 
+/**  An unclosed block, string or comment. */
+"malformed";
+
+/**
+ *  `PUT /api/themes/{id}/raw-css`: records or withdraws the consent to this pack version's raw
+ *  CSS. Refused as `raw_css_off` while the developer switch is off.
+ */
+export type ThemeRawCssConsentRequest = {
+	/**  Use the pack's raw CSS, or stop using it. */
+	use: boolean,
+	/**
+	 *  The hash of the raw CSS notice the user confirmed. Needed to use it: without it, or
+	 *  with another hash than the pack's, the answer is `notice_not_confirmed`.
+	 */
+	confirmed_notice_hash?: Blake3Hash | null,
+};
+
+/**
+ *  What the user reads and ticks before a pack's raw CSS is used (D-104). Asked per pack
+ *  version, and offered only while the developer switch is on.
+ */
+export type ThemeRawCssNotice = {
+	bytes: number,
+	/**  Covers the pack's id, its version and the stylesheet: a new version asks again. */
+	notice_hash: Blake3Hash,
+	/**
+	 *  The stylesheet as text, for "Show the CSS". In a preview and in
+	 *  `GET /api/themes/{id}`; left out of the list.
+	 */
+	css?: string | null,
+};
+
+/**
+ *  That a pack carries raw CSS, its size and whether it is used. Never what it does: the host
+ *  cannot check that.
+ */
+export type ThemeRawCssReport = {
+	bytes: number,
+	/**  It is loaded: the developer switch is on and the user confirmed this version's raw CSS. */
+	used: boolean,
+};
+
+/**  What the two numbers of a `too_large` refusal count. */
+export type ThemeSizeUnit = 
+/**
+ *  The size of a file, of the pack as a whole, of the compiled stylesheet or of one text
+ *  value.
+ */
+"bytes" | 
+/**  How many of something a pack holds: assets, fonts, drawings. */
+"entries" | 
+/**  The longer side of a picture. */
+"pixels" | 
+/**  The length of a sound, rounded up to a whole second. */
+"seconds";
+
+/**  `GET /api/themes`: the built-in look, then the installed packs by id. */
+export type ThemesListResponse = {
+	/**  This core's version, the one a pack's `core` range is read against. */
+	core_version: string,
+	/**  The version of the theme contract this core reads. */
+	contract_version: number,
+	builtin: BuiltinTheme,
+	/**
+	 *  The pack the configuration names as the default (`definitions/bundled-themes.json`,
+	 *  D-108), installed or not, so that the list can mark it. The app wears it while
+	 *  `AppearancePreferences::theme_pack` was never set and the pack is installed and usable.
+	 */
+	default_pack?: ThemePackId | null,
+	installed: InstalledThemePack[],
+};
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
 export type TightestPlanHealth = {
