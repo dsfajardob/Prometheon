@@ -6,6 +6,7 @@ import type { FloatingSide } from './floating';
 import { glossaryTerm } from './glossary';
 import type { GlossaryTermId } from './glossary';
 import { useI18n } from './i18n';
+import { part } from './theming/part';
 
 /** Opens the Glossary page at one term; the app shell provides it. */
 export type GlossaryNavigate = (term: GlossaryTermId) => void;
@@ -110,7 +111,7 @@ export function TermHint(props: TermHintProps): ReactElement {
       </span>
       {open ? (
         <span ref={floatingRef} style={style} data-testid={`term-hint-${entry.id}-hint`} className="z-50 p-1.5">
-          <span className="flex w-64 flex-col items-start gap-1.5 rounded-md border border-border bg-popover px-2.5 py-2 text-xs font-normal whitespace-normal text-popover-foreground shadow-pop">
+          <span {...part('tooltip')} className="flex w-64 flex-col items-start gap-1.5 rounded-md border border-border bg-popover px-2.5 py-2 text-xs font-normal whitespace-normal text-popover-foreground shadow-pop">
             <span id={hintId} role="tooltip">
               {entry.explanation}
             </span>

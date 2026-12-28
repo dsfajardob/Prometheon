@@ -24,6 +24,8 @@ export const ROOTS = ['packages/ui/src', 'packages/nodes/src', 'packages/inspect
 export const BASELINE_DIR = 'scripts/theme-lint-baseline';
 const ICON_FILE = 'packages/ui/src/theming/Icon.tsx';
 const PART_DEF_FILE = 'packages/ui/src/theming/part.ts';
+/** Specimen samples demonstrate parts but never satisfy T4 real-component usage (PARTS-07 #129). */
+const SPECIMEN_DIR = 'packages/canvas/src/settings/specimen/';
 /** Standalone SVG card export carries its own embedded fallback palette (spec §1.3). */
 const EXEMPT_COLOR_FILES = new Set(['packages/ui/src/agentCardExport.ts']);
 const PRE_GRAPH_07_FILE = 'packages/inspectors/src/XtermLogViewer.tsx';
@@ -546,7 +548,7 @@ function writeBaselines(root, scan) {
     writeFileSync(join(dir, `${area}.json`), `{\n  "area": ${JSON.stringify(area)},\n  "counts": {\n${rows.join(',\n')}\n  }\n}\n`);
   }
   const writeJson = (name, obj) => writeFileSync(join(dir, name), `${JSON.stringify(obj, null, 2)}\n`);
-  if (scan.unusedParts.length > 0) writeJson('unused-parts.json', { note: 'Contract parts awaiting waves 9-17; shrinks only, deleted in SWEEP-09.', parts: scan.unusedParts });
+  if (scan.unusedParts.length > 0) writeJson('unused-parts.json', { note: 'Contract parts not yet emitted by a real core component; shrinks only.', parts: scan.unusedParts });
   if (scan.lucideFiles.length > 0) writeJson('lucide-imports.json', { note: 'Files importing lucide-react before ICONS-01 (wave 8); shrinks only, deleted in ICONS-01.', files: scan.lucideFiles });
   const preGraph07 = {};
   for (const v of scan.rawT1PreGraph07) preGraph07[v.file] = (preGraph07[v.file] ?? 0) + 1;
@@ -561,7 +563,9 @@ export function lintRepo(root, { strict = false, updateBaseline = false } = {}) 
 
   for (const relPath of files) {
     const res = lintSource(relPath, readFileSync(join(root, relPath), 'utf8'), contract);
-    for (const p of res.usedParts) usedParts.add(p);
+    if (!relPath.startsWith(SPECIMEN_DIR)) {
+      for (const p of res.usedParts) usedParts.add(p);
+    }
     if (res.protectedLevelsFound.length > 0) protectedFound.set(relPath, res.protectedLevelsFound);
     if (res.importsLucide) lucideFiles.push(relPath);
     if (res.t2Findings.length > 0) t2ByFile.set(relPath, res.t2Findings);

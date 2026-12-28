@@ -258,6 +258,7 @@ export function EmptyMedia(props: EmptyMediaProps): ReactElement {
   const { variant = 'icon', className, children } = props;
   return (
     <div
+      {...part('well')}
       className={cn(
         variant === 'icon'
           ? 'flex size-10 items-center justify-center rounded-lg bg-secondary text-muted-foreground [&_svg]:size-5'

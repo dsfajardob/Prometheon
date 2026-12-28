@@ -8,7 +8,7 @@ import type {
   ReportMeter,
   ReportTone,
 } from '@prometheon/contracts';
-import { Meter, getLocale, useI18n } from '@prometheon/ui';
+import { Meter, getLocale, part, useI18n } from '@prometheon/ui';
 
 const FACT_TONE_CLASS: Readonly<Record<ReportTone, string>> = {
   neutral: 'text-foreground',
@@ -103,7 +103,7 @@ export function renderReportSection(section: HarnessReportSection): ReactElement
           {heading}
           <dl className="grid grid-cols-1 gap-x-8 gap-y-1.5 sm:grid-cols-2">
             {section.items.map((item) => (
-              <div key={`${item.label}:${item.value}`} className="flex items-baseline justify-between gap-3 text-xs">
+              <div key={`${item.label}:${item.value}`} {...part('kv-row')} className="flex items-baseline justify-between gap-3 text-xs">
                 <dt className="text-muted-foreground">{item.label}</dt>
                 <dd className={`text-right font-medium tabular-nums ${FACT_TONE_CLASS[item.tone]}`}>{item.value}</dd>
               </div>

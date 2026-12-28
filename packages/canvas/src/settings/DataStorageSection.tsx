@@ -502,7 +502,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
                   </div>
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">
                     {COUNT_ROWS.map((key) => (
-                      <div key={key} className="flex items-center justify-between gap-2">
+                      <div key={key} {...part('kv-row')} className="flex items-center justify-between gap-2">
                         <dt className="text-muted-foreground">{t(`settings.storage.counts.${key}`)}</dt>
                         <dd className="text-foreground">{t('settings.storage.replacedTo', { replaced: restore.preview?.replacements.replaced[key] ?? 0, incoming: restore.preview?.replacements.incoming[key] ?? 0 })}</dd>
                       </div>

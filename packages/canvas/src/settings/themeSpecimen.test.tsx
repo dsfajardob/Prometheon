@@ -94,11 +94,13 @@ describe('ThemeSpecimen registry and coverage', () => {
     }
   });
 
-  it('covers every part emitted by @prometheon/ui primitives', () => {
+  it('covers every contract part in THEME_PART_NAMES including @prometheon/ui primitives and command-line', () => {
     const covered = new Set<string>(getSpecimenEntries().flatMap((e) => e.parts));
     const uiParts = collectUiPrimitiveParts();
-    const missing = [...uiParts].filter((p) => !covered.has(p)).sort();
-    expect(missing, `missing specimen entries for @prometheon/ui parts: ${missing.join(', ')}`).toEqual([]);
+    const missingUi = [...uiParts].filter((p) => !covered.has(p)).sort();
+    expect(missingUi, `missing specimen entries for @prometheon/ui parts: ${missingUi.join(', ')}`).toEqual([]);
+    const missingContract = [...THEME_PART_NAMES].filter((p) => !covered.has(p)).sort();
+    expect(missingContract, `missing specimen entries for contract parts: ${missingContract.join(', ')}`).toEqual([]);
   });
 
   it('contains zero hardcoded colors, palette utilities, dark: or transition-all in specimen sources', () => {

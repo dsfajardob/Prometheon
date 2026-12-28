@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, Context, ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
+import { part } from './theming/part';
 
 /** A picture stored in the project's workspace (its CAS hash) and the name it was stored under. */
 export interface PastedAttachment {
@@ -91,7 +92,7 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
       {attachments.length === 0 && uploading === 0 ? null : (
         <ul data-testid={`${testId}-chips`} className="flex flex-wrap gap-1">
           {attachments.map((file) => (
-            <li key={file.hash} data-testid={`attachment-chip-${file.hash}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
+            <li key={file.hash} {...part('chip')} data-testid={`attachment-chip-${file.hash}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
               <span className="truncate" title={file.name}>{file.name}</span>
               <button
                 type="button"

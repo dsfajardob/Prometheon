@@ -161,7 +161,7 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
       {showSvgDiff && hasSvgText ? (
         <pre {...part('code')} data-testid="media-compare-svg-diff" className="max-h-80 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs leading-5">
           {svgDiffLines.map((line, i) => (
-            <DiffLineRow key={i} className={DIFF_LINE_CLASS[line.kind]} sign={SIGN[line.kind]}>{line.text.length > 0 ? line.text : ' '}</DiffLineRow>
+            <DiffLineRow key={i} kind={line.kind} className={DIFF_LINE_CLASS[line.kind]} sign={SIGN[line.kind]}>{line.text.length > 0 ? line.text : ' '}</DiffLineRow>
           ))}
         </pre>
       ) : null}

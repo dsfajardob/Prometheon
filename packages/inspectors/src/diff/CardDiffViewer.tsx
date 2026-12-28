@@ -478,7 +478,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     const canComment = newLine !== null && onCreateComment !== undefined;
     const selected = newLine !== null && highlight !== null && highlight.path === file.path && newLine >= highlight.startLine && newLine <= highlight.endLine;
     const row = (
-      <DiffLineRow className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}`} numbers={numbers} sign={SIGN[line.kind]}>
+      <DiffLineRow kind={line.kind} className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}`} numbers={numbers} sign={SIGN[line.kind]}>
         {renderText(line, language)}
       </DiffLineRow>
     );
