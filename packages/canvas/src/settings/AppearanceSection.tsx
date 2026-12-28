@@ -187,10 +187,14 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
       }
       if (wasActive) {
         writeThemePackCopy(null);
-        if (workerClient != null && appearance?.theme_pack === id) {
-          await useAppSettingsStore.getState().patch(workerClient, {
-            appearance: { theme_pack: null },
-          });
+        if (workerClient != null) {
+          if (appearance?.theme_pack === id) {
+            await useAppSettingsStore.getState().patch(workerClient, {
+              appearance: { theme_pack: null },
+            });
+          } else if (effective?.settings.appearance?.theme_pack === id) {
+            await useAppSettingsStore.getState().load(workerClient);
+          }
         }
       }
       announce(t('themes.remove.removed', { name }));

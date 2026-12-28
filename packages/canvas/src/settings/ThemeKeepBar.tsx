@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
+import { BUILTIN_THEME_ID } from '@prometheon/contracts';
 import type { ThemePackId } from '@prometheon/contracts';
 import { getLocalStorage, useAppSettingsStore, useThemePackStore } from '@prometheon/domain';
 import type { ThemesApiClient, WorkerApiClient } from '@prometheon/domain';
 import { Button, Icon, Protected, announce, part, useI18n } from '@prometheon/ui';
-import { useSafeThemeStore } from './themeRuntimeHost';
+import { targetThemePackId, useSafeThemeStore } from './themeRuntimeHost';
 
 type SettingsClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
 
@@ -128,7 +129,12 @@ function ActiveThemeKeepBar(props: ActiveThemeKeepBarProps): ReactElement {
         });
       }
       if (themesClient !== null) {
-        await useThemePackStore.getState().syncActive(themesClient, pending.previousPackId);
+        const s = useAppSettingsStore.getState();
+        const target =
+          workerClient !== null
+            ? (targetThemePackId(s.settings, s.effective) ?? null)
+            : (pending.previousPackId === BUILTIN_THEME_ID ? null : pending.previousPackId);
+        await useThemePackStore.getState().syncActive(themesClient, target);
       }
       if (onRevert !== undefined) {
         await onRevert(pending.previousPackId);

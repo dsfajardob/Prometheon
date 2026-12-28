@@ -685,6 +685,184 @@ describe('Appearance section (1440x900)', () => {
     expect(screen.queryByTestId('theme-pack-row-kiln')).toBeNull();
   });
 
+  it('reverts to the configured bundled default_pack on Go back and never queries GET /api/themes/base', async () => {
+    const kiln = makeInstalled('kiln', { name: 'Kiln', version: '1.0.0', author: 'Prometheon', origin: 'bundled' });
+    const ink = makeInstalled('ink', { name: 'Ink', version: '1.0.0', author: 'Studio', origin: 'bundled' });
+    const listResponse: ThemesListResponse = {
+      core_version: '0.2.0',
+      contract_version: 1,
+      builtin: { id: BUILTIN_THEME_ID, name: 'Base', modes: ['light', 'dark'] },
+      default_pack: 'kiln',
+      installed: [kiln, ink],
+    };
+    let currentSettings: AppSettings = {};
+    const patch = vi.fn((body: AppSettings) => {
+      currentSettings = { ...currentSettings, appearance: mergeAppearance(currentSettings.appearance, body.appearance) };
+      return Promise.resolve(currentSettings);
+    });
+    const getEffective = vi.fn((): Promise<EffectivePreferences> => Promise.resolve({
+      settings: {
+        ...currentSettings,
+        appearance: {
+          ...currentSettings.appearance,
+          theme_pack: currentSettings.appearance?.theme_pack ?? 'kiln',
+        },
+      },
+      sources: {},
+      default_cli: { status: 'none_installed', source: 'app_default', can_run_builder: false },
+    }));
+    const worker: WorkerApiClient = {
+      ...fakeWorkerClient({}).client,
+      getSettings: vi.fn(() => Promise.resolve(currentSettings)),
+      getEffectivePreferences: getEffective,
+      patchSettings: patch,
+    };
+    const { client: themes, get } = fakeThemesClient(listResponse);
+    useAppSettingsStore.setState({
+      settings: currentSettings,
+      effective: await getEffective(),
+      projectEffective: {},
+      loading: false,
+      fieldErrors: {},
+    });
+    useThemePackStore.setState({ active: makeCompiled('kiln') });
+
+    render(
+      <ThemePackProvider themesClient={themes}>
+        <SettingsClientsContext.Provider value={{ workerClient: worker }}>
+          <ThemeKeepBar workerClient={worker} themesClient={themes} />
+          <AppearanceSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+        </SettingsClientsContext.Provider>
+      </ThemePackProvider>,
+    );
+
+    await screen.findByTestId('theme-pack-row-ink');
+    fireEvent.click(screen.getByTestId('theme-pack-use-ink'));
+    await screen.findByTestId('theme-keep-bar');
+    expect(useThemePackStore.getState().active?.id).toBe('ink');
+
+    // Go back clears appearance.theme_pack and restores the configured default_pack (`kiln`), not `base`.
+    fireEvent.click(screen.getByTestId('theme-keep-revert'));
+    await waitFor(() => { expect(screen.queryByTestId('theme-keep-bar')).toBeNull(); });
+    expect(patch).toHaveBeenLastCalledWith({ appearance: { theme_pack: null } });
+    await waitFor(() => { expect(useThemePackStore.getState().active?.id).toBe('kiln'); });
+
+    // Without a workerClient and with list unloaded, reverting to BUILTIN_THEME_ID never fetches GET /api/themes/base.
+    cleanup();
+    useThemePackStore.setState({ list: null, active: makeCompiled('ink'), activeFailure: null });
+    act(() => {
+      useThemeKeepStore.getState().start({
+        packId: 'ink',
+        packName: 'Ink',
+        version: '1.0.0',
+        previousPackId: BUILTIN_THEME_ID,
+      });
+    });
+    render(<ThemeKeepBar workerClient={null} themesClient={themes} />);
+    fireEvent.click(screen.getByTestId('theme-keep-revert'));
+    await waitFor(() => { expect(useThemePackStore.getState().active).toBeNull(); });
+    expect(vi.mocked(get)).not.toHaveBeenCalledWith(BUILTIN_THEME_ID);
+  });
+
+  it('falls back cleanly to Base (In use) when removing the active bundled default_pack', async () => {
+    const kiln = makeInstalled('kiln', { name: 'Kiln', version: '1.0.0', author: 'Prometheon', origin: 'bundled' });
+    const listResponse: ThemesListResponse = {
+      core_version: '0.2.0',
+      contract_version: 1,
+      builtin: { id: BUILTIN_THEME_ID, name: 'Base', modes: ['light', 'dark'] },
+      default_pack: 'kiln',
+      installed: [kiln],
+    };
+    let kilnRemoved = false;
+    const getEffective = vi.fn((): Promise<EffectivePreferences> => Promise.resolve({
+      settings: { appearance: { theme_pack: kilnRemoved ? BUILTIN_THEME_ID : 'kiln' } },
+      sources: {},
+      default_cli: { status: 'none_installed', source: 'app_default', can_run_builder: false },
+    }));
+    const worker: WorkerApiClient = {
+      ...fakeWorkerClient({}).client,
+      getSettings: vi.fn(() => Promise.resolve({})),
+      getEffectivePreferences: getEffective,
+    };
+    const { client: themes } = fakeThemesClient(listResponse, {
+      remove: vi.fn((id: string) => {
+        if (id === 'kiln') kilnRemoved = true;
+        return Promise.resolve();
+      }),
+    });
+    useAppSettingsStore.setState({
+      settings: {},
+      effective: await getEffective(),
+      projectEffective: {},
+      loading: false,
+      fieldErrors: {},
+    });
+    useThemePackStore.setState({ active: makeCompiled('kiln') });
+
+    render(
+      <ThemePackProvider themesClient={themes}>
+        <SettingsClientsContext.Provider value={{ workerClient: worker }}>
+          <AppearanceSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+        </SettingsClientsContext.Provider>
+      </ThemePackProvider>,
+    );
+
+    await screen.findByTestId('theme-pack-row-kiln');
+    expect(screen.getByTestId('theme-pack-in-use-kiln')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('theme-pack-remove-kiln'));
+    expect(screen.getByTestId('theme-remove-in-use-note')).toBeDefined();
+    fireEvent.click(screen.getByTestId('theme-remove-confirm'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`theme-pack-in-use-${BUILTIN_THEME_ID}`)).toBeDefined();
+    });
+    expect(screen.queryByTestId(`theme-pack-use-${BUILTIN_THEME_ID}`)).toBeNull();
+    expect(useAppSettingsStore.getState().effective?.settings.appearance?.theme_pack).toBe(BUILTIN_THEME_ID);
+  });
+
+  it('clears stale preview and returns to preview button when install fails with notice_not_confirmed', async () => {
+    vi.useFakeTimers();
+    const listResponse: ThemesListResponse = {
+      core_version: '0.2.0',
+      contract_version: 1,
+      builtin: { id: BUILTIN_THEME_ID, name: 'Base', modes: ['light', 'dark'] },
+      installed: [],
+    };
+    const { client: worker } = fakeWorkerClient({});
+    const { client: themes, install } = fakeThemesClient(listResponse, {
+      install: vi.fn(() => Promise.reject(
+        new ThemesApiError(409, 'notice mismatch', [], { code: 'notice_not_confirmed' }),
+      )),
+    });
+    useAppSettingsStore.setState({ settings: {}, effective: null, projectEffective: {}, loading: false, fieldErrors: {} });
+
+    render(
+      <ThemePackProvider themesClient={themes}>
+        <SettingsClientsContext.Provider value={{ workerClient: worker }}>
+          <AppearanceSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+        </SettingsClientsContext.Provider>
+      </ThemePackProvider>,
+    );
+    await flush();
+
+    fireEvent.click(screen.getByTestId('settings-theme-install'));
+    fireEvent.change(screen.getByTestId('theme-install-path'), { target: { value: '/themes/phosphor' } });
+    fireEvent.click(screen.getByTestId('theme-install-preview-button'));
+    await flush();
+    expect(screen.getByTestId('theme-install-confirm')).toBeDefined();
+
+    act(() => { vi.advanceTimersByTime(ARMED_CONFIRM_DELAY_MS); });
+    fireEvent.click(screen.getByTestId('theme-install-confirm'));
+    await flush();
+
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('theme-install-dialog')).toBeDefined();
+    expect(screen.getByTestId('theme-install-error').textContent).toContain('The theme changed after its notice was shown');
+    expect(screen.queryByTestId('theme-install-confirm')).toBeNull();
+    expect(screen.getByTestId('theme-install-preview-button')).toBeDefined();
+  });
+
   it('marks the page column that compact density targets and lists its rows at order 30', () => {
     render(<PageContainer testId="page">x</PageContainer>);
     expect(screen.getByTestId('page').classList.contains('prometheon-page')).toBe(true);

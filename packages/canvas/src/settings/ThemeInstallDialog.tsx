@@ -352,7 +352,11 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
       );
       onInstalled(installed);
     } catch {
-      // Failure is recorded in `useThemePackStore.failure` and worded via `formatThemeRefusal`.
+      // Clear the stale preview so the footer returns to previewing (e.g. after notice_not_confirmed),
+      // while preserving the typed refusal in `failure` for `theme-install-error`.
+      const failure = useThemePackStore.getState().failure;
+      useThemePackStore.getState().cancelPreview();
+      useThemePackStore.setState({ failure });
     } finally {
       setInstalling(false);
     }
