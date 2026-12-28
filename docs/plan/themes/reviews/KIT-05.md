@@ -102,3 +102,88 @@ Sheets, while the scratch folder lasts:
 - **The contract says less than the engine.** `value_types.path.rule` names end points, control points and radii; the engine also refuses arc extremes outside the box and a path over 8 KiB as written back. Finding 3 follows the engine. The contract text could gain the two sentences.
 - **Two inconsistencies of the proposals themselves** that THEME-02 and THEME-07 meet: ink's tile SVG is `#D3D3D2` where its `theme.css` has `grid-dot` `#d0d0cf`, and ink_2's `logo-mark.svg` is ink's file with ink's colors. Both need a colors file whatever the tool does.
 - **ink's skyline and sleeping robot are not files.** They are inline in `html/01-home.html`, painted by a class and CSS variables (`var(--soft)`, `var(--sheet)`). `vectors-from-svg` takes files with literal colors, so THEME-02 lifts the two by hand first (949 and 442 bytes of path data).
+
+## Fix check (cf49f260)
+
+Checked 2026-12-27. The delta is `git diff b2773c6c cf49f260`: one commit, 24 files, +650 −263, the five tool files and 19 new files under `scripts/theme-tools/fixtures/`. The tools ran from the worktree as committed and wrote only to the scratch folder; the worktree stayed clean. The gate was not run here.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| KIT-05 | `cf49f260` | **PASS**, six things left to fix forward, none of them a finding of the first round |
+
+### The five findings
+
+1. **Colors: fixed.** A color takes a token from the colors file or from an exact match in the file's mode, and nothing else.
+   - ink with `--css` alone: both tiles refused, exit 1, the nearest token given as a hint (`accent`, 0.003 away; `canvas-dots`, 0.012 away). The other five drawings are written with the tokens of the first round.
+   - ink_2 with `--css` alone: the logo's three colors and both tiles refused, exit 1.
+   - With a colors file both write six drawings, the tiles merged into `tile`. Drawn with the draft tokens, both logos and all frames are right in both modes.
+   - "Exact" is 0.0005 in OKLab, under one step of 8-bit hex: `#c9c9c9` against a token at `#c8c8c8` is 0.003 away and is refused.
+   - Lost alpha is refused: `fill-opacity`, an 8-digit hex, a group's `opacity` (multiplied down the tree) and `currentColor` under an opacity. The colors file can accept one by naming the color with its alpha.
+   - Tokens that share the color are printed, and so is a pair that differs only in token names.
+2. **Lost shapes: fixed.** Transforms and `use` are applied; what cannot be carried refuses the icon or drawing with exit 1.
+   - 30 generated cases, drawn over WebKit's own rendering of the source: translate, rotate about a point, scale, both mirrors, `matrix`, `skewX`, `skewY`, nested groups, a list with commas, arcs with large flags and rotated ellipses, round rects, circles, lines, polylines and polygons, `use` with `x` and `y`, with a transform, of a group that has its own transform, nested, and by `xlink:href`, a view box with an origin and a 256 box. The converted outline lies on the source in every cell.
+   - Against matrix maths written for this check, the 18 path cases are within 0.01 units as written, except three that carry the half arcs of "What is left" 5. Those three are exact before rounding.
+   - Refused, each probed: text, an image, a nested `svg`, a `use` of a symbol, an unknown transform, an even-odd fill, a stroke width that is not a number, a translucent icon, and a stroke under an uneven scale or a skew.
+   - The probes of the first round: the pencil keeps its ferrule and the cog has its four parts.
+3. **The path rule: fixed.** `checkPath` is now the engine's rule.
+   - The engine's own `PathData::parse`, `arc_inside`, lexer and screen were copied unchanged out of `theme_values.rs` into a program in the scratch folder and compiled with `rustc` alone. `checkPath` ran against it on 230,000 generated paths: 61,878 accepted, about 51,000 refused for an arc extreme, 243 for size as read or as written back, the rest for points, grammar, exponents and forbidden characters, with numbers a fifth decimal either side of the edge. No disagreement.
+   - Every path written from the real proposals passes that program too (8 files, the longest path 1,807 bytes as written back), and so do the generated cases.
+   - Paths are written with the space the engine writes, and the packer counts it. The two probes of the first round are refused.
+4. **Contexts: fixed.** A second `--context` keeps the first, `--onto` a file of two keeps the other, and a file that is not an `icons.json` is not written over (exit 2).
+5. **Tests: fixed.** 16 tests pass in 0.9 s; 12 run without the proposals.
+   - The eight mutations that survived the first round are all caught.
+   - Of 57 mutations tried on a copy, 48 are caught. The nine that survive sit in branches no fixture reaches ("What is left" 4).
+   - The 22 mutations the fix round reports are not in the diff, so they were not read.
+
+### The small ones
+
+- **6, the source path:** the draft holds `theme.css`.
+- **7, two rows and one token:** the role table goes before a name match and the losing row is listed. ink_2's `font.heading` is Caveat. No other token of the six drafts changed.
+- **8, the pen:** short strokes are one bow. The minus of `zoom-out` and the bars of `pause-circle` now read like ink's own `minus` and `pause`, and the three-hands sheet still reads as one hand. On the measure of the first round the crossings per 10 units are 0.52 against ink's 0.52 on runs of 12 units or more (0.71 before). On runs of 8 to 12 units they are still 1.43 against 0.55, and 1.04 against 0.65 over all (1.09 before).
+- **9, dropped paint:** Lucide's own `fill` is kept and noted on `palette`, an even-odd fill and a bad stroke width are refused, a missing file is one line with exit 2, and a second input is refused.
+
+### Size
+
+The tools are 1,110 lines (899 before). With the fixtures the gate counts 1,175 non-test lines.
+
+- **No padding.** The port of the engine's rule is about 110 of the 211 added lines, written line for line beside the Rust, which is what let the comparison above come out clean. The rest is the transform maths (about 35), the reader that carries matrices and `use`, the context-keeping writer and the one-line error exit. `tokens-from-css` shrank: the selector reading is gone.
+- **Nothing unused:** every function and import has a caller, and there is no debug output.
+- **One repeat of about ten lines:** an arc's centre form is worked out in `arcInside` (`icons-from-svg.mjs:198-214`) and again in `arcPoints` (`roughen-icons.mjs:56-72`). The first mirrors the Rust, so it is better left.
+
+`[size-ok]` stands.
+
+### What is left
+
+None of these is a finding of the first round, and no planned theme meets one: Lucide, Phosphor, pixelarticons and ink's files paint with attributes and use no dash under a transform, no mask and no overlapping fills. They are for the next change to these files, before `KIT-03` tells outside authors to use the tools.
+
+1. **A style sheet is not read, and nothing says so** (`icons-from-svg.mjs:306`, `:309-317`). Shapes painted through `class` and a `<style>` element, which is Illustrator's default export, are read as filled black. Probe: a folder of three stroke icons written that way becomes a fill set of open lines (the minus draws nothing), exit 0, no note. `vectors-from-svg` refuses the same file only because black is no token. Refuse a drawing whose shapes carry `class` beside a `<style>`.
+2. **A dash is not scaled with its stroke** (`icons-from-svg.mjs:407`). Under `scale(2)` a width of 1.5 becomes 3, which is right, and its dash `3 2` stays `3 2`, exit 0. Scale the dash by the same factor.
+3. **Joining and splitting filled shapes changes their holes** (`icons-from-svg.mjs:519-524`, `vectors-from-svg.mjs:91`). Both are older than the fix.
+   - A filled ring of 13 KB of path data is split between its two subpaths and written as two filled discs, exit 0.
+   - An icon's elements are joined into one string, so a filled element drawn over another in the opposite direction becomes a hole: a solid square with a small square on it is written as a frame.
+   - Refuse a fill that needs a split, and write one string per filled element.
+4. **Nine mutations survive.**
+   - The order of a child's transform and its parent's, `skewX` read as `skewY`, the second number of `scale`, the stroke width under a scale, the refusal of a stroke under an uneven scale, the refusal of a translucent icon, and the paint problems in `vectors-from-svg`. The behavior is right in each (the probes above); no fixture has a scale, a skew or a transform inside a transformed group.
+   - The pen's short strokes waving like long ones (`roughen-icons.mjs:124`): the crossings check reads runs of 10 units or more (`theme-tools.test.mjs:180`), where the change does nothing.
+   - The packer's count of the joining space, at the exact limit.
+   - One fixture with a scaled and skewed group inside a turned one, two more refused symbols, an even-odd drawing and a crossings count on runs under 8 units close them.
+5. **A half arc moves up to 0.11 units at two decimals** (`icons-from-svg.mjs:519`). When the radius of a half circle or half ellipse rounds up, the arc is no longer a half and flattens: Lucide's `paperclip` by 0.106, Phosphor's `eye-off` by 0.111, a half circle under a skewing matrix in the transform cases by 0.111. Nothing shows at UI size, and the first round wrote the same. The engine keeps four decimals: write arc radii with three, or round them down.
+6. **A clip path, a mask and a filter are noted, not applied, with exit 0** (`icons-from-svg.mjs:389-390`). The header says so. A clip the size of the frame, as Figma writes, cuts nothing; a mask or a filter always changes the picture (probe: a masked line is written whole). Refuse those two.
+
+Smaller: for a file without `-light` or `-dark` the match line does not say which mode's token matched (`vectors-from-svg.mjs:47-49`); the tokens that share the color are listed.
+
+### For the orchestrator
+
+- **The row needs two edits for the gate.** `scripts/theme-tools/fixtures/` is not among the row's files, and the `[size-ok]` mark is not in the row. The gate reads both from the row.
+- **The fixtures are synthetic:** 19 files, 65 lines, 4 KB. None of their path data is in a proposal's assets, their palette is called made up and six of its eight colors are in no proposal's `theme.css` (the other two are plain greys), and they hold no path, name or address.
+- **THEME-02 and THEME-07 need a colors file** for the tiles, and THEME-07 for the logo as well. The refusal prints the nearest token for each.
+- **Still open from the first round:** the test file runs from no command, and §A.2 says 75 of 136 where it is 83 of 131.
+
+Sheets, while the scratch folder lasts:
+
+- `/private/tmp/claude-501/s/168256980452/scratchpad/KIT-05-review/sheet-tf-crop.png`
+- `/private/tmp/claude-501/s/168256980452/scratchpad/KIT-05-review/sheet-tf-shapes-crop.png`
+- `/private/tmp/claude-501/s/168256980452/scratchpad/KIT-05-review/fixpen/sheet-short-new-crop.png`
+- `/private/tmp/claude-501/s/168256980452/scratchpad/KIT-05-review/fixpen/hands-top.png`
+- `/private/tmp/claude-501/s/168256980452/scratchpad/KIT-05-review/fix/sheet-vec-ink-crop.png`
+- `/private/tmp/claude-501/s/168256980452/scratchpad/KIT-05-review/fix/sheet-vec-ink_2-crop.png`
