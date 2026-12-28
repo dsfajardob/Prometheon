@@ -6758,6 +6758,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   graphSkin.toolbar.position === 'bottom' && graphSkin.toolbar.align === 'start'
                     ? 'pl-11'
                     : null,
+                  graphSkin.toolbar.position === 'bottom' && graphSkin.toolbar.align === 'end'
+                    ? 'pr-56'
+                    : null,
                 )}
               >
                 {hudChrome}
@@ -7150,12 +7153,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       >
         <Background {...graphSkin.background} />
         <Controls
-          position={toolbarPanelPosition(graphSkin.toolbar)}
-          orientation={
-            graphSkin.toolbar.position === 'top' || graphSkin.toolbar.align === 'center'
-              ? 'horizontal'
-              : 'vertical'
-          }
+          position={toolbarPanelPosition(BASE_GRAPH_SKIN.toolbar)}
+          orientation="vertical"
           showInteractive={false}
           showFitView={false}
         />

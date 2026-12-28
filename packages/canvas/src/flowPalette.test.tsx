@@ -392,7 +392,11 @@ describe('ALTS-07: hud.position, hud.align and toast.corner bottom-center', () =
     expect(kilnHud.getAttribute('data-hud-align')).toBe('center');
     expect(kilnHud.parentElement?.className).toContain('top-3');
     expect(kilnHud.parentElement?.className).toContain('justify-center');
-    expect(container.querySelector('.react-flow__controls')?.className).toContain('horizontal');
+    // Controls stay in their dedicated non-overlapping bottom-left slot so flow-canvas-hud never covers them.
+    const kilnControls = container.querySelector('.react-flow__controls');
+    expect(kilnControls?.className).toContain('bottom');
+    expect(kilnControls?.className).toContain('left');
+    expect(kilnControls?.className).toContain('vertical');
 
     act(() => {
       setActiveThemePack(packWithSlots({ 'hud.position': 'bottom', 'hud.align': 'end' }));
@@ -402,6 +406,7 @@ describe('ALTS-07: hud.position, hud.align and toast.corner bottom-center', () =
     expect(bottomHud.getAttribute('data-hud-align')).toBe('end');
     expect(bottomHud.parentElement?.className).toContain('bottom-3');
     expect(bottomHud.parentElement?.className).toContain('justify-end');
+    expect(bottomHud.parentElement?.className).toContain('pr-56');
 
     act(() => {
       setActiveThemePack(packWithSlots({ 'hud.position': 'bottom', 'hud.align': 'start' }));
@@ -418,6 +423,14 @@ describe('ALTS-07: hud.position, hud.align and toast.corner bottom-center', () =
     expect(topStartHud.parentElement?.className).toContain('top-3');
     expect(topStartHud.parentElement?.className).toContain('justify-start');
     expect(topStartHud.parentElement?.contains(screen.getByTestId('flow-canvas-quick-add-trigger'))).toBe(true);
+  });
+
+  it('drops flow-ask-builder-btn below top-end flow-canvas-hud for non-builtin themes', () => {
+    setActiveThemePack(packWithSlots({ 'hud.position': 'top', 'hud.align': 'end' }));
+    renderDedicatedView([makeAgent('agt_writer', 'Writer', 'Writer')]);
+    const askBuilderWrap = screen.getByTestId('flow-ask-builder-btn').parentElement;
+    expect(askBuilderWrap?.className).toContain('top-14');
+    expect(askBuilderWrap?.className).toContain('right-3');
   });
 
   it('positions BaseFlowCanvas Controls and orientation from hud.position and hud.align', () => {

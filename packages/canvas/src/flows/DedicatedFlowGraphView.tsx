@@ -84,6 +84,7 @@ import { FlowInterfaceEditorDrawer, InterfaceBreakageDialog } from './FlowInterf
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 import { FlowValidationPanel } from './FlowValidationPanel';
+import { useGraphSkin } from './graphSkin';
 import { InPlaceSubFlowEditDrawer } from './InPlaceSubFlowEditDrawer';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
@@ -237,6 +238,13 @@ export function DedicatedFlowGraphView(
   const paletteModel = useThemeSlot('palette.model');
   const paletteSide = useThemeSlot('palette.side');
   const inspectorSide = useThemeSlot('inspector.side');
+  const graphSkin = useGraphSkin();
+  const rightCornerTopClass =
+    !graphSkin.isBuiltin &&
+    graphSkin.toolbar.position === 'top' &&
+    graphSkin.toolbar.align === 'end'
+      ? 'top-14'
+      : 'top-3';
   const inspectorOverlayClass =
     inspectorSide === 'left'
       ? 'max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:order-2 xl:flex xl:h-full xl:shrink-0'
@@ -1069,14 +1077,14 @@ export function DedicatedFlowGraphView(
             ) : null}
 
             {isValidationPanelOpen ? (
-              <div className="absolute top-3 right-3 z-30">
+              <div className={`absolute ${rightCornerTopClass} right-3 z-30`}>
                 <FlowValidationPanel
                   diagnostics={validationDiagnostics} findings={validationFindings} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
                   onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
                 />
               </div>
             ) : !isDraftMode ? (
-              <div className="absolute top-3 right-3 z-20">
+              <div className={`absolute ${rightCornerTopClass} right-3 z-20`}>
                 <Button
                   variant="secondary"
                   size="sm"
