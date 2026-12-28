@@ -57,7 +57,7 @@ export function NavPluginPageDialog(props: { readonly dialog: PluginPageDialog }
   const { t } = useI18n();
   const content = (
     <Dialog open={dialog.shown !== undefined} onOpenChange={(open): void => { if (!open) dialog.close(); }}>
-      <DialogContent ariaLabel={dialog.shown?.surface.title ?? t('shell.sidebar.pluginPage')} className="max-w-4xl overflow-y-auto p-6" testId="plugin-page">
+      <DialogContent ariaLabel={dialog.shown?.surface.title ?? t('shell.sidebar.pluginPage')} className="max-w-4xl overflow-y-auto px-6 pb-6 pt-12" testId="plugin-page">
         {dialog.shown !== undefined && dialog.host !== null ? (
           <PluginSurfaceView selected={dialog.shown} scope={PLUGIN_PAGE_SCOPE} host={dialog.host} unavailable={dialog.projectId === null ? t('shell.sidebar.pluginNeedsProject') : null} />
         ) : null}

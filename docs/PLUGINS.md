@@ -213,7 +213,7 @@ The user must confirm. The install request carries the notice's hash (`confirmed
 
 - **Slots:** `app_page`, `project_section`, `session_view_section` (with `session_view`, one of the nine session views), `inspector_panel`, `agent_section`. A slot this app does not know makes the plugin not compatible.
 - **Where it is drawn.** `data_file` may hold `{run_id}`, `{node_id}`, `{session_id}`, `{turn_id}` and `{agent_id}`: the host puts in the id of the place the surface is drawn in (`reviews/{session_id}.json` in a session view, `paths/{run_id}.json` in the inspector). An id is letters, digits, `-` and `_` only. Where the place has no such id, or the file does not exist yet, the host draws the surface's title, its actions and an empty state.
-- **Views.** `kind` tags the JSON: `table`, `key_value`, `cards`, `text`, `diff`, `trace`, `graph`, `form`, `matrix`, `stack`, `runs` and `proposals`. §8 is the reference for each kind and its parts. The surface's `view` names the kind its file starts with; a `stack` holds several.
+- **Views.** `kind` tags the JSON: `table`, `key_value`, `cards`, `text`, `diff`, `trace`, `graph`, `form`, `matrix`, `stack`, `runs` and `proposals`. §8 is the reference for each kind and its parts. The surface's `view` names the kind its file starts with; a `stack` holds several. Every declared view fills the slot it is given and assumes no navigation model (`sidebar`, `topbar`, `dock`, or `rail`) or side.
 - `actions` names the actions (by id) offered on the surface. If a plugin needs a view the host cannot draw, the view kind is added to the host for every plugin, never loaded from the plugin.
 
 ### 6.5 Actions, Context Providers and the Helper
@@ -670,3 +670,25 @@ A view (a data file or an action's answer) is at most 2 MiB. Over a cap, or with
 - Compute: sums, filters beyond the table's own text filter, and anything derived from other data are the plugin's to write.
 - Open a screen of the host, or anything outside its own plugin's surfaces.
 - Ask for a credential.
+
+### 8.8 Checking Plugin Views Under Every Theme
+Because declared views are drawn by the host on the theme contract (`docs/THEMES.md`), every plugin surface inherits the active theme pack and navigation model (`sidebar`, `topbar`, `dock`, or `rail`). You can verify your own plugin's surfaces in a real headless browser at `1440x900` against `base` and any set of theme packs with Prometheon's multi-theme check script:
+
+```sh
+node /path/to/prometheon/scripts/themed-views-check.mjs \
+  --plugin . \
+  --themes ../themes/kiln ../themes/ink ../themes/bitfire \
+  --out /tmp/themed-views-out
+```
+
+What the script does:
+- Boots an isolated Prometheon daemon (with fake CLIs and a scratch Git workspace, never touching your live app data or ports) and the built UI at `1440x900`.
+- Installs your plugin (`--plugin .`) and each given theme folder through the public install routes, enables your plugin in the fixture project, and optionally runs a seed action (`--seed-action <action_id>`) or triggers an error action (`--error-action <action_id>`).
+- When none of the given themes picks a non-default `nav.model` or `node.card`, it automatically adds a run with the core's `extreme-topbar` fixture so alternate navigation and node-card layouts are exercised too.
+- Visits every slot your manifest declares (`app_page`, `project_section`, `session_view_section`, `inspector_panel`, `agent_section`) under each theme and asserts from computed browser styles that every view:
+  1. **is drawn:** no error boundary, no unexpected load error, and no empty box where the view data has rows;
+  2. **fits:** no window or slot horizontal overflow and no text cut without an ellipsis;
+  3. **reads:** every enabled text run reaches at least `4.5:1` WCAG 2.1 contrast against the true painted background stack behind it;
+  4. **works:** every visible enabled control is at least `24x24px`, is the top element at its own center, takes focus, and shows a visible focus indicator;
+  5. **is on the contract:** every `[data-part]` inside the surface is a known contract part carrying the theme's tokens and is never wrapped in a locked trust scope.
+- Writes `<out>/themed-views-report.json` and PNG screenshots under `<out>/screenshots/`, exiting `0` only when every assertion passes and `1` on any failure. Pass `--modes both` to check both light and dark modes on dual-mode packs.
