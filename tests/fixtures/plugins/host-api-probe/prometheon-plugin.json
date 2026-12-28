@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "plugin_id": "host-api-probe",
+  "name": "Host API probe",
+  "version": "1.0.0",
+  "description": "Test plugin: calls the host API from its actions and its host listener, and records what it heard.",
+  "capabilities": ["mcp_tools"],
+  "env_names": [],
+  "settings_schema": [],
+  "mcp_server": { "command": "node", "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"] },
+  "host_api": { "min": 1, "max": 1 },
+  "permissions": { "uses_grants": ["runs.start", "records.read", "definitions.propose"] },
+  "contributes": {
+    "actions": [
+      { "id": "host", "label": "Call the host", "tool": "host_call", "open_arguments": true, "timeout_seconds": 60 },
+      { "id": "form", "label": "Save the form", "tool": "echo_form", "open_arguments": true,
+        "arguments": [{ "key": "title", "label": "Title", "field_type": "string" }] }
+    ],
+    "host_listener": { "tool": "on_host_event", "timeout_seconds": 60 }
+  }
+}

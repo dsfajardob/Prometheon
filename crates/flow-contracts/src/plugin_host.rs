@@ -379,9 +379,11 @@ pub struct PluginRunSpec {
 ///
 /// A reservation is what the user confirmed, so a follow-up run is held to it: `runs.add`
 /// takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a
-/// reservation of its batch that has runs left, and takes one run off that reservation. Any
-/// other run is refused with `not_reserved`. A plugin that wants runs on another agent, model
-/// or set of tools asks for a new batch, which the user confirms.
+/// reservation of its batch that has runs left, and takes one run off that reservation. A run
+/// that names a record matches only a reservation that `reads_records`, and a follow-up run
+/// carries no plugin changes (`PluginRunSpec::plugins`): the user confirmed neither. Any other
+/// run is refused with `not_reserved`. A plugin that wants runs on another agent, model or set
+/// of tools asks for a new batch, which the user confirms.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginRunReservation {
     pub agent_id: AgentId,
@@ -397,6 +399,10 @@ pub struct PluginRunReservation {
     pub flow_node: Option<PluginRunFlowNode>,
     /// How many runs. In a batch's `follow_ups_left`: how many are left.
     pub runs: u32,
+    /// These runs may name a record of the project in their input: counted in
+    /// `runs_reading_records`, and the request needs `records.read`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_records: bool,
     /// What these runs are for, in the confirmation ("Judge runs").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -1030,13 +1036,14 @@ pub enum PluginHostCall {
 impl PluginHostCall {
     /// The grants a call needs, every one of them; none for a call that only reads or stops
     /// the plugin's own work. Starting runs needs `runs.start`, and `records.read` too when
-    /// any run's input names a record of the project.
+    /// any run's input names a record of the project or a reservation `reads_records`.
     #[must_use]
     pub fn required_grants(&self) -> Vec<PluginHostGrant> {
-        let for_runs = |runs: &[PluginRunSpec]| {
+        let for_runs = |runs: &[PluginRunSpec], follow_ups: &[PluginRunReservation]| {
             let reads_records = runs
                 .iter()
-                .any(|run| run.input.iter().any(PluginRunInputPart::reads_records));
+                .any(|run| run.input.iter().any(PluginRunInputPart::reads_records))
+                || follow_ups.iter().any(|r| r.reads_records);
             if reads_records {
                 vec![PluginHostGrant::RunsStart, PluginHostGrant::RecordsRead]
             } else {
@@ -1044,8 +1051,8 @@ impl PluginHostCall {
             }
         };
         match self {
-            Self::RunsRequest(request) => for_runs(&request.runs),
-            Self::RunsAdd(request) => for_runs(&request.runs),
+            Self::RunsRequest(request) => for_runs(&request.runs, &request.follow_ups),
+            Self::RunsAdd(request) => for_runs(&request.runs, &[]),
             Self::DefinitionsSettings(_) | Self::DefinitionsPropose(_) => {
                 vec![PluginHostGrant::DefinitionsPropose]
             }
@@ -1256,7 +1263,21 @@ mod tests {
             "runs": [{ "key": "a", "agent_id": "agt_writer",
                        "input": [{ "kind": "text", "text": "Hi." },
                                  { "kind": "run_output", "key": "b" }] }] } });
-        assert_eq!(grants(text_only), Some(vec![PluginHostGrant::RunsStart]));
+        assert_eq!(
+            grants(text_only.clone()),
+            Some(vec![PluginHostGrant::RunsStart])
+        );
+        // Follow-ups reserved to read records need the grant at the request already.
+        let mut reserving = text_only;
+        reserving["params"]["follow_ups"] =
+            json!([{ "agent_id": "agt_judge", "runs": 1, "reads_records": true }]);
+        assert_eq!(
+            grants(reserving),
+            Some(vec![
+                PluginHostGrant::RunsStart,
+                PluginHostGrant::RecordsRead
+            ])
+        );
         // The batch of the other tests names a recorded invocation: starting runs alone does
         // not let a plugin put the project's records in front of its agent.
         let with_records = Some(vec![

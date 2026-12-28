@@ -425,7 +425,7 @@ A plugin written as a shell script calls the same thing through the helper, whic
 
 A run that names a record without the `records.read` grant is refused (`grant_missing`, naming `records.read`), and so is its whole call. This guide does not promise that a plugin never sees a record: an agent that was given one can repeat it in its output, and the plugin reads that output. `records.read` is the user's yes to exactly that, and the confirmation says how many runs of a batch read records.
 
-**Follow-up runs are held to their reservation.** A reservation (`follow_ups: [{ "agent_id", "model"?, "tools"?, "flow_node"?, "runs", "label"? }]`) is part of what the user confirmed: so many more runs of that agent, on that model, with those tools. `runs.add` takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a reservation of its batch that still has runs left, and takes one run off it. Any other run is refused with `not_reserved`, and no run of that call is added. A missing `model` means the agent's own model and matches only a run that names none. The batch lists what is left of each reservation (`follow_ups_left`). A plugin that wants runs on another agent, another model or with other tools asks for a new batch, which the user confirms.
+**Follow-up runs are held to their reservation.** A reservation (`follow_ups: [{ "agent_id", "model"?, "tools"?, "flow_node"?, "runs", "reads_records"?, "label"? }]`) is part of what the user confirmed: so many more runs of that agent, on that model, with those tools. `runs.add` takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a reservation of its batch that still has runs left, and takes one run off it. A run that names a record matches only a reservation with `"reads_records": true` (which needs `records.read` at the request and is counted in `runs_reading_records`), and a follow-up run carries no `plugins` changes. Any other run is refused with `not_reserved`, and no run of that call is added. A missing `model` means the agent's own model and matches only a run that names none. The batch lists what is left of each reservation (`follow_ups_left`). A plugin that wants runs on another agent, another model or with other tools asks for a new batch, which the user confirms.
 
 **Limits** (`PluginRunLimits`), confirmed with the batch and never passed: `max_runs` (required), `max_tokens`, `max_cost_usd`, `run_timeout_secs`. **Every CLI start counts** against `max_runs`: a follow-up run, and a run started again after a limit hold. When a run fails while its CLI is held, the batch is `paused` and goes on by itself once the hold clears. Tokens and cost in the preflight are estimates; when a limit is reached during the batch, the runs left are `skipped` with that reason.
 
@@ -477,7 +477,7 @@ Even a click in the plugin's own view goes this way: a button "Use this variant"
 ### 7.7 Methods
 | `method` | `params` | Answers `answer` | Needs |
 | --- | --- | --- | --- |
-| `runs.request` | `PluginRunBatchRequest` | `batch` | `runs.start`, and `records.read` when a run names a record; only in an action |
+| `runs.request` | `PluginRunBatchRequest` | `batch` | `runs.start`, and `records.read` when a run names a record or a reservation reads records; only in an action |
 | `runs.add` | `{ "batch_id", "runs" }` | `batch` | `runs.start`, and `records.read` when a run names a record; only in `batch_confirmed` or `run_ended` of that batch; each run must match a reservation |
 | `runs.get` | `{ "batch_id" }` | `batch` | |
 | `runs.list` | `{ "group"? }` | `batches`, newest first | |
@@ -501,7 +501,7 @@ Reading and cancelling need no grant: they only concern what the plugin already 
 | `invalid` | The request does not fit: `field` names what, `reason` says why. |
 | `secret_found` | A text looks like a credential: `field`, `pattern_id`. |
 | `too_many_runs` | More runs than allowed or left: `asked`, `allowed`. |
-| `not_reserved` | A follow-up run matches no reservation of its batch with runs left (the same agent, model, tools and flow node): `key` names the run. No run of the call was added. |
+| `not_reserved` | A follow-up run matches no reservation of its batch with runs left (the same agent, model, tools and flow node; a record only where the reservation reads records; no `plugins` changes): `key` names the run. No run of the call was added. |
 | `batch_open` | The plugin already has a batch open in this project: `batch_id`. |
 | `unknown_batch`, `unknown_run`, `unknown_proposal`, `unknown_target` | Nothing of this plugin has that id here; the setting does not exist. |
 | `batch_state`, `proposal_state` | It is not in the state the request needs: `status`. |
