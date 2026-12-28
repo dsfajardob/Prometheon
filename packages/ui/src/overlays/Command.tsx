@@ -37,6 +37,7 @@ export function Command(props: CommandProps): ReactElement {
   return (
     <CommandContext.Provider value={{ query, setQuery }}>
       <div
+        {...part('command')}
         {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
         className={cn(
           'flex w-full flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground',
@@ -90,8 +91,12 @@ export interface CommandInputProps {
 export function CommandInput(props: CommandInputProps): ReactElement {
   const ctx = useContext(CommandContext);
   const { t } = useI18n();
+  const [focused, setFocused] = useState<boolean>(false);
   return (
-    <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+    <div
+      {...part('command-input', { state: focused ? 'focus' : undefined })}
+      className="flex items-center gap-2 border-b border-border px-3 py-2"
+    >
       <svg
         aria-hidden="true"
         viewBox="0 0 16 16"
@@ -109,6 +114,12 @@ export function CommandInput(props: CommandInputProps): ReactElement {
         type="text"
         autoFocus={props.autoFocus ?? true}
         value={ctx?.query ?? ''}
+        onFocus={(): void => {
+          setFocused(true);
+        }}
+        onBlur={(): void => {
+          setFocused(false);
+        }}
         onChange={(event): void => {
           ctx?.setQuery(event.currentTarget.value);
         }}
@@ -160,7 +171,10 @@ export function CommandGroup(props: CommandGroupProps): ReactElement {
   return (
     <div role="group" className={cn('flex flex-col gap-0.5 py-1', props.className)}>
       {props.heading !== undefined && props.heading.length > 0 ? (
-        <div className="px-2 py-1 text-2xs font-semibold text-muted-foreground">
+        <div
+          {...part('menu-label')}
+          className="px-2 py-1 text-2xs font-semibold text-muted-foreground"
+        >
           {props.heading}
         </div>
       ) : null}
@@ -223,14 +237,15 @@ export function CommandItem(props: CommandItemProps): ReactElement | null {
 
 export function CommandShortcut(props: DialogSectionProps): ReactElement {
   return (
-    <span
+    <kbd
+      {...part('kbd')}
       className={cn(
         'ml-auto font-mono text-3xs text-muted-foreground',
         props.className,
       )}
     >
       {props.children}
-    </span>
+    </kbd>
   );
 }
 

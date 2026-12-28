@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PortDataType } from '@prometheon/contracts';
 import {
   Alert,
@@ -21,6 +21,7 @@ import {
   Panel,
   PortPill,
   QuotaStatusBadge,
+  ResizableHandle,
   RunStatusBadge,
   SectionHeading,
   Separator,
@@ -136,6 +137,27 @@ describe('the layout primitives carry their parts', () => {
       { part: 'separator', variant: 'horizontal' },
       { part: 'separator', variant: 'vertical' },
     ]);
+  });
+
+  it('tags ResizableHandle with its orientation variant and dragging state', () => {
+    const onDelta = vi.fn<(deltaPx: number) => void>();
+    render(
+      <>
+        <ResizableHandle onDelta={onDelta} />
+        <ResizableHandle orientation="horizontal" onDelta={onDelta} />
+      </>,
+    );
+    const [vertical, horizontal] = screen.getAllByRole('separator');
+    if (vertical === undefined || horizontal === undefined) throw new Error('two handles');
+    expect(facets(vertical)).toEqual({ part: 'resize-handle', variant: 'vertical' });
+    expect(facets(horizontal)).toEqual({ part: 'resize-handle', variant: 'horizontal' });
+
+    fireEvent.mouseDown(vertical, { clientX: 100 });
+    expect(facets(vertical)).toEqual({ part: 'resize-handle', variant: 'vertical', state: 'dragging' });
+    fireEvent.mouseMove(window, { clientX: 112 });
+    expect(onDelta).toHaveBeenCalledWith(12);
+    fireEvent.mouseUp(window);
+    expect(facets(vertical)).toEqual({ part: 'resize-handle', variant: 'vertical' });
   });
 });
 

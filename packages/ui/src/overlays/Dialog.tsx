@@ -173,6 +173,7 @@ export interface DialogSectionProps {
 export function DialogHeader(props: DialogSectionProps): ReactElement {
   return (
     <div
+      {...part('dialog-header')}
       className={cn(
         'flex flex-col gap-1 border-b border-border px-5 py-4 pr-10',
         props.className,
