@@ -311,22 +311,44 @@ function setPaletteDragPayload(
   }
 }
 
-export function FlowGraphPaletteSidebar(
-  props: FlowGraphPaletteSidebarProps,
-): ReactElement {
+export interface FlowPaletteState {
+  readonly searchQuery: string;
+  readonly setSearchQuery: (query: string) => void;
+  readonly expandedCardAgentId: string | null;
+  readonly setExpandedCardAgentId: (
+    next: string | null | ((prev: string | null) => string | null),
+  ) => void;
+  readonly availableAgents: readonly AgentProfile[];
+  readonly filteredAgents: readonly AgentProfile[];
+  readonly cliHarnesses: readonly AgentProfile[];
+  readonly roleAndCustomAgents: readonly AgentProfile[];
+  readonly pluginGroups: ReturnType<typeof groupPluginAgents>;
+  readonly activeTurnCountByAgentId: ReadonlyMap<string, number>;
+  readonly cardsByAgentId: Readonly<Record<string, AgentPerformanceCardPayload>>;
+  readonly picker: FlowPicker | null;
+  readonly setPicker: (next: FlowPicker | null) => void;
+  readonly openFlowPicker: (
+    client: Pick<FlowApiClient, 'listFlows' | 'getFlow'>,
+  ) => void;
+  readonly topFlowId: FlowId;
+  readonly topFlowName: string;
+  readonly needs: OutputKind;
+}
+
+/** Shared state for the flow palette across column, drawer and floating layouts. */
+export function useFlowPaletteState(
+  props: Pick<
+    FlowGraphPaletteSidebarProps,
+    'rosterAgents' | 'usedTurnCountByAgentId' | 'apiBaseUrl' | 'projectId' | 'subflowStep'
+  >,
+): FlowPaletteState {
   const {
     rosterAgents,
-    onAddNodeKind,
-    onAddAgent,
     usedTurnCountByAgentId,
     apiBaseUrl,
     projectId,
-    flowClient,
     subflowStep,
-    onAddSubFlow,
   } = props;
-  const { t } = useI18n();
-  const paletteSide = useThemeSlot('palette.side');
   const [picker, setPicker] = useState<FlowPicker | null>(null);
   const topFlowId = useFlowGraphStore((state) => state.flowId);
   const topFlowName = useFlowGraphStore((state) => state.name);
@@ -446,6 +468,174 @@ export function FlowGraphPaletteSidebar(
     read().catch(() => { setPicker((open) => (open === null ? null : { state: 'failed' })); });
   };
 
+  return {
+    searchQuery,
+    setSearchQuery,
+    expandedCardAgentId,
+    setExpandedCardAgentId,
+    availableAgents,
+    filteredAgents,
+    cliHarnesses,
+    roleAndCustomAgents,
+    pluginGroups,
+    activeTurnCountByAgentId,
+    cardsByAgentId,
+    picker,
+    setPicker,
+    openFlowPicker,
+    topFlowId,
+    topFlowName,
+    needs,
+  };
+}
+
+export interface FlowPaletteNodesSectionProps {
+  readonly layout: 'vertical' | 'horizontal';
+  readonly onAddNodeKind: (kind: FlowPaletteNodeKind) => void;
+  readonly flowClient?: Pick<FlowApiClient, 'listFlows' | 'getFlow'> | undefined;
+  readonly onAddSubFlow?: FlowGraphPaletteSidebarProps['onAddSubFlow'];
+  readonly openFlowPicker: FlowPaletteState['openFlowPicker'];
+  readonly hideHeader?: boolean | undefined;
+}
+
+export function FlowPaletteNodesSection(
+  props: FlowPaletteNodesSectionProps,
+): ReactElement {
+  const {
+    layout,
+    onAddNodeKind,
+    flowClient,
+    onAddSubFlow,
+    openFlowPicker,
+    hideHeader = false,
+  } = props;
+  const { t } = useI18n();
+  const isHorizontal = layout === 'horizontal';
+
+  return (
+    <section
+      aria-label={t('palette.nodesAria')}
+      className={cn(isHorizontal ? 'flex shrink-0 flex-col gap-1' : 'space-y-1')}
+    >
+      {!hideHeader ? (
+        <div className="flex items-center justify-between px-2">
+          <h2 className="text-xs font-medium text-muted-foreground">{t('palette.nodes')}</h2>
+          <span className="text-2xs text-muted-foreground/70">
+            {t('palette.dragOrClick')}
+          </span>
+        </div>
+      ) : null}
+
+      <div
+        className={cn(
+          isHorizontal ? 'flex items-stretch gap-1' : 'space-y-0.5',
+        )}
+      >
+        {PALETTE_NODE_OPTIONS.map((option) => (
+          <button
+            key={option.kind}
+            type="button"
+            draggable
+            data-testid={option.testId}
+            onDragStart={(event): void => {
+              setPaletteDragPayload(event, {
+                type: 'node',
+                kind: option.kind,
+              });
+            }}
+            onClick={(): void => {
+              if (option.kind === 'SubFlow' && flowClient !== undefined && onAddSubFlow !== undefined) openFlowPicker(flowClient);
+              else onAddNodeKind(option.kind);
+            }}
+            className={cn(
+              'group flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+              isHorizontal ? 'w-auto shrink-0 border border-border/60' : 'w-full',
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              {option.icon}
+              <div className="min-w-0">
+                <div className="truncate text-xs font-medium text-sidebar-foreground">
+                  {t(option.label)}
+                </div>
+                {!isHorizontal ? (
+                  <div className="truncate text-3xs text-muted-foreground">
+                    {t(option.subtitle)}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+            <Icon name="plus"
+              className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+              aria-hidden="true"
+            />
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export interface FlowPaletteAgentsSearchProps {
+  readonly searchQuery: string;
+  readonly setSearchQuery: (query: string) => void;
+  readonly className?: string | undefined;
+}
+
+export function FlowPaletteAgentsSearch(
+  props: FlowPaletteAgentsSearchProps,
+): ReactElement {
+  const { searchQuery, setSearchQuery, className } = props;
+  const { t } = useI18n();
+  return (
+    <div className={cn('relative flex items-center', className)}>
+      <Icon name="search"
+        className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <input
+        type="text"
+        aria-label={t('palette.searchAria')}
+        data-testid="palette-agent-search"
+        value={searchQuery}
+        onChange={(event): void => {
+          setSearchQuery(event.target.value);
+        }}
+        placeholder={t('palette.filter')}
+        className="h-7 w-full rounded-md border border-transparent bg-transparent pr-2 pl-7 text-xs text-sidebar-foreground placeholder:text-muted-foreground transition-colors hover:bg-accent/60 focus:border-ring focus:bg-field focus:ring-2 focus:ring-ring/25 focus:outline-none"
+      />
+    </div>
+  );
+}
+
+export interface FlowPaletteAgentsSectionProps {
+  readonly layout: 'vertical' | 'horizontal';
+  readonly state: FlowPaletteState;
+  readonly onAddAgent: (agent: AgentProfile) => void;
+  readonly hideHeader?: boolean | undefined;
+  readonly hideSearch?: boolean | undefined;
+}
+
+export function FlowPaletteAgentsSection(
+  props: FlowPaletteAgentsSectionProps,
+): ReactElement {
+  const { layout, state, onAddAgent, hideHeader = false, hideSearch = false } = props;
+  const { t } = useI18n();
+  const isHorizontal = layout === 'horizontal';
+  const {
+    searchQuery,
+    setSearchQuery,
+    expandedCardAgentId,
+    setExpandedCardAgentId,
+    availableAgents,
+    filteredAgents,
+    cliHarnesses,
+    roleAndCustomAgents,
+    pluginGroups,
+    activeTurnCountByAgentId,
+    cardsByAgentId,
+  } = state;
+
   const renderAgentRow = (agent: AgentProfile): ReactElement => {
     const outputKind = resolveOutputKind(agent.output_contract);
     const dotColor = resolveAgentDotColor(agent.ui_meta?.icon_color);
@@ -460,14 +650,20 @@ export function FlowGraphPaletteSidebar(
       cardsByAgentId[agent.id] ?? synthesizeOfflineAgentCard(agent);
 
     return (
-      <div key={agent.id} className="space-y-1">
+      <div
+        key={agent.id}
+        className={cn('space-y-1', isHorizontal ? 'w-52 shrink-0' : null)}
+      >
         <div
           data-testid={`palette-drag-agent-${agent.id}`}
           draggable
           onDragStart={(event): void => {
             setPaletteDragPayload(event, { type: 'agent', agentId: agent.id });
           }}
-          className="group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent active:cursor-grabbing"
+          className={cn(
+            'group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent active:cursor-grabbing',
+            isHorizontal ? 'border border-border/60' : null,
+          )}
         >
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <span
@@ -558,6 +754,143 @@ export function FlowGraphPaletteSidebar(
   };
 
   return (
+    <section
+      aria-label={t('palette.agentsAria')}
+      className={cn(
+        isHorizontal ? 'flex min-w-0 flex-1 flex-col gap-1' : 'flex min-h-0 flex-1 flex-col space-y-1.5',
+      )}
+    >
+      {!hideHeader ? (
+        <div className="flex items-baseline gap-2 px-2">
+          <h2 className="text-xs font-medium text-muted-foreground">{t('palette.agents')}</h2>
+          <span className="text-2xs tabular-nums text-muted-foreground/70">
+            {String(availableAgents.length)}
+          </span>
+        </div>
+      ) : null}
+
+      {!hideSearch ? (
+        <FlowPaletteAgentsSearch
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+        />
+      ) : null}
+
+      <div
+        className={cn(
+          isHorizontal ? 'flex items-start gap-3 overflow-x-auto pb-1' : 'space-y-2 pb-2',
+        )}
+      >
+        {cliHarnesses.length > 0 ? (
+          <div className={cn(isHorizontal ? 'flex shrink-0 flex-col gap-1' : 'space-y-0.5')}>
+            <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
+              {t('palette.cliHarnesses')}
+            </div>
+            <div className={cn(isHorizontal ? 'flex items-start gap-1.5' : undefined)}>
+              {cliHarnesses.map((agent) => renderAgentRow(agent))}
+            </div>
+          </div>
+        ) : null}
+
+        {roleAndCustomAgents.length > 0 ? (
+          <div className={cn(isHorizontal ? 'flex shrink-0 flex-col gap-1' : 'space-y-0.5')}>
+            <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
+              {t('palette.roleAgents')}
+            </div>
+            <div className={cn(isHorizontal ? 'flex items-start gap-1.5' : undefined)}>
+              {roleAndCustomAgents.map((agent) => renderAgentRow(agent))}
+            </div>
+          </div>
+        ) : null}
+
+        {pluginGroups.map((group) => (
+          <div
+            key={group.pluginId}
+            data-testid={`palette-plugin-group-${group.pluginId}`}
+            className={cn(isHorizontal ? 'flex shrink-0 flex-col gap-1' : 'space-y-0.5')}
+          >
+            <div className="truncate px-2 pt-1 text-2xs text-muted-foreground/80">
+              {group.title}
+            </div>
+            <div className={cn(isHorizontal ? 'flex items-start gap-1.5' : undefined)}>
+              {group.agents.map((agent) => renderAgentRow(agent))}
+            </div>
+          </div>
+        ))}
+
+        {filteredAgents.length === 0 ? (
+          <p className="px-2 py-2 text-mid text-muted-foreground">
+            {availableAgents.length === 0
+              ? t('palette.noAgents')
+              : t('palette.noMatch', { query: searchQuery.trim() })}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+export interface FlowPaletteFlowPickerDialogProps {
+  readonly state: FlowPaletteState;
+  readonly subflowStep: FlowGraphPaletteSidebarProps['subflowStep'];
+  readonly onAddSubFlow: FlowGraphPaletteSidebarProps['onAddSubFlow'];
+}
+
+export function FlowPaletteFlowPickerDialog(
+  props: FlowPaletteFlowPickerDialogProps,
+): ReactElement {
+  const { state, subflowStep, onAddSubFlow } = props;
+  const { t } = useI18n();
+  const { picker, setPicker, topFlowId, topFlowName, needs } = state;
+
+  return (
+    <Dialog open={picker !== null} onOpenChange={(open): void => { if (!open) setPicker(null); }}>
+      <DialogContent testId="palette-flow-picker">
+        <DialogHeader>
+          <DialogTitle>{t('palette.whichFlow')}</DialogTitle>
+          <DialogDescription>
+            {subflowStep != null ? t('palette.runsInside', { step: subflowStep.title }) : t('palette.runsHere')}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex min-h-0 flex-col px-5 py-4">
+          {picker?.state === 'ready' ? (
+            <FlowChoiceList
+              testId="palette-flow-choice"
+              choices={picker.list.map((flow) => ({
+                id: flow.id,
+                name: flow.name.trim() || flow.id,
+                reason: subflowPickReason({ flow_id: topFlowId, name: topFlowName }, flow.id, needs, picker.flows),
+              }))}
+              onChoose={(id): void => {
+                const flow = picker.list.find((each) => each.id === id);
+                setPicker(null);
+                if (flow !== undefined) onAddSubFlow?.({ id: flow.id, name: flow.name.trim() || flow.id }, needs);
+              }}
+            />
+          ) : (
+            <p className="text-xs text-muted-foreground">{picker?.state === 'failed' ? t('palette.flowsFailed') : t('palette.flowsReading')}</p>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function FlowGraphPaletteSidebar(
+  props: FlowGraphPaletteSidebarProps,
+): ReactElement {
+  const {
+    onAddNodeKind,
+    onAddAgent,
+    flowClient,
+    subflowStep,
+    onAddSubFlow,
+  } = props;
+  const { t } = useI18n();
+  const paletteSide = useThemeSlot('palette.side');
+  const state = useFlowPaletteState(props);
+
+  return (
     <aside
       {...part('panel')}
       data-testid="flow-graph-palette-sidebar"
@@ -568,157 +901,25 @@ export function FlowGraphPaletteSidebar(
         paletteSide === 'right' ? 'order-5 border-l' : 'order-1 border-r',
       )}
     >
-      {/* Section A: Nodes */}
-      <section aria-label={t('palette.nodesAria')} className="space-y-1">
-        <div className="flex items-center justify-between px-2">
-          <h2 className="text-xs font-medium text-muted-foreground">{t('palette.nodes')}</h2>
-          <span className="text-2xs text-muted-foreground/70">
-            {t('palette.dragOrClick')}
-          </span>
-        </div>
+      <FlowPaletteNodesSection
+        layout="vertical"
+        onAddNodeKind={onAddNodeKind}
+        flowClient={flowClient}
+        onAddSubFlow={onAddSubFlow}
+        openFlowPicker={state.openFlowPicker}
+      />
 
-        <div className="space-y-0.5">
-          {PALETTE_NODE_OPTIONS.map((option) => (
-            <button
-              key={option.kind}
-              type="button"
-              draggable
-              data-testid={option.testId}
-              onDragStart={(event): void => {
-                setPaletteDragPayload(event, {
-                  type: 'node',
-                  kind: option.kind,
-                });
-              }}
-              onClick={(): void => {
-                if (option.kind === 'SubFlow' && flowClient !== undefined && onAddSubFlow !== undefined) openFlowPicker(flowClient);
-                else onAddNodeKind(option.kind);
-              }}
-              className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                {option.icon}
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-medium text-sidebar-foreground">
-                    {t(option.label)}
-                  </div>
-                  <div className="truncate text-3xs text-muted-foreground">
-                    {t(option.subtitle)}
-                  </div>
-                </div>
-              </div>
-              <Icon name="plus"
-                className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
-                aria-hidden="true"
-              />
-            </button>
-          ))}
-        </div>
-      </section>
+      <FlowPaletteAgentsSection
+        layout="vertical"
+        state={state}
+        onAddAgent={onAddAgent}
+      />
 
-      {/* Section B: Agents */}
-      <section
-        aria-label={t('palette.agentsAria')}
-        className="flex min-h-0 flex-1 flex-col space-y-1.5"
-      >
-        <div className="flex items-baseline gap-2 px-2">
-          <h2 className="text-xs font-medium text-muted-foreground">{t('palette.agents')}</h2>
-          <span className="text-2xs tabular-nums text-muted-foreground/70">
-            {String(availableAgents.length)}
-          </span>
-        </div>
-
-        <div className="relative flex items-center">
-          <Icon name="search"
-            className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            aria-label={t('palette.searchAria')}
-            data-testid="palette-agent-search"
-            value={searchQuery}
-            onChange={(event): void => {
-              setSearchQuery(event.target.value);
-            }}
-            placeholder={t('palette.filter')}
-            className="h-7 w-full rounded-md border border-transparent bg-transparent pr-2 pl-7 text-xs text-sidebar-foreground placeholder:text-muted-foreground transition-colors hover:bg-accent/60 focus:border-ring focus:bg-field focus:ring-2 focus:ring-ring/25 focus:outline-none"
-          />
-        </div>
-
-        <div className="space-y-2 pb-2">
-          {cliHarnesses.length > 0 ? (
-            <div className="space-y-0.5">
-              <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
-                {t('palette.cliHarnesses')}
-              </div>
-              <div>
-                {cliHarnesses.map((agent) => renderAgentRow(agent))}
-              </div>
-            </div>
-          ) : null}
-
-          {roleAndCustomAgents.length > 0 ? (
-            <div className="space-y-0.5">
-              <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
-                {t('palette.roleAgents')}
-              </div>
-              <div>
-                {roleAndCustomAgents.map((agent) => renderAgentRow(agent))}
-              </div>
-            </div>
-          ) : null}
-
-          {pluginGroups.map((group) => (
-            <div key={group.pluginId} data-testid={`palette-plugin-group-${group.pluginId}`} className="space-y-0.5">
-              <div className="truncate px-2 pt-1 text-2xs text-muted-foreground/80">
-                {group.title}
-              </div>
-              <div>
-                {group.agents.map((agent) => renderAgentRow(agent))}
-              </div>
-            </div>
-          ))}
-
-          {filteredAgents.length === 0 ? (
-            <p className="px-2 py-2 text-mid text-muted-foreground">
-              {availableAgents.length === 0
-                ? t('palette.noAgents')
-                : t('palette.noMatch', { query: searchQuery.trim() })}
-            </p>
-          ) : null}
-        </div>
-      </section>
-
-      <Dialog open={picker !== null} onOpenChange={(open): void => { if (!open) setPicker(null); }}>
-        <DialogContent testId="palette-flow-picker">
-          <DialogHeader>
-            <DialogTitle>{t('palette.whichFlow')}</DialogTitle>
-            <DialogDescription>
-              {subflowStep != null ? t('palette.runsInside', { step: subflowStep.title }) : t('palette.runsHere')}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex min-h-0 flex-col px-5 py-4">
-            {picker?.state === 'ready' ? (
-              <FlowChoiceList
-                testId="palette-flow-choice"
-                choices={picker.list.map((flow) => ({
-                  id: flow.id,
-                  name: flow.name.trim() || flow.id,
-                  reason: subflowPickReason({ flow_id: topFlowId, name: topFlowName }, flow.id, needs, picker.flows),
-                }))}
-                onChoose={(id): void => {
-                  const flow = picker.list.find((each) => each.id === id);
-                  setPicker(null);
-                  if (flow !== undefined) onAddSubFlow?.({ id: flow.id, name: flow.name.trim() || flow.id }, needs);
-                }}
-              />
-            ) : (
-              <p className="text-xs text-muted-foreground">{picker?.state === 'failed' ? t('palette.flowsFailed') : t('palette.flowsReading')}</p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      <FlowPaletteFlowPickerDialog
+        state={state}
+        subflowStep={subflowStep}
+        onAddSubFlow={onAddSubFlow}
+      />
     </aside>
   );
 }

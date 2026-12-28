@@ -79,11 +79,12 @@ import { WorkbenchToolbar } from '../WorkbenchToolbar';
 import { FlowConfigModal } from './FlowConfigModal';
 import { FlowDefaultPinsDialog } from './FlowDefaultPinsDialog';
 import { FlowGraphListView } from './FlowGraphListView';
-import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
+import { FlowPaletteHost, computeFloatingPaletteFitPadding } from './FlowPaletteHost';
 import { FlowInterfaceEditorDrawer, InterfaceBreakageDialog } from './FlowInterfaceEditorDrawer';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 import { FlowValidationPanel } from './FlowValidationPanel';
+import { useGraphSkin } from './graphSkin';
 import { InPlaceSubFlowEditDrawer } from './InPlaceSubFlowEditDrawer';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
@@ -234,8 +235,16 @@ export function DedicatedFlowGraphView(
     harnessClient,
   } = props;
   const { locale, t } = useI18n();
+  const paletteModel = useThemeSlot('palette.model');
   const paletteSide = useThemeSlot('palette.side');
   const inspectorSide = useThemeSlot('inspector.side');
+  const graphSkin = useGraphSkin();
+  const rightCornerTopClass =
+    !graphSkin.isBuiltin &&
+    graphSkin.toolbar.position === 'top' &&
+    graphSkin.toolbar.align === 'end'
+      ? 'top-14'
+      : 'top-3';
   const inspectorOverlayClass =
     inspectorSide === 'left'
       ? 'max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:order-2 xl:flex xl:h-full xl:shrink-0'
@@ -688,6 +697,14 @@ export function DedicatedFlowGraphView(
     if (effectiveSelectedNodeIds.length > 0) useFlowGraphStore.getState().groupSelectionAsLoop(effectiveSelectedNodeIds);
   }, [effectiveSelectedNodeIds]);
 
+  const fitViewPadding = useMemo(
+    () =>
+      paletteModel === 'floating'
+        ? computeFloatingPaletteFitPadding(paletteSide, isPaletteCollapsed)
+        : undefined,
+    [paletteModel, paletteSide, isPaletteCollapsed],
+  );
+
   const handleToolbarFitView = useCallback((): void => { setFitViewSignal((prev) => prev + 1); }, []);
 
   useEffect(() => {
@@ -897,6 +914,7 @@ export function DedicatedFlowGraphView(
       />
 
       <div
+        data-palette-model={paletteModel}
         data-palette-side={paletteSide}
         data-inspector-side={inspectorSide}
         className="relative flex min-h-0 flex-1 overflow-hidden"
@@ -914,139 +932,186 @@ export function DedicatedFlowGraphView(
           </div>
         ) : null}
 
-        {viewMode === 'graph' && !isPaletteCollapsed ? (
-          <FlowGraphPaletteSidebar
+        {viewMode === 'graph' && paletteModel === 'column' ? (
+          <FlowPaletteHost
             rosterAgents={rosterAgents}
             onAddNodeKind={handleAddPaletteNodeKind}
             onAddAgent={handleAddPaletteAgent}
             flowClient={flowApi}
             subflowStep={paletteStep}
             onAddSubFlow={handleAddPaletteSubFlow}
+            collapsed={isPaletteCollapsed}
+            onToggleCollapse={(): void => {
+              setIsPaletteCollapsed((prev) => !prev);
+            }}
           />
         ) : null}
 
-        <div className="relative order-3 min-h-0 min-w-0 flex-1">
-          {viewMode === 'graph' ? (
-            <button
-              type="button"
-              data-testid="flow-toggle-palette-sidebar"
-              aria-label={
-                isPaletteCollapsed
-                  ? t('flowGraph.paletteExpand')
-                  : t('flowGraph.paletteCollapse')
-              }
-              aria-expanded={!isPaletteCollapsed}
-              title={
-                isPaletteCollapsed
-                  ? t('flowGraph.paletteShow')
-                  : t('flowGraph.paletteHide')
-              }
-              onClick={(): void => {
-                setIsPaletteCollapsed((prev) => !prev);
-              }}
-              className={
-                paletteSide === 'right'
-                  ? 'absolute top-1/2 right-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-l-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-                  : 'absolute top-1/2 left-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-r-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-              }
-            >
-              {(paletteSide === 'right' ? !isPaletteCollapsed : isPaletteCollapsed) ? (
-                <Icon name="chevron-right" className="h-3 w-3" aria-hidden="true" />
-              ) : (
-                <Icon name="chevron-left" className="h-3 w-3" aria-hidden="true" />
-              )}
-            </button>
-          ) : null}
-          {viewMode === 'graph' ? (
-            <div ref={canvasScopeRef} data-testid="flow-canvas-validation-scope" className="absolute inset-0">
-              <style>{`
+        <div
+          className={
+            paletteModel === 'drawer'
+              ? 'relative order-3 flex min-h-0 min-w-0 flex-1 flex-col'
+              : 'relative order-3 min-h-0 min-w-0 flex-1'
+          }
+        >
+          <div
+            className={
+              paletteModel === 'drawer' ? 'relative min-h-0 flex-1' : 'contents'
+            }
+          >
+            {viewMode === 'graph' && paletteModel === 'column' ? (
+              <button
+                type="button"
+                data-testid="flow-toggle-palette-sidebar"
+                aria-label={
+                  isPaletteCollapsed
+                    ? t('flowGraph.paletteExpand')
+                    : t('flowGraph.paletteCollapse')
+                }
+                aria-expanded={!isPaletteCollapsed}
+                title={
+                  isPaletteCollapsed
+                    ? t('flowGraph.paletteShow')
+                    : t('flowGraph.paletteHide')
+                }
+                onClick={(): void => {
+                  setIsPaletteCollapsed((prev) => !prev);
+                }}
+                className={
+                  paletteSide === 'right'
+                    ? 'absolute top-1/2 right-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-l-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                    : 'absolute top-1/2 left-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-r-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                }
+              >
+                {(paletteSide === 'right' ? !isPaletteCollapsed : isPaletteCollapsed) ? (
+                  <Icon name="chevron-right" className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <Icon name="chevron-left" className="h-3 w-3" aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
+            {viewMode === 'graph' ? (
+              <div ref={canvasScopeRef} data-testid="flow-canvas-validation-scope" className="absolute inset-0">
+                <style>{`
                 [data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="error"] { outline: 2px solid var(--status-error); outline-offset: 2px; }
                 [data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="warning"] { outline: 2px solid var(--status-warning); outline-offset: 2px; }
                 [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="error"] .react-flow__edge-path { stroke: var(--status-error); stroke-width: 2.5px; }
                 [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="warning"] .react-flow__edge-path { stroke: var(--status-warning); stroke-width: 2.25px; }
               `}</style>
-              <SubflowCardContext.Provider value={subflowCard}>
-              <FlowCanvas
-                registry={registry}
-                edgeMode={edgeMode}
-                edgeInteraction={edgeInteraction}
-                activeTurnFilter={activeTurnFilter}
-                selectedStepId={selectedStepId}
-                activeRoundFilter={effectiveRoundFilter}
-                hideTalkLines={hideTalkLines}
-                onChangeEdgeMode={onChangeEdgeMode}
-                onChangeEdgeInteraction={onChangeEdgeInteraction}
-                onToggleHideTalkLines={onToggleHideTalkLines}
-                paletteAgents={rosterAgents}
-                onChangeTurnFilter={handleSelectTurnFilter}
-                onSelectStep={handleSelectStep}
-                viewMode={viewMode}
-                onChangeViewMode={setViewMode}
-                onSave={handleEffectiveSave}
-                // Open frames move the flow's nodes, so the canvas fits again when the first opens or all fold.
-                fitViewSignal={fitViewSignal * 2 + (hasOpenFrames ? 1 : 0)}
-                onSelectedNodeIdsChange={handleSelectedNodeIdsChange}
-                expandedPipeline={expanded.pipeline}
-                onOpenSubflow={handleOpenSubflow}
-              />
-              </SubflowCardContext.Provider>
-              {backTrail.length > 0 || focusTrail.length > 0 || foldedCount > 0 ? (
-                <div className="pointer-events-none absolute inset-x-0 top-14 z-20 flex flex-col items-center gap-1 px-4">
-                  {backTrail.length > 0 || focusTrail.length > 0 ? (
-                    <nav aria-label={t('flowGraph.path')} data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
-                      {[
-                        ...backTrail.map((flow, i) => ({ key: `flow-${String(i)}`, label: flow.name, go: (): void => { goToFlow(flow.id, backTrail.slice(0, i), null); } })),
-                        { key: 'here', label: flowName, go: focusTrail.length > 0 ? (): void => { useFlowGraphStore.getState().focusFrame(null); } : undefined },
-                        ...focusTrail.map((frame, i) => ({ key: frame.id, label: frame.label, go: i < focusTrail.length - 1 ? (): void => { useFlowGraphStore.getState().focusFrame(frame.id); } : undefined })),
-                      ].map((crumb, i) => (
-                        <Fragment key={crumb.key}>
-                          {i > 0 ? <span aria-hidden="true" className="px-0.5 text-muted-foreground">▸</span> : null}
-                          {crumb.go === undefined ? <span className="px-2 font-medium">{crumb.label}</span> : (
-                            <Button variant="ghost" size="sm" testId={`flow-tree-crumb-${String(i)}`} onClick={crumb.go} className="font-normal text-muted-foreground">{crumb.label}</Button>
-                          )}
-                        </Fragment>
-                      ))}
-                    </nav>
-                  ) : null}
-                  {foldedCount > 0 ? (
-                    <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-2xs text-muted-foreground shadow-pop backdrop-blur-md">
-                      {t(foldedCount === 1 ? 'flowGraph.folded.one' : 'flowGraph.folded.other', { limit: formatNumber(EXPANDED_PIPELINE_AUTO_FOLD_NODES, locale), count: formatNumber(foldedCount, locale) })}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <div className="absolute inset-0 overflow-auto">
-              <FlowGraphListView
-                rosterAgents={rosterAgents}
-                activeTurnFilter={activeTurnFilter}
-                onChangeViewMode={setViewMode}
-                onAddAgent={handleAddPaletteAgent}
-              />
-            </div>
-          )}
+                <SubflowCardContext.Provider value={subflowCard}>
+                <FlowCanvas
+                  registry={registry}
+                  edgeMode={edgeMode}
+                  edgeInteraction={edgeInteraction}
+                  activeTurnFilter={activeTurnFilter}
+                  selectedStepId={selectedStepId}
+                  activeRoundFilter={effectiveRoundFilter}
+                  hideTalkLines={hideTalkLines}
+                  onChangeEdgeMode={onChangeEdgeMode}
+                  onChangeEdgeInteraction={onChangeEdgeInteraction}
+                  onToggleHideTalkLines={onToggleHideTalkLines}
+                  paletteAgents={rosterAgents}
+                  onChangeTurnFilter={handleSelectTurnFilter}
+                  onSelectStep={handleSelectStep}
+                  viewMode={viewMode}
+                  onChangeViewMode={setViewMode}
+                  onSave={handleEffectiveSave}
+                  // Open frames move the flow's nodes, so the canvas fits again when the first opens or all fold.
+                  fitViewSignal={fitViewSignal * 2 + (hasOpenFrames ? 1 : 0)}
+                  fitViewPadding={fitViewPadding}
+                  onSelectedNodeIdsChange={handleSelectedNodeIdsChange}
+                  expandedPipeline={expanded.pipeline}
+                  onOpenSubflow={handleOpenSubflow}
+                />
+                </SubflowCardContext.Provider>
+                {backTrail.length > 0 || focusTrail.length > 0 || foldedCount > 0 ? (
+                  <div className="pointer-events-none absolute inset-x-0 top-14 z-20 flex flex-col items-center gap-1 px-4">
+                    {backTrail.length > 0 || focusTrail.length > 0 ? (
+                      <nav aria-label={t('flowGraph.path')} data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
+                        {[
+                          ...backTrail.map((flow, i) => ({ key: `flow-${String(i)}`, label: flow.name, go: (): void => { goToFlow(flow.id, backTrail.slice(0, i), null); } })),
+                          { key: 'here', label: flowName, go: focusTrail.length > 0 ? (): void => { useFlowGraphStore.getState().focusFrame(null); } : undefined },
+                          ...focusTrail.map((frame, i) => ({ key: frame.id, label: frame.label, go: i < focusTrail.length - 1 ? (): void => { useFlowGraphStore.getState().focusFrame(frame.id); } : undefined })),
+                        ].map((crumb, i) => (
+                          <Fragment key={crumb.key}>
+                            {i > 0 ? <span aria-hidden="true" className="px-0.5 text-muted-foreground">▸</span> : null}
+                            {crumb.go === undefined ? <span className="px-2 font-medium">{crumb.label}</span> : (
+                              <Button variant="ghost" size="sm" testId={`flow-tree-crumb-${String(i)}`} onClick={crumb.go} className="font-normal text-muted-foreground">{crumb.label}</Button>
+                            )}
+                          </Fragment>
+                        ))}
+                      </nav>
+                    ) : null}
+                    {foldedCount > 0 ? (
+                      <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-2xs text-muted-foreground shadow-pop backdrop-blur-md">
+                        {t(foldedCount === 1 ? 'flowGraph.folded.one' : 'flowGraph.folded.other', { limit: formatNumber(EXPANDED_PIPELINE_AUTO_FOLD_NODES, locale), count: formatNumber(foldedCount, locale) })}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="absolute inset-0 overflow-auto">
+                <FlowGraphListView
+                  rosterAgents={rosterAgents}
+                  activeTurnFilter={activeTurnFilter}
+                  onChangeViewMode={setViewMode}
+                  onAddAgent={handleAddPaletteAgent}
+                />
+              </div>
+            )}
 
-          {isValidationPanelOpen ? (
-            <div className="absolute top-3 right-3 z-30">
-              <FlowValidationPanel
-                diagnostics={validationDiagnostics} findings={validationFindings} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
-                onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
+            {viewMode === 'graph' && paletteModel === 'floating' ? (
+              <FlowPaletteHost
+                rosterAgents={rosterAgents}
+                onAddNodeKind={handleAddPaletteNodeKind}
+                onAddAgent={handleAddPaletteAgent}
+                flowClient={flowApi}
+                subflowStep={paletteStep}
+                onAddSubFlow={handleAddPaletteSubFlow}
+                collapsed={isPaletteCollapsed}
+                onToggleCollapse={(): void => {
+                  setIsPaletteCollapsed((prev) => !prev);
+                }}
               />
-            </div>
-          ) : !isDraftMode ? (
-            <div className="absolute top-3 right-3 z-20">
-              <Button
-                variant="secondary"
-                size="sm"
-                testId="flow-ask-builder-btn"
-                onClick={(): void => { setIsBuilderSheetOpen(true); }}
-                className="bg-popover/90 shadow-pop backdrop-blur-md"
-              >
-                <Icon name="sparkles" className="size-3.5" aria-hidden="true" />
-                <span>{t('flowGraph.askBuilder')}</span>
-              </Button>
-            </div>
+            ) : null}
+
+            {isValidationPanelOpen ? (
+              <div className={`absolute ${rightCornerTopClass} right-3 z-30`}>
+                <FlowValidationPanel
+                  diagnostics={validationDiagnostics} findings={validationFindings} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
+                  onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
+                />
+              </div>
+            ) : !isDraftMode ? (
+              <div className={`absolute ${rightCornerTopClass} right-3 z-20`}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  testId="flow-ask-builder-btn"
+                  onClick={(): void => { setIsBuilderSheetOpen(true); }}
+                  className="bg-popover/90 shadow-pop backdrop-blur-md"
+                >
+                  <Icon name="sparkles" className="size-3.5" aria-hidden="true" />
+                  <span>{t('flowGraph.askBuilder')}</span>
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          {viewMode === 'graph' && paletteModel === 'drawer' ? (
+            <FlowPaletteHost
+              rosterAgents={rosterAgents}
+              onAddNodeKind={handleAddPaletteNodeKind}
+              onAddAgent={handleAddPaletteAgent}
+              flowClient={flowApi}
+              subflowStep={paletteStep}
+              onAddSubFlow={handleAddPaletteSubFlow}
+              collapsed={isPaletteCollapsed}
+              onToggleCollapse={(): void => {
+                setIsPaletteCollapsed((prev) => !prev);
+              }}
+            />
           ) : null}
         </div>
 
