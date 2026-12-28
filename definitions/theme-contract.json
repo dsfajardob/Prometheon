@@ -2574,7 +2574,11 @@
         ]
       },
       { "surface": "language-pack-notice", "level": "locked", "files": [] },
-      { "surface": "theme-pack-notice", "level": "locked", "files": [] },
+      {
+        "surface": "theme-pack-notice",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/PackNotice.tsx", "packages/canvas/src/settings/ThemeInstallDialog.tsx"]
+      },
       { "surface": "raw-css-warning", "level": "locked", "files": [] },
       { "surface": "raw-css-notice", "level": "locked", "files": [] },
       { "surface": "raw-css-trial-end", "level": "locked", "files": [] },
@@ -2585,7 +2589,11 @@
         "level": "locked",
         "files": ["packages/canvas/src/trust/ExecutionDisclaimerPanel.tsx"]
       },
-      { "surface": "theme-keep-or-revert", "level": "locked", "files": [] },
+      {
+        "surface": "theme-keep-or-revert",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/ThemeKeepBar.tsx"]
+      },
       {
         "surface": "safe-theme-banner",
         "level": "locked",
