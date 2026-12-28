@@ -1,10 +1,11 @@
 import type { ReactElement } from 'react';
-import type { NodeRunStatus, RunStatus } from '@prometheon/contracts';
+import type { NodeRunStatus, RunStatus, ThemePartStatus } from '@prometheon/contracts';
 import { Badge } from './Badge';
 import type { BadgeTone } from './Badge';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
 import type { MessageKey } from './i18n';
+import { part } from './theming/part';
 
 export type UiRunStatus = RunStatus;
 
@@ -85,6 +86,30 @@ function shapeColor(shape: StatusShape): string {
   }
 }
 
+/**
+ * The run status a shape stands for, as the theme contract folds them (`statuses`): the paint is
+ * shared, the shape and its word stay.
+ */
+function shapeStatus(shape: StatusShape): ThemePartStatus<'status-glyph'> {
+  switch (shape) {
+    case 'idle':
+    case 'waiting':
+    case 'skipped':
+      return 'idle';
+    case 'running':
+      return 'running';
+    case 'blocked':
+    case 'stuck':
+      return 'blocked';
+    case 'done':
+      return 'done';
+    case 'failed':
+      return 'failed';
+    default:
+      return shape satisfies never;
+  }
+}
+
 function shapeArt(shape: StatusShape): ReactElement {
   switch (shape) {
     case 'running':
@@ -120,6 +145,7 @@ export function StatusIndicator(props: StatusIndicatorProps): ReactElement {
     <svg
       aria-hidden="true"
       viewBox="0 0 12 12"
+      {...part('status-glyph', { status: shapeStatus(shape) })}
       data-shape={shape}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn('size-2.5 shrink-0', shapeColor(shape), className)}
@@ -291,6 +317,7 @@ export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
     >
       <span
         aria-hidden="true"
+        {...part('status-glyph', { tone: presentation.tone })}
         className={cn(
           'size-2 shrink-0 rounded-full',
           presentation.dotClass,

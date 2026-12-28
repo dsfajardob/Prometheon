@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
+import { part } from './theming/part';
 
 export interface IdenticonCellsResult {
   readonly color: string;
@@ -22,19 +23,20 @@ const FNV1A_32_PRIME = 0x01000193;
 const GRID_SIZE = 5;
 const CENTER_CELL_INDEX = 12;
 const DEFAULT_SIZE = 36;
-const DEFAULT_COLOR = 'oklch(0.585 0.145 238)';
+const DEFAULT_COLOR = 'var(--avatar-0)';
 
+/** The avatar colors of the theme (`avatars.colors` of the contract), picked by a hash of the seed. */
 const IDENTICON_PALETTE: readonly string[] = [
-  'oklch(0.585 0.145 238)',
-  'oklch(0.600 0.145 162)',
-  'oklch(0.555 0.185 288)',
-  'oklch(0.660 0.165 68)',
-  'oklch(0.575 0.200 22)',
-  'oklch(0.540 0.195 268)',
-  'oklch(0.610 0.135 185)',
-  'oklch(0.520 0.230 272)',
-  'oklch(0.590 0.175 340)',
-  'oklch(0.640 0.160 132)',
+  'var(--avatar-0)',
+  'var(--avatar-1)',
+  'var(--avatar-2)',
+  'var(--avatar-3)',
+  'var(--avatar-4)',
+  'var(--avatar-5)',
+  'var(--avatar-6)',
+  'var(--avatar-7)',
+  'var(--avatar-8)',
+  'var(--avatar-9)',
 ];
 
 function fnv1a32(input: string): number {
@@ -104,6 +106,7 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
         width={safeSize}
         height={safeSize}
         data-seed={seed}
+        {...part('avatar')}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         onError={(): void => {
           setFailedUrl(trimmedAvatarUrl);
@@ -122,6 +125,7 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
     <svg
       role="img"
       aria-label={altText}
+      {...part('avatar', { variant: 'identicon' })}
       data-testid={testId ?? 'identicon-avatar'}
       data-seed={seed}
       width={safeSize}

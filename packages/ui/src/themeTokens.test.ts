@@ -189,10 +189,11 @@ describe('run-time tokens (TOKENS-01)', () => {
   });
 
   it('gives the avatar and terminal tokens the values the components use today', () => {
+    // IdenticonAvatar paints with the ten avatar tokens themselves, in their order (PARTS-03).
     const avatar = readFileSync(join(PACKAGES, 'ui', 'src', 'IdenticonAvatar.tsx'), 'utf8');
     const start = avatar.indexOf('IDENTICON_PALETTE');
     const palette = avatar.slice(start, avatar.indexOf('];', start));
-    expect([...palette.matchAll(/'(oklch\([^']+\))'/g)].map((m) => m[1])).toEqual(steps('avatar-', 10).map((name) => root.get(name)));
+    expect([...palette.matchAll(/'var\(--([\w-]+)\)'/g)].map((m) => m[1])).toEqual(steps('avatar-', 10));
 
     const xterm = readFileSync(join(PACKAGES, 'inspectors', 'src', 'XtermLogViewer.tsx'), 'utf8');
     for (const [mode, set] of [['light', root], ['dark', new Map([...root, ...dark])]] as const) {
