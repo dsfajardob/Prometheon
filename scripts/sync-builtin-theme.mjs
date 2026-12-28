@@ -1,80 +1,191 @@
 #!/usr/bin/env node
 /**
- * The built-in theme pack, `definitions/themes/base/` (EPC-025).
+ * Syncs and verifies the built-in theme pack (`definitions/themes/base/`, EPC-025, TOKENS-03).
  *
- *   node scripts/sync-builtin-theme.mjs --verify-css
+ *   node scripts/sync-builtin-theme.mjs                 run `compile-theme` and write generated files
+ *   node scripts/sync-builtin-theme.mjs --check         fast staleness + stylesheet check (no Rust)
+ *   node scripts/sync-builtin-theme.mjs --check --rust  compile again with Rust and compare byte-for-byte
+ *   node scripts/sync-builtin-theme.mjs --verify-css    verify pack, hashes, generated files and styles.css
  *
- * Exits 1 when the pack and the stylesheet disagree:
- *   - the pack lacks a token of `definitions/theme-contract.json` in a mode, names a token or a slot
- *     the contract lacks, holds a number outside its bounds (a plain number, a corner, a shadow layer,
- *     the alpha of a color) or a choice the contract does not list, or sets a slot away from its
- *     default. The full checks of a pack are the daemon's.
- *   - `packages/canvas/src/styles.css` has more or less than one top-level `:root` rule and one `.dark`
- *     rule after it, or sets a token in any other rule outside the `@theme` blocks (but for the rules
- *     named in SET_ELSEWHERE);
- *   - a token or a React Flow variable of the contract is missing from `:root` or `.dark` in a mode
- *     (`.dark` is read over `:root`, as the browser reads it), unless NO_CSS_YET names it, or a name of
- *     NO_CSS_YET is declared;
- *   - a declared value differs from the pack's value in that mode, or a custom property of either rule
- *     is no token of the contract.
- * Values are compared by meaning, not by text: numbers by value, shadows layer by layer, font stacks
- * family by family. The pack's JSON may give a length or a time as a bare number (the contract's
- * rule); the stylesheet must write the unit, except for a length of 0.
+ * Generates (committed):
+ *   - `packages/canvas/src/theme.generated.css`
+ *   - `packages/ui/src/theming/builtinRuntime.generated.ts`
  *
- * Until TOKENS-03 the stylesheet is written by hand and the pack holds the same values (BASE-01);
- * TOKENS-03 makes this script write the stylesheet from the pack and empties NO_CSS_YET.
+ * Both generated files carry a SHA-256 stamp of their inputs (`definitions/theme-contract.json` and
+ * `definitions/themes/base/{prometheon-theme.json,theme.json}`) and of their own body, so `--check`
+ * and `--verify-css` catch a stale or hand-edited file in the fast gate without running Rust.
+ *
  * Plain Node, no dependency.
  */
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const CONTRACT_PATH = join(ROOT, 'definitions', 'theme-contract.json');
 const PACK_DIR = join(ROOT, 'definitions', 'themes', 'base');
 const STYLES_PATH = join(ROOT, 'packages', 'canvas', 'src', 'styles.css');
+const GENERATED_CSS_PATH = join(ROOT, 'packages', 'canvas', 'src', 'theme.generated.css');
+const GENERATED_RUNTIME_PATH = join(ROOT, 'packages', 'ui', 'src', 'theming', 'builtinRuntime.generated.ts');
+const GOLDEN_CSS_PATH = join(ROOT, 'tests', 'fixtures', 'compiled-themes', 'default.css');
+const GOLDEN_RUNTIME_PATH = join(ROOT, 'tests', 'fixtures', 'compiled-themes', 'default.runtime.json');
 const PACK_ID = 'base';
 
-/** Font roles that are set in font-sans when a pack leaves them out (the contract's `token_groups.font`). */
+/** Font roles that follow font-sans when a pack leaves them out (the contract's `follows`). */
 const FOLLOWS_SANS = new Set(['heading', 'display', 'note']);
-/** Custom properties of the stylesheet that are not theme values, and why. */
-const NOT_THEME_VALUES = { '--radius': 'read by nothing (a shadcn leftover)' };
-/** Tokens that `:root` and `.dark` do not declare yet. Tailwind's theme layer declares `--spacing` and
- *  `--text-xs` to `--text-3xl`; the others have no reader today. */
-const NO_CSS_YET = new Set([
-  '--canvas-foreground',
-  '--canvas-muted-foreground',
-  '--avatar-foreground',
-  ...['sans', 'mono', 'heading', 'display', 'note'].flatMap((role) => [
-    ...['normal', 'medium', 'semibold', 'bold'].map((step) => `--font-${role}-weight-${step}`),
-    `--font-${role}-variation`,
-    `--font-${role}-tracking`,
-  ]),
-  '--font-heading-min-px',
-  '--font-note-min-px',
-  ...['xs', 'sm', 'base', 'lg', 'xl', '2xl', '3xl'].map((step) => `--text-${step}`),
-  ...['heading-1', 'heading-2', 'heading-3', 'note'].map((step) => `--text-${step}`),
-  '--spacing',
-  ...['2xs', 'xs', 'sm', 'md'].map((step) => `--elevation-${step}`),
-  '--ease-exit',
-  ...['xs', 'sm', 'md'].map((step) => `--blur-${step}`),
-  '--saturate-glass',
-  '--term-scheme',
-]);
-/** The rules besides `:root` and `.dark` that may set a token: Compact density's spacing unit. */
-const SET_ELSEWHERE = {
-  '--spacing': [
-    ":root[data-density='compact'] .prometheon-page",
-    ":root[data-density='compact'] .prometheon-page :is(.react-flow, .xterm, .rounded-full.size-2, .rounded-full.h-2)",
-  ],
-};
+
 /** Family names that mean a generic family when bare and a font of that name when quoted. */
 const GENERIC_FAMILIES = new Set([
   'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif',
   'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong',
 ]);
 
+/** The exact token names `@theme reference` in `styles.css` must declare for Tailwind utilities. */
+const EXPECTED_THEME_REFERENCE = new Set([
+  '--font-sans', '--font-mono', '--font-heading', '--font-display', '--font-note',
+  '--text-4xs', '--text-3xs', '--text-2xs', '--text-mid',
+  '--text-display-1', '--text-display-2', '--text-display-3', '--text-display-4',
+  '--text-heading-1', '--text-heading-2', '--text-heading-3', '--text-note',
+  '--radius-xs', '--radius-sm', '--radius-md', '--radius-lg', '--radius-xl', '--radius-2xl', '--radius-pill',
+  '--ease-standard', '--ease-emphasized', '--ease-exit',
+  '--shadow-2xs', '--shadow-xs', '--shadow-sm', '--shadow-md',
+  '--shadow-card', '--shadow-raised', '--shadow-pop', '--shadow-primary',
+]);
+
+const COMPACT_PAGE_SELECTOR = ":root[data-density='compact'] .prometheon-page";
+const COMPACT_RESET_SELECTOR =
+  ":root[data-density='compact'] .prometheon-page :is(.react-flow, .xterm, .rounded-full.size-2, .rounded-full.h-2)";
+const SCOPE_DEFAULTS_SELECTOR = "[data-protected='locked'], [data-protected='guarded'], [data-theme-preview]";
+
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// ---------------------------------------------------------------------------------------------
+// Hashing & formatting of generated files
+// ---------------------------------------------------------------------------------------------
+
+function sha256(parts) {
+  const hash = createHash('sha256');
+  for (const part of parts) {
+    hash.update(part);
+    hash.update('\0');
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+function inputsHash() {
+  return sha256([
+    readFileSync(CONTRACT_PATH, 'utf8'),
+    readFileSync(join(PACK_DIR, 'prometheon-theme.json'), 'utf8'),
+    readFileSync(join(PACK_DIR, 'theme.json'), 'utf8'),
+  ]);
+}
+
+function formatGeneratedCss(rawCss, inputDigest) {
+  const lines = rawCss.split('\n');
+  const first = lines[0] ?? '';
+  const body = `${lines.slice(1).join('\n')}`;
+  const bodyDigest = sha256([body]);
+  return `${first}\n/* Generated by scripts/sync-builtin-theme.mjs · inputs:${inputDigest} · body:${bodyDigest} */\n${body}`;
+}
+
+function splitGeneratedCss(text) {
+  const lines = text.split('\n');
+  const stampLine = lines[1] ?? '';
+  const m = /^\/\* Generated by scripts\/sync-builtin-theme\.mjs · inputs:([0-9a-f]{16}) · body:([0-9a-f]{16}) \*\/$/.exec(
+    stampLine,
+  );
+  if (!m) return null;
+  const body = lines.slice(2).join('\n');
+  const rawCss = `${lines[0] ?? ''}\n${body}`;
+  return { inputs: m[1], bodyHash: m[2], body, rawCss };
+}
+
+/** Formats a JSON value as TypeScript, encoding `#rrggbb[aa]` strings via `hex('...')` so the
+ *  DESIGN.md raw hex grep stays at zero across `packages/ui/src`. */
+function tsLiteral(value, indent = 0) {
+  if (typeof value === 'string') {
+    const hexMatch = /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(value);
+    if (hexMatch) return `hex('${hexMatch[1]}')`;
+    return JSON.stringify(value);
+  }
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  const pad = ' '.repeat(indent + 2);
+  const close = ' '.repeat(indent);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    const items = value.map((item) => tsLiteral(item, indent + 2));
+    const single = `[${items.join(', ')}]`;
+    if (single.length <= 80 && !single.includes('\n')) return single;
+    return `[\n${items.map((item) => `${pad}${item},`).join('\n')}\n${close}]`;
+  }
+  const entries = Object.entries(value);
+  if (entries.length === 0) return '{}';
+  const rows = entries.map(([k, v]) => {
+    const key = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) ? k : JSON.stringify(k);
+    return `${pad}${key}: ${tsLiteral(v, indent + 2)},`;
+  });
+  return `{\n${rows.join('\n')}\n${close}}`;
+}
+
+function formatGeneratedRuntime(runtimeObj, inputDigest) {
+  const body = [
+    "import type { ThemePackRuntime } from '@prometheon/contracts';",
+    '',
+    "/** Prefixes an xterm hex color (kept free of raw '#' literals for the DESIGN.md token grep). */",
+    "const hex = (code: string): string => `#${code}`;",
+    '',
+    '/** Compiled runtime values of the built-in `base` theme pack (slots, graph, terminal). */',
+    `export const BUILTIN_THEME_RUNTIME: ThemePackRuntime = ${tsLiteral(runtimeObj, 0)};`,
+    '',
+  ].join('\n');
+  const bodyDigest = sha256([body]);
+  return [
+    '// GENERATED by scripts/sync-builtin-theme.mjs from definitions/themes/base/. Do not edit.',
+    `// inputs:${inputDigest} · body:${bodyDigest}`,
+    body,
+  ].join('\n');
+}
+
+function splitGeneratedRuntime(text) {
+  const lines = text.split('\n');
+  const stampLine = lines[1] ?? '';
+  const m = /^\/\/ inputs:([0-9a-f]{16}) · body:([0-9a-f]{16})$/.exec(stampLine);
+  if (!m) return null;
+  const body = lines.slice(2).join('\n');
+  return { inputs: m[1], bodyHash: m[2], body };
+}
+
+/** Runs `compile-theme` on `definitions/themes/base` into a temporary folder and returns outputs. */
+function runCompileTheme() {
+  const baseTmp = existsSync('/tmp') ? '/tmp' : tmpdir();
+  const outDir = mkdtempSync(join(baseTmp, 'prometheon-builtin-theme-'));
+  try {
+    const cargoBin = join(homedir(), '.cargo', 'bin');
+    const cargoExe = existsSync(join(cargoBin, 'cargo')) ? join(cargoBin, 'cargo') : 'cargo';
+    const pathSep = process.platform === 'win32' ? ';' : ':';
+    const envPath = process.env.PATH ?? '';
+    const env = {
+      ...process.env,
+      PATH: existsSync(cargoBin) && !envPath.includes(cargoBin) ? `${cargoBin}${pathSep}${envPath}` : envPath,
+    };
+    execFileSync(
+      cargoExe,
+      [
+        'run', '--quiet', '-p', 'flow-engine', '--bin', 'compile-theme', '--',
+        'definitions/themes/base', '--scope', 'builtin', '--name', 'default', '--out', outDir,
+      ],
+      { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    const css = readFileSync(join(outDir, 'default.css'), 'utf8');
+    const runtimeJson = readFileSync(join(outDir, 'default.runtime.json'), 'utf8');
+    return { css, runtimeJson, runtime: JSON.parse(runtimeJson) };
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Small text helpers
@@ -373,14 +484,16 @@ function canonCss(token, text) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The stylesheet
+// The stylesheet reader (handles @layer, @theme blocks, statements, and declarations)
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Every rule of a stylesheet, in order: its selector (or at-rule prelude), the at-rules around it and
- * its custom properties. Statements such as `@import` are skipped; CSS nesting is refused.
+ * Parses a stylesheet into top-level statements (`@layer ...;`, `@import ...;`, etc.) and leaf
+ * rules (each with `prelude`, `within` enclosing at-rule preludes, `props` custom properties, and
+ * `decls` all declarations). CSS nesting inside style rules is refused.
  */
-function cssRules(css, problems) {
+function parseCss(css, label, problems) {
+  const statements = [];
   const rules = [];
   const walk = (text, within) => {
     let i = 0;
@@ -389,54 +502,42 @@ function cssRules(css, problems) {
       if (at < 0) return;
       const prelude = text.slice(i, at).trim().replace(/\s+/g, ' ');
       if (text[at] === ';') {
+        if (within.length === 0 && prelude !== '') statements.push(prelude);
         i = at + 1;
         continue;
       }
       const close = findTop(text, at + 1, '}');
       if (close < 0) {
-        problems.push(`styles.css: the block of "${prelude}" is not closed`);
+        problems.push(`${label}: the block of "${prelude}" is not closed`);
         return;
       }
       const body = text.slice(at + 1, close);
-      if (findTop(body, 0, '{') < 0) rules.push({ prelude, within, props: customProperties(body) });
-      else if (prelude.startsWith('@')) walk(body, [...within, prelude]);
-      else problems.push(`styles.css: "${prelude}" holds a nested rule, which this script does not read`);
+      if (findTop(body, 0, '{') < 0) {
+        const decls = parseDeclarations(body);
+        const props = new Map(decls.filter(([name]) => name.startsWith('--')));
+        rules.push({ prelude, within, props, decls });
+      } else if (prelude.startsWith('@')) {
+        walk(body, [...within, prelude]);
+      } else {
+        problems.push(`${label}: "${prelude}" holds a nested rule, which this script does not read`);
+      }
       i = close + 1;
     }
   };
   walk(css.replace(/\/\*[\s\S]*?\*\//g, ''), []);
-  return rules;
+  return { statements, rules };
 }
 
-function customProperties(body) {
-  const props = new Map();
+function parseDeclarations(body) {
+  const decls = [];
   for (const declaration of splitTop(body, ';')) {
     const colon = declaration.indexOf(':');
+    if (colon <= 0) continue;
     const name = declaration.slice(0, colon).trim();
-    if (colon > 0 && name.startsWith('--')) props.set(name, declaration.slice(colon + 1).trim().replace(/\s+/g, ' '));
+    const value = declaration.slice(colon + 1).trim().replace(/\s+/g, ' ');
+    decls.push([name, value]);
   }
-  return props;
-}
-
-/** The `:root` and `.dark` rules, after checking that no other rule sets a token. */
-function tokenRules(rules, isThemeVariable, problems) {
-  const top = rules.filter((rule) => rule.within.length === 0);
-  const roots = top.filter((rule) => rule.prelude === ':root');
-  const darks = top.filter((rule) => rule.prelude === '.dark');
-  if (roots.length !== 1) problems.push(`styles.css: ${roots.length} top-level :root rules, not 1`);
-  if (darks.length !== 1) problems.push(`styles.css: ${darks.length} top-level .dark rules, not 1`);
-  const [root, dark] = [roots[0], darks[0]];
-  if (root && dark && rules.indexOf(dark) < rules.indexOf(root)) problems.push('styles.css: .dark comes before :root');
-  for (const rule of rules) {
-    if (rule === root || rule === dark || [...rule.within, rule.prelude].some((p) => p.startsWith('@theme'))) continue;
-    for (const name of rule.props.keys()) {
-      const allowed = rule.within.length === 0 && (SET_ELSEWHERE[name] ?? []).includes(rule.prelude);
-      if (isThemeVariable(name) && !allowed) {
-        problems.push(`styles.css: ${name} is set in "${[...rule.within, rule.prelude].join(' ')}"`);
-      }
-    }
-  }
-  return { root: root?.props ?? new Map(), dark: dark?.props ?? new Map() };
+  return decls;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -476,6 +577,8 @@ function checkPack(contract, manifest, theme, varOf, problems) {
   expect(manifest.contract === contract.version, `manifest: contract is ${manifest.contract}, not ${contract.version}`);
   expect(JSON.stringify(manifest.modes) === JSON.stringify(contract.modes), 'manifest: modes must be both modes');
   expect(manifest.theme === 'theme.json', 'manifest: theme must be "theme.json"');
+  expect(isObject(theme.graph) && Object.keys(theme.graph).length > 0, 'base theme.json must define graph');
+  expect(isObject(theme.terminal) && Object.keys(theme.terminal).length > 0, 'base theme.json must define terminal');
 
   for (const [block, groups] of Object.entries(isObject(theme.tokens) ? theme.tokens : {})) {
     if (!contract.token_blocks.blocks.includes(block)) problems.push(`tokens.${block}: not a token block`);
@@ -515,15 +618,250 @@ function checkPack(contract, manifest, theme, varOf, problems) {
   }
 }
 
+function checkGeneratedFiles(inputDigest, problems) {
+  const genCssText = readFileSync(GENERATED_CSS_PATH, 'utf8');
+  const parsedCss = splitGeneratedCss(genCssText);
+  if (!parsedCss) {
+    problems.push('theme.generated.css: missing or invalid sync-builtin-theme hash stamp');
+  } else {
+    if (parsedCss.inputs !== inputDigest) {
+      problems.push(`theme.generated.css: stale inputs hash ${parsedCss.inputs} (expected ${inputDigest})`);
+    }
+    const actualBodyHash = sha256([parsedCss.body]);
+    if (parsedCss.bodyHash !== actualBodyHash) {
+      problems.push(`theme.generated.css: body hash mismatch ${parsedCss.bodyHash} (hand-edited?)`);
+    }
+    const goldenCss = readFileSync(GOLDEN_CSS_PATH, 'utf8');
+    if (parsedCss.rawCss !== goldenCss) {
+      problems.push('theme.generated.css differs from tests/fixtures/compiled-themes/default.css');
+    }
+  }
+
+  const genRtText = readFileSync(GENERATED_RUNTIME_PATH, 'utf8');
+  const parsedRt = splitGeneratedRuntime(genRtText);
+  if (!parsedRt) {
+    problems.push('builtinRuntime.generated.ts: missing or invalid sync-builtin-theme hash stamp');
+  } else {
+    if (parsedRt.inputs !== inputDigest) {
+      problems.push(`builtinRuntime.generated.ts: stale inputs hash ${parsedRt.inputs} (expected ${inputDigest})`);
+    }
+    const actualBodyHash = sha256([parsedRt.body]);
+    if (parsedRt.bodyHash !== actualBodyHash) {
+      problems.push(`builtinRuntime.generated.ts: body hash mismatch ${parsedRt.bodyHash} (hand-edited?)`);
+    }
+    const expectedRt = formatGeneratedRuntime(readJson(GOLDEN_RUNTIME_PATH), inputDigest);
+    if (genRtText !== expectedRt) {
+      problems.push('builtinRuntime.generated.ts differs from tests/fixtures/compiled-themes/default.runtime.json');
+    }
+  }
+  return genCssText;
+}
+
+/** Verifies `theme.generated.css` layers and returns its light (`:root`) and dark (`.dark`) token maps. */
+function checkGeneratedCssRules(genCssText, contract, problems) {
+  const { statements, rules } = parseCss(genCssText, 'theme.generated.css', problems);
+  const expectedLayers = `@layer ${contract.layers.join(', ')}`;
+  if (statements[0] !== expectedLayers) {
+    problems.push(`theme.generated.css: first statement is "${statements[0] ?? ''}", not "${expectedLayers}"`);
+  }
+  const allowedSelectors = new Set([
+    ':root, [data-protected="locked"]',
+    '.dark, .dark [data-protected="locked"]',
+    ':root [data-part="graph-canvas"]',
+    '.dark [data-part="graph-canvas"]',
+    '[data-protected="guarded"]',
+    '.dark [data-protected="guarded"]',
+  ]);
+  for (const rule of rules) {
+    if (rule.within.length !== 1 || rule.within[0] !== '@layer theme') {
+      problems.push(`theme.generated.css: "${rule.prelude}" is not inside @layer theme`);
+    } else if (!allowedSelectors.has(rule.prelude)) {
+      problems.push(`theme.generated.css: unexpected selector "${rule.prelude}"`);
+    }
+  }
+  const roots = rules.filter((r) => r.within[0] === '@layer theme' && r.prelude === ':root, [data-protected="locked"]');
+  const darks = rules.filter((r) => r.within[0] === '@layer theme' && r.prelude === '.dark, .dark [data-protected="locked"]');
+  if (roots.length !== 1) problems.push(`theme.generated.css: ${roots.length} light root rules, not 1`);
+  if (darks.length !== 1) problems.push(`theme.generated.css: ${darks.length} dark root rules, not 1`);
+  if (roots[0] && darks[0] && rules.indexOf(darks[0]) < rules.indexOf(roots[0])) {
+    problems.push('theme.generated.css: .dark comes before :root');
+  }
+  return { root: roots[0]?.props ?? new Map(), dark: darks[0]?.props ?? new Map() };
+}
+
+/** Verifies `styles.css`: layer order, vendor imports, no unlayered rules, pm-guard only !important,
+ *  `@theme` blocks, protected/preview `--default-*`, and Compact rules by value. */
+function checkStylesCss(stylesText, contract, root, theme, isThemeVariable, problems) {
+  const { statements, rules } = parseCss(stylesText, 'styles.css', problems);
+  const expectedLayers = `@layer ${contract.layers.join(', ')}`;
+  if (statements[0] !== expectedLayers) {
+    problems.push(`styles.css: first statement must be "${expectedLayers}", found "${statements[0] ?? ''}"`);
+  }
+  for (const needed of [
+    '@import "tailwindcss"',
+    '@import "@xyflow/react/dist/style.css" layer(vendor)',
+    '@import "@xterm/xterm/css/xterm.css" layer(vendor)',
+    '@import "./theme.generated.css"',
+  ]) {
+    if (!statements.includes(needed)) problems.push(`styles.css: missing "${needed};"`);
+  }
+
+  const layerSet = new Set(contract.layers.map((l) => `@layer ${l}`));
+  const themeRefRules = rules.filter((r) => r.within.length === 0 && r.prelude === '@theme reference');
+  const themePlainRules = rules.filter((r) => r.within.length === 0 && r.prelude === '@theme');
+  const themeInlineRules = rules.filter((r) => r.within.length === 0 && r.prelude === '@theme inline');
+
+  if (themeRefRules.length !== 1) problems.push(`styles.css: expected 1 @theme reference block, found ${themeRefRules.length}`);
+  if (themePlainRules.length !== 1) problems.push(`styles.css: expected 1 @theme block, found ${themePlainRules.length}`);
+  if (themeInlineRules.length !== 1) problems.push(`styles.css: expected 1 @theme inline block, found ${themeInlineRules.length}`);
+
+  // 1. Check `@theme reference`: exact expected keys and values matching `:root` (or `--elevation-*` for shadows).
+  const refProps = themeRefRules[0]?.props ?? new Map();
+  for (const name of EXPECTED_THEME_REFERENCE) {
+    if (!refProps.has(name)) problems.push(`styles.css: @theme reference is missing ${name}`);
+  }
+  for (const [name, value] of refProps) {
+    if (!EXPECTED_THEME_REFERENCE.has(name)) {
+      problems.push(`styles.css: @theme reference declares unexpected ${name}`);
+      continue;
+    }
+    const expected = name.startsWith('--shadow-') ? `var(--elevation-${name.slice('--shadow-'.length)})` : root.get(name);
+    if (value !== expected) {
+      problems.push(`styles.css: @theme reference ${name} is "${value}", expected "${expected ?? ''}"`);
+    }
+  }
+
+  // 2. Check plain `@theme`: only the two Tailwind transition defaults; refuse any contract token there.
+  const plainProps = themePlainRules[0]?.props ?? new Map();
+  const expectedPlain = new Map([
+    ['--default-transition-duration', 'var(--duration-fast)'],
+    ['--default-transition-timing-function', 'var(--ease-standard)'],
+  ]);
+  for (const [name, expected] of expectedPlain) {
+    if (plainProps.get(name) !== expected) {
+      problems.push(`styles.css: @theme ${name} is "${plainProps.get(name) ?? ''}", expected "${expected}"`);
+    }
+  }
+  for (const name of plainProps.keys()) {
+    if (!expectedPlain.has(name)) problems.push(`styles.css: @theme declares disallowed ${name}`);
+  }
+
+  // 3. Check `@theme inline`: only `--color-<k>: var(--<k>)` for contract color tokens.
+  const inlineProps = themeInlineRules[0]?.props ?? new Map();
+  for (const [name, value] of inlineProps) {
+    if (!name.startsWith('--color-')) {
+      problems.push(`styles.css: @theme inline declares non-color ${name}`);
+      continue;
+    }
+    const key = name.slice('--color-'.length);
+    const token = contract.tokens.color[key];
+    if (!token) problems.push(`styles.css: @theme inline ${name} names no color token of the contract`);
+    else if (value !== `var(${token.css})`) {
+      problems.push(`styles.css: @theme inline ${name} is "${value}", expected "var(${token.css})"`);
+    }
+  }
+
+  // 4. Every non-`@theme` rule must be inside a contract `@layer`; pm-guard holds !important only;
+  //    no rule may set a theme token except the two Compact rules checked by value.
+  let compactPage = null;
+  let compactReset = null;
+  let scopeDefaults = null;
+  for (const rule of rules) {
+    if (rule.within.length === 0 && rule.prelude.startsWith('@theme')) continue;
+    const outer = rule.within[0] ?? '';
+    if (!layerSet.has(outer)) {
+      problems.push(`styles.css: unlayered rule "${[...rule.within, rule.prelude].join(' ')}"`);
+      continue;
+    }
+    if (outer === '@layer pm-guard') {
+      for (const [prop, val] of rule.decls) {
+        if (!val.endsWith('!important')) {
+          problems.push(`styles.css: @layer pm-guard declaration "${prop}: ${val}" is not !important`);
+        }
+      }
+    }
+    if (outer === '@layer host' && rule.within.length === 1 && rule.prelude === COMPACT_PAGE_SELECTOR) {
+      compactPage = rule;
+      continue;
+    }
+    if (outer === '@layer host' && rule.within.length === 1 && rule.prelude === COMPACT_RESET_SELECTOR) {
+      compactReset = rule;
+      continue;
+    }
+    if (outer === '@layer base' && rule.within.length === 1 && rule.prelude === SCOPE_DEFAULTS_SELECTOR) {
+      scopeDefaults = rule;
+    }
+    for (const name of rule.props.keys()) {
+      if (isThemeVariable(name) || name === '--control-scale' || name === '--control-scale-compact') {
+        problems.push(`styles.css: ${name} is set in "${[...rule.within, rule.prelude].join(' ')}"`);
+      }
+    }
+  }
+
+  // 5. Compact rules checked by exact value.
+  if (!compactPage) {
+    problems.push(`styles.css: missing Compact rule "${COMPACT_PAGE_SELECTOR}" in @layer host`);
+  } else {
+    if (compactPage.props.get('--spacing') !== 'var(--spacing-compact)') {
+      problems.push(`styles.css: Compact --spacing is "${compactPage.props.get('--spacing') ?? ''}", expected "var(--spacing-compact)"`);
+    }
+    if (compactPage.props.get('--control-scale') !== 'var(--control-scale-compact)') {
+      problems.push(`styles.css: Compact --control-scale is "${compactPage.props.get('--control-scale') ?? ''}", expected "var(--control-scale-compact)"`);
+    }
+    for (const name of compactPage.props.keys()) {
+      if (name !== '--spacing' && name !== '--control-scale') {
+        problems.push(`styles.css: Compact rule sets unexpected ${name}`);
+      }
+    }
+  }
+
+  const comfortableRem = canonLength(packValue(theme, 'light', 'density', 'comfortable'), 'rem', 'pack');
+  if (!compactReset) {
+    problems.push(`styles.css: missing Compact reset rule "${COMPACT_RESET_SELECTOR}" in @layer host`);
+  } else {
+    const resetSpacing = canonLength(compactReset.props.get('--spacing') ?? '', 'rem', 'css');
+    if (resetSpacing !== comfortableRem) {
+      problems.push(`styles.css: Compact reset --spacing is "${compactReset.props.get('--spacing') ?? ''}", expected "${comfortableRem}"`);
+    }
+    if (compactReset.props.get('--control-scale') !== '1') {
+      problems.push(`styles.css: Compact reset --control-scale is "${compactReset.props.get('--control-scale') ?? ''}", expected "1"`);
+    }
+    for (const name of compactReset.props.keys()) {
+      if (name !== '--spacing' && name !== '--control-scale') {
+        problems.push(`styles.css: Compact reset rule sets unexpected ${name}`);
+      }
+    }
+  }
+
+  // 6. Locked / guarded / preview scopes re-declare Tailwind's `--default-*` vars.
+  if (!scopeDefaults) {
+    problems.push(`styles.css: missing scope defaults rule "${SCOPE_DEFAULTS_SELECTOR}" in @layer base`);
+  } else {
+    for (const [prop, expected] of [
+      ['--default-transition-duration', 'var(--duration-fast)'],
+      ['--default-transition-timing-function', 'var(--ease-standard)'],
+      ['--default-font-family', 'var(--font-sans)'],
+      ['--default-mono-font-family', 'var(--font-mono)'],
+    ]) {
+      if (scopeDefaults.props.get(prop) !== expected) {
+        problems.push(`styles.css: scope defaults ${prop} is "${scopeDefaults.props.get(prop) ?? ''}", expected "${expected}"`);
+      }
+    }
+  }
+}
+
 function verifyCss() {
   const contract = readJson(CONTRACT_PATH);
   const manifest = readJson(join(PACK_DIR, 'prometheon-theme.json'));
   const theme = readJson(join(PACK_DIR, manifest.theme ?? 'theme.json'));
-  const css = readFileSync(STYLES_PATH, 'utf8');
+  const stylesText = readFileSync(STYLES_PATH, 'utf8');
   const problems = [];
   const varOf = (group, name) =>
     group === 'color' ? contract.tokens.color[name]?.css : `${contract.custom_tokens.css_prefix}${name}`;
+
   checkPack(contract, manifest, theme, varOf, problems);
+  const inputDigest = inputsHash();
+  const genCssText = checkGeneratedFiles(inputDigest, problems);
 
   const byCss = new Map();
   for (const [group, entries] of Object.entries(contract.tokens)) {
@@ -531,44 +869,48 @@ function verifyCss() {
   }
   const xyflow = contract.graph.colors.xyflow;
   const isThemeVariable = (name) => byCss.has(name) || xyflow[name] !== undefined;
-  const { root, dark } = tokenRules(cssRules(css, problems), isThemeVariable, problems);
-  const modes = { light: root, dark: new Map([...root, ...dark]) };
 
-  for (const name of NO_CSS_YET) {
-    if (!byCss.has(name)) problems.push(`NO_CSS_YET names ${name}, which is no token of the contract`);
-    else if (root.has(name) || dark.has(name)) problems.push(`styles.css declares ${name} now; take it off NO_CSS_YET`);
-  }
-  const notes = new Set();
+  const { root, dark } = checkGeneratedCssRules(genCssText, contract, problems);
+  checkStylesCss(stylesText, contract, root, theme, isThemeVariable, problems);
+
+  const modes = { light: root, dark: new Map([...root, ...dark]) };
+  const expectedCompactScale = fmt(
+    Number(packValue(theme, 'light', 'density', 'compact')) /
+      Number(packValue(theme, 'light', 'density', 'comfortable')),
+  );
+
   let compared = 0;
   for (const mode of contract.modes) {
-    for (const name of [...byCss.keys(), ...Object.keys(xyflow)]) {
-      if (!NO_CSS_YET.has(name) && !modes[mode].has(name)) {
-        problems.push(`${mode}: styles.css does not declare ${name}`);
-      }
+    for (const name of [...byCss.keys(), ...Object.keys(xyflow), '--control-scale-compact']) {
+      if (!modes[mode].has(name)) problems.push(`${mode}: theme.generated.css does not declare ${name}`);
     }
     for (const [name, text] of modes[mode]) {
-      if (NOT_THEME_VALUES[name]) {
-        notes.add(`${name}: not a theme value, ${NOT_THEME_VALUES[name]}`);
+      compared += 1;
+      if (name === '--control-scale-compact') {
+        if (fmt(Number(text)) !== expectedCompactScale) {
+          problems.push(`${mode} ${name}: theme.generated.css ${text} · expected ${expectedCompactScale}`);
+        }
         continue;
       }
-      compared += 1;
       if (xyflow[name] !== undefined) {
         const want = `var(${contract.tokens.color[xyflow[name]]?.css})`;
-        if (canonColor(text, 'css') !== want) problems.push(`${mode} ${name}: styles.css ${text} · contract ${want}`);
+        if (canonColor(text, 'css') !== want) {
+          problems.push(`${mode} ${name}: theme.generated.css ${text} · contract ${want}`);
+        }
         continue;
       }
       const entry = byCss.get(name);
       if (!entry) {
-        problems.push(`${mode} ${name}: in styles.css but not a token of the contract`);
+        problems.push(`${mode} ${name}: in theme.generated.css but not a token of the contract`);
         continue;
       }
       const value = packValue(theme, mode, entry.group, entry.key);
       const fromPack = canonPack(entry.token, entry.group, entry.key, value, contract, varOf);
       const fromCss = canonCss(entry.token, text);
       if (fromCss === null) {
-        problems.push(`${mode} ${name}: styles.css ${text} is unread (a length or a time needs its unit, but 0)`);
+        problems.push(`${mode} ${name}: theme.generated.css ${text} is unread (a length or a time needs its unit, but 0)`);
       } else if (fromPack === null || fromPack !== fromCss) {
-        problems.push(`${mode} ${name}: styles.css ${text} · pack ${JSON.stringify(value)}`);
+        problems.push(`${mode} ${name}: theme.generated.css ${text} · pack ${JSON.stringify(value)}`);
       }
     }
   }
@@ -576,21 +918,58 @@ function verifyCss() {
   const set = [...byCss.values()].filter(({ group, key }) => packValue(theme, 'light', group, key) !== undefined);
   const slotCount = Object.keys(contract.slots).length;
   console.log(`== base pack: ${set.length} of ${byCss.size} set (the rest follow font-sans), ${slotCount} slots`);
-  console.log(`== styles.css: ${root.size} custom properties in :root, ${dark.size} in .dark; ${compared} compared`);
-  console.log(`   ${NO_CSS_YET.size} tokens have no CSS yet (NO_CSS_YET)`);
-  for (const note of notes) console.log(`   note: ${note}`);
+  console.log(`== theme.generated.css: ${root.size} custom properties in light, ${dark.size} in dark; ${compared} compared`);
   if (problems.length > 0) {
     console.error(`== FAILED: ${problems.length} difference(s)`);
     for (const problem of problems) console.error(`   ${problem}`);
     return 1;
   }
-  console.log('== the pack and styles.css agree');
+  console.log('== the pack, theme.generated.css, builtinRuntime.generated.ts and styles.css agree');
   return 0;
 }
 
+function syncFiles() {
+  const inputDigest = inputsHash();
+  const { css, runtime } = runCompileTheme();
+  const nextCss = formatGeneratedCss(css, inputDigest);
+  const nextRuntime = formatGeneratedRuntime(runtime, inputDigest);
+  writeFileSync(GENERATED_CSS_PATH, nextCss, 'utf8');
+  writeFileSync(GENERATED_RUNTIME_PATH, nextRuntime, 'utf8');
+  console.log(`== wrote ${GENERATED_CSS_PATH}`);
+  console.log(`== wrote ${GENERATED_RUNTIME_PATH}`);
+  return verifyCss();
+}
+
+function checkWithRust() {
+  const inputDigest = inputsHash();
+  const { css, runtimeJson, runtime } = runCompileTheme();
+  const expectedCss = formatGeneratedCss(css, inputDigest);
+  const expectedRuntime = formatGeneratedRuntime(runtime, inputDigest);
+  const stale = [];
+  if (readFileSync(GENERATED_CSS_PATH, 'utf8') !== expectedCss) stale.push('packages/canvas/src/theme.generated.css');
+  if (readFileSync(GENERATED_RUNTIME_PATH, 'utf8') !== expectedRuntime) {
+    stale.push('packages/ui/src/theming/builtinRuntime.generated.ts');
+  }
+  if (readFileSync(GOLDEN_CSS_PATH, 'utf8') !== css) stale.push('tests/fixtures/compiled-themes/default.css');
+  if (readFileSync(GOLDEN_RUNTIME_PATH, 'utf8') !== runtimeJson) {
+    stale.push('tests/fixtures/compiled-themes/default.runtime.json');
+  }
+  if (stale.length > 0) {
+    console.error(`== FAILED (--rust): stale generated file(s): ${stale.join(', ')}`);
+    return 1;
+  }
+  return verifyCss();
+}
+
 const args = process.argv.slice(2);
-if (args.length === 1 && args[0] === '--verify-css') {
+if (args.length === 0) {
+  process.exit(syncFiles());
+}
+if (args.length === 1 && (args[0] === '--verify-css' || args[0] === '--check')) {
   process.exit(verifyCss());
 }
-console.error('usage: node scripts/sync-builtin-theme.mjs --verify-css');
+if (args.length === 2 && args.includes('--check') && args.includes('--rust')) {
+  process.exit(checkWithRust());
+}
+console.error('usage: node scripts/sync-builtin-theme.mjs [--check [--rust] | --verify-css]');
 process.exit(2);

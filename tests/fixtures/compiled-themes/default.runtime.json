@@ -37,7 +37,201 @@
     "voice.hero": "count",
     "voice.output": "label"
   },
+  "graph": {
+    "background": {
+      "gap": 20,
+      "pattern": "dots",
+      "size": 1.2
+    },
+    "charts": {
+      "fills": [
+        "solid",
+        "hatch",
+        "dots",
+        "cross",
+        "rows",
+        "outline"
+      ],
+      "series": [
+        "var(--primary)"
+      ]
+    },
+    "edges": {
+      "all": {
+        "arrow": "triangle",
+        "cap": "butt",
+        "color": "var(--edge-default)",
+        "crisp": false,
+        "dash": [],
+        "hover": {
+          "color": "var(--edge-hover)",
+          "width": 2.25
+        },
+        "march": "none",
+        "opacity": 1,
+        "path": {
+          "kind": "step",
+          "radius": 5
+        },
+        "running": {
+          "color": "var(--status-running)",
+          "dash": [
+            6,
+            3
+          ],
+          "march": 325,
+          "width": 2
+        },
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "conditional": {
+        "color": "var(--edge-default)",
+        "dash": [
+          6,
+          4
+        ],
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "conditional-default": {
+        "color": "var(--status-warning)",
+        "dash": [
+          6,
+          4
+        ],
+        "selected": {
+          "color": "var(--status-warning)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "data": {
+        "color": "var(--edge-default)",
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "handoff": {
+        "color": "var(--edge-default)",
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "internal": {
+        "color": "var(--edge-internal)",
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "loop": {
+        "color": "var(--status-warning)",
+        "dash": [
+          5,
+          4
+        ],
+        "opacity": 0.72,
+        "path": {
+          "kind": "step",
+          "radius": 8
+        },
+        "selected": {
+          "color": "var(--status-warning)",
+          "opacity": 1,
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "next-round": {
+        "color": "var(--edge-internal)",
+        "dash": [
+          6,
+          4
+        ],
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2
+        },
+        "width": 1.6
+      },
+      "router-back": {
+        "color": "var(--status-warning)",
+        "dash": [
+          4,
+          4
+        ],
+        "opacity": 0.5,
+        "selected": {
+          "color": "var(--status-warning)",
+          "opacity": 1,
+          "width": 2.2
+        },
+        "width": 1.5
+      },
+      "router-on": {
+        "color": "var(--edge-internal)",
+        "dash": [
+          4,
+          3
+        ],
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.2
+        },
+        "width": 1.5
+      },
+      "step-order": {
+        "arrow": {
+          "color": "var(--edge-internal)",
+          "end_color": "var(--status-success)",
+          "shape": "triangle"
+        },
+        "color": "var(--edge-default)",
+        "path": {
+          "kind": "step",
+          "radius": 8
+        },
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "talk": {
+        "color": "var(--status-accent)",
+        "dash": [
+          3,
+          4
+        ],
+        "opacity": 0.72,
+        "path": "bezier",
+        "selected": {
+          "color": "var(--status-accent)",
+          "opacity": 1,
+          "width": 2
+        },
+        "width": 1.5
+      }
+    },
+    "ports": {
+      "lit": "none",
+      "shape": "dot"
+    }
+  },
   "terminal": {
+    "blink": false,
     "colors": {
       "dark": {
         "ansi": [
@@ -89,6 +283,9 @@
         "scheme": "follow",
         "selection": "#2563eb33"
       }
-    }
+    },
+    "cursor": "block",
+    "font_size": 12,
+    "line_height": 1.35
   }
 }

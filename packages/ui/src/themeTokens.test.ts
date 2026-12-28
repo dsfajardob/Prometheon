@@ -3,16 +3,36 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_THEME_RUNTIME } from './theming';
 import { getStoredThemePreference } from './theme';
 
 const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const CSS = readFileSync(join(PACKAGES, 'canvas', 'src', 'styles.css'), 'utf8');
+const ROOT = join(PACKAGES, '..');
+const STYLES_CSS = readFileSync(join(PACKAGES, 'canvas', 'src', 'styles.css'), 'utf8');
+const THEME_CSS = readFileSync(join(PACKAGES, 'canvas', 'src', 'theme.generated.css'), 'utf8');
+
+const LIGHT_HEADER = ':root, [data-protected="locked"]';
+const DARK_HEADER = '.dark, .dark [data-protected="locked"]';
 
 type Oklch = readonly [number, number, number];
 
+/** The body of the first `<header> {` block in `source`, up to its matching closing brace. */
+function blockOf(source: string, header: string): string {
+  const start = source.indexOf(`${header} {`);
+  if (start < 0) return '';
+  let depth = 0;
+  for (let i = source.indexOf('{', start); i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  return '';
+}
+
 function tokens(selector: string): Map<string, Oklch> {
-  const start = CSS.indexOf(`${selector} {`);
-  const block = CSS.slice(start, CSS.indexOf('\n}', start));
+  const block = blockOf(THEME_CSS, selector);
   const found = new Map<string, Oklch>();
   for (const m of block.matchAll(/--([\w-]+):\s*oklch\(([\d.]+)\s+([\d.]+)\s+([\d.]+)\)\s*;/g)) {
     found.set(m[1] ?? '', [Number(m[2]), Number(m[3]), Number(m[4])]);
@@ -64,16 +84,12 @@ const TEXT_PAIRS: readonly (readonly [string, string])[] = [
   ['primary', 'background'],
 ];
 
-/** The body of the first `<header> {` block, up to its closing brace at the start of a line. */
-function blockOf(header: string): string {
-  const start = CSS.indexOf(`${header} {`);
-  return start < 0 ? '' : CSS.slice(start, CSS.indexOf('\n}', start));
-}
-
 /** Every custom property of a block, with its value as written. */
-function declarations(header: string): Map<string, string> {
+function declarations(source: string, header: string): Map<string, string> {
   const found = new Map<string, string>();
-  for (const m of blockOf(header).matchAll(/^\s*--([\w-]+):\s*([^;]+);/gm)) found.set(m[1] ?? '', (m[2] ?? '').trim());
+  for (const m of blockOf(source, header).matchAll(/^\s*--([\w-]+):\s*([^;]+);/gm)) {
+    found.set(m[1] ?? '', (m[2] ?? '').trim());
+  }
   return found;
 }
 
@@ -88,20 +104,43 @@ function oklchToRgb8(value: string): readonly number[] {
 
 const steps = (prefix: string, count: number): string[] => Array.from({ length: count }, (_, i) => `${prefix}${String(i)}`);
 
-/** Tokens added by TOKENS-01. One value for both modes: they live in `:root` only. */
+/** Shared tokens declared in both light and dark blocks of `theme.generated.css`. */
 const SHARED_TOKENS: readonly string[] = [
+  'canvas-foreground', 'canvas-muted-foreground', 'avatar-foreground',
   'font-sans', 'font-mono', 'font-heading', 'font-display', 'font-note',
-  'text-4xs', 'text-3xs', 'text-2xs', 'text-mid', 'text-display-1', 'text-display-2', 'text-display-3', 'text-display-4',
+  'font-heading-min-px', 'font-note-min-px',
+  'text-4xs', 'text-3xs', 'text-2xs', 'text-xs', 'text-mid', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl',
+  'text-display-1', 'text-display-2', 'text-display-3', 'text-display-4',
+  'text-heading-1', 'text-heading-2', 'text-heading-3', 'text-note',
   'radius-xs', 'radius-sm', 'radius-md', 'radius-lg', 'radius-xl', 'radius-2xl', 'radius-pill',
-  'control-height-xs', 'control-height-sm', 'control-height-md', 'spacing-compact',
-  'duration-fast', 'duration-slow', 'duration-enter', 'duration-exit', 'ease-standard', 'ease-emphasized',
+  'control-height-xs', 'control-height-sm', 'control-height-md', 'control-scale-compact',
+  'spacing', 'spacing-compact',
+  'elevation-2xs', 'elevation-xs', 'elevation-sm', 'elevation-md',
+  'duration-fast', 'duration-slow', 'duration-enter', 'duration-exit',
+  'ease-standard', 'ease-emphasized', 'ease-exit',
+  'blur-xs', 'blur-sm', 'blur-md', 'saturate-glass',
   'nav-rail-width', 'nav-bar-height', 'dock-clearance', 'command-line-height',
+  'term-scheme',
   ...steps('avatar-', 10), 'selection', 'scrollbar', 'port-shadow',
 ];
-/** Tokens added by TOKENS-01 with a value per mode: in `:root` and in `.dark`. */
+
+/** Mode-varying tokens declared in light and dark blocks of `theme.generated.css`. */
 const MODE_TOKENS: readonly string[] = [
   'minimap-mask', 'minimap-node', 'term-background', 'term-foreground', 'term-cursor', 'term-selection', ...steps('term-ansi-', 16),
 ];
+
+/** Exact set of `@theme reference` tokens Tailwind compiles to run-time `var(...)`. */
+const EXPECTED_REFERENCE_TOKENS: readonly string[] = [
+  'font-sans', 'font-mono', 'font-heading', 'font-display', 'font-note',
+  'text-4xs', 'text-3xs', 'text-2xs', 'text-mid',
+  'text-display-1', 'text-display-2', 'text-display-3', 'text-display-4',
+  'text-heading-1', 'text-heading-2', 'text-heading-3', 'text-note',
+  'radius-xs', 'radius-sm', 'radius-md', 'radius-lg', 'radius-xl', 'radius-2xl', 'radius-pill',
+  'ease-standard', 'ease-emphasized', 'ease-exit',
+  'shadow-2xs', 'shadow-xs', 'shadow-sm', 'shadow-md',
+  'shadow-card', 'shadow-raised', 'shadow-pop', 'shadow-primary',
+];
+
 /** xterm 5's own colors for the ANSI slots `buildTerminalPalette` leaves unset (the same in both modes). */
 const XTERM_DEFAULT_ANSI: Readonly<Record<number, readonly number[]>> = {
   0: [46, 52, 54], 4: [52, 101, 164], 5: [117, 80, 123], 7: [211, 215, 207],
@@ -122,9 +161,9 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('theme tokens (SHELL-02)', () => {
-  it('keeps text at >= 4.5:1 on its surface in light (:root) and dark (.dark)', () => {
-    const light = tokens(':root');
-    const dark = new Map([...light, ...tokens('.dark')]);
+  it('keeps text at >= 4.5:1 on its surface in light and dark', () => {
+    const light = tokens(LIGHT_HEADER);
+    const dark = new Map([...light, ...tokens(DARK_HEADER)]);
     const failures: string[] = [];
     for (const [theme, set] of [['light', light], ['dark', dark]] as const) {
       for (const [fg, bg] of TEXT_PAIRS) {
@@ -140,15 +179,16 @@ describe('theme tokens (SHELL-02)', () => {
     expect(failures).toEqual([]);
   });
 
-  it('starts light, honours reduced motion, and has no hardcoded colors or transition-all', () => {
+  it('starts light, honours reduced motion in pm-guard, and has no hardcoded colors or transition-all', () => {
     window.localStorage.clear();
     expect(getStoredThemePreference()).toBe('light');
     const html = readFileSync(join(PACKAGES, 'canvas', 'index.html'), 'utf8');
     expect(html).toContain(": 'light';");
 
-    const reduced = CSS.slice(CSS.indexOf('@media (prefers-reduced-motion: reduce)'));
-    expect(reduced.length).toBeLessThan(CSS.length);
-    expect(reduced.slice(0, 300)).toContain('animation-duration: 0.01ms');
+    const guard = blockOf(STYLES_CSS, '@layer pm-guard');
+    expect(guard).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(guard).toContain('animation-duration: 0.01ms !important');
+    expect(guard).toContain(":root[data-motion='reduced']");
 
     const banned = /(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all/;
     const hits = ['ui', 'nodes', 'inspectors', 'canvas'].flatMap((pkg) =>
@@ -163,29 +203,60 @@ describe('theme tokens (SHELL-02)', () => {
   });
 });
 
-describe('run-time tokens (TOKENS-01)', () => {
-  const root = declarations(':root');
-  const dark = declarations('.dark');
+describe('run-time tokens & layered stylesheet (TOKENS-01, TOKENS-03)', () => {
+  const root = declarations(THEME_CSS, LIGHT_HEADER);
+  const dark = declarations(THEME_CSS, DARK_HEADER);
 
-  it('declares every new token in :root, and the per-mode ones in .dark too', () => {
+  it('declares every contract token in theme.generated.css and drops unused --radius', () => {
     expect([...SHARED_TOKENS, ...MODE_TOKENS].filter((name) => !root.has(name))).toEqual([]);
-    expect(MODE_TOKENS.filter((name) => !dark.has(name))).toEqual([]);
+    expect([...SHARED_TOKENS, ...MODE_TOKENS].filter((name) => !dark.has(name))).toEqual([]);
+    expect(root.has('radius')).toBe(false);
+    expect(dark.has('radius')).toBe(false);
+    expect(STYLES_CSS).not.toMatch(/--radius\s*:/);
   });
 
-  it('leaves only color mappings in @theme inline, and names the rest for Tailwind with the :root values', () => {
-    expect([...declarations('@theme inline').keys()].filter((name) => !name.startsWith('color-'))).toEqual([]);
-    const reference = declarations('@theme reference');
-    expect(reference.size).toBeGreaterThan(0);
+  it('declares the contract layer order first, imports vendor sheets in vendor, and imports theme.generated.css', () => {
+    const firstNonEmpty = STYLES_CSS.split('\n').map((l) => l.trim()).find((l) => l.length > 0);
+    expect(firstNonEmpty).toBe('@layer pm-guard, theme, base, components, utilities, vendor, host, pm-pack, pm-raw;');
+    expect(STYLES_CSS).toContain('@import "@xyflow/react/dist/style.css" layer(vendor);');
+    expect(STYLES_CSS).toContain('@import "@xterm/xterm/css/xterm.css" layer(vendor);');
+    expect(STYLES_CSS).toContain('@import "./theme.generated.css";');
+  });
+
+  it('keeps @theme reference complete, @theme transition defaults wired, and @theme inline color-only', () => {
+    const inline = declarations(STYLES_CSS, '@theme inline');
+    expect([...inline.keys()].filter((name) => !name.startsWith('color-'))).toEqual([]);
+    expect(inline.get('color-canvas-foreground')).toBe('var(--canvas-foreground)');
+    expect(inline.get('color-canvas-muted-foreground')).toBe('var(--canvas-muted-foreground)');
+
+    const reference = declarations(STYLES_CSS, '@theme reference');
+    expect([...reference.keys()].sort()).toEqual([...EXPECTED_REFERENCE_TOKENS].sort());
     for (const [name, value] of reference) {
       const expected = name.startsWith('shadow-') ? `var(--elevation-${name.slice('shadow-'.length)})` : root.get(name);
       expect(value, `--${name}`).toBe(expected);
     }
+
+    const plain = declarations(STYLES_CSS, '@theme');
+    expect(plain.get('default-transition-duration')).toBe('var(--duration-fast)');
+    expect(plain.get('default-transition-timing-function')).toBe('var(--ease-standard)');
+    expect(plain.size).toBe(2);
+
+    const scopeDefaults = declarations(
+      STYLES_CSS,
+      "[data-protected='locked'],\n  [data-protected='guarded'],\n  [data-theme-preview]",
+    );
+    expect(scopeDefaults.get('default-transition-duration')).toBe('var(--duration-fast)');
+    expect(scopeDefaults.get('default-transition-timing-function')).toBe('var(--ease-standard)');
+    expect(scopeDefaults.get('default-font-family')).toBe('var(--font-sans)');
+    expect(scopeDefaults.get('default-mono-font-family')).toBe('var(--font-mono)');
   });
 
-  it('keeps no color or easing literal in a rule: every one is a token', () => {
-    let rules = CSS;
-    for (const header of [':root', '.dark', '@theme reference', '@theme', '@theme inline']) rules = rules.replace(blockOf(header), '');
-    expect(rules.match(/oklch\(|cubic-bezier\(|rgba?\(/g) ?? []).toEqual([]);
+  it('keeps no color or easing literal (including hex) in any host/base/guard rule of styles.css', () => {
+    let rules = STYLES_CSS;
+    for (const header of ['@theme reference', '@theme', '@theme inline']) {
+      rules = rules.replace(blockOf(rules, header), '');
+    }
+    expect(rules.match(/oklch\(|cubic-bezier\(|rgba?\(|#[0-9a-fA-F]{3,8}\b/g) ?? []).toEqual([]);
   });
 
   it('gives the avatar and terminal tokens the values the components use today', () => {
@@ -207,5 +278,12 @@ describe('run-time tokens (TOKENS-01)', () => {
         expect(oklchToRgb8(set.get(`term-ansi-${slot}`) ?? ''), `${mode} --term-ansi-${slot}`).toEqual(rgb);
       }
     }
+  });
+
+  it('exports BUILTIN_THEME_RUNTIME matching the compiled default.runtime.json golden', () => {
+    const golden: unknown = JSON.parse(
+      readFileSync(join(ROOT, 'tests', 'fixtures', 'compiled-themes', 'default.runtime.json'), 'utf8'),
+    );
+    expect(BUILTIN_THEME_RUNTIME).toEqual(golden);
   });
 });
