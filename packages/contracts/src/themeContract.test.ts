@@ -7,10 +7,14 @@ import { describe, expect, it } from 'vitest';
 import {
   THEME_ANNOTATION_ANCHORS,
   THEME_CONTRACT_VERSION,
+  THEME_DRAWN_ICONS,
+  THEME_EDGE_ALL,
+  THEME_EDGE_STATE_ORDER,
   THEME_EFFECT_FLAGS,
   THEME_GUARDED_SURFACE_ANCHORS,
   THEME_GUARDED_SURFACE_SLOTS,
   THEME_GUARDED_TOKEN_GROUPS,
+  THEME_HOST_EDGES,
   THEME_ICON_NAMES,
   THEME_LAYERS,
   THEME_PART_DISPLAY_MAX,
@@ -20,7 +24,9 @@ import {
   THEME_SLOT_DEFAULTS,
   THEME_SLOT_NAMES,
   THEME_STATUSES,
+  THEME_STEP_ORDER_STATES,
   THEME_TOKEN_VARS,
+  THEME_TOUCHES,
 } from './themeContract.generated';
 
 type Json = Readonly<Record<string, unknown>>;
@@ -233,9 +239,71 @@ describe('the theme contract', () => {
       'context-bar', 'dock', 'rail', 'command-line', 'hero', 'hero-value', 'stat-value', 'session-tile', 'meter',
       'meter-numeral', 'segments', 'status-glyph', 'question-title', 'answer-key', 'annotation', 'edge-label',
       'kv-row', 'legend',
+      // v1.1: the hero's lines, the tile title, the switch and the gauge.
+      'hero-numeral', 'hero-word', 'hero-line', 'session-tile-title', 'switch', 'switch-thumb', 'meter-zone',
+      'meter-needle', 'meter-scale', 'meter-note', 'meter-unit',
     ]) {
       expect(parts[name], name).toBeDefined();
     }
+  });
+
+  it('orders the states that hold together, on parts and on edges', () => {
+    // Later lies over earlier: a pressed control is also hovered, a critical meter is also low.
+    for (const [under, over] of [['hover', 'active'], ['current', 'attention'], ['attention', 'critical']] as const) {
+      expect(states.indexOf(under), `${under} under ${over}`).toBeLessThan(states.indexOf(over));
+      expect(states).toContain(under);
+    }
+    for (const [name, value] of Object.entries(parts)) {
+      const own = names(record(value, name)['states'], name);
+      if (own.includes('critical')) expect(own, name).toContain('attention');
+      expect(own.includes('first'), `${name}: first and last together`).toBe(own.includes('last'));
+    }
+    expect(names(record(parts['nav-item'], 'nav-item')['states'], 'nav-item')).toContain('attention');
+    // The critical zone lies inside the low zone, and the good stretch of a gauge above it.
+    const low = record(slots['meter.low-zone'], 'low');
+    const critical = record(slots['meter.critical-zone'], 'critical');
+    const good = record(slots['meter.good-zone'], 'good');
+    expect(Number(critical['default'])).toBeLessThanOrEqual(Number(low['default']));
+    expect(Number(critical['max'])).toBeLessThanOrEqual(Number(low['max']));
+    expect(Number(good['default'])).toBeGreaterThanOrEqual(Number(low['max']));
+    expect(record(parts['meter-zone'], 'meter-zone')['kinds']).toEqual(['low', 'critical', 'good']);
+    // galley rings its lowest numeral, set at 128 px.
+    expect(flagsOf('meter-numeral')).toContain('markable');
+    expect(THEME_PART_DISPLAY_MAX['meter-numeral']).toBe(128);
+
+    const graph = section('graph');
+    const kinds = names(graph['edge_kinds'], 'edge_kinds');
+    const edgeStates = names(graph['edge_states'], 'edge_states');
+    expectNames(kinds, KEBAB, 'edge kinds');
+    expect(Object.keys(record(graph['edge_kinds_note'], 'edge_kinds_note'))).toEqual(kinds);
+    expect(record(parts['edge-label'], 'edge-label')['kinds']).toEqual(kinds);
+    expect([...names(graph['edge_state_order'], 'edge_state_order')].sort()).toEqual([...edgeStates].sort());
+    expect(THEME_EDGE_STATE_ORDER).toEqual(graph['edge_state_order']);
+    // A running edge keeps its color whether or not the person has picked it.
+    expect(THEME_EDGE_STATE_ORDER.indexOf('selected')).toBeLessThan(THEME_EDGE_STATE_ORDER.indexOf('running'));
+    for (const kind of Object.values(THEME_HOST_EDGES)) expect(kinds).toContain(kind);
+
+    // The step order line is a kind a theme paints, in the states the host has for it on each canvas.
+    const stepOrder = record(graph['step_order'], 'step_order');
+    expect(stepOrder['kind']).toBe('step-order');
+    expect(kinds).toContain(stepOrder['kind']);
+    expect(THEME_STEP_ORDER_STATES).toEqual(stepOrder['states']);
+    for (const given of Object.values(THEME_STEP_ORDER_STATES)) {
+      for (const state of given) expect(edgeStates).toContain(state);
+    }
+    expect(THEME_STEP_ORDER_STATES['flow-editor']).toEqual(['idle', 'hover']);
+    expect(THEME_STEP_ORDER_STATES['session-graph']).toEqual(['idle', 'ran', 'running', 'failed', 'selected']);
+    expect(THEME_HOST_EDGES).toEqual({ anchor: 'step-order' });
+    // The branch taken when no condition holds has a paint of its own (today: the warning color).
+    expect(kinds).toContain(record(graph['conditional_default'], 'conditional_default')['kind']);
+    // One entry holds for every kind, and no kind takes its name.
+    expect(THEME_EDGE_ALL).toBe(record(graph['edge_all'], 'edge_all')['key']);
+    expect(kinds).not.toContain(THEME_EDGE_ALL);
+    // An arrowhead is a shape in the color of the line, or the same shapes with a color of its own.
+    const arrow = record(record(record(record(graph['edge'], 'edge')['paint'], 'paint')['arrow'], 'arrow')['forms'], 'forms');
+    const colored = record(record(arrow['colored'], 'colored')['fields'], 'fields');
+    expect(record(colored['shape'], 'shape')['values']).toEqual(record(arrow['shape'], 'shape')['values']);
+    expect(record(colored['color'], 'color')['left_out']).toBe('The color of the line.');
   });
 
   it('has every effect, property and token name flags that one part carries together', () => {
@@ -273,7 +341,31 @@ describe('the theme contract', () => {
     }
     // Tape is set on a label, and the labels of the flow canvas take it.
     expect(record(effects['tape'], 'tape')['flag']).toBe('label');
-    for (const part of ['step-title', 'edge-label', 'badge']) expect(flagsOf(part), part).toContain('label');
+    for (const part of ['step-title', 'edge-label', 'badge', 'board-column-title', 'session-tile-title', 'meter-note']) {
+      expect(flagsOf(part), part).toContain('label');
+    }
+    // The tape face is 23 px: under the display steps, so a title on tape takes the note step.
+    const { min: noteMin, max: noteMax } = record(record(tokens['text'], 'text')['note'], 'note');
+    expect(Number(noteMin)).toBeLessThanOrEqual(23);
+    expect(Number(noteMax)).toBeGreaterThanOrEqual(23);
+    for (const part of ['step-title', 'board-column-title', 'session-tile-title']) {
+      expect(flagsOf(part), part).toContain('note_text');
+    }
+    // Today's section headings and card titles are 14 px, galley's are 48 px: a heading step reaches both.
+    for (const step of ['heading-1', 'heading-2', 'heading-3']) {
+      const { min, max } = record(record(tokens['text'], 'text')[step], step);
+      expect(Number(min), step).toBeLessThanOrEqual(14);
+      expect(Number(max), step).toBeGreaterThanOrEqual(48);
+    }
+    // galley's page titles are 124 px, its numerals 128 px with a 60 px unit, its question 124 px.
+    for (const [part, size] of [['page-title', 124], ['meter-numeral', 128], ['meter-unit', 60], ['question-title', 124]] as const) {
+      expect(THEME_PART_DISPLAY_MAX[part], part).toBeGreaterThanOrEqual(size);
+    }
+    // D-098: a theme does not change the size of a Step, so its title stays inside the 54 px header.
+    expect(THEME_PART_DISPLAY_MAX['step-title']).toBe(54);
+    // The unit is read with its number and is never ringed apart from it.
+    expect(flagsOf('meter-unit')).not.toContain('markable');
+    expect(record(parts['meter-unit'], 'meter-unit')['states']).toEqual(record(parts['meter-numeral'], 'meter-numeral')['states']);
   });
 
   it('leaves no field of an effect without a value when it is left out', () => {
@@ -296,6 +388,14 @@ describe('the theme contract', () => {
       });
     }
     expect(open).toEqual([]);
+    // A field read only with a sibling value is required there unless it has a default or says left_out.
+    // The four that stay required: the drawing and the tile of a vector pattern, on a part and on the canvas.
+    const stillRequired: string[] = [];
+    everyRecord(contract, (node, _holder, key) => {
+      if (!isRecord(node['only_with'])) return;
+      if (node['default'] === undefined && typeof node['left_out'] !== 'string') stillRequired.push(key);
+    });
+    expect(stillRequired.sort()).toEqual(['tile', 'tile', 'vector', 'vector']);
     for (const [name, value] of Object.entries(effects)) {
       const single = record(value, name)['value'];
       if (single === undefined) continue;
@@ -376,6 +476,8 @@ describe('the theme contract', () => {
     // The 15 pairs of themeTokens.test.ts come first, in its order. Text on the canvas has its own token.
     for (const pair of pairs.slice(0, 15)) expect(Object.keys(pair)).toEqual(['text', 'surface', 'floor']);
     expect(pairs[1]).toEqual({ text: 'canvas-foreground', surface: 'canvas', floor: 'text' });
+    // Then secondary text on the canvas, which has its own token too.
+    expect(pairs[15]).toEqual({ text: 'canvas-muted-foreground', surface: 'canvas', floor: 'text' });
 
     const used = new Set<string>();
     const seen: string[] = [];
@@ -408,9 +510,41 @@ describe('the theme contract', () => {
     for (const token of [...names(avatars['colors'], 'avatars'), avatars['foreground']]) {
       expect(colorTokens).toContain(token);
     }
-    for (const surface of Object.values(record(record(section('assets')['backdrop'], 'backdrop')['surfaces'], 'surfaces'))) {
+    const backdrop = record(section('assets')['backdrop'], 'backdrop');
+    for (const surface of Object.values(record(backdrop['surfaces'], 'surfaces'))) {
       expect(colorTokens).toContain(surface);
     }
+    // What keeps text readable over a backdrop is set per mode: kiln's smoke passes to 0.82 in light, 0.52 in dark.
+    expect(typeof section('descriptor')['per_mode']).toBe('string');
+    for (const field of ['opacity', 'dim']) {
+      expect(record(record(backdrop['fields'], 'fields')[field], field)['per_mode'], field).toBe(true);
+    }
+  });
+
+  it('keeps the advisories apart from the pairs that refuse', () => {
+    const advisories = section('contrast_advisories');
+    expect(text(advisories['rule'], 'rule')).toContain('never refuses');
+    const pairs = list(contract['contrast_pairs'], 'contrast_pairs');
+    const advised = list(advisories['pairs'], 'advisories').map((pair) => record(pair, 'advisory'));
+    for (const pair of advised) {
+      expect(Object.keys(pair)).toEqual(['signal', 'surface', 'floor']);
+      expect(colorTokens).toContain(pair['signal']);
+      expect(colorTokens).toContain(pair['surface']);
+      expect(pair['floor']).toBe('signal');
+      // One pair is never both: a warning here, a refusal there.
+      expect(pairs).not.toContainEqual(pair);
+    }
+    // The terminal's own colors (orchestrator ruling): all sixteen, on its background.
+    const ansi = colorTokens.filter((token) => token.startsWith('term-ansi-'));
+    expect(ansi).toHaveLength(16);
+    for (const signal of ansi) expect(advised).toContainEqual({ signal, surface: 'term-background', floor: 'signal' });
+    // Every edge color on the canvas, and an edge as it is drawn: at its opacity, over the canvas.
+    for (const signal of colorTokens.filter((token) => token.startsWith('edge-'))) {
+      expect(advised).toContainEqual({ signal, surface: 'canvas', floor: 'signal' });
+    }
+    const drawn = record(advisories['edges'], 'advisories.edges');
+    expect(drawn['surface']).toBe('canvas');
+    expect(text(drawn['rule'], 'edges.rule')).toContain('opacity');
   });
 
   it('lists protected files that exist, each with a known level', () => {
@@ -471,6 +605,20 @@ describe('the theme contract', () => {
     for (const [slot, value] of Object.entries(record(section('voice')['slots'], 'voice.slots'))) {
       expect(Object.keys(record(value, slot))).toEqual(list(record(slots[slot], slot)['values'], slot));
     }
+    // Every voice of the hero fills its two lines, from the keys it lists.
+    const hero = record(section('voice')['hero'], 'voice.hero');
+    const lines = Object.keys(record(hero['lines'], 'lines'));
+    for (const [name, value] of Object.entries(record(record(section('voice')['slots'], 'slots')['voice.hero'], 'hero'))) {
+      const spoken = record(record(value, name)['lines'], `${name}.lines`);
+      expect(Object.keys(spoken), name).toEqual(lines);
+      expect(Object.values(spoken).flat(), name).toEqual(record(value, name)['keys']);
+    }
+    for (const place of [...Object.values(record(hero['lines'], 'lines')), ...Object.values(record(hero['marks'], 'marks'))]) {
+      expect(flagsOf(text(record(place, 'hero')['part'], 'hero part'))).toContain('text');
+    }
+    // A number or a word is set apart in the first line only: the second line keeps one size.
+    expect(hero['marked_lines']).toEqual(['first']);
+    for (const line of names(hero['marked_lines'], 'marked_lines')) expect(lines).toContain(line);
     expect(slots[text(section('annotations')['slot'], 'slot')]).toBeDefined();
     expect(slots[text(section('annotations')['max_per_view'], 'max_per_view')]).toBeDefined();
     expect(parts[text(section('annotations')['part'], 'part')]).toBeDefined();
@@ -483,6 +631,14 @@ describe('the theme contract', () => {
     expect(THEME_PART_NAMES).toEqual(Object.keys(parts));
     expect(THEME_SLOT_NAMES).toEqual(Object.keys(slots));
     expect(THEME_ICON_NAMES).toEqual(section('icons')['names']);
+    // The icons the host draws itself are names like the others, and the scan keeps them.
+    expect(THEME_DRAWN_ICONS).toEqual(['monitor', 'moon', 'sun']);
+    for (const name of THEME_DRAWN_ICONS) expect(THEME_ICON_NAMES).toContain(name);
+    expect(existsSync(join(ROOT, text(record(section('icons')['drawn'], 'drawn')['file'], 'drawn.file')))).toBe(true);
+    // What a manifest's touches may name: the spec's nine and raw_css.
+    expect(THEME_TOUCHES).toEqual([
+      'tokens', 'fonts', 'icons', 'parts', 'layout', 'graph', 'terminal', 'images', 'sounds', 'raw_css',
+    ]);
     expect(THEME_SLOT_DEFAULTS['nav.model']).toBe('sidebar');
     expect(THEME_SLOT_DEFAULTS['glass.max']).toBe(6);
     expect(THEME_PART_VARIANTS['node-card']).toEqual(['standard', 'banner']);
