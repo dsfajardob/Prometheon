@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import type { FlowGraph, FlowId, FlowTurnDef } from '@prometheon/contracts';
 import { useI18n } from '@prometheon/ui';
+import { strokeProps, useGraphSkin } from './graphSkin';
 
 export interface MiniFlowGraphPreviewProps {
   readonly flowId: FlowId;
@@ -13,6 +14,8 @@ export function MiniFlowGraphPreview(
 ): ReactElement {
   const { flowId, graph, fallbackNodeCount = 3 } = props;
   const { t } = useI18n();
+  const { preview } = useGraphSkin();
+  const link = strokeProps(preview.link);
 
   const sortedTurns: readonly FlowTurnDef[] =
     graph !== null && (graph.ui_meta?.turns.length ?? 0) > 0
@@ -73,8 +76,7 @@ export function MiniFlowGraphPreview(
         height="22"
         rx="5"
         fill="var(--card)"
-        stroke="var(--border-strong)"
-        strokeWidth="1"
+        {...strokeProps(preview.anchor)}
       />
       <text
         x="21"
@@ -93,8 +95,7 @@ export function MiniFlowGraphPreview(
         y1="34"
         x2={String(areaStartX)}
         y2="34"
-        stroke="var(--edge-default)"
-        strokeWidth="1.2"
+        {...link}
       />
 
       {/* Turn / Node Segments */}
@@ -121,9 +122,7 @@ export function MiniFlowGraphPreview(
               height="40"
               rx="6"
               fill="var(--card)"
-              stroke={hasLoop ? 'var(--status-warning)' : 'var(--border-strong)'}
-              strokeOpacity={hasLoop ? 0.55 : 1}
-              strokeWidth="1"
+              {...strokeProps(hasLoop ? preview.loopStep : preview.step)}
             />
             {turn !== undefined ? (
               <text
@@ -146,9 +145,7 @@ export function MiniFlowGraphPreview(
                 height="20"
                 rx="3"
                 fill="transparent"
-                stroke="var(--status-warning)"
-                strokeWidth="1"
-                strokeDasharray="3 2"
+                {...strokeProps(preview.loop)}
               />
             ) : (
               <rect
@@ -167,8 +164,7 @@ export function MiniFlowGraphPreview(
                 y1="34"
                 x2={String(nextX + gap)}
                 y2="34"
-                stroke="var(--edge-default)"
-                strokeWidth="1.2"
+                {...link}
               />
             ) : null}
           </g>
@@ -180,10 +176,8 @@ export function MiniFlowGraphPreview(
         <path
           d="M 88 58 Q 160 65 232 58"
           fill="none"
-          stroke="var(--status-accent)"
-          strokeWidth="1"
-          strokeDasharray="2 3"
-          opacity="0.6"
+          {...strokeProps(preview.talk)}
+          opacity={preview.talkOpacity}
         />
       ) : null}
 
@@ -195,8 +189,7 @@ export function MiniFlowGraphPreview(
         y1="34"
         x2="286"
         y2="34"
-        stroke="var(--edge-default)"
-        strokeWidth="1.2"
+        {...link}
       />
 
       {/* Right End anchor */}
@@ -207,8 +200,7 @@ export function MiniFlowGraphPreview(
         height="22"
         rx="5"
         fill="var(--card)"
-        stroke="var(--border-strong)"
-        strokeWidth="1"
+        {...strokeProps(preview.anchor)}
       />
       <text
         x="299"

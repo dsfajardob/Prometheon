@@ -68,11 +68,9 @@ const say = (key: MessageKey, params?: Record<string, string>): string => transl
 const num = (n: number): string => formatNumber(n, getLocale());
 import {
   Background,
-  BackgroundVariant,
   BaseEdge,
   Controls,
   Handle,
-  MarkerType,
   MiniMap,
   Position,
   ReactFlow,
@@ -125,6 +123,8 @@ import {
 } from 'lucide-react';
 import { TalkLineSettingsPopover } from './flows/TalkLineSettingsPopover';
 import { FLOW_EDGE_RENDERERS, buildFlowEdgeRenderData } from './flows/FlowEdgeRenderers';
+import { BASE_GRAPH_SKIN, edgeLabelProps, edgePaint, toolbarPanelPosition, useGraphSkin } from './flows/graphSkin';
+import type { GraphSkin } from './flows/graphSkin';
 import { FLOW_PALETTE_MIME_TYPE } from './flows/FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './flows/FlowGraphPaletteSidebar';
 import {
@@ -342,6 +342,8 @@ export interface ToReactFlowEdgeOptions {
   readonly isInternalLoopEdge?: boolean;
   readonly selected?: boolean;
   readonly executing?: boolean;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin;
 }
 
 interface QuickAddState {
@@ -1868,7 +1870,7 @@ const PrometheonLoopBackEdge: ComponentType<EdgeProps> = memo(
       rawRailY ?? Math.max(sourceY, targetY) + 72,
     );
     const rightX = sourceX + 14;
-    const radius = 8;
+    const radius = useGraphSkin().corners.loopRail;
     const path = [
       `M ${String(sourceX)} ${String(sourceY)}`,
       `L ${String(rightX - radius)} ${String(sourceY)}`,
@@ -1920,11 +1922,11 @@ export function toReactFlowEdge(
   const isInternalLoopEdge = options?.isInternalLoopEdge === true;
   const isSelected = options?.selected === true;
   const isExecuting = options?.executing === true;
+  const { edges: paint, labels } = options?.skin ?? BASE_GRAPH_SKIN;
 
   switch (edge.kind) {
     case 'Forward':
       if (edge.interaction === 'Conversation') {
-        const stroke = 'var(--status-accent)';
         return {
           id: edge.id,
           type: 'default',
@@ -1941,43 +1943,13 @@ export function toReactFlowEdge(
             isExecuting && 'prometheon-edge-executing',
           ),
           ...(isSelected
-            ? {
-                label: say('flowCanvas.talkEdge'),
-                labelStyle: {
-                  fill: 'var(--status-accent)',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  fontFamily: 'var(--font-mono)',
-                },
-                labelBgStyle: {
-                  fill: 'var(--popover)',
-                  fillOpacity: 0.94,
-                  stroke: 'var(--status-accent)',
-                  strokeWidth: 1,
-                },
-                labelBgPadding: [6, 3] as [number, number],
-                labelBgBorderRadius: 4,
-              }
+            ? { label: say('flowCanvas.talkEdge'), ...edgeLabelProps(labels.talk) }
             : {}),
-          style: {
-            stroke,
-            strokeOpacity: isSelected ? 1 : 0.72,
-            strokeWidth: isSelected ? 2 : 1.5,
-            strokeDasharray: '3 4',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 13,
-            height: 13,
-          },
+          ...edgePaint(isSelected ? paint.talk.selected : paint.talk.idle),
           data: { edgeKind: 'Forward', interaction: 'Conversation' },
         };
       }
       if (edge.interaction === 'NextRound') {
-        const stroke = isSelected
-          ? 'var(--edge-active)'
-          : 'var(--edge-internal)';
         return {
           id: edge.id,
           type: 'smoothstep',
@@ -1994,31 +1966,8 @@ export function toReactFlowEdge(
             isExecuting && 'prometheon-edge-executing',
           ),
           label: 'next round',
-          labelStyle: {
-            fill: isSelected ? 'var(--foreground)' : 'var(--muted-foreground)',
-            fontSize: 10,
-            fontWeight: 600,
-            fontFamily: 'var(--font-mono)',
-          },
-          labelBgStyle: {
-            fill: 'var(--popover)',
-            fillOpacity: 0.94,
-            stroke: isSelected ? 'var(--edge-active)' : 'var(--border-strong)',
-            strokeWidth: 1,
-          },
-          labelBgPadding: [6, 3],
-          labelBgBorderRadius: 4,
-          style: {
-            stroke,
-            strokeWidth: isSelected ? 2 : 1.6,
-            strokeDasharray: '6 4',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 14,
-            height: 14,
-          },
+          ...edgeLabelProps(isSelected ? labels.nextRound.selected : labels.nextRound.idle),
+          ...edgePaint(isSelected ? paint.nextRound.selected : paint.nextRound.idle),
           data: { edgeKind: 'Forward', interaction: 'NextRound' },
         };
       }
@@ -2029,11 +1978,6 @@ export function toReactFlowEdge(
             edge.when.trim().length > 0) ||
           edge.is_default === true ||
           edge.fan_out === true;
-        const stroke = isSelected
-          ? 'var(--edge-active)'
-          : isInternalLoopEdge
-            ? 'var(--edge-internal)'
-            : 'var(--edge-default)';
         return {
           id: edge.id,
           type: hasCondition ? 'prometheon-conditional' : 'smoothstep',
@@ -2049,23 +1993,19 @@ export function toReactFlowEdge(
             'prometheon-edge-forward',
             isExecuting && 'prometheon-edge-executing',
           ),
-          style: {
-            stroke,
-            strokeWidth: isSelected ? 2.25 : 1.75,
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 15,
-            height: 15,
-          },
+          ...edgePaint(
+            isSelected
+              ? paint.handoff.selected
+              : isInternalLoopEdge
+                ? paint.handoff.inLoop
+                : paint.handoff.idle,
+          ),
           data: hasCondition
             ? buildFlowEdgeRenderData(edge)
             : { edgeKind: 'Forward' },
         };
       }
     case 'LoopBack': {
-      const stroke = 'var(--status-warning)';
       return {
         id: edge.id,
         type: 'smoothstep',
@@ -2081,37 +2021,8 @@ export function toReactFlowEdge(
           'prometheon-edge-loopback',
           isExecuting && 'prometheon-edge-executing',
         ),
-        style: {
-          stroke,
-          strokeOpacity: isSelected ? 1 : 0.72,
-          strokeWidth: isSelected ? 2.25 : 1.75,
-          strokeDasharray: '5 4',
-        },
-        ...(isSelected
-          ? {
-              label: 'LoopBack',
-              labelStyle: {
-                fill: 'var(--status-warning)',
-                fontSize: 10,
-                fontWeight: 600,
-                fontFamily: 'var(--font-mono)',
-              },
-              labelBgStyle: {
-                fill: 'var(--popover)',
-                fillOpacity: 0.94,
-                stroke: 'var(--status-warning)',
-                strokeWidth: 1,
-              },
-              labelBgPadding: [6, 3] as [number, number],
-              labelBgBorderRadius: 4,
-            }
-          : {}),
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: stroke,
-          width: 15,
-          height: 15,
-        },
+        ...edgePaint(isSelected ? paint.loop.selected : paint.loop.idle),
+        ...(isSelected ? { label: 'LoopBack', ...edgeLabelProps(labels.loop) } : {}),
         data: { edgeKind: 'LoopBack' },
       };
     }
@@ -2359,6 +2270,8 @@ export interface FlowCanvasTopologyInput {
     | ReadonlyMap<string, NodePosition>
     | undefined;
   readonly registry: PluginRegistry;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin | undefined;
   readonly onAddStepInsideLoop?: ((loopNodeId: NodeId) => void) | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
@@ -3556,6 +3469,7 @@ function buildMacroSpineEdges(params: {
   readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
   readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
   readonly availableAgents: readonly AgentProfile[];
+  readonly skin: GraphSkin;
 }): readonly Edge[] {
   const {
     nodes,
@@ -3568,6 +3482,7 @@ function buildMacroSpineEdges(params: {
     loopParentMap,
     liveTurnPositions,
     availableAgents,
+    skin,
   } = params;
 
   if (turnContainers.length === 0) {
@@ -3771,16 +3686,7 @@ function buildMacroSpineEdges(params: {
       deletable: false,
       focusable: false,
       zIndex: 4,
-      style: {
-        stroke: 'var(--edge-default)',
-        strokeWidth: 1.75,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--edge-internal)',
-        width: 14,
-        height: 14,
-      },
+      ...edgePaint(skin.edges.spine),
     });
   }
 
@@ -3838,42 +3744,15 @@ function buildMacroSpineEdges(params: {
       target: next.rfId,
       targetHandle: next.entryHandle,
       type: 'smoothstep',
-      pathOptions: isRowWrap
-        ? { borderRadius: 12, offset: 28 }
-        : { borderRadius: 8, offset: 20 },
+      pathOptions: { ...(isRowWrap ? skin.corners.spineWrap : skin.corners.spine) },
       selectable: false,
       deletable: false,
       focusable: false,
       zIndex: 4,
       ...(payloadLabel !== undefined
-        ? {
-            label: payloadLabel,
-            labelStyle: {
-              fill: 'var(--muted-foreground)',
-              fontSize: 9.5,
-              fontWeight: 500,
-              fontFamily: 'var(--font-mono)',
-            },
-            labelBgStyle: {
-              fill: 'var(--canvas)',
-              fillOpacity: 0.92,
-              stroke: 'transparent',
-              strokeWidth: 0,
-            },
-            labelBgPadding: [4, 1.5] as [number, number],
-            labelBgBorderRadius: 3,
-          }
+        ? { label: payloadLabel, ...edgeLabelProps(skin.labels.spine) }
         : {}),
-      style: {
-        stroke: 'var(--edge-default)',
-        strokeWidth: 1.75,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--edge-internal)',
-        width: 14,
-        height: 14,
-      },
+      ...edgePaint(skin.edges.spine),
     };
     spineEdges.push(stepEdge);
   }
@@ -3890,16 +3769,7 @@ function buildMacroSpineEdges(params: {
       deletable: false,
       focusable: false,
       zIndex: 4,
-      style: {
-        stroke: 'var(--edge-default)',
-        strokeWidth: 1.75,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--status-success)',
-        width: 14,
-        height: 14,
-      },
+      ...edgePaint(skin.edges.spineEnd),
     });
   }
 
@@ -3942,6 +3812,7 @@ export function buildFlowCanvasTopology(
     hoveredAgentId = null,
     liveInstancePositions,
     registry,
+    skin = BASE_GRAPH_SKIN,
     onAddStepInsideLoop,
     onSelectTurn,
     onAddAgentToTurn,
@@ -4367,6 +4238,7 @@ export function buildFlowCanvasTopology(
       isInternalLoopEdge: isInternal,
       selected: isSelected,
       executing: isExecuting,
+      skin,
     });
 
     if (!showAllDataWires) {
@@ -4375,25 +4247,12 @@ export function buildFlowCanvasTopology(
         edge.source_port === 'continue' &&
         visualRouterLoopIds.has(edge.source_node)
       ) {
-        const stroke = isSelected
-          ? 'var(--edge-active)'
-          : 'var(--edge-internal)';
         return {
           ...base,
           source: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.source_node}`,
           sourceHandle: 'router-out',
           type: 'smoothstep',
-          style: {
-            stroke,
-            strokeWidth: isSelected ? 2.2 : 1.5,
-            strokeDasharray: '4 3',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 13,
-            height: 13,
-          },
+          ...edgePaint(isSelected ? skin.edges.routerOn.selected : skin.edges.routerOn.idle),
         };
       }
 
@@ -4401,7 +4260,6 @@ export function buildFlowCanvasTopology(
         edge.kind === 'LoopBack' &&
         visualRouterLoopIds.has(edge.target_node)
       ) {
-        const stroke = 'var(--status-warning)';
         const targetGroup = loopGroupByControllerId.get(edge.target_node);
         const returnRailY =
           targetGroup !== undefined
@@ -4417,18 +4275,7 @@ export function buildFlowCanvasTopology(
             ...(base.data ?? {}),
             ...(returnRailY !== undefined ? { returnRailY } : {}),
           },
-          style: {
-            stroke,
-            strokeOpacity: isSelected ? 1 : 0.5,
-            strokeWidth: isSelected ? 2.2 : 1.5,
-            strokeDasharray: '4 4',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 13,
-            height: 13,
-          },
+          ...edgePaint(isSelected ? skin.edges.routerBack.selected : skin.edges.routerBack.idle),
         };
       }
     }
@@ -4449,6 +4296,7 @@ export function buildFlowCanvasTopology(
       loopParentMap,
       liveTurnPositions,
       availableAgents,
+      skin,
     });
     rfEdges.push(...spineEdges);
   } else {
@@ -4478,17 +4326,7 @@ export function buildFlowCanvasTopology(
         deletable: false,
         focusable: false,
         zIndex: 4,
-        style: {
-          stroke: 'var(--edge-default)',
-          strokeWidth: 1.75,
-          strokeDasharray: '5 4',
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: 'var(--edge-internal)',
-          width: 14,
-          height: 14,
-        },
+        ...edgePaint(skin.edges.anchor),
       });
     }
 
@@ -4504,17 +4342,7 @@ export function buildFlowCanvasTopology(
         deletable: false,
         focusable: false,
         zIndex: 4,
-        style: {
-          stroke: 'var(--edge-default)',
-          strokeWidth: 1.75,
-          strokeDasharray: '5 4',
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: 'var(--status-success)',
-          width: 14,
-          height: 14,
-        },
+        ...edgePaint(skin.edges.anchorEnd),
       });
     }
   }
@@ -5345,6 +5173,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     return null;
   }, [selectedFlowNode, activeConsultTarget]);
 
+  const graphSkin = useGraphSkin();
   const topology = useMemo<FlowCanvasTopologyResult>(
     () =>
       buildFlowCanvasTopology({
@@ -5379,6 +5208,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         hoveredAgentId: activeHoveredAgentId,
         liveInstancePositions,
         registry,
+        skin: graphSkin,
         onAddStepInsideLoop: isLiveMode ? undefined : handleAddStepInsideLoop,
         onSelectTurn: handleSelectTurn,
         onAddAgentToTurn: isLiveMode ? undefined : handleAddAgentToTurn,
@@ -5424,6 +5254,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       activeHoveredAgentId,
       liveInstancePositions,
       registry,
+      graphSkin,
       handleAddStepInsideLoop,
       handleSelectTurn,
       handleAddAgentToTurn,
@@ -7288,19 +7119,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         deleteKeyCode={null}
         proOptions={PRO_OPTIONS}
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={20}
-          size={1.2}
-          color="var(--canvas-dots)"
+        <Background {...graphSkin.background} />
+        <Controls
+          position={toolbarPanelPosition(graphSkin.toolbar)}
+          showInteractive={false}
+          showFitView={false}
         />
-        <Controls showInteractive={false} showFitView={false} />
         <MiniMap
           pannable
           zoomable
-          nodeStrokeWidth={2}
+          nodeStrokeWidth={graphSkin.minimap.nodeStrokeWidth}
           nodeColor={getMiniMapNodeColor}
-          maskColor="var(--xy-minimap-mask-background-color)"
+          maskColor={graphSkin.minimap.maskColor}
         />
       </ReactFlow>
     </div>
