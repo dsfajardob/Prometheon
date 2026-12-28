@@ -92,7 +92,7 @@ void test('icons-from-svg draws rects, ellipses, transforms and <use> into the g
     settings: ['M16 12 A4 4 0 0 1 8 12 A4 4 0 0 1 16 12 Z M12 2 L12 5 M22 12 L19 12 M12 19 L12 22'],
     x: ['M5 5 L19 19 M19 5 L5 19'],
   });
-  assert.match(result.stderr, /4 written .* 127 contract names unfilled/);
+  assert.match(result.stderr, new RegExp(`4 written .* ${contract.icons.names.length - 4} contract names unfilled`));
   assert.match(result.stderr, /not in the contract, left out: wrench/);
 });
 
