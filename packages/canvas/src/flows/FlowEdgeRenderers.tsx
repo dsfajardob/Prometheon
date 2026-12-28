@@ -10,6 +10,8 @@ import type {
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath } from '@xyflow/react';
 import type { Edge, EdgeProps, EdgeTypes } from '@xyflow/react';
 import { Layers } from 'lucide-react';
+import { BASE_GRAPH_SKIN, useGraphSkin } from './graphSkin';
+import type { GraphSkin } from './graphSkin';
 
 export interface FlowEdgeRenderData extends Record<string, unknown> {
   readonly edgeKind?: EdgeKind | undefined;
@@ -64,7 +66,9 @@ export function resolveFlowEdgePresentation(
     readonly talkDirection?: TalkDirection | null;
     readonly selected?: boolean;
   },
+  skin: GraphSkin = BASE_GRAPH_SKIN,
 ): FlowEdgePresentation {
+  const { color, dash } = skin.edges.drawn;
   const trimmedWhen = edge.when?.trim() ?? '';
   const isDefault = edge.is_default === true;
   const isConditional = trimmedWhen.length > 0 || isDefault;
@@ -74,13 +78,13 @@ export function resolveFlowEdgePresentation(
   const talkDirection: TalkDirection = edge.talkDirection ?? 'one_way';
   const talkIndicator: '→' | '↔' | null = isTalkLine ? (talkDirection === 'two_way' ? '↔' : '→') : null;
   const strokeColor = isTalkLine
-    ? 'var(--status-accent)'
+    ? color.talk
     : edge.kind === 'LoopBack' || isDefault
-      ? 'var(--status-warning)'
+      ? color.warn
       : edge.selected === true
-        ? 'var(--edge-active)'
-        : 'var(--edge-default)';
-  const strokeDasharray = isTalkLine ? '3 4' : isConditional || edge.kind === 'LoopBack' ? '6 4' : undefined;
+        ? color.selected
+        : color.idle;
+  const strokeDasharray = isTalkLine ? dash.talk : isConditional || edge.kind === 'LoopBack' ? dash.conditional : undefined;
   return {
     isConditional,
     conditionLabel,
@@ -94,7 +98,10 @@ export function resolveFlowEdgePresentation(
   };
 }
 
-export function resolveTalkLinePresentation(talkLine: FlowTalkLineDef): FlowEdgePresentation {
+export function resolveTalkLinePresentation(
+  talkLine: FlowTalkLineDef,
+  skin: GraphSkin = BASE_GRAPH_SKIN,
+): FlowEdgePresentation {
   const talkDirection: TalkDirection = talkLine.direction ?? 'one_way';
   return {
     isConditional: false,
@@ -104,8 +111,8 @@ export function resolveTalkLinePresentation(talkLine: FlowTalkLineDef): FlowEdge
     isTalkLine: true,
     talkDirection,
     talkIndicator: talkDirection === 'two_way' ? '↔' : '→',
-    strokeColor: 'var(--status-accent)',
-    strokeDasharray: '3 4',
+    strokeColor: skin.edges.drawn.color.talk,
+    strokeDasharray: skin.edges.drawn.dash.talk,
   };
 }
 
@@ -164,7 +171,9 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
 function renderSemanticFlowEdge(
   props: EdgeProps<Edge<FlowEdgeRenderData>>,
   mode: 'conditional' | 'talk',
+  skin: GraphSkin,
 ): ReactElement {
+  const { drawn } = skin.edges;
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, markerStart, selected, data } = props;
   const renderData = extractFlowEdgeRenderData(data);
   const presentation = resolveFlowEdgePresentation({
@@ -175,7 +184,7 @@ function renderSemanticFlowEdge(
     fan_out: mode === 'talk' ? false : (renderData.fanOut ?? false),
     talkDirection: renderData.talkDirection ?? (mode === 'talk' ? 'one_way' : null),
     ...(selected !== undefined ? { selected } : {}),
-  });
+  }, skin);
   const pathBuilder = mode === 'talk' ? getBezierPath : getSmoothStepPath;
   const [edgePath, labelX, labelY] = pathBuilder({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   const [fanOutEchoPath] = presentation.isFanOut
@@ -184,7 +193,7 @@ function renderSemanticFlowEdge(
   const mergedStyle: CSSProperties = {
     ...(style ?? {}),
     stroke: presentation.strokeColor,
-    strokeWidth: selected === true ? 2.25 : 1.75,
+    strokeWidth: selected === true ? drawn.width.selected : drawn.width.idle,
     ...(presentation.strokeDasharray !== undefined ? { strokeDasharray: presentation.strokeDasharray } : {}),
   };
 
@@ -195,8 +204,8 @@ function renderSemanticFlowEdge(
           d={fanOutEchoPath}
           fill="none"
           stroke={presentation.strokeColor}
-          strokeWidth={1.25}
-          strokeOpacity={0.45}
+          strokeWidth={drawn.echo.width}
+          strokeOpacity={drawn.echo.opacity}
           {...(presentation.strokeDasharray !== undefined ? { strokeDasharray: presentation.strokeDasharray } : {})}
           className="react-flow__edge-path pointer-events-none"
         />
@@ -222,13 +231,15 @@ function renderSemanticFlowEdge(
 
 export const ConditionalFlowEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>> = memo(
   function ConditionalFlowEdgeInner(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
-    return renderSemanticFlowEdge(props, 'conditional');
+    const skin = useGraphSkin();
+    return renderSemanticFlowEdge(props, 'conditional', skin);
   },
 );
 
 export const TalkLineFlowEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>> = memo(
   function TalkLineFlowEdgeInner(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
-    return renderSemanticFlowEdge(props, 'talk');
+    const skin = useGraphSkin();
+    return renderSemanticFlowEdge(props, 'talk', skin);
   },
 );
 

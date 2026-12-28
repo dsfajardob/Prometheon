@@ -65,9 +65,7 @@ import {
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
   Background,
-  BackgroundVariant,
   Handle,
-  MarkerType,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -111,6 +109,8 @@ import {
   formatTurnStatusLabel,
 } from './sessionFormatters';
 import { motionDuration } from '../settings/applySettings';
+import { BASE_GRAPH_SKIN, edgeLabelProps, edgePaint, strokeProps, useGraphSkin } from '../flows/graphSkin';
+import type { GraphSkin } from '../flows/graphSkin';
 
 const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
 const LazyNodeInspectorDrawer = lazy(() => import('@prometheon/inspectors/drawer').then((m) => ({ default: m.NodeInspectorDrawer })));
@@ -689,6 +689,7 @@ function LoopConnectorSvg(props: {
   readonly mode: 'straight' | 'fork' | 'merge';
 }): ReactElement {
   const { mode } = props;
+  const line = strokeProps(useGraphSkin().session.stageLink);
   return (
     <svg
       viewBox="0 0 16 40"
@@ -700,25 +701,19 @@ function LoopConnectorSvg(props: {
         <path
           d="M 0 20 L 16 20"
           fill="none"
-          stroke="currentColor"
-          strokeWidth="1.25"
-          strokeDasharray="2.5 2.5"
+          {...line}
         />
       ) : mode === 'fork' ? (
         <>
           <path
             d="M 0 20 C 7 20, 8 10, 16 10"
             fill="none"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeDasharray="2.5 2.5"
+            {...line}
           />
           <path
             d="M 0 20 C 7 20, 8 30, 16 30"
             fill="none"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeDasharray="2.5 2.5"
+            {...line}
           />
         </>
       ) : (
@@ -726,16 +721,12 @@ function LoopConnectorSvg(props: {
           <path
             d="M 0 10 C 8 10, 9 20, 16 20"
             fill="none"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeDasharray="2.5 2.5"
+            {...line}
           />
           <path
             d="M 0 30 C 8 30, 9 20, 16 20"
             fill="none"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeDasharray="2.5 2.5"
+            {...line}
           />
         </>
       )}
@@ -1364,10 +1355,10 @@ interface TurnAgentMatch { readonly turn: SessionTurn; readonly exec: TurnAgentE
 const EMPTY_STREAM_STATE = (sessionId: SessionId): LiveConsultStreamState => ({ sessionId, active: [], records: [], invocationIdsByRef: {} });
 const pairIdOf = (a: string, b: string): string => (a <= b ? `${a}|${b}` : `${b}|${a}`);
 const readStr = (rec: Readonly<Record<string, unknown>>, key: string): string | null => { const v = rec[key]; return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null; };
-const makeTalkEdge = (src: TurnId, dst: TurnId, active: boolean): Edge => ({
+const makeTalkEdge = (src: TurnId, dst: TurnId, active: boolean, skin: GraphSkin): Edge => ({
   id: `talk-${src}-${dst}`, type: 'default', source: `graph-turn-${src}`, sourceHandle: 'talk-out', target: `graph-turn-${dst}`, targetHandle: 'talk-in',
   ...(active ? { animated: true } : {}), className: active ? 'graph-talk-line-edge graph-talk-line-active' : 'graph-talk-line-edge',
-  style: active ? { stroke: 'var(--status-accent)', strokeOpacity: 0.95, strokeWidth: 2.2, strokeDasharray: '5 4' } : { stroke: 'var(--status-accent)', strokeOpacity: 0.55, strokeWidth: 1.4, strokeDasharray: '4 4' },
+  style: strokeProps(active ? skin.session.talk.active : skin.session.talk.idle),
   data: active ? { isTalkLine: true, consultActive: true } : { isTalkLine: true },
 });
 
@@ -1524,6 +1515,8 @@ export function buildSessionGraphTopology(params: {
   readonly onJumpToConsultTarget?:
     | ((fromTurnId: TurnId, targetName: string) => void)
     | undefined;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin | undefined;
 }): GraphTopology {
   const {
     session,
@@ -1547,6 +1540,7 @@ export function buildSessionGraphTopology(params: {
     onInspectAgent,
     onInspectInvocation,
     onJumpToConsultTarget,
+    skin = BASE_GRAPH_SKIN,
   } = params;
 
   const conversations = selectedTurnConversations ?? [];
@@ -1761,13 +1755,7 @@ export function buildSessionGraphTopology(params: {
       sourceHandle: 'out',
       target: turnNodeId,
       targetHandle: 'in',
-      style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--edge-internal)',
-        width: 14,
-        height: 14,
-      },
+      ...edgePaint(skin.edges.spine),
     });
 
     if (
@@ -1793,7 +1781,7 @@ export function buildSessionGraphTopology(params: {
       }
 
       for (const targetTurnId of targetTurnIds) {
-        edges.push(makeTalkEdge(turn.id, targetTurnId, activeEdgePairs.has(pairIdOf(turn.id, targetTurnId))));
+        edges.push(makeTalkEdge(turn.id, targetTurnId, activeEdgePairs.has(pairIdOf(turn.id, targetTurnId)), skin));
       }
     }
 
@@ -1806,7 +1794,7 @@ export function buildSessionGraphTopology(params: {
       const pid = pairIdOf(link.sourceTurnId, link.targetTurnId);
       if (existingTalkPairs.has(pid)) continue;
       existingTalkPairs.add(pid);
-      edges.push(makeTalkEdge(link.sourceTurnId, link.targetTurnId, true));
+      edges.push(makeTalkEdge(link.sourceTurnId, link.targetTurnId, true, skin));
     }
   }
 
@@ -1831,19 +1819,8 @@ export function buildSessionGraphTopology(params: {
       target: `graph-turn-${firstLoop.id}`,
       targetHandle: 'loop-in',
       label: trNow('graph.nextRound'),
-      labelStyle: { fill: 'var(--muted-foreground)', fontSize: 10 },
-      labelBgStyle: { fill: 'var(--popover)', fillOpacity: 0.92 },
-      style: {
-        stroke: 'var(--edge-internal)',
-        strokeWidth: 1.5,
-        strokeDasharray: '5 5',
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--edge-internal)',
-        width: 14,
-        height: 14,
-      },
+      ...edgeLabelProps(skin.session.nextRoundLabel),
+      ...edgePaint(skin.session.nextRound),
     });
   }
 
@@ -1875,13 +1852,7 @@ export function buildSessionGraphTopology(params: {
     sourceHandle: 'out',
     target: 'graph-end',
     targetHandle: 'in',
-    style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
-    markerEnd: {
-      type: MarkerType.ArrowClosed,
-      color: 'var(--status-success)',
-      width: 14,
-      height: 14,
-    },
+    ...edgePaint(skin.edges.spineEnd),
   });
 
   // The graph stays the same for every selection: the selected turn's slice (its node and the
@@ -1892,7 +1863,7 @@ export function buildSessionGraphTopology(params: {
     edge.id.startsWith('talk-') ||
     (edge.source !== sliceNodeId && edge.target !== sliceNodeId)
       ? edge
-      : { ...edge, style: { ...edge.style, stroke: 'var(--edge-active)', strokeWidth: 2.25 } },
+      : { ...edge, style: { ...edge.style, ...strokeProps(skin.session.slice) } },
   );
 
   return { nodes, edges: styledEdges };
@@ -1923,6 +1894,7 @@ function SessionGraphCanvasInner(props: {
     onEdgeClick,
   } = props;
   const { resolvedTheme } = useTheme();
+  const graphSkin = useGraphSkin();
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
 
   const [zoomPercent, setZoomPercent] = useState<number>(100);
@@ -2218,12 +2190,7 @@ function SessionGraphCanvasInner(props: {
           colorMode={resolvedTheme}
           proOptions={PRO_OPTIONS}
         >
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={20}
-            size={1.2}
-            color="var(--canvas-dots)"
-          />
+          <Background {...graphSkin.background} />
         </ReactFlow>
       </div>
     </div>
@@ -2568,6 +2535,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     return [...primary, ...offline.filter((agent) => !seenIds.has(agent.id))];
   }, [agentsProp, storeAgents, sessionClient]);
 
+  const graphSkin = useGraphSkin();
   const topology = useMemo(
     () =>
       buildSessionGraphTopology({
@@ -2575,12 +2543,12 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         agents: resolvedAgents, selectedTurnConversations, consultMessages, liveConsultRecords: scopedLiveState?.records,
         activeConsults: mergedActiveConsults, invocations: effectiveInvocations, liveInvocationIdsByRef: scopedLiveState?.invocationIdsByRef,
         running, gates, queued, yolo: liveYolo, onInspect: handleInspectTurn, onInspectAgent: handleInspectAgent,
-        onInspectInvocation: effectiveOnInspectInvocation, onJumpToConsultTarget: handleJumpToConsultTarget,
+        onInspectInvocation: effectiveOnInspectInvocation, onJumpToConsultTarget: handleJumpToConsultTarget, skin: graphSkin,
       }),
     [
       selectedTurnConversations, consultMessages, scopedLiveState, mergedActiveConsults, effectiveInvocations,
       effectiveOnInspectInvocation, running, gates, queued, liveYolo, session, filterMode, selectedTurnId,
-      effectiveSelectedAgentKey, heatMode, showTalkLines, resolvedAgents, handleInspectTurn, handleInspectAgent, handleJumpToConsultTarget,
+      effectiveSelectedAgentKey, heatMode, showTalkLines, resolvedAgents, handleInspectTurn, handleInspectAgent, handleJumpToConsultTarget, graphSkin,
     ],
   );
 
