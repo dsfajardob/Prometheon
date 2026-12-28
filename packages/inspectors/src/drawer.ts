@@ -1,11 +1,18 @@
 export { NodeInspectorDrawer, formatBreakReason } from './NodeInspectorDrawer';
 export {
+  DEFAULT_TERMINAL_FONT_FAMILY,
   XtermLogViewer,
   buildTerminalPalette,
   formatLogChunkForXterm,
   formatLogsForClipboard,
+  resolveTerminalOptions,
+  resolveTerminalScheme,
 } from './XtermLogViewer';
-export type { XtermLogViewerProps } from './XtermLogViewer';
+export type {
+  ResolvedTerminalOptions,
+  TerminalCursorStyle,
+  XtermLogViewerProps,
+} from './XtermLogViewer';
 export {
   AssetAndDiffPanel,
   extractAssetHandles,
