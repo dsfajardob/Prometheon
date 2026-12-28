@@ -370,9 +370,13 @@ else
   echo "== ts/vitest skipped (--fast: no packages/ or definitions/ changes)"
 fi
 
-# 3. Always-run fast static invariant checks (<1s): DESIGN.md tokens, HC2 credentials, definitions bundle.
-n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all" packages/ui/src packages/nodes/src packages/inspectors/src packages/canvas/src --exclude="*.test.ts" --exclude="*.test.tsx" --exclude="styles.css" | wc -l | tr -d ' ')
-[ "$n" = "0" ] && echo "== design token grep ok" || { fail=1; echo "== design token grep: $n matches (must be 0)"; }
+# 3. Always-run fast static invariant checks (<1s): theme contract lint (replaces DESIGN.md token grep), HC2 credentials, definitions bundle.
+if [ -f scripts/theme-lint.mjs ]; then
+  node scripts/theme-lint.mjs > "$tmp.themelint" 2>&1 && echo "== $(tail -1 "$tmp.themelint")" || { fail=1; echo "== theme lint FAILED"; tail -40 "$tmp.themelint"; }
+else
+  n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all" packages/ui/src packages/nodes/src packages/inspectors/src packages/canvas/src --exclude="*.test.ts" --exclude="*.test.tsx" --exclude="styles.css" | wc -l | tr -d ' ')
+  [ "$n" = "0" ] && echo "== design token grep ok" || { fail=1; echo "== design token grep: $n matches (must be 0)"; }
+fi
 
 c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|access[_-]?token|client[_-]?secret" crates/*/src packages/*/src --include="*.rs" --include="*.ts" --include="*.tsx" 2>/dev/null | grep -viE "\.test\.|/tests/|never store|no api key|zero[- ]credential|secret[-_ ]scan|forbidden|SECRET_PATTERN|looks like a secret|redact" | wc -l | tr -d ' ')
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"

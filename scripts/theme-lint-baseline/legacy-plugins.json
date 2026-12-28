@@ -1,0 +1,17 @@
+{
+  "area": "legacy-plugins",
+  "counts": {
+    "packages/canvas/src/plugins/knowledge/BrainHistoryDrawer.tsx": {"T3":3},
+    "packages/canvas/src/plugins/knowledge/BrainPanel.tsx": {"T3":1},
+    "packages/canvas/src/plugins/knowledge/KnowledgeGraphView.tsx": {"T3":1},
+    "packages/canvas/src/plugins/knowledge/KnowledgePathPanel.tsx": {"T3":6},
+    "packages/canvas/src/plugins/knowledge/KnowledgeSection.tsx": {"T2":3},
+    "packages/canvas/src/plugins/knowledge/TurnBrainWrites.tsx": {"T3":1},
+    "packages/canvas/src/plugins/knowledge/TurnKnowledgeLine.tsx": {"T3":1},
+    "packages/canvas/src/plugins/prompt_lab/ExperimentMatrix.tsx": {"T3":2},
+    "packages/canvas/src/plugins/prompt_lab/PromptHistoryPanel.tsx": {"T3":1},
+    "packages/canvas/src/plugins/prompt_lab/PromptLabPage.tsx": {"T3":2},
+    "packages/canvas/src/plugins/prompt_lab/ProposalDiffCard.tsx": {"T3":1},
+    "packages/canvas/src/plugins/prompt_lab/RubricEditor.tsx": {"T2":1}
+  }
+}
