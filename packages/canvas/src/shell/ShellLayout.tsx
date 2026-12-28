@@ -78,8 +78,14 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
       {skipLink}
 
       {effectiveTop != null ? (
-        <div data-shell-region="top" className="relative z-30 isolate shrink-0">
-          {navModel === 'topbar' ? <Backdrop slot="backdrop.nav" className="-z-10" /> : null}
+        <div
+          data-shell-region="top"
+          className={cn(
+            'relative z-30 isolate shrink-0',
+            'has-[>[data-fx-backdrop]]:bg-sidebar has-[>[data-fx-backdrop]]:[&_[data-part=nav]]:bg-transparent',
+          )}
+        >
+          {navModel === 'topbar' ? <Backdrop slot="backdrop.nav" className="-z-20" /> : null}
           <IconContext context="nav">{effectiveTop}</IconContext>
         </div>
       ) : null}
@@ -94,15 +100,19 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
             data-side={navSide}
             className={cn(
               'relative z-10 isolate flex h-full shrink-0',
+              'has-[>[data-fx-backdrop]]:bg-sidebar has-[>[data-fx-art]]:bg-sidebar',
+              'has-[>[data-fx-backdrop]]:[&_[data-part=nav]]:bg-transparent has-[>[data-fx-backdrop]]:[&_[data-part=rail]]:bg-transparent',
+              'has-[>[data-fx-art]]:[&_[data-part=nav]]:bg-transparent has-[>[data-fx-art]]:[&_[data-part=rail]]:bg-transparent',
+              '[&:has([data-collapsed=true])>[data-fx-art]]:hidden',
               navSide === 'right' ? 'order-5' : 'order-1',
             )}
           >
-            <Backdrop slot="backdrop.nav" className="-z-10" />
-            <IconContext context="nav">{nav}</IconContext>
+            <Backdrop slot="backdrop.nav" className="-z-20" />
             <SlotArt
               slot="nav.footer"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-0 max-h-24 w-full object-contain object-bottom"
+              className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 max-h-24 w-full object-contain object-bottom [@media(max-height:560px)]:hidden"
             />
+            <IconContext context="nav">{nav}</IconContext>
           </div>
         ) : null}
 
@@ -126,7 +136,12 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
           {...(hasDockClearance
             ? { 'data-dock-clearance': 'true', style: { paddingBottom: 'var(--dock-clearance)' } }
             : {})}
-          className="prometheon-ambient relative z-0 isolate order-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          className={cn(
+            'prometheon-ambient relative z-0 isolate order-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+            '[&:not(:has(.prometheon-bg-transparent))>[data-fx-backdrop]]:hidden',
+            '[&:has(.prometheon-bg-transparent):has(>[data-fx-backdrop])]:bg-canvas',
+            '[&_div:has(>.react-flow>.prometheon-bg-transparent)]:bg-transparent',
+          )}
         >
           <Backdrop slot="backdrop.canvas" className="-z-10" />
           <SlotArt

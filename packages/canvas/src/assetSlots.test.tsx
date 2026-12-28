@@ -241,17 +241,34 @@ describe('ShellLayout backdrop and art slots (FX-02)', () => {
 
     const navBackdrop = navRegion?.querySelector(':scope > [data-fx-backdrop="backdrop.nav"]');
     expect(navBackdrop).not.toBeNull();
-    expect(navBackdrop?.className).toContain('-z-10');
+    expect(navBackdrop?.className).toContain('-z-20');
 
     const navFooter = navRegion?.querySelector('[data-fx-art="nav.footer"]');
     expect(navFooter).not.toBeNull();
     expect(navFooter?.getAttribute('data-fx-art-kind')).toBe('vector');
     expect(navFooter?.getAttribute('aria-hidden')).toBe('true');
     expect(navFooter?.className).toContain('pointer-events-none');
+    expect(navFooter?.className).toContain('-z-10');
+    expect(navFooter?.className).toContain('[@media(max-height:560px)]:hidden');
+    // nav.footer precedes {nav} and composites strictly behind AppSidebar controls; nav region moves bg-sidebar behind both.
+    const navChildren = Array.from(navRegion?.children ?? []);
+    if (navBackdrop === null || navBackdrop === undefined || navFooter === null || navFooter === undefined) {
+      throw new Error('Expected navBackdrop and navFooter elements to render.');
+    }
+    expect(navChildren.indexOf(navBackdrop)).toBeLessThan(navChildren.indexOf(navFooter));
+    expect(navChildren.indexOf(navFooter)).toBeLessThan(navChildren.indexOf(screen.getByTestId('r-nav')));
+    expect(navRegion?.className).toContain('has-[>[data-fx-backdrop]]:bg-sidebar');
+    expect(navRegion?.className).toContain('has-[>[data-fx-art]]:bg-sidebar');
+    expect(navRegion?.className).toContain('has-[>[data-fx-backdrop]]:[&_[data-part=nav]]:bg-transparent');
+    expect(navRegion?.className).toContain('has-[>[data-fx-backdrop]]:[&_[data-part=rail]]:bg-transparent');
+    expect(navRegion?.className).toContain('[&:has([data-collapsed=true])>[data-fx-art]]:hidden');
 
     const canvasBackdrop = mainRegion.querySelector(':scope > [data-fx-backdrop="backdrop.canvas"]');
     expect(canvasBackdrop).not.toBeNull();
     expect(canvasBackdrop?.className).toContain('-z-10');
+    expect(mainRegion.className).toContain('[&:not(:has(.prometheon-bg-transparent))>[data-fx-backdrop]]:hidden');
+    expect(mainRegion.className).toContain('[&:has(.prometheon-bg-transparent):has(>[data-fx-backdrop])]:bg-canvas');
+    expect(mainRegion.className).toContain('[&_div:has(>.react-flow>.prometheon-bg-transparent)]:bg-transparent');
 
     const pageBanner = mainRegion.querySelector(':scope > [data-fx-art="page.banner"]');
     expect(pageBanner).not.toBeNull();
@@ -288,7 +305,11 @@ describe('ShellLayout backdrop and art slots (FX-02)', () => {
     const topRegion = screen.getByTestId('r-topbar').parentElement;
     expect(topRegion?.getAttribute('data-shell-region')).toBe('top');
     expect(topRegion?.className).toContain('z-30');
-    expect(topRegion?.querySelector(':scope > [data-fx-backdrop="backdrop.nav"]')).not.toBeNull();
+    expect(topRegion?.className).toContain('has-[>[data-fx-backdrop]]:bg-sidebar');
+    expect(topRegion?.className).toContain('has-[>[data-fx-backdrop]]:[&_[data-part=nav]]:bg-transparent');
+    const topBackdrop = topRegion?.querySelector(':scope > [data-fx-backdrop="backdrop.nav"]');
+    expect(topBackdrop).not.toBeNull();
+    expect(topBackdrop?.className).toContain('-z-20');
 
     const banner = screen.getByRole('main').querySelector('[data-fx-art="page.banner"]');
     expect(banner?.getAttribute('data-fx-art-kind')).toBe('sprite');
@@ -532,6 +553,47 @@ describe('Notification sound slot (notify) and CSP / 5-second cap (PACK-03 #145)
     await flushMicrotasks();
     expect(nextAudio.decodeCalls).toHaveLength(0);
     expect(nextAudio.oscillators).toHaveLength(2);
+  });
+
+  it('allows loopback and blob sound URLs while refusing remote, protocol-relative and credentialed URLs', async () => {
+    const sampleBytes = new Uint8Array([82, 73, 70, 70, 36, 0, 0, 0]).buffer;
+
+    // Allowed: loopback daemon URLs (127.0.0.1, localhost, [::1]) and blob: URLs.
+    for (const allowedUrl of [
+      'http://127.0.0.1:8421/api/themes/fx/assets/h_chime',
+      'http://localhost:8421/api/themes/fx/assets/h_chime',
+      'http://[::1]:8421/api/themes/fx/assets/h_chime',
+      'blob:http://localhost:5173/sound-id',
+    ]) {
+      const audio = stubFakeAudioContext({ decodedDuration: 0.5 });
+      const fetchSpy = vi.fn(() => Promise.resolve({ ok: true, arrayBuffer: () => Promise.resolve(sampleBytes) }));
+      vi.stubGlobal('fetch', fetchSpy);
+      setNotificationSoundUrl(allowedUrl);
+      browserNotificationPort().playSound();
+      await flushMicrotasks();
+      expect(fetchSpy).toHaveBeenCalledWith(allowedUrl);
+      expect(audio.bufferSources).toHaveLength(1);
+      expect(audio.oscillators).toHaveLength(0);
+    }
+
+    // Refused: remote hosts, protocol-relative, credentialed loopback, and non-HTTP schemes never call fetch.
+    for (const refusedUrl of [
+      'https://evil.example/chime.wav',
+      'http://evil.example/chime.wav',
+      '//evil.example/chime.wav',
+      'http://user:pass@127.0.0.1:8421/api/themes/fx/assets/h_chime',
+      'file:///tmp/chime.wav',
+    ]) {
+      const audio = stubFakeAudioContext();
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+      setNotificationSoundUrl(refusedUrl);
+      browserNotificationPort().playSound();
+      await flushMicrotasks();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(audio.bufferSources).toHaveLength(0);
+      expect(audio.oscillators).toHaveLength(2);
+    }
   });
 
   it('syncs runtime.sounds.notify into domain via subscribeThemeRuntime and clears on base', () => {

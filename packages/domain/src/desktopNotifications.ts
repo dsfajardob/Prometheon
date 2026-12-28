@@ -205,9 +205,21 @@ function decodeAudioDataUrl(url: string): ArrayBuffer | null {
   }
 }
 
+const LOOPBACK_SOUND_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
 function isAllowedSoundFetchUrl(url: string): boolean {
   if (url.startsWith('/')) return !url.startsWith('//');
-  return url.startsWith('http://') || url.startsWith('https://') || url.startsWith('blob:');
+  if (url.startsWith('blob:')) return true;
+  if (!url.startsWith('http://') && !url.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username !== '' || parsed.password !== '') return false;
+    if (typeof window !== 'undefined' && parsed.origin === window.location.origin) return true;
+    return LOOPBACK_SOUND_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 async function loadSoundBytes(url: string): Promise<ArrayBuffer | null> {
