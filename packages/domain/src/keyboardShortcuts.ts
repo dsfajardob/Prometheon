@@ -35,6 +35,7 @@ const goTo = (letter: string, page: AppPage, label: string): KeyboardShortcut =>
  */
 export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcut[] = [
   { id: 'palette', scope: 'everywhere', keys: ['Mod', 'K'], description: 'Search and jump to anything', singleKey: false, action: { kind: 'palette' } },
+  { id: 'command-line', scope: 'everywhere', keys: ['/'], description: 'Type a command in the command line', singleKey: true },
   { id: 'shortcuts', scope: 'everywhere', keys: ['?'], description: 'Show these shortcuts', singleKey: true, action: { kind: 'shortcuts' } },
   { id: 'sidebar', scope: 'everywhere', keys: ['['], description: 'Fold or open the sidebar', singleKey: true, action: { kind: 'sidebar' } },
   { id: 'safe-theme', scope: 'everywhere', keys: ['Mod', 'Alt', '⇧', '0'], description: 'Show the built-in theme at once, even while typing', singleKey: false, action: { kind: 'safe-theme' } },

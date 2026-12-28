@@ -1,5 +1,7 @@
+import { useMemo } from 'react';
 import type { KeyboardEvent, ReactElement, RefObject } from 'react';
 import type { CardId, UserQuestion } from '@prometheon/contracts';
+import { singleKeyShortcutsEnabled } from '@prometheon/domain';
 import type { QuestionRefusal } from '@prometheon/domain';
 import {
   AttachmentPasteZone,
@@ -10,6 +12,7 @@ import {
   getLocale,
   part,
   translate,
+  useListHotkeys,
   useThemeSlot,
   withAttachmentLinks,
 } from '@prometheon/ui';
@@ -119,6 +122,22 @@ export function QuestionSpotlight(props: QuestionViewProps): ReactElement {
   } = props;
   const artSlot = useThemeSlot('question.art');
   const showArt = artSlot === 'picture';
+  const firstPending = pending[0];
+  const firstOptions = useMemo(
+    () => (firstPending === undefined ? [] : questionOptionsOf(firstPending)),
+    [firstPending],
+  );
+  const hotkeys = useListHotkeys({
+    count: firstOptions.length,
+    enabled: !busy && firstPending !== undefined,
+    canTrigger: singleKeyShortcutsEnabled,
+    onSelect: (index): void => {
+      if (firstPending === undefined) return;
+      const option = firstOptions[index];
+      if (option === undefined) return;
+      onDraftChange(firstPending.id, { pick: option.value });
+    },
+  });
 
   return (
     <div data-question-layout="spotlight" className="space-y-4 py-1">
@@ -177,8 +196,9 @@ export function QuestionSpotlight(props: QuestionViewProps): ReactElement {
                     onKeyDown={moveInRadioGroup}
                     className="grid grid-cols-2 gap-2.5"
                   >
-                    {questionOptionsOf(question).map((option) => {
+                    {questionOptionsOf(question).map((option, optionIndex) => {
                       const selected = draft.pick === option.value;
+                      const hotkey = at === 0 ? hotkeys.hotkeyFor(optionIndex) : null;
                       return (
                         <label
                           key={option.value}
@@ -201,6 +221,17 @@ export function QuestionSpotlight(props: QuestionViewProps): ReactElement {
                             onChange={() => { onDraftChange(question.id, { pick: option.value }); }}
                             className={`mt-0.5 ${SPOTLIGHT_CONTROL_CLASS}`}
                           />
+                          {hotkey !== null ? (
+                            <kbd
+                              {...part('kbd')}
+                              data-list-hotkey={hotkey}
+                              title={tr('ui.listHotkey', { n: hotkey })}
+                              aria-hidden="true"
+                              className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-sm border border-border bg-muted px-1 font-mono text-4xs font-medium text-muted-foreground tabular-nums select-none"
+                            >
+                              {hotkey}
+                            </kbd>
+                          ) : null}
                           <span className="min-w-0 flex-1 whitespace-pre-wrap break-words font-medium">
                             {option.label}
                           </span>
