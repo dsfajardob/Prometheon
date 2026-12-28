@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PluginListEntry, PluginRefusal, PluginSettingField, PluginState, PrometheonPluginManifest } from '@prometheon/contracts';
 import { PluginsApiError, usePluginsStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
+import { ARMED_CONFIRM_DELAY_MS } from '@prometheon/ui';
 import { pluginsSearchEntries, pluginsSectionPlugin, startPluginsSearch } from './builtinSections';
 import { PluginsSectionView } from './PluginsSection';
 import { searchSettings } from './settingsSearch';
@@ -90,6 +91,8 @@ describe('Settings → Plugins (1440x900)', () => {
     expect(asks.textContent).toContain('example.test');
     expect(asks.textContent).toContain('brain_write');
     expect(client.install).not.toHaveBeenCalled();
+    // A plugin notice's confirm ignores a press for its first moments on screen (§4.3).
+    await act(() => new Promise<void>((resolve) => { setTimeout(resolve, ARMED_CONFIRM_DELAY_MS); }));
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     await waitFor(() => { expect(client.install).toHaveBeenCalledWith({ source: { kind: 'git', url: 'https://example.test/p.git' }, approved_review_hash: 'rh', expected_pin: { kind: 'commit', commit: 'abc' } }); });
   });

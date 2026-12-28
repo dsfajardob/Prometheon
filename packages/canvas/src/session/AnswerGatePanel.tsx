@@ -3,7 +3,7 @@ import type { Context, KeyboardEvent, ReactElement } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
 import { isQuestionPending, selectCardQuestions, selectTurnQuestions, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, Textarea, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, Protected, Textarea, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
 import { OfflineGuard } from '../ConnectionStatusStrip';
@@ -160,6 +160,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
   };
 
   return (
+    <Protected level="guarded">
     <section ref={rootRef} aria-labelledby={`${baseId}-heading`} data-testid="answer-panel" className="space-y-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
       <p ref={headingRef} id={`${baseId}-heading`} tabIndex={-1} className="flex items-center gap-2 rounded-sm font-medium text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
         <MessageCircleQuestionMark className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
@@ -245,5 +246,6 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
       )}
       {footRefusal !== null ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{footRefusal}</p> : null}
     </section>
+    </Protected>
   );
 }

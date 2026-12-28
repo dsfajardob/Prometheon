@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { useDisclaimerStore, useNavigationStore, useSessionStore } from '@prometheon/domain';
 import type { RecoveryAction, RecoveryClient } from '@prometheon/domain';
 import type { PauseReason, StoppedSessionNotice } from '@prometheon/contracts';
-import { Button, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Protected, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 export interface RecoveryBannerStripProps {
@@ -82,6 +82,7 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
   };
 
   return (
+    <Protected level="guarded">
     <div
       data-testid="recovery-banner-strip"
       role="region"
@@ -156,5 +157,6 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
         ) : null}
       </span>
     </div>
+    </Protected>
   );
 }

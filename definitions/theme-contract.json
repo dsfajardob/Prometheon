@@ -2432,7 +2432,7 @@
         "level": "locked",
         "files": [
           "packages/canvas/src/settings/PluginTrustReview.tsx", "packages/canvas/src/settings/PluginInstallDialog.tsx",
-          "packages/canvas/src/settings/PluginUpdateDialog.tsx"
+          "packages/canvas/src/settings/PluginUpdateDialog.tsx", "packages/canvas/src/settings/PluginsSection.tsx"
         ]
       },
       { "surface": "language-pack-notice", "level": "locked", "files": [] },

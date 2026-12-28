@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentProfile, LinkedFolder } from '@prometheon/contracts';
 import { canAgentRunShell, useDisclaimerStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, Protected, useI18n } from '@prometheon/ui';
 import { Terminal } from 'lucide-react';
 
 export interface ExecutionDisclaimerPanelProps {
@@ -17,7 +17,8 @@ export interface ExecutionDisclaimerPanelProps {
 
 /**
  * The local execution disclaimer on one screen: its text, an "I understand" box and the confirm
- * button. Renders nothing until the text is read or once the current version is accepted.
+ * button. Renders nothing until the text is read or once the current version is accepted. Locked
+ * (D-099): it wears the built-in look under every theme.
  */
 export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): ReactElement | null {
   const { primary = false, className = '', onAccepted, showAccepted = false } = props;
@@ -44,6 +45,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
     });
   };
   return (
+    <Protected level="locked">
     <section data-testid="execution-disclaimer-panel" aria-labelledby={titleId} className={`flex flex-col gap-3 text-xs ${className}`}>
       <div className="flex flex-col gap-1">
         <h3 id={titleId} className="text-sm font-semibold tracking-tight text-foreground">{disclaimer.title}</h3>
@@ -88,13 +90,15 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
       )}
       {error !== null ? <p role="alert" className="text-status-error">{error}</p> : null}
     </section>
+    </Protected>
   );
 }
 
 /**
  * The disclaimer in a small dialog, opened only when a launch the person made was refused for it.
  * After accepting, they repeat the action themselves. It sits above other dialogs (a trial form
- * may still be open) and gives focus back to where it was when it closes.
+ * may still be open) and gives focus back to where it was when it closes. Locked as a whole, so its
+ * frame and its reading and error lines wear the built-in look too.
  */
 export function ExecutionDisclaimerDialog(): ReactElement | null {
   const open = useDisclaimerStore((s) => s.promptOpen);
@@ -113,6 +117,7 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
   };
   if (!open) return null;
   return createPortal(
+    <Protected level="locked">
     <div className="relative z-[60]">
     <Dialog open={open} onOpenChange={(next): void => { if (!next) close(); }}>
       <DialogContent testId="execution-disclaimer-dialog" ariaLabel={t('disclaimer.aria')} className="max-w-2xl">
@@ -136,7 +141,8 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
         </div>
       </DialogContent>
     </Dialog>
-    </div>,
+    </div>
+    </Protected>,
     document.body,
   );
 }

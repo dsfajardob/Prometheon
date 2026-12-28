@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeletePreview, RecentlyDeletedEntry, RetentionApiClient } from '@prometheon/domain';
-import { translate, useI18n } from '@prometheon/ui';
+import { Protected, translate, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { countLines } from './DeleteImpactDialog';
 
@@ -20,6 +20,7 @@ export function RecordsChoice({ item, checked, onChange }: RecordsChoiceProps): 
   const { locale, t } = useI18n();
   const folder = recordsFolder(item, locale);
   return (
+    <Protected level="guarded">
     <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground" title={folder}>
       <input
         type="checkbox"
@@ -30,6 +31,7 @@ export function RecordsChoice({ item, checked, onChange }: RecordsChoiceProps): 
       />
       <span className="min-w-0 break-all">{t('projectRecords.alsoDelete', { folder })}</span>
     </label>
+    </Protected>
   );
 }
 
@@ -62,6 +64,7 @@ export function RecordsGoneList({ item, client, onListed }: RecordsGoneListProps
   // After the render that shows the counts.
   useEffect((): void => { if (shown) onListed(); }, [shown, onListed]);
   return (
+    <Protected level="guarded">
     <section data-testid="settings-recently-deleted-records-gone" className="space-y-1 text-[13px]">
       <h3 className="text-xs font-medium text-muted-foreground">{t('projectRecords.deletedFrom', { folder: recordsFolder(item, locale) })}</h3>
       {current === null ? <p className="text-xs text-muted-foreground">{t('deleteImpact.checking')}</p> : null}
@@ -72,5 +75,6 @@ export function RecordsGoneList({ item, client, onListed }: RecordsGoneListProps
       </ul>
       <p className="text-xs text-muted-foreground">{t('projectRecords.nothingElse')}</p>
     </section>
+    </Protected>
   );
 }
