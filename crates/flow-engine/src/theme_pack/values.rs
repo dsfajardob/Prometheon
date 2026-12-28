@@ -9,6 +9,7 @@ use crate::theme_values::{
     ShadowList, Time, TokenRef, ViewBox, number_from_json,
 };
 
+use super::tokens::token_alias;
 use super::walk::Walk;
 use super::{
     At, R, bounds, field_error, invalid, is_pack_name, items_out_of_bounds, kind_name,
@@ -58,13 +59,21 @@ impl Walk<'_> {
         }
     }
 
-    /// A reference to a color token or to a custom color. An unknown color token is reported
-    /// and its value left out; a custom name the theme does not give is the theme's own error.
+    /// A reference to a color token or to a custom color. An old token name is read through its
+    /// alias; an unknown color token is reported and its value left out; a custom name the
+    /// theme does not give is the theme's own error.
     pub(super) fn reference(&mut self, token: &TokenRef, at: &At) -> R<bool> {
         let c = self.c;
         match token.group() {
             RefGroup::Color => {
                 if c.token("color", token.name()).is_some() {
+                    Ok(true)
+                } else if let Some(canon) = token_alias(c, "color", token.name()) {
+                    self.notes.retarget(
+                        at,
+                        format!("{{color.{}}}", token.name()),
+                        format!("{{color.{canon}}}"),
+                    );
                     Ok(true)
                 } else {
                     self.notes.unknown.push(at.text());
@@ -175,6 +184,13 @@ impl Walk<'_> {
                     .ok_or_else(|| invalid(at, "A font is an object, or {font.<role>}."))?;
                 if c.tokens.get("font").is_some_and(|g| g.contains_key(role)) {
                     Ok(())
+                } else if let Some(canon) = token_alias(c, "font", role) {
+                    self.notes.retarget(
+                        at,
+                        format!("{{font.{role}}}"),
+                        format!("{{font.{canon}}}"),
+                    );
+                    Ok(())
                 } else {
                     Err(invalid(
                         at,
@@ -280,6 +296,9 @@ impl Walk<'_> {
             return self.custom_ref(custom, "color", at);
         }
         if self.c.token("color", name).is_some() {
+            Ok(true)
+        } else if let Some(canon) = token_alias(self.c, "color", name) {
+            self.notes.retarget(at, name.to_owned(), canon.to_owned());
             Ok(true)
         } else if is_pack_name(name) {
             self.notes.unknown.push(at.text());

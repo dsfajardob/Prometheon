@@ -11,6 +11,7 @@ use crate::theme_values::{
     ValueError, ViewBox, number_from_json,
 };
 
+use super::tokens::token_alias;
 use super::{
     AssetFacts, At, Notes, R, bounds, field_error, invalid, items_out_of_bounds, object, same,
     text, value_error,
@@ -40,24 +41,47 @@ pub(super) fn mode_of(block: &str) -> Option<&'static str> {
     }
 }
 
+/// A form of an art (`assets.art.forms`): the key that says it, and the fields it takes.
+pub(super) struct ArtForm {
+    pub(super) name: String,
+    pub(super) key: String,
+    pub(super) fields: BTreeMap<String, FieldSpec>,
+    /// Its fields on a slot of `backdrop.surfaces`, where the form names more
+    /// (`backdrop_fields_of`).
+    pub(super) backdrop: Option<BTreeMap<String, FieldSpec>>,
+    /// The fields that name a sprite of theme.json (the value type `sprite`).
+    pub(super) sprites: BTreeSet<String>,
+}
+
+/// What becomes of an art that breaks the rule of its forms (`assets.art.outcomes`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArtOutcome {
+    /// Refused, `invalid_value`.
+    Refused,
+    /// Left out and listed in `unknown_names`.
+    Unknown,
+    /// Left out and listed among the entries ignored.
+    Ignored,
+}
+
+/// The outcomes of an art that holds two forms, none, or one its slot does not take.
+pub(super) struct ArtOutcomes {
+    pub(super) two_forms: ArtOutcome,
+    pub(super) no_form: ArtOutcome,
+    pub(super) form_not_taken: ArtOutcome,
+}
+
 /// Specs the contract writes in pieces, put together once.
 pub(super) struct Extra {
-    pub(super) picture: BTreeMap<String, FieldSpec>,
-    pub(super) backdrop: BTreeMap<String, FieldSpec>,
-    pub(super) art_vector: BTreeMap<String, FieldSpec>,
-    pub(super) sound: FieldSpec,
+    pub(super) art: Vec<ArtForm>,
+    pub(super) art_outcomes: ArtOutcomes,
+    /// What a sound slot takes (`assets.sounds.value`); `None` in a contract without it.
+    pub(super) sound: Option<FieldSpec>,
     pub(super) fills: FieldSpec,
 }
 
 impl Extra {
     pub(super) fn new(c: &ThemeContract) -> Self {
-        let picture = c.assets.picture.clone();
-        let mut backdrop = picture.clone();
-        backdrop.extend(c.assets.backdrop.clone());
-        let vector = FieldSpec {
-            required: true,
-            ..FieldSpec::of(ValueType::Vector)
-        };
         let fill = FieldSpec {
             values: c
                 .graph
@@ -68,19 +92,101 @@ impl Extra {
             ..FieldSpec::of(ValueType::Choice)
         };
         Self {
-            picture,
-            backdrop,
-            art_vector: BTreeMap::from([("vector".to_owned(), vector)]),
-            sound: FieldSpec {
-                asset_kind: Some("sound".to_owned()),
-                ..FieldSpec::of(ValueType::Asset)
+            art: art_forms(c),
+            art_outcomes: ArtOutcomes {
+                two_forms: art_outcome(c, "two_forms"),
+                no_form: art_outcome(c, "no_form"),
+                form_not_taken: art_outcome(c, "form_not_taken"),
             },
+            sound: c
+                .raw
+                .pointer("/assets/sounds/value")
+                .and_then(|v| FieldSpec::read(v, "/assets/sounds/value").ok()),
             fills: FieldSpec {
                 items: Some(Box::new(fill)),
                 max_items: c.graph.chart_series.max_items,
                 ..FieldSpec::of(ValueType::List)
             },
         }
+    }
+}
+
+/// The forms of an art, as the contract writes them: each its key, its own `fields`, and the
+/// fields of the sections it names (`fields_of`, `backdrop_fields_of`, written with dots).
+fn art_forms(c: &ThemeContract) -> Vec<ArtForm> {
+    let Some(forms) = c
+        .raw
+        .pointer("/assets/art/forms")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let section = |form: &Value, key: &str| {
+        form.get(key).and_then(Value::as_str).and_then(|path| {
+            c.raw
+                .pointer(&format!("/{}/fields", path.replace('.', "/")))
+        })
+    };
+    forms
+        .iter()
+        .filter_map(|(name, form)| {
+            let key = form.get("key")?.as_str()?.to_owned();
+            let mut fields = BTreeMap::new();
+            let mut sprites = BTreeSet::new();
+            read_fields_into(section(form, "fields_of"), &mut fields, &mut sprites);
+            read_fields_into(form.get("fields"), &mut fields, &mut sprites);
+            let backdrop = section(form, "backdrop_fields_of").map(|more| {
+                let mut all = fields.clone();
+                read_fields_into(Some(more), &mut all, &mut sprites);
+                all
+            });
+            Some(ArtForm {
+                name: name.clone(),
+                key,
+                fields,
+                backdrop,
+                sprites,
+            })
+        })
+        .collect()
+}
+
+/// The descriptors of an object of fields: a field of the type `sprite` is set apart, a note
+/// written as text is skipped, and a descriptor this core cannot read is left out (a field
+/// that names it is then reported, never refused).
+fn read_fields_into(
+    raw: Option<&Value>,
+    fields: &mut BTreeMap<String, FieldSpec>,
+    sprites: &mut BTreeSet<String>,
+) {
+    for (key, v) in raw.and_then(Value::as_object).into_iter().flatten() {
+        if v.get("type").and_then(Value::as_str) == Some("sprite") {
+            sprites.insert(key.clone());
+        } else if let Ok(spec) = FieldSpec::read(v, key) {
+            fields.insert(key.clone(), spec);
+        }
+    }
+}
+
+/// One outcome of `assets.art.outcomes`. A contract without it refuses the art, as a contract
+/// before 1.2 did.
+fn art_outcome(c: &ThemeContract, case: &str) -> ArtOutcome {
+    let outcome = c
+        .raw
+        .pointer("/assets/art/outcomes")
+        .and_then(|o| o.get(case));
+    match outcome
+        .and_then(|o| o.get("outcome"))
+        .and_then(Value::as_str)
+    {
+        Some("ignored") => match outcome
+            .and_then(|o| o.get("reported_in"))
+            .and_then(Value::as_str)
+        {
+            Some("unknown_names") | None => ArtOutcome::Unknown,
+            Some(_) => ArtOutcome::Ignored,
+        },
+        Some(_) | None => ArtOutcome::Refused,
     }
 }
 
@@ -326,14 +432,38 @@ impl<'a> Walk<'a> {
         checked.map(|()| true)
     }
 
-    pub(super) fn choice(&mut self, spec: &FieldSpec, v: &Value, at: &At) -> R<bool> {
-        if !spec.allows(v) {
-            return Err(invalid(
-                at,
-                "It is not one of the values the contract gives.",
-            ));
+    /// The key of today for a choice of a part style that picks a token by its key and names
+    /// an old one (`aliases.references`: the font role, radius, elevation or motion token of
+    /// `text.font`, `radius`, `shadow` and `transition`): an alias of a token group whose keys
+    /// hold every value of the choice, to one of those values.
+    pub(super) fn key_alias(&self, spec: &FieldSpec, v: &Value) -> Option<&'a str> {
+        let c = self.c;
+        self.part_flags?;
+        let old = v.as_str()?;
+        let keys: Vec<&str> = spec
+            .values
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<_>>()?;
+        if keys.is_empty() {
+            return None;
         }
-        if let Some(name) = v.as_str()
+        c.tokens
+            .iter()
+            .filter(|(_, group)| keys.iter().all(|k| group.contains_key(*k)))
+            .find_map(|(group, _)| token_alias(c, group, old).filter(|canon| keys.contains(canon)))
+    }
+
+    pub(super) fn choice(&mut self, spec: &FieldSpec, v: &Value, at: &At) -> R<bool> {
+        let alias =
+            if spec.allows(v) {
+                None
+            } else {
+                Some(self.key_alias(spec, v).ok_or_else(|| {
+                    invalid(at, "It is not one of the values the contract gives.")
+                })?)
+            };
+        if let Some(name) = alias.or_else(|| v.as_str())
             && let Some(flag) = spec.value_flags.get(name)
             && let Some(flags) = self.part_flags
             && !flags.contains(flag)
@@ -342,6 +472,9 @@ impl<'a> Walk<'a> {
                 at,
                 "This part does not take this value: it lacks the flag for it.",
             ));
+        }
+        if let (Some(canon), Some(old)) = (alias, v.as_str()) {
+            self.notes.retarget(at, old.to_owned(), canon.to_owned());
         }
         Ok(true)
     }
@@ -425,7 +558,7 @@ impl<'a> Walk<'a> {
         let forms: Vec<&FieldSpec> = spec.forms.values().collect();
         if let Some(choice) = forms
             .iter()
-            .find(|f| f.ty == ValueType::Choice && f.allows(v))
+            .find(|f| f.ty == ValueType::Choice && (f.allows(v) || self.key_alias(f, v).is_some()))
         {
             return self.value_once(choice, v, at);
         }

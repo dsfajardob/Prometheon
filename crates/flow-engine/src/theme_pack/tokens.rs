@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use flow_contracts::{ThemePackTouch, ThemeSizeUnit};
 use serde_json::{Map, Value};
 
+use crate::theme_contract::ThemeContract;
+
 use super::walk::{CustomToken, CustomValue, Walk, mode_of};
 use super::{At, R, invalid, is_pack_name, object, too_large};
 
@@ -236,4 +238,15 @@ pub(super) fn alias_of<'m>(
         .get(&format!("{group}.{key}"))
         .or_else(|| aliases.get(key))
         .map(|canon| canon.rsplit('.').next().unwrap_or(canon))
+}
+
+/// The key of today for a reference to an old token of `group` (`aliases.references`): the
+/// alias is written `<group>.<old key>` to `<group>.<key>`, both in one group, and the key of
+/// today must be a token of the contract.
+pub(super) fn token_alias<'c>(c: &'c ThemeContract, group: &str, key: &str) -> Option<&'c str> {
+    c.aliases
+        .tokens
+        .get(&format!("{group}.{key}"))
+        .and_then(|to| to.strip_prefix(group)?.strip_prefix('.'))
+        .filter(|canon| c.token(group, canon).is_some())
 }

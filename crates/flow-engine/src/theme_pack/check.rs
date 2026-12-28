@@ -208,7 +208,7 @@ pub fn check_theme_pack(
     across.fonts(&facts)?;
 
     // touches, and something to apply.
-    let found = found_touches(&manifest, &theme_value);
+    let found = found_touches(c, &raw_manifest, &manifest, &theme_value);
     let stated: BTreeSet<ThemePackTouch> = manifest.touches.iter().copied().collect();
     if stated != found {
         return Err(ThemePackRefusal::TouchesMismatch {

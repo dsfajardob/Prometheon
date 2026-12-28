@@ -1,0 +1,20 @@
+{
+  "why": "annotations that name their anchors, even as an empty list, touch layout (touches.found_by): a manifest that does not say so is refused.",
+  "expect": {
+    "code": "touches_mismatch",
+    "stated": [
+      "tokens"
+    ],
+    "found": [
+      "tokens",
+      "layout"
+    ]
+  },
+  "patch": {
+    "theme.json": {
+      "annotations": {
+        "anchors": []
+      }
+    }
+  }
+}

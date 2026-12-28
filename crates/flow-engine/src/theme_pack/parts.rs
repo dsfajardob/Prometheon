@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use flow_contracts::ThemePackTouch;
 use serde_json::{Map, Value};
 
-use crate::theme_contract::PartSpec;
+use crate::theme_contract::{PartSpec, ThemeContract};
 
 use super::walk::{Place, Walk};
 use super::{At, R, invalid, object};
@@ -155,11 +155,14 @@ impl<'a> Walk<'a> {
                 }
                 self.value(property, v, &here)?
             } else if let Some(effect) = c.effects.get(key) {
-                let flagged = part.flags.contains(&effect.flag)
-                    || effect
-                        .or_state
-                        .as_deref()
-                        .is_some_and(|s| place.state == Some(s));
+                // Without the flag, the state of `or_state` opens the effect, and only to the
+                // parts of `or_state_parts` where the contract lists them.
+                let opened = effect
+                    .or_state
+                    .as_deref()
+                    .is_some_and(|s| place.state == Some(s))
+                    && or_state_parts(c, key).is_none_or(|parts| parts.contains(&name));
+                let flagged = part.flags.contains(&effect.flag) || opened;
                 if !flagged {
                     return Err(invalid(
                         &here,
@@ -239,6 +242,17 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
+}
+
+/// The parts the state of an effect's `or_state` opens it to (`or_state_parts`); `None`
+/// where the contract does not narrow it.
+pub(super) fn or_state_parts<'c>(c: &'c ThemeContract, effect: &str) -> Option<Vec<&'c str>> {
+    c.raw
+        .get("effects")?
+        .get(effect)?
+        .get("or_state_parts")?
+        .as_array()
+        .map(|parts| parts.iter().filter_map(Value::as_str).collect())
 }
 
 pub(super) fn in_place(only: &BTreeMap<String, Vec<String>>, place: Place<'_>) -> bool {

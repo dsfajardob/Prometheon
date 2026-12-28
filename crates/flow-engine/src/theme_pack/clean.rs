@@ -28,9 +28,22 @@ pub(super) fn place_mut<'v>(value: &'v mut Value, segs: &[Seg]) -> Option<&'v mu
     })
 }
 
-/// Leaves out what the walk dropped (the deepest and the last first, so list indexes hold),
-/// then writes each alias as the name of today.
+/// Writes each reference that named an old token with the name of today (first, while every
+/// path is as written), leaves out what the walk dropped (the deepest and the last first, so
+/// list indexes hold), then writes each aliased key as the name of today.
 pub(super) fn clean(value: &mut Value, file: &str, notes: &Notes) {
+    for (f, segs, from, to) in &notes.retargets {
+        if f != file {
+            continue;
+        }
+        if let Some(Value::String(text)) = place_mut(value, segs) {
+            if text.trim() == from {
+                text.clone_from(to);
+            } else if from.starts_with('{') {
+                *text = text.replacen(from.as_str(), to, 1);
+            }
+        }
+    }
     let mut drops: Vec<&Vec<Seg>> = notes
         .drop
         .iter()

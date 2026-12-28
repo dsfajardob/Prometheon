@@ -1,9 +1,13 @@
-//! What a pack changes, by the tests of the contract's `touches`.
+//! What a pack changes, by the tests of the contract (`touches.found_by`).
 
 use std::collections::BTreeSet;
 
-use flow_contracts::{ThemeAssetKind, ThemePackManifest, ThemePackTouch};
+use flow_contracts::{ThemePackManifest, ThemePackTouch};
 use serde_json::Value;
+
+use crate::theme_contract::ThemeContract;
+
+use super::kind_name;
 
 /// Every touch, in the order the report lists layers.
 pub(super) const TOUCHES: [ThemePackTouch; 10] = [
@@ -19,56 +23,98 @@ pub(super) const TOUCHES: [ThemePackTouch; 10] = [
     ThemePackTouch::RawCss,
 ];
 
-pub(super) fn holds_any(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_object)
-        .is_some_and(|map| !map.is_empty())
-}
-
-/// What the pack changes, by the tests of the contract's `touches`: what is there counts,
-/// whether this core knows it or not.
+/// What the pack changes, by the tests the contract hands in (`touches.found_by.tests`): a
+/// touch is found when one of its terms holds. The terms look at the files as the author wrote
+/// them, so a name this core does not know counts as well. A touch the contract gives no test
+/// for, or a name this core has no touch for, is never found.
 pub(super) fn found_touches(
+    c: &ThemeContract,
+    raw_manifest: &Value,
     manifest: &ThemePackManifest,
     theme: &Value,
 ) -> BTreeSet<ThemePackTouch> {
-    let has_kind = |kind| manifest.assets.iter().any(|a| a.kind == kind);
-    let blocks = theme.get("tokens").and_then(Value::as_object);
-    let groups = || {
-        blocks
-            .into_iter()
-            .flat_map(|b| b.values())
-            .filter_map(Value::as_object)
-            .flat_map(|g| g.iter())
+    let Some(tests) = c
+        .raw
+        .pointer("/touches/found_by/tests")
+        .and_then(Value::as_object)
+    else {
+        return BTreeSet::new();
     };
-    let tokens = groups().any(|(name, keys)| {
-        if name == "custom" {
-            keys.as_object()
-                .is_some_and(|c| c.values().any(|g| holds_any(Some(g))))
-        } else {
-            holds_any(Some(keys))
-        }
-    });
-    let fonts = groups().any(|(name, keys)| name == "font" && holds_any(Some(keys)))
-        || theme.get("terminal").and_then(|t| t.get("font")).is_some()
-        || has_kind(ThemeAssetKind::Font);
-    let tests = [
-        (ThemePackTouch::Tokens, tokens),
-        (ThemePackTouch::Fonts, fonts),
-        (ThemePackTouch::Icons, manifest.icons.is_some()),
-        (ThemePackTouch::Parts, holds_any(theme.get("parts"))),
-        (ThemePackTouch::Layout, holds_any(theme.get("slots"))),
-        (ThemePackTouch::Graph, holds_any(theme.get("graph"))),
-        (ThemePackTouch::Terminal, holds_any(theme.get("terminal"))),
-        (
-            ThemePackTouch::Images,
-            has_kind(ThemeAssetKind::Image) || manifest.vectors.is_some(),
-        ),
-        (ThemePackTouch::Sounds, has_kind(ThemeAssetKind::Sound)),
-        (ThemePackTouch::RawCss, manifest.raw_css.is_some()),
-    ];
     tests
-        .into_iter()
-        .filter(|(_, found)| *found)
-        .map(|(touch, _)| touch)
+        .iter()
+        .filter_map(|(name, terms)| {
+            let touch: ThemePackTouch = serde_json::from_value(Value::String(name.clone())).ok()?;
+            let found = terms.as_array().is_some_and(|terms| {
+                terms
+                    .iter()
+                    .any(|term| holds(term, raw_manifest, manifest, theme))
+            });
+            found.then_some(touch)
+        })
         .collect()
+}
+
+/// One term (`touches.found_by.terms`): a pointer into theme.json less its `except`, a field
+/// of the manifest, or a kind of asset the manifest lists.
+fn holds(term: &Value, raw_manifest: &Value, manifest: &ThemePackManifest, theme: &Value) -> bool {
+    if let Some(pointer) = term.get("theme").and_then(Value::as_str) {
+        let except: Vec<Vec<String>> = term
+            .get("except")
+            .and_then(Value::as_array)
+            .map(|e| e.iter().filter_map(Value::as_str).map(segments).collect())
+            .unwrap_or_default();
+        return reaches(theme, &segments(pointer), &mut Vec::new(), &except);
+    }
+    if let Some(field) = term.get("manifest").and_then(Value::as_str) {
+        return raw_manifest.get(field).is_some_and(|v| !v.is_null());
+    }
+    if let Some(kind) = term.get("asset_kind").and_then(Value::as_str) {
+        return manifest.assets.iter().any(|a| kind_name(a.kind) == kind);
+    }
+    false
+}
+
+/// The parts of a JSON pointer, unescaped.
+fn segments(pointer: &str) -> Vec<String> {
+    pointer
+        .split('/')
+        .skip(1)
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect()
+}
+
+/// Whether the pointer, in which `*` stands for any key or index, reaches a value that no
+/// pointer of `except` reaches as well.
+fn reaches(value: &Value, rest: &[String], path: &mut Vec<String>, except: &[Vec<String>]) -> bool {
+    let Some((first, rest)) = rest.split_first() else {
+        return !except.iter().any(|e| fits(e, path));
+    };
+    let mut go = |key: String, next: &Value| {
+        path.push(key);
+        let found = reaches(next, rest, path, except);
+        path.pop();
+        found
+    };
+    match value {
+        Value::Object(map) if first == "*" => map.iter().any(|(k, v)| go(k.clone(), v)),
+        Value::Object(map) => map.get(first).is_some_and(|v| go(first.clone(), v)),
+        Value::Array(items) if first == "*" => {
+            items.iter().enumerate().any(|(i, v)| go(i.to_string(), v))
+        }
+        Value::Array(items) => first
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| items.get(i))
+            .is_some_and(|v| go(first.clone(), v)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+/// Whether a pointer with `*` reaches this very place.
+fn fits(pattern: &[String], path: &[String]) -> bool {
+    pattern.len() == path.len()
+        && pattern
+            .iter()
+            .zip(path)
+            .all(|(want, got)| want == "*" || want == got)
 }
