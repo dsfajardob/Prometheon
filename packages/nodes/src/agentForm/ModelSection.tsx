@@ -10,7 +10,7 @@ import type {
   PlanQuotaWindow,
   ProjectId,
 } from '@prometheon/contracts';
-import { FieldErrorText, Icon, NativeSelect, useI18n } from '@prometheon/ui';
+import { FieldErrorText, Icon, NativeSelect, part, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   findHarnessOverview,
@@ -350,6 +350,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                 {t('agentForm.customModelName')}
               </label>
               <input
+                {...part('field', { size: 'md', state: { disabled: submitting, invalid: modelError !== undefined } })}
                 id="agent-custom-model"
                 name="runtime.custom_model"
                 type="text"
@@ -393,6 +394,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
 
       {/* Plan Quota Window Card */}
       <div
+        {...part('well')}
         data-testid="agent-plan-quota-card"
         className={
           quotaWindowsToRender.length > 0
@@ -442,7 +444,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                       ) : null}
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                  <div {...part('progress')} className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
                     <div
                       style={{ width: `${String(clamped)}%` }}
                       className={joinClassNames(

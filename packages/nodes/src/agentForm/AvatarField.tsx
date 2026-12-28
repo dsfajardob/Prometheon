@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import type { AgentId } from '@prometheon/contracts';
-import { FieldErrorText, IdenticonAvatar, Popover, PopoverContent, PopoverTrigger, useI18n } from '@prometheon/ui';
+import { FieldErrorText, IdenticonAvatar, Popover, PopoverContent, PopoverTrigger, part, useI18n } from '@prometheon/ui';
 import { AGENT_ICON_COLORS, AGENT_ICON_GLYPHS, getAgentIconColorMeta } from '../agentHelpers';
 import { joinClassNames } from '../classNames';
 
@@ -98,6 +98,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
             {panel === 'menu' ? (
               <div className="flex flex-col gap-0.5">
                 <button
+                  {...part('menu-item', { tone: 'neutral', state: { disabled: submitting || uploadingAvatar || !canUpload } })}
                   type="button" data-testid="agent-avatar-upload-btn" disabled={submitting || uploadingAvatar || !canUpload}
                   title={!canUpload ? t('agentDialogs.avatar.saveFirst') : undefined}
                   onClick={(): void => { handleOpenChange(false); fileInputRef.current?.click(); }}
@@ -105,9 +106,10 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                 >
                   {t(uploadingAvatar ? 'agentDialogs.avatar.uploading' : 'agentDialogs.avatar.upload')}
                 </button>
-                <button type="button" data-testid="agent-avatar-icon-color-btn" disabled={submitting} onClick={(): void => { setPanel('icon'); }} className={MENU_ITEM}>{t('agentDialogs.avatar.iconColour')}</button>
+                <button {...part('menu-item', { tone: 'neutral', state: { disabled: submitting } })} type="button" data-testid="agent-avatar-icon-color-btn" disabled={submitting} onClick={(): void => { setPanel('icon'); }} className={MENU_ITEM}>{t('agentDialogs.avatar.iconColour')}</button>
                 {hasFile && canUpload ? (
                   <button
+                    {...part('menu-item', { tone: 'danger', state: { disabled: submitting || uploadingAvatar } })}
                     type="button" data-testid="agent-avatar-remove-btn" disabled={submitting || uploadingAvatar}
                     onClick={(): void => { setClientError(null); handleOpenChange(false); onRemoveAvatar(); }}
                     className="flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45"
@@ -119,7 +121,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
             ) : (
               <div className="space-y-2.5 p-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <button type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">{t('agentDialogs.avatar.back')}</button>
+                  <button {...part('button', { variant: 'ghost', size: 'xs' })} type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">{t('agentDialogs.avatar.back')}</button>
                   <span className="text-xs font-medium text-popover-foreground">{t('agentDialogs.avatar.iconColour')}</span>
                 </div>
                 <div>
@@ -127,6 +129,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                   <div className="grid grid-cols-4 gap-1">
                     {AGENT_ICON_GLYPHS.map((glyph) => (
                       <button
+                        {...part('chip', { tone: iconGlyph === glyph ? 'accent' : 'neutral', state: { selected: iconGlyph === glyph } })}
                         key={glyph} type="button" data-testid={`agent-glyph-${glyph}`} onClick={(): void => { onChangeIconGlyph(glyph); }}
                         className={joinClassNames('flex h-8 cursor-pointer items-center justify-center rounded-md font-mono text-xs transition-colors', iconGlyph === glyph ? 'bg-primary/14 text-primary' : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground')}
                       >{glyph}</button>
@@ -138,6 +141,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                   <div className="flex flex-wrap gap-1.5">
                     {AGENT_ICON_COLORS.map((color) => (
                       <button
+                        {...part('chip', { tone: 'neutral', state: { selected: iconColor === color.id } })}
                         key={color.id} type="button" aria-label={`Icon color ${color.label}`} data-testid={`agent-icon-color-${color.id}`}
                         onClick={(): void => { onChangeIconColor(color.id); }}
                         className={joinClassNames('h-5 w-5 cursor-pointer rounded-full transition-[transform,opacity]', color.swatchClassName, iconColor === color.id ? 'scale-110 ring-2 ring-ring/60 ring-offset-2 ring-offset-popover' : 'opacity-75 hover:opacity-100')}
@@ -150,7 +154,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
           </div>
         </PopoverContent>
       </Popover>
-      <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" data-testid="agent-avatar-file-input" disabled={submitting || uploadingAvatar || !canUpload} onChange={handleFileChange} className="sr-only" />
+      <input {...part('field', { size: 'sm', state: { disabled: submitting || uploadingAvatar || !canUpload } })} ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" data-testid="agent-avatar-file-input" disabled={submitting || uploadingAvatar || !canUpload} onChange={handleFileChange} className="sr-only" />
       <FieldErrorText id="agent-avatar-error" message={clientError ?? avatarError} className="max-w-44" />
     </div>
   );

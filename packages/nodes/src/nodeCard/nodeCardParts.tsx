@@ -13,10 +13,11 @@ import {
   Badge,
   NodeStatusBadge,
   QuotaStatusBadge,
+  StatusIndicator,
   TokenChip,
   part,
 } from '@prometheon/ui';
-import type { BadgeTone, UiQuotaKind } from '@prometheon/ui';
+import type { BadgeTone, StatusShape, UiQuotaKind } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import {
   extractQuotaUiProps,
@@ -158,6 +159,28 @@ export function getBannerStatusRuleClass(
   return 'border-b-border';
 }
 
+export function resolveNodeStatusShape(
+  status: NodeRunStatus | undefined,
+  quotaKind: UiQuotaKind | undefined,
+): StatusShape {
+  if (status === 'Failed' || quotaKind === 'Exhausted') {
+    return 'failed';
+  }
+  if (status === 'RolledBack' || quotaKind === 'Warning') {
+    return 'blocked';
+  }
+  if (status === 'Running') {
+    return 'running';
+  }
+  if (status === 'Succeeded') {
+    return 'done';
+  }
+  if (status === 'Skipped' || status === 'Cancelled') {
+    return 'skipped';
+  }
+  return 'idle';
+}
+
 export function getStatusDotPresentation(
   status: NodeRunStatus | undefined,
   quotaKind: UiQuotaKind | undefined,
@@ -246,7 +269,7 @@ export function NodeCardHeaderContent(props: {
 }): ReactElement {
   const { frame, quotaKind, titleClassName } = props;
   const compactTokensLabel = formatCompactTokens(frame.runtime);
-  const statusDot = getStatusDotPresentation(frame.runtime?.status, quotaKind);
+  const statusShape = resolveNodeStatusShape(frame.runtime?.status, quotaKind);
 
   return (
     <>
@@ -280,15 +303,9 @@ export function NodeCardHeaderContent(props: {
           </span>
         ) : null}
         {frame.zoomTier !== 'far' ? frame.headerRight : null}
-        <span
-          {...part('status-glyph', { variant: 'dot', status: frame.partStatus })}
-          aria-hidden="true"
-          data-testid={`node-status-dot-${frame.nodeId}`}
-          className={joinClassNames(
-            'size-[7px] shrink-0 rounded-full',
-            statusDot.dotClass,
-            statusDot.pulse ? 'ring-2 ring-status-running/30 animate-pulse' : '',
-          )}
+        <StatusIndicator
+          shape={statusShape}
+          testId={`node-status-dot-${frame.nodeId}`}
         />
       </div>
     </>

@@ -1,34 +1,4 @@
 {
   "area": "nodes",
-  "counts": {
-    "packages/nodes/src/AgentCard.tsx": {"T2":3,"T3":8},
-    "packages/nodes/src/AgentProfileForm.tsx": {"T2":3,"T3":2},
-    "packages/nodes/src/AssetWorkerFormSection.tsx": {"T2":1},
-    "packages/nodes/src/BaseFlowSlotNode.tsx": {"T2":1,"T3":5},
-    "packages/nodes/src/CustomAgentPanel.tsx": {"T2":2,"T3":8},
-    "packages/nodes/src/FallbackModelsPicker.tsx": {"T2":3},
-    "packages/nodes/src/LoopPackageContainer.tsx": {"T2":1,"T3":6},
-    "packages/nodes/src/ModelControl.tsx": {"T2":3},
-    "packages/nodes/src/OutputContractEditor.tsx": {"T2":3,"T3":3},
-    "packages/nodes/src/OutputPathField.tsx": {"T2":2},
-    "packages/nodes/src/SubFlowFrameNode.tsx": {"T2":4,"T3":5},
-    "packages/nodes/src/TurnGroupContainer.tsx": {"T2":3,"T3":3},
-    "packages/nodes/src/agentForm/AvatarField.tsx": {"T2":7,"T3":1},
-    "packages/nodes/src/agentForm/CustomSourceSection.tsx": {"T2":2},
-    "packages/nodes/src/agentForm/EnvNamesField.tsx": {"T2":2,"T3":1},
-    "packages/nodes/src/agentForm/HarnessCommandsPanel.tsx": {"T3":5},
-    "packages/nodes/src/agentForm/IdentitySection.tsx": {"T2":4,"T3":3},
-    "packages/nodes/src/agentForm/LimitsSection.tsx": {"T2":3},
-    "packages/nodes/src/agentForm/ModelSection.tsx": {"T2":1,"T3":2},
-    "packages/nodes/src/agentForm/PageHeaderSection.tsx": {"T2":3,"T3":3},
-    "packages/nodes/src/agentForm/RunSection.tsx": {"T2":1,"T3":2},
-    "packages/nodes/src/agentForm/SkillsAndToolsSection.tsx": {"T2":2,"T3":1},
-    "packages/nodes/src/agentForm/shared.tsx": {"T2":2,"T3":2},
-    "packages/nodes/src/agentNodePlugin.tsx": {"T2":7,"T3":1},
-    "packages/nodes/src/endNodePlugin.tsx": {"T3":1},
-    "packages/nodes/src/inputNodePlugin.tsx": {"T2":13,"T3":7},
-    "packages/nodes/src/loopControllerNodePlugin.tsx": {"T2":15,"T3":7},
-    "packages/nodes/src/routerNodePlugin.tsx": {"T2":6,"T3":3},
-    "packages/nodes/src/startNodePlugin.tsx": {"T2":1,"T3":2}
-  }
+  "counts": {}
 }

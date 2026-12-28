@@ -11,8 +11,9 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
-import { Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
+import { resolveNodePartStatus } from './NodeCardShell';
 
 function StartNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
@@ -21,6 +22,12 @@ function StartNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: 'start',
+        state: { selected },
+        status: resolveNodePartStatus(runtime?.status),
+      })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
@@ -41,6 +48,7 @@ function StartNodeCard(props: NodeCardProps): ReactElement {
       />
       <span>{node.label || 'Start'}</span>
       <Handle
+        {...part('port', { variant: 'dot', kind: 'output' })}
         type="source"
         position={Position.Right}
         id={CANONICAL_PORTS.START_OUT}
@@ -67,6 +75,7 @@ function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         {t('nodes.start.label')}
       </label>
       <input
+        {...part('field', { size: 'md' })}
         id={`start-label-${node.id}`}
         data-testid={`start-node-label-input-${node.id}`}
         type="text"

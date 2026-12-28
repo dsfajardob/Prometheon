@@ -15,7 +15,7 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 import { parseContractJson } from './jsonValue';
@@ -379,6 +379,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
   if (!('Input' in node.kind)) {
     return (
       <NodeCardShell
+        node={node}
         nodeId={node.id}
         title={node.label}
         kindLabel={t('nodes.slot.input')}
@@ -407,6 +408,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <NodeCardShell
+      node={node}
       nodeId={node.id}
       title={node.label}
       kindLabel={t('nodes.slot.input')}
@@ -568,7 +570,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   function renderValueEditor(value: FlowValue): ReactElement {
     if (value === 'Skip') {
       return (
-        <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
+        <p {...part('alert', { tone: 'neutral' })} className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
           {t('nodes.input.skipHint')}
         </p>
       );
@@ -585,6 +587,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             {t(isCode ? 'nodes.input.codeSnippet' : 'nodes.input.textBrief')}
           </label>
           <textarea
+            {...part('field', { size: 'md' })}
             id={`input-text-${node.id}`}
             rows={isCode ? 6 : 4}
             value={value.Text}
@@ -612,6 +615,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             JSON Payload
           </label>
           <textarea
+            {...part('field', { size: 'md', state: { invalid: jsonError !== null } })}
             id={`input-json-${node.id}`}
             rows={5}
             value={jsonDraft}
@@ -654,6 +658,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               {t('nodes.input.repoPath')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-workspace-repo-${node.id}`}
               type="text"
               value={workspace.repo_root}
@@ -680,6 +685,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               {t('nodes.input.gitRef')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-workspace-ref-${node.id}`}
               type="text"
               value={workspace.hidden_ref}
@@ -706,6 +712,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               {t('nodes.input.baseCommit')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-workspace-sha-${node.id}`}
               type="text"
               value={workspace.commit_sha}
@@ -746,6 +753,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   : 'nodes.input.filename')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-asset-filename-${node.id}`}
               type="text"
               value={asset.filename}
@@ -774,6 +782,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               {t('nodes.input.mime')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-asset-mime-${node.id}`}
               type="text"
               value={asset.mime}
@@ -796,6 +805,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <div className="flex flex-wrap gap-1">
               {mimeSuggestions.map((mime) => (
                 <button
+                  {...part('chip', { tone: asset.mime === mime ? 'accent' : 'neutral', state: { selected: asset.mime === mime } })}
                   key={mime}
                   type="button"
                   onClick={() => {
@@ -830,6 +840,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 {t('nodes.input.assetKind')}
               </label>
               <select
+                {...part('field', { size: 'md' })}
                 id={`input-asset-kind-${node.id}`}
                 value={asset.kind}
                 onChange={(event) => {
@@ -867,6 +878,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 Size (bytes)
               </label>
               <input
+                {...part('field', { size: 'md' })}
                 id={`input-asset-size-${node.id}`}
                 type="number"
                 min={0}
@@ -898,6 +910,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               {t('nodes.input.hash')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-asset-hash-${node.id}`}
               type="text"
               value={asset.hash}
@@ -933,6 +946,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.nodeLabel')}
         </label>
         <input
+          {...part('field', { size: 'md' })}
           id={`input-label-${node.id}`}
           type="text"
           value={node.label}
@@ -955,6 +969,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             const isSelected = currentMediaKind === mediaKind;
             return (
               <button
+                {...part('chip', { tone: isSelected ? 'accent' : 'neutral', state: { pressed: isSelected } })}
                 key={mediaKind}
                 type="button"
                 data-testid={`input-media-kind-${mediaKind}`}

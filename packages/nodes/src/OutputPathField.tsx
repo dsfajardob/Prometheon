@@ -7,7 +7,7 @@ import {
   outsideAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, OutputPathName, OutputPathNames } from '@prometheon/contracts';
-import { Button, FieldErrorText, useI18n } from '@prometheon/ui';
+import { Button, FieldErrorText, part, useI18n } from '@prometheon/ui';
 import { outputPathSentence } from './assetRuleText';
 import { joinClassNames } from './classNames';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
@@ -38,7 +38,7 @@ const CHIP_CLASS =
 /** The pattern that puts `value` inside the asset paths: its folders before the first name in braces, then `/**`. */
 export function assetPathPatternFor(value: string): string {
   const parts = value.split('/');
-  const named = parts.findIndex((part) => part.includes('{'));
+  const named = parts.findIndex((segment) => segment.includes('{'));
   return `${(named < 0 ? parts : parts.slice(0, named)).join('/')}/**`;
 }
 
@@ -82,6 +82,7 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
     <div data-testid="output-path-field" className="flex flex-col gap-1">
       <label htmlFor={id} className="text-xs font-medium text-foreground">{label}</label>
       <input
+        {...part('field', { size: 'md', state: { disabled, invalid: sentence !== null } })}
         ref={inputRef}
         id={id}
         data-testid={id}
@@ -96,6 +97,7 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
       <div className="flex flex-wrap items-center gap-1.5" aria-label={t('nodes.outputPath.insert')}>
         {OUTPUT_PATH_NAMES.map((name) => (
           <button
+            {...part('chip', { tone: 'neutral', state: { disabled } })}
             key={name}
             type="button"
             data-testid={`${id}-name-${name}`}

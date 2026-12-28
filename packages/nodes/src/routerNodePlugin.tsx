@@ -11,7 +11,7 @@ import type {
   PortSchema,
   RouterBranchRule,
 } from '@prometheon/contracts';
-import { Badge, Button, FIELD_CLASS, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, FIELD_CLASS, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
 
 const ROUTER_ACCENT_CLASS: string = 'border-status-accent/40 bg-status-accent/12 text-status-accent';
@@ -91,6 +91,7 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
       minHeightClass="min-h-[78px]"
       headerRight={
         <span
+          {...part('pill', { tone: 'neutral' })}
           data-testid={`router-branch-count-${node.id}`}
           className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs leading-none tabular-nums text-muted-foreground"
         >
@@ -159,6 +160,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label htmlFor={`router-label-input-${node.id}`} className={EDITOR_LABEL_CLASS}>{t('nodes.nodeLabel')}</label>
         <input
+          {...part('field', { size: 'md' })}
           id={`router-label-input-${node.id}`}
           data-testid={`router-label-input-${node.id}`}
           type="text"
@@ -171,6 +173,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label htmlFor={`router-route-field-input-${node.id}`} className={EDITOR_LABEL_CLASS}>{t('nodes.router.routeField')}</label>
         <input
+          {...part('field', { size: 'md' })}
           id={`router-route-field-input-${node.id}`}
           data-testid={`router-route-field-input-${node.id}`}
           type="text"
@@ -205,16 +208,17 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </div>
 
         {routes.length === 0 ? (
-          <p className="rounded-md border border-dashed border-border bg-muted/40 px-2.5 py-2 text-2xs text-muted-foreground">
+          <p {...part('alert', { tone: 'neutral' })} className="rounded-md border border-dashed border-border bg-muted/40 px-2.5 py-2 text-2xs text-muted-foreground">
             {t('nodes.router.noBranches')}
           </p>
         ) : (
           <div className="space-y-2">
             {routes.map((rule, index) => (
-              <div key={rule.id} data-testid={`router-branch-row-${rule.id}`} className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
+              <div {...part('well')} key={rule.id} data-testid={`router-branch-row-${rule.id}`} className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-2xs text-muted-foreground">{`#${String(index + 1)} · port ${rule.target_port ?? rule.id}`}</span>
                   <button
+                    {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                     type="button"
                     data-testid={`router-remove-branch-${rule.id}`}
                     aria-label={t('nodes.router.removeBranch', { n: index + 1 })}
@@ -225,6 +229,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   </button>
                 </div>
                 <input
+                  {...part('field', { size: 'md' })}
                   id={`router-branch-label-${rule.id}`}
                   data-testid={`router-branch-label-${rule.id}`}
                   aria-label={t('nodes.router.branchLabel', { n: index + 1 })}
@@ -235,6 +240,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   className={EDITOR_INPUT_CLASS}
                 />
                 <input
+                  {...part('field', { size: 'md' })}
                   id={`router-branch-when-${rule.id}`}
                   data-testid={`router-branch-when-${rule.id}`}
                   aria-label={t('nodes.router.branchWhen', { n: index + 1 })}
@@ -246,6 +252,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 />
                 <label className="flex cursor-pointer items-center gap-2 text-2xs text-foreground">
                   <input
+                    {...part('checkbox', { state: { checked: rule.is_default } })}
                     type="checkbox"
                     data-testid={`router-branch-default-${rule.id}`}
                     aria-label={t('nodes.router.branchDefault', { n: index + 1 })}

@@ -2,7 +2,7 @@ import type { ChangeEvent, ReactElement } from 'react';
 import type {
   EffortId, FieldProvenance, HarnessId, HarnessOverview, OverrideLayer,
 } from '@prometheon/contracts';
-import { Badge, Button, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import {
   formatEffortLabel, getAvailableEffortsForProvider, getCatalogModelsForProvider,
   getSupportedEffortsForModel, matchSupportedEffort, parseEffortId, pickDefaultHarnessModel,
@@ -118,6 +118,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
       <div className="flex items-center gap-2">
         {allowProviderChange ? (
           <select
+            {...part('field', { size: 'md', state: { disabled } })}
             {...(providerTestId !== undefined ? { 'data-testid': providerTestId } : {})}
             aria-label={t('modelControl.providerFor', { name: targetName })}
             value={provider}
@@ -139,6 +140,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
         ) : null}
 
         <select
+          {...part('field', { size: 'md', state: { disabled } })}
           {...(modelTestId !== undefined ? { 'data-testid': modelTestId } : {})}
           aria-label={t('modelControl.modelFor', { name: targetName })}
           value={currentModel}
@@ -162,6 +164,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
         </select>
 
         <select
+          {...part('field', { size: 'md', state: { disabled: effortDisabled } })}
           {...(effortTestId !== undefined ? { 'data-testid': effortTestId } : {})}
           aria-label={t('modelControl.effortFor', { name: targetName })}
           value={selectedEffortValue ?? ''}

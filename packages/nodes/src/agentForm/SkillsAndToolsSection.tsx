@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { Badge, Icon, useI18n } from '@prometheon/ui';
+import { Badge, Icon, part, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import type { AgentFormValues, AgentNamedItem } from './shared';
 
@@ -46,6 +46,7 @@ export function SkillsAndToolsSection(
               );
               return (
                 <button
+                  {...part('chip', { tone: selected ? 'accent' : 'neutral', state: { selected, disabled: submitting } })}
                   key={skill.id}
                   type="button"
                   disabled={submitting}
@@ -114,6 +115,7 @@ export function SkillsAndToolsSection(
                 className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground"
               >
                 <input
+                  {...part('checkbox', { state: { checked, disabled: submitting } })}
                   id={item.id}
                   type="checkbox"
                   disabled={submitting}
