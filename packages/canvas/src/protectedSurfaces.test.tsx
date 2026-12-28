@@ -17,6 +17,8 @@ import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { AnswerContext, AnswerGatePanel } from './session/AnswerGatePanel';
 import { TurnGateBanner } from './session/TurnGateBanner';
+import { NavStopAlert, NavStopButton } from './shell/nav/NavFooterActions';
+import type { StopEverything } from './shell/nav/useStopEverything';
 import { DeleteImpactDialog } from './settings/DeleteImpactDialog';
 import { PluginInstallBody } from './settings/PluginInstallDialog';
 import { PluginTrustReview } from './settings/PluginTrustReview';
@@ -149,6 +151,7 @@ const HOLD: LimitHoldSummary = {
   affected_agents: ['a1'], moved_agents: [], waiting: [{ invocation_id: 'inv-1', agent_id: 'a1' }],
 };
 const PORT: NotificationPort = { permission: () => 'default', requestPermission: vi.fn(() => Promise.resolve('default' as const)), show: vi.fn(), hasFocus: () => true, focusWindow: vi.fn(), playSound: vi.fn() };
+const STOP: StopEverything = { stopping: false, error: null, hint: 'Ctrl+Shift+X', stop: vi.fn() };
 
 interface Showing {
   /** One way the surface can show: a return path or a state of it. */
@@ -221,6 +224,11 @@ const SHOWINGS: Readonly<Record<string, readonly Showing[]>> = {
   ],
   'packages/canvas/src/NotificationPrompt.tsx': [
     { name: 'its region, asking or not', show: () => { render(<NotificationPrompt settingsClient={null} port={PORT} />); return screen.getByTestId('notification-prompt-region'); } },
+  ],
+  'packages/canvas/src/shell/nav/NavFooterActions.tsx': [
+    { name: 'stop everything button', marksItself: false, show: () => { render(<NavStopButton orientation="vertical" compact={false} stop={STOP} />); return screen.getByTestId('sidebar-stop-everything'); } },
+    { name: 'stop everything button compact with error', marksItself: false, show: () => { render(<NavStopButton orientation="vertical" compact stop={{ ...STOP, error: 'Daemon down', hint: 'Daemon down' }} />); return screen.getByTestId('sidebar-stop-everything'); } },
+    { name: 'stop everything alert', show: () => { render(<NavStopAlert orientation="vertical" compact={false} stop={{ ...STOP, error: 'Daemon down', hint: 'Daemon down' }} />); return screen.getByTestId('sidebar-stop-everything-error'); } },
   ],
 };
 

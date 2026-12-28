@@ -1153,6 +1153,7 @@ export const THEME_PROTECTED_FILES: Readonly<Record<string, ThemeProtectedLevel>
   'packages/ui/src/FieldErrorText.tsx': 'guarded',
   'packages/canvas/src/session/AnswerGatePanel.tsx': 'guarded',
   'packages/canvas/src/session/TurnGateBanner.tsx': 'guarded',
+  'packages/canvas/src/shell/nav/NavFooterActions.tsx': 'guarded',
   'packages/canvas/src/ConnectionStatusStrip.tsx': 'guarded',
   'packages/canvas/src/RecoveryBannerStrip.tsx': 'guarded',
   'packages/canvas/src/components/LimitHoldStrip.tsx': 'guarded',
