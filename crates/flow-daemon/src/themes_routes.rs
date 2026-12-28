@@ -975,7 +975,15 @@ async fn remove(
         let core = CoreThemes::load()?;
         let _writes = store.writing();
         require_installed_id(&store, &core.contract, &id)?;
-        store.remove(&id).map_err(internal)?;
+        let was_bundled = store
+            .open(&id)
+            .ok()
+            .and_then(|f| f.record_as::<ThemePackInstallRecord>())
+            .is_some_and(|r| r.origin == ThemePackOrigin::Bundled);
+        let removed = store.remove(&id).map_err(internal)?;
+        if removed {
+            crate::bundled_themes::mark_bundled_removed_if_bundled(&data_dir, &id, was_bundled);
+        }
         cache_evict(&data_dir, &id);
         Ok(StatusCode::NO_CONTENT)
     })

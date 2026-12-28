@@ -17,7 +17,8 @@
     "active": true,
     "targets": ["app", "dmg", "msi", "nsis", "deb", "appimage"],
     "resources": {
-      "../../packages/canvas/dist/": "dist/"
+      "../../packages/canvas/dist/": "dist/",
+      "bundled-themes/": "bundled-themes/"
     },
     "icon": [
       "icons/32x32.png",
