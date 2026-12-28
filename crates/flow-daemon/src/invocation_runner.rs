@@ -951,6 +951,9 @@ impl InvocationRunner {
         let events: &dyn EventStore = store.db().event_store().as_ref();
         let (started_at, mut clock) = (now_utc_ms(), Instant::now());
         let mut tried_at = started_at;
+        // The prompt is known before anything names the invocation: its parts are kept now, so
+        // a live invocation answers them; the end counts them again for the model it ended on.
+        record_prompt_parts(store, self.harnesses.as_ref(), &req.plan).await;
         let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(&req.plan);
         // An asset worker's files are looked at after each attempt: read before its CLI starts.
