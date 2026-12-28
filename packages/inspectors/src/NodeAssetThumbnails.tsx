@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { isPassiveRasterImageMime } from '@prometheon/contracts';
 import type { AssetCatalogId, AssetCatalogRecord, FlowNode, NodeRuntimeState } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
+import { part, useI18n } from '@prometheon/ui';
 import { buildAssetUrl, extractAssetHandles, formatBytes } from './AssetAndDiffPanel';
 
 export interface NodeAssetThumbnailsProps {
@@ -62,7 +62,7 @@ export function NodeAssetThumbnails(props: NodeAssetThumbnailsProps): ReactEleme
   if (items.length === 0) return null;
   const rowCls = 'flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 p-1.5';
   return (
-    <section data-testid="node-asset-thumbnails" aria-label={t('assetThumbs.aria')} className="space-y-1.5 rounded-md border border-border bg-card p-2.5">
+    <section {...part('panel')} data-testid="node-asset-thumbnails" aria-label={t('assetThumbs.aria')} className="space-y-1.5 rounded-md border border-border bg-card p-2.5">
       <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
         <span className="font-medium text-card-foreground">{t('assetThumbs.title')}</span>
         <span className="tabular-nums">{String(items.length)}</span>
@@ -71,7 +71,7 @@ export function NodeAssetThumbnails(props: NodeAssetThumbnailsProps): ReactEleme
         {items.map((item) => {
           const body = (
             <>
-              <img src={item.src} alt={item.label} loading="lazy" className="h-12 w-12 shrink-0 rounded-sm bg-muted object-cover" />
+              <img {...part('well')} src={item.src} alt={item.label} loading="lazy" className="h-12 w-12 shrink-0 rounded-sm bg-muted object-cover" />
               <div className="min-w-0 flex-1 space-y-0.5 text-left">
                 <p className="truncate font-mono text-2xs font-medium text-card-foreground" title={item.label}>{item.label}</p>
                 <p className="text-3xs tabular-nums text-muted-foreground">{formatBytes(item.sizeBytes)}</p>
@@ -82,8 +82,8 @@ export function NodeAssetThumbnails(props: NodeAssetThumbnailsProps): ReactEleme
           return (
             <li key={item.id} data-testid={`node-asset-thumb-${item.id}`} className="min-w-0">
               {props.onOpenAssets !== undefined ? (
-                <button type="button" onClick={props.onOpenAssets} className={`${rowCls} cursor-pointer transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}>{body}</button>
-              ) : <div className={rowCls}>{body}</div>}
+                <button {...part('row')} type="button" onClick={props.onOpenAssets} className={`${rowCls} cursor-pointer transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}>{body}</button>
+              ) : <div {...part('row')} className={rowCls}>{body}</div>}
             </li>
           );
         })}

@@ -44,6 +44,7 @@ import {
   formatDateTime,
   formatNumber,
   getLocale,
+  part,
   translate,
   useI18n,
   useInvocationRecord,
@@ -116,13 +117,13 @@ export function invocationFacts(inv: InvocationRecord, locale: Locale = getLocal
     old || (counted === 0 && reported != null && value == null);
   const inputMissing = missing(inv.input_tokens, reported?.input_tokens);
   const outputMissing = missing(inv.output_tokens, reported?.output_tokens);
-  const part = (counted: number, gone: boolean, side: 'in' | 'out'): string => {
+  const tokenPart = (counted: number, gone: boolean, side: 'in' | 'out'): string => {
     const name = translate(locale, `inspector.facts.${side}`);
     return gone ? translate(locale, 'inspector.facts.notReported', { name }) : `${formatNumber(counted, locale)} ${name}`;
   };
   const tokens = inputMissing && outputMissing
     ? translate(locale, 'inspector.facts.tokensNotReported')
-    : `${part(inv.input_tokens, inputMissing, 'in')} · ${part(inv.output_tokens, outputMissing, 'out')}`;
+    : `${tokenPart(inv.input_tokens, inputMissing, 'in')} · ${tokenPart(inv.output_tokens, outputMissing, 'out')}`;
   const seconds = formatNumber(inv.duration_ms / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   return translate(locale, 'inspector.facts.thisRun', { seconds, tokens });
 }
@@ -253,7 +254,7 @@ function renderNodeKindMetadata(
         <p className="text-xs text-muted-foreground">
           {t('inspector.inputPayload')}
         </p>
-        <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground">
+        <pre {...part('code')} className="max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground">
           {JSON.stringify(kind.Input.value, null, 2)}
         </pre>
       </div>
@@ -339,6 +340,7 @@ function renderNodeKindMetadata(
             <ul className="mt-1 space-y-1">
               {policy.until_data.map((predicate, index) => (
                 <li
+                  {...part('well')}
                   key={`predicate-${String(index)}`}
                   className="rounded-sm bg-muted px-2 py-1 font-mono text-2xs tabular-nums text-foreground"
                 >
@@ -799,10 +801,11 @@ export function NodeInspectorDrawer(
                       onUpdateNode({ ...node, ui_meta: { ...(node.ui_meta ?? {}), turn_tasks: nextTasks } });
                     };
                     return (
-                      <div key={task.turn_id} data-testid={`inspector-turn-task-row-${task.turn_id}`} className="space-y-1.5 rounded-md border border-border bg-muted/40 p-2">
+                      <div {...part('well')} key={task.turn_id} data-testid={`inspector-turn-task-row-${task.turn_id}`} className="space-y-1.5 rounded-md border border-border bg-muted/40 p-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-card-foreground">{stepTitle}</span>
                           <select
+                            {...part('field', { size: 'xs' })}
                             aria-label={t('inspector.outputTypeFor', { step: stepTitle })}
                             data-testid={`inspector-turn-task-output-${task.turn_id}`}
                             value={task.output_kind ?? ''}
@@ -814,6 +817,7 @@ export function NodeInspectorDrawer(
                           </select>
                         </div>
                         <textarea
+                          {...part('field')}
                           rows={2}
                           aria-label={t('inspector.taskPromptFor', { step: stepTitle })}
                           data-testid={`inspector-turn-task-prompt-${task.turn_id}`}
@@ -877,6 +881,7 @@ export function NodeInspectorDrawer(
             <Panel title={t('inspector.rawOutputs')} testId="inspector-raw-outputs-panel">
               {outputsJson !== null ? (
                 <pre
+                  {...part('code')}
                   data-testid="inspector-raw-outputs"
                   className="max-h-64 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground"
                 >
@@ -920,11 +925,13 @@ export function NodeInspectorDrawer(
         ) : null}
         <NodeAssetThumbnails node={node} runtime={runtime} apiBaseUrl={apiBaseUrl} catalogAssets={catalogAssets} assetContentUrl={assetContentUrl} promptText={composedPrompt?.rendered ?? null} onOpenAssets={(): void => { setActiveTab('assets'); }} />
         <div
+          {...part('tabs')}
           role="tablist"
           aria-label={t('inspector.sections')}
           className="flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
+            {...part('tab')}
             ref={(element): void => {
               tabRefs.current.logs = element;
             }}
@@ -952,6 +959,7 @@ export function NodeInspectorDrawer(
           </button>
 
           <button
+            {...part('tab')}
             ref={(element): void => {
               tabRefs.current.assets = element;
             }}
@@ -986,6 +994,7 @@ export function NodeInspectorDrawer(
           </button>
 
           <button
+            {...part('tab')}
             ref={(element): void => {
               tabRefs.current.details = element;
             }}

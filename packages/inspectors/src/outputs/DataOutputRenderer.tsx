@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ComponentType, ReactElement, ReactNode } from 'react';
 import type { FlowValue, OutputRendererProps, Value } from '@prometheon/contracts';
-import { Badge, Button, ScrollArea, formatCurrency, formatNumber as formatLocaleNumber, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, ScrollArea, formatCurrency, formatNumber as formatLocaleNumber, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale, UseI18nResult } from '@prometheon/ui';
 import { formatBytes } from '../AssetAndDiffPanel';
 import { JsonBlock, OutputFrame } from './OutputFrame';
@@ -67,7 +67,7 @@ export function formatDate(value: number | string, locale: Locale): string {
 function formatText(key: string, text: string, words: Words): ReactNode {
   if (SAFE_URL.test(text)) {
     return (
-      <a href={text} target="_blank" rel="noreferrer noopener" className="break-all text-primary underline decoration-primary/40 underline-offset-2">
+      <a {...part('link')} href={text} target="_blank" rel="noreferrer noopener" className="break-all text-primary underline decoration-primary/40 underline-offset-2">
         {text}
       </a>
     );
@@ -78,7 +78,7 @@ function formatText(key: string, text: string, words: Words): ReactNode {
   if (text.length > FOLD_AT || text.split('\n').length > 4) {
     return (
       <details data-testid="data-output-folded">
-        <summary className="cursor-pointer text-muted-foreground">{words.t('output.folded', { start: text.slice(0, 80).split('\n')[0] ?? '', n: formatLocaleNumber(text.length, words.locale) })}</summary>
+        <summary {...part('row')} className="cursor-pointer text-muted-foreground">{words.t('output.folded', { start: text.slice(0, 80).split('\n')[0] ?? '', n: formatLocaleNumber(text.length, words.locale) })}</summary>
         <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>
       </details>
     );
@@ -142,7 +142,7 @@ function renderJsonView(json: Value, words: Words): ReactElement {
     <ScrollArea className="max-h-96 rounded-md border border-border">
       <table data-testid="data-output-table" className="w-full border-collapse text-left text-xs">
         <thead>
-          <tr className="border-b border-border bg-muted/40 text-muted-foreground">
+          <tr {...part('table-row')} className="border-b border-border bg-muted/40 text-muted-foreground">
             <th scope="col" className="px-2.5 py-1.5 font-medium">{t('output.col.key')}</th>
             <th scope="col" className="px-2.5 py-1.5 font-medium">{t('output.col.type')}</th>
             <th scope="col" className="px-2.5 py-1.5 font-medium">{t('output.col.value')}</th>

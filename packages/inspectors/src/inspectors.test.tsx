@@ -995,8 +995,13 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
         <XtermLogViewer nodeId="node_kiln" logs={logs} testId="themed-xterm" />
       </ThemePreviewProvider>,
     );
+    expect(viewer.getAttribute('data-part')).toBe('terminal');
     expect(viewer.getAttribute('data-resolved-theme')).toBe('light');
     expect(viewer.getAttribute('data-terminal-scheme')).toBe('dark');
+    const kilnContainer = screen.queryByTestId('xterm-container');
+    if (kilnContainer !== null) {
+      expect(kilnContainer.style.backgroundColor).toBe('#050506');
+    }
     expect(screen.getByTestId('xterm-accessible-log').textContent).toContain('first line kept');
     expect(screen.getByTestId('xterm-accessible-log').textContent).toContain('second line kept');
 

@@ -8,7 +8,7 @@ import type {
   GitSnapshot,
   NodeRuntimeState,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, Panel, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Panel, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
 
@@ -298,6 +298,7 @@ function WorkspaceSnapshotCard(
 
   return (
     <div
+      {...part('card')}
       data-testid={`workspace-snapshot-${portId}`}
       className="space-y-2.5 rounded-lg bg-muted/50 p-3"
     >
@@ -452,6 +453,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         return (
           <div className="mt-2 space-y-1">
             <pre
+              {...part('code')}
               data-testid={`asset-preview-${handle.hash}`}
               className="max-h-56 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground whitespace-pre-wrap break-words"
             >
@@ -472,12 +474,14 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
 
   return (
     <div
+      {...part('card')}
       data-testid={`asset-card-${handle.hash}`}
       className="rounded-lg bg-muted/50 p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <a
+            {...part('link')}
             href={assetUrl}
             target="_blank"
             rel="noopener noreferrer"
@@ -507,7 +511,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
 
         <div className="flex items-center gap-1.5">
           {handle.kind === 'Scene' ? (
-            <a href={assetUrl} target="_blank" rel="noopener noreferrer" data-testid={`asset-scene-open-${handle.hash}`} className="inline-flex h-7 items-center justify-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
+            <a {...part('button', { variant: 'primary', size: 'sm' })} href={assetUrl} target="_blank" rel="noopener noreferrer" data-testid={`asset-scene-open-${handle.hash}`} className="inline-flex h-7 items-center justify-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
               {t('assetPanel.openTab')}
             </a>
           ) : null}
@@ -522,6 +526,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
             </Button>
           ) : null}
           <a
+            {...part('button', { variant: 'secondary', size: 'sm' })}
             href={assetUrl}
             download={handle.filename}
             data-testid={`asset-download-${handle.hash}`}
@@ -533,11 +538,11 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
       </div>
 
       {isPassiveRasterImageMime(handle.mime) ? (
-        <img src={assetUrl} alt={handle.filename} loading="lazy" data-testid={`asset-image-${handle.hash}`} className="mt-2 max-h-48 max-w-full rounded-md bg-muted object-contain" />
+        <img {...part('well')} src={assetUrl} alt={handle.filename} loading="lazy" data-testid={`asset-image-${handle.hash}`} className="mt-2 max-h-48 max-w-full rounded-md bg-muted object-contain" />
       ) : isPassiveAudioMime(handle.mime) ? (
         <audio controls preload="metadata" src={assetUrl} aria-label={handle.filename} data-testid={`asset-audio-${handle.hash}`} className="mt-2 w-full" />
       ) : isPassiveVideoMime(handle.mime) ? (
-        <video controls preload="metadata" src={assetUrl} aria-label={handle.filename} data-testid={`asset-video-${handle.hash}`} className="mt-2 max-h-56 w-full rounded-md bg-muted" />
+        <video {...part('well')} controls preload="metadata" src={assetUrl} aria-label={handle.filename} data-testid={`asset-video-${handle.hash}`} className="mt-2 max-h-56 w-full rounded-md bg-muted" />
       ) : null}
 
       {renderInlinePreview()}

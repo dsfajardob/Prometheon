@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import type { SpecDiffLineKind } from '@prometheon/contracts';
-import { Badge, useI18n } from '@prometheon/ui';
+import { Badge, part, useI18n } from '@prometheon/ui';
 
 export interface DiffStatSummary {
   readonly filesChanged: number;
@@ -128,6 +128,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
         <Badge tone="danger" className="tabular-nums">{`-${String(summary.deletions)}`}</Badge>
         {openUrl !== null && openUrl !== undefined ? (
           <a
+            {...part('link')}
             href={openUrl}
             target="_blank"
             rel="noopener noreferrer"
@@ -138,6 +139,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
         ) : null}
       </div>
       <pre
+        {...part('code')}
         data-testid={`diff-preview-${testIdSuffix}`}
         className="max-h-96 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs leading-5"
       >

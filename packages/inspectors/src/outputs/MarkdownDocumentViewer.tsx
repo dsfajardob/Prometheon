@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { casPictureHash, cn, getLocale, translate } from '@prometheon/ui';
+import { casPictureHash, cn, getLocale, part, translate } from '@prometheon/ui';
 import { buildAssetUrl } from '../AssetAndDiffPanel';
 import { MermaidDiagramBlock } from './MermaidDiagramBlock';
 
@@ -114,7 +114,7 @@ function renderInline(text: string, apiBaseUrl: string): ReactNode[] {
     const [whole, code, strong, em, alt, src, label, href] = match;
     const key = String(at);
     if (code !== undefined) {
-      nodes.push(<code key={key} className="rounded-sm bg-muted px-1 font-mono text-[0.9em]">{code.slice(1, -1)}</code>);
+      nodes.push(<code {...part('code')} key={key} className="rounded-sm bg-muted px-1 font-mono text-[0.9em]">{code.slice(1, -1)}</code>);
     } else if (strong !== undefined) {
       nodes.push(<strong key={key} className="font-semibold">{strong.slice(2, -2)}</strong>);
     } else if (em !== undefined) {
@@ -126,7 +126,7 @@ function renderInline(text: string, apiBaseUrl: string): ReactNode[] {
         : <span key={key} data-testid="markdown-blocked-image" className="text-muted-foreground">{translate(getLocale(), 'markdownDoc.imageBlocked', { src })}</span>);
     } else if (label !== undefined && href !== undefined && SAFE_LINK.test(href)) {
       nodes.push(
-        <a key={key} href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline decoration-primary/40 underline-offset-2">
+        <a {...part('link')} key={key} href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline decoration-primary/40 underline-offset-2">
           {label}
         </a>,
       );
@@ -163,6 +163,7 @@ export function MarkdownDocumentViewer(props: MarkdownDocumentViewerProps): Reac
         <nav aria-label={translate(getLocale(), 'markdownDoc.outline')} className="sticky top-0 w-40 shrink-0 space-y-0.5 self-start text-xs">
           {headings.map((heading) => (
             <button
+              {...part('row')}
               key={heading.id}
               type="button"
               data-testid={`markdown-outline-${heading.id}`}
@@ -191,7 +192,7 @@ export function MarkdownDocumentViewer(props: MarkdownDocumentViewerProps): Reac
               );
             case 'code':
               if (block.lang === 'mermaid') return <MermaidDiagramBlock key={key} source={block.text} />;
-              return <pre key={key} className="overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{block.text}</pre>;
+              return <pre {...part('code')} key={key} className="overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{block.text}</pre>;
             case 'list': {
               const items = block.items.map((item, itemIndex) => <li key={String(itemIndex)}>{inline(item)}</li>);
               return block.ordered

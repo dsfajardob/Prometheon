@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { LogLineEntry } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
+import { part, useI18n } from '@prometheon/ui';
 
 export interface UnknownEventsSummary {
   readonly count: number;
@@ -57,7 +57,7 @@ export function UnknownEventsNotice(props: {
       data-testid="inspector-unknown-events"
       className="rounded-md border border-status-warning/40 bg-status-warning/12 px-3 py-2 text-xs text-status-warning"
     >
-      <summary className="cursor-pointer select-none">
+      <summary {...part('row')} className="cursor-pointer select-none">
         <span className="tabular-nums">{t(summary.count === 1 ? 'unknownEvents.said.one' : 'unknownEvents.said.other', { count: summary.count })}</span>
       </summary>
       <div className="mt-2 space-y-2 text-foreground">
@@ -72,7 +72,7 @@ export function UnknownEventsNotice(props: {
           ))}
         </ul>
         {summary.samples.length > 0 ? (
-          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-muted px-2 py-1.5 font-mono text-muted-foreground">
+          <pre {...part('code')} className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-muted px-2 py-1.5 font-mono text-muted-foreground">
             {summary.samples.join('\n')}
           </pre>
         ) : null}
