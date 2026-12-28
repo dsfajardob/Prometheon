@@ -43,8 +43,8 @@ pub(super) const MAX_FOLDER_ENTRIES: usize = 512;
 
 pub(super) type Answer<T> = Result<T, Response>;
 
-pub(super) struct CoreThemes {
-    pub(super) contract: ThemeContract,
+pub(crate) struct CoreThemes {
+    pub(crate) contract: ThemeContract,
     pub(super) contract_hash: Blake3Hash,
     pub(super) base_manifest: ThemePackManifest,
     pub(super) base_theme: ThemePackTheme,
@@ -53,9 +53,21 @@ pub(super) struct CoreThemes {
 }
 
 impl CoreThemes {
-    pub(super) fn load() -> Result<Self, Response> {
-        let (contract, contract_raw) = load_theme_contract().map_err(internal)?;
-        let (base_manifest, base_theme, base_raw) = load_base_theme().map_err(internal)?;
+    pub(crate) fn load_inner(contract_override: Option<&Path>) -> Result<Self, String> {
+        let (contract, contract_raw) = match contract_override {
+            Some(path) => {
+                let bytes = pack_store::read_reference_file(path, 4 * 1024 * 1024)
+                    .map_err(|p| p.sentence(&path.display().to_string()))?;
+                let raw = String::from_utf8(bytes)
+                    .map_err(|_| format!("{} is not UTF-8.", path.display()))?;
+                let parsed = ThemeContract::from_slice(raw.as_bytes()).map_err(|e| {
+                    format!("{} is not a valid theme contract: {e}", path.display())
+                })?;
+                (parsed, raw)
+            }
+            None => load_theme_contract()?,
+        };
+        let (base_manifest, base_theme, base_raw) = load_base_theme()?;
         Ok(Self {
             contract,
             contract_hash: Blake3Hash::new(
@@ -66,6 +78,10 @@ impl CoreThemes {
             base_hash: Blake3Hash::new(blake3::hash(base_raw.as_bytes()).to_hex().to_string()),
             default_pack: load_bundled_default_theme_id(),
         })
+    }
+
+    pub(super) fn load() -> Result<Self, Response> {
+        Self::load_inner(None).map_err(internal)
     }
 }
 
@@ -88,7 +104,7 @@ pub(super) fn unreadable(detail: impl Into<String>) -> ThemePackRefusal {
 }
 
 /// The HTTP status and a safe one-line summary for a refusal. Never quotes a secret or raw file.
-fn worded(refusal: &ThemePackRefusal) -> (StatusCode, String) {
+pub(crate) fn worded(refusal: &ThemePackRefusal) -> (StatusCode, String) {
     use ThemePackRefusal as R;
     let sentence = match refusal {
         R::Unreadable { detail } => detail.clone(),
@@ -231,13 +247,13 @@ fn contains_bidi_or_format(text: &str) -> bool {
     })
 }
 
-pub(super) struct RawFile {
-    pub(super) path: String,
-    pub(super) bytes: Vec<u8>,
-    pub(super) link: bool,
+pub(crate) struct RawFile {
+    pub(crate) path: String,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) link: bool,
 }
 
-fn read_source_folder(
+pub(crate) fn read_source_folder(
     path: &Path,
     contract: &ThemeContract,
 ) -> Result<Vec<RawFile>, ThemePackRefusal> {
@@ -444,7 +460,7 @@ fn unpack_pack_file_value(
 }
 
 /// Reads a `ThemePackSource` JSON value into virtual files.
-pub(super) fn read_source_value(
+pub(crate) fn read_source_value(
     source: &Value,
     contract: &ThemeContract,
 ) -> Result<Vec<RawFile>, ThemePackRefusal> {
@@ -498,11 +514,11 @@ pub(super) fn read_source_value(
 
 /// The exact files that an install writes into `{FLOW_DATA_DIR}/themes/<id>/` (without
 /// `install.json`), sorted by path, with pictures stripped of metadata and trailing bytes.
-pub(super) struct CanonicalPack {
-    pub(super) checked: CheckedThemePack,
-    pub(super) files: Vec<(String, Vec<u8>)>,
-    pub(super) content_hash: Blake3Hash,
-    pub(super) notice: ThemePackNotice,
+pub(crate) struct CanonicalPack {
+    pub(crate) checked: CheckedThemePack,
+    pub(crate) files: Vec<(String, Vec<u8>)>,
+    pub(crate) content_hash: Blake3Hash,
+    pub(crate) notice: ThemePackNotice,
 }
 
 pub(super) fn files_notice_hash(files: &[(String, Vec<u8>)]) -> Blake3Hash {
@@ -543,7 +559,7 @@ pub(super) fn raw_css_notice(
     }
 }
 
-pub(super) fn check_and_prepare(
+pub(crate) fn check_and_prepare(
     core: &CoreThemes,
     raw_files: &[RawFile],
     allow_newer_core_preview: bool,
@@ -680,7 +696,7 @@ pub(super) fn check_and_prepare(
     })
 }
 
-pub(super) fn compile_checked(
+pub(crate) fn compile_checked(
     core: &CoreThemes,
     checked: &CheckedThemePack,
     files: &[(String, Vec<u8>)],

@@ -80,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("THEME_CONTRACT", "theme-contract.json"),
         ("BASE_THEME_MANIFEST", "themes/base/prometheon-theme.json"),
         ("BASE_THEME_JSON", "themes/base/theme.json"),
+        ("BUNDLED_THEMES", "bundled-themes.json"),
     ] {
         let file_path = defs_root.join(rel_path);
         if !file_path.is_file() {

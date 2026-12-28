@@ -20,7 +20,7 @@
 //! - Every refusal answers the one error envelope with `theme_refusal`.
 
 mod media_strip;
-mod pack_io;
+pub(crate) mod pack_io;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -39,7 +39,7 @@ use axum::{
 use flow_contracts::{
     BUILTIN_THEME_ID, Blake3Hash, BuiltinTheme, CompiledThemePack, ExtensionCompatibility,
     ExtensionCoreRange, InstalledThemePack, PACK_INSTALL_RECORD_FILE, PackInstallRecord,
-    THEME_DEFAULT_THEME_FILE, THEME_MANIFEST_FILE, THEME_PACK_BODY_MAX_BYTES,
+    SettingSource, THEME_DEFAULT_THEME_FILE, THEME_MANIFEST_FILE, THEME_PACK_BODY_MAX_BYTES,
     THEME_PACK_ID_MAX_CHARS, THEME_PACK_ID_MIN_CHARS, THEME_PACK_SCHEMA_VERSION, THEME_PACKS_DIR,
     ThemePackId, ThemePackInstallRecord, ThemePackManifest, ThemePackOrigin, ThemePackPreview,
     ThemePackRefusal, ThemePackReport, ThemePackTouch, ThemeSizeUnit, ThemesListResponse,
@@ -114,6 +114,80 @@ pub fn is_theme_asset_file(id: &str, file: &str) -> bool {
 pub async fn recover_theme_packs(data_dir: &Path) {
     let store = PackStore::new(data_dir, THEME_PACKS_DIR);
     let _ = tokio::task::spawn_blocking(move || drop(store.writing())).await;
+}
+
+/// Lists all installed theme packs under `{data_dir}/themes/`, strictly read-only. Returns an
+/// empty list without touching disk when no `themes/` folder exists.
+pub(crate) fn list_installed_packs_readonly(
+    data_dir: &Path,
+) -> Result<Vec<InstalledThemePack>, String> {
+    let store = PackStore::new(data_dir, THEME_PACKS_DIR);
+    let raw_ids = store.ids();
+    if raw_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let core = CoreThemes::load_inner(None)?;
+    Ok(installed_ids(&store, &core.contract)
+        .into_iter()
+        .map(|id| load_installed_pack(data_dir, &store, &core, &id, false).view)
+        .collect())
+}
+
+/// Whether `id` is an installed, usable theme pack under `{data_dir}/themes/`, strictly read-only.
+pub(crate) fn is_installed_pack_usable(data_dir: &Path, id: &str) -> bool {
+    if !is_safe_theme_id(id) || id == BUILTIN_THEME_ID {
+        return false;
+    }
+    let store = PackStore::new(data_dir, THEME_PACKS_DIR);
+    if !store.contains(id) {
+        return false;
+    }
+    let Ok(core) = CoreThemes::load_inner(None) else {
+        return false;
+    };
+    if core.contract.is_reserved_id(id) {
+        return false;
+    }
+    load_installed_pack(data_dir, &store, &core, id, false)
+        .view
+        .unusable
+        .is_none()
+}
+
+/// Resolves the effective `appearance.theme_pack` and which layer decided it (D-101, D-108),
+/// strictly read-only:
+/// - When `user_choice` is `Some("base")`: `("base", User)`.
+/// - When `user_choice` is `Some(id)` and `id` is installed & usable: `(id, User)`.
+/// - When `user_choice` is `Some(id)` and `id` is missing or unusable: `("base", AppDefault)`.
+/// - When `user_choice` is `None`: the configured default pack from `definitions/bundled-themes.json`
+///   when it is installed & usable, else `"base"`, both with `AppDefault`.
+#[must_use]
+pub(crate) fn resolve_effective_theme_pack(
+    data_dir: &Path,
+    user_choice: Option<&ThemePackId>,
+) -> (ThemePackId, SettingSource) {
+    if let Some(chosen) = user_choice {
+        if chosen.as_str() == BUILTIN_THEME_ID {
+            return (ThemePackId::new(BUILTIN_THEME_ID), SettingSource::User);
+        }
+        if is_installed_pack_usable(data_dir, chosen.as_str()) {
+            return (chosen.clone(), SettingSource::User);
+        }
+        return (
+            ThemePackId::new(BUILTIN_THEME_ID),
+            SettingSource::AppDefault,
+        );
+    }
+    if let Some(default_id) = crate::definitions::load_bundled_default_theme_id()
+        && default_id.as_str() != BUILTIN_THEME_ID
+        && is_installed_pack_usable(data_dir, default_id.as_str())
+    {
+        return (default_id, SettingSource::AppDefault);
+    }
+    (
+        ThemePackId::new(BUILTIN_THEME_ID),
+        SettingSource::AppDefault,
+    )
 }
 
 // ----- in-memory compiled theme cache (derived on read, never stored on disk) -----

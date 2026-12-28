@@ -26,3 +26,5 @@ export * from './themeContract.generated';
 export const PAGE_LIMIT_DEFAULT: number = 50;
 /** The most rows one list page holds (`flow_contracts::PAGE_LIMIT_MAX`). */
 export const PAGE_LIMIT_MAX: number = 50;
+/** The built-in theme id (`flow_contracts::BUILTIN_THEME_ID`). */
+export const BUILTIN_THEME_ID = 'base' as const;
