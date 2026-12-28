@@ -1,0 +1,23 @@
+{
+  "why": "F02/F03: a light pack with a dark block nothing would check or draw.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/dark"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "modes": [
+        "light"
+      ]
+    },
+    "theme.json": {
+      "tokens": {
+        "dark": {
+          "color": {
+            "scrim": "oklch(0.1 0 0 / 1)"
+          }
+        }
+      }
+    }
+  }
+}

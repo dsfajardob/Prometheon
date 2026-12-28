@@ -1,0 +1,26 @@
+{
+  "why": "D04: brand mif1 with avif, and a top-level moov that a reader plays as a sequence.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "pic",
+    "cause": "animated"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "pic",
+          "kind": "image",
+          "file": "pic.avif"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "pic.avif": {
+      "$hex": "00000018667479706d696631000000006d69663161766966000000086d6f6f76"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "why": "K06: a scrim on a custom color left out for an unknown name goes too, so nothing is left to use.",
+  "expect": {
+    "code": "nothing_to_use"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "radius": null,
+          "custom": {
+            "color": {
+              "c": "{color.nope}"
+            }
+          },
+          "color": {
+            "scrim": "{custom.c} / 1"
+          }
+        }
+      }
+    }
+  }
+}

@@ -307,10 +307,11 @@ impl FieldSpec {
         let alpha = match map.get("alpha") {
             None => None,
             Some(v) => {
-                let a = object(v, &format!("{at}/alpha"))?;
+                let at = format!("{at}/alpha");
+                let a = object(v, &at)?;
                 Some((
-                    number(member(a, "min", at)?, at)?,
-                    number(member(a, "max", at)?, at)?,
+                    number(member(a, "min", &at)?, &format!("{at}/min"))?,
+                    number(member(a, "max", &at)?, &format!("{at}/max"))?,
                 ))
             }
         };
@@ -756,12 +757,13 @@ impl ThemeContract {
             states: section("states")?
                 .iter()
                 .map(|(k, v)| {
-                    let state = object(v, &format!("/states/{k}"))?;
+                    let at = format!("/states/{k}");
+                    let state = object(v, &at)?;
                     Ok((
                         k.clone(),
                         StateSpec {
-                            pseudo: texts_of(state, "pseudo", "/states")?,
-                            aria: texts_of(state, "aria", "/states")?,
+                            pseudo: texts_of(state, "pseudo", &at)?,
+                            aria: texts_of(state, "aria", &at)?,
                         },
                     ))
                 })
@@ -769,10 +771,8 @@ impl ThemeContract {
             statuses: section("statuses")?
                 .iter()
                 .map(|(k, v)| {
-                    Ok((
-                        k.clone(),
-                        text_of(object(v, "/statuses")?, "token", "/statuses")?,
-                    ))
+                    let at = format!("/statuses/{k}");
+                    Ok((k.clone(), text_of(object(v, &at)?, "token", &at)?))
                 })
                 .collect::<Read<_>>()?,
             tones: texts(member(root, "tones", "")?, "/tones")?,
@@ -800,11 +800,12 @@ impl ThemeContract {
             )?
             .iter()
             .map(|(k, v)| {
-                let anchor = object(v, "/annotations/anchors")?;
+                let at = format!("/annotations/anchors/{k}");
+                let anchor = object(v, &at)?;
                 Ok((
                     k.clone(),
                     AnchorSpec {
-                        key: text_of(anchor, "key", "/annotations/anchors")?,
+                        key: text_of(anchor, "key", &at)?,
                         guarded: flag_of(anchor, "guarded"),
                         surface: anchor
                             .get("surface")

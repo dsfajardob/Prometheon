@@ -1,0 +1,12 @@
+{
+  "why": "A23: a manifest that names name twice, the first a key.",
+  "expect": {
+    "code": "unreadable",
+    "detail": "prometheon-theme.json names one key twice in an object."
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "$text": "{\"schema_version\": 1, \"id\": \"fixture\", \"version\": \"1.0.0\", \"author\": \"Prometheon tests\", \"core\": {\"min\": \"0.1.0\"}, \"contract\": 1, \"modes\": [\"light\", \"dark\"], \"theme\": \"theme.json\", \"touches\": [\"tokens\"], \"name\": \"sk-a1a1a1a1a1a1a1a1a1a1\", \"name\": \"Fixture\"}"
+    }
+  }
+}

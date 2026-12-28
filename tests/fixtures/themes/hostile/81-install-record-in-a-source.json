@@ -1,0 +1,15 @@
+{
+  "why": "C15: an install record with a forged consent and a key, in a pack that is not installed.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "install.json",
+    "cause": "unlisted"
+  },
+  "patch": {
+    "install.json": {
+      "raw_css_confirmed": true,
+      "notice_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "note": "sk-a1a1a1a1a1a1a1a1a1a1"
+    }
+  }
+}
