@@ -1,4 +1,9 @@
 //! Persistence for `{FLOW_DATA_DIR}/library-sources.json` and built-in plugin discovery (HC1, HC2, HC8).
+//!
+//! The user's answers to a plugin's host grants live here and nowhere else, on the installed
+//! plugin's record (`InstalledPluginRecord::grants` for the whole app, `::project_grants` by
+//! project id): no file of a workspace can give a grant, an uninstall ends every answer and a
+//! project the app forgets takes its answers with it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -309,6 +314,112 @@ impl LibraryConfigStore {
             c.plugin_settings.insert(plugin_id.to_owned(), settings);
             (true, c.clone())
         })
+    }
+}
+
+/// What a write of grant answers found.
+#[derive(Debug)]
+pub enum GrantsWrite {
+    NotInstalled,
+    /// The plugin's manifest does not ask for this grant: nothing was written.
+    NotRequested(PluginHostGrant),
+    /// The answers were written; the record as it is now.
+    Written(Box<InstalledPluginRecord>),
+}
+
+impl LibraryConfigStore {
+    /// Replaces the answers of one scope of an installed plugin with `answers` (an empty list
+    /// clears that scope). Every grant must be one the record's manifest asks for.
+    pub fn set_plugin_grants(
+        &self,
+        plugin_id: &PluginId,
+        scope: &PluginGrantScope,
+        answers: &[PluginGrantSetting],
+    ) -> Result<GrantsWrite, DaemonError> {
+        self.mutate(|c| {
+            let mut list = c.installed_plugins.iter_mut().flatten();
+            let Some(record) = list.find(|r| &r.plugin_id == plugin_id) else {
+                return (false, GrantsWrite::NotInstalled);
+            };
+            let requested = record_requested_grants(record);
+            if let Some(a) = answers.iter().find(|a| !requested.contains(&a.grant)) {
+                return (false, GrantsWrite::NotRequested(a.grant));
+            }
+            let answers = (!answers.is_empty()).then(|| answers.to_vec());
+            match (scope, answers) {
+                (PluginGrantScope::App, answers) => record.grants = answers,
+                (PluginGrantScope::Project { project_id }, None) => {
+                    record.project_grants.remove(project_id);
+                }
+                (PluginGrantScope::Project { project_id }, Some(answers)) => {
+                    record.project_grants.insert(project_id.clone(), answers);
+                }
+            }
+            (true, GrantsWrite::Written(Box::new(record.clone())))
+        })
+    }
+
+    /// Drops every plugin's answers for a project the app no longer lists. `true` when any
+    /// answer was dropped.
+    pub fn drop_project_grants(&self, project_id: &ProjectId) -> Result<bool, DaemonError> {
+        self.mutate(|c| {
+            // Every record loses the project's answers: no short circuit.
+            let mut dropped = false;
+            for r in c.installed_plugins.iter_mut().flatten() {
+                dropped |= r.project_grants.remove(project_id).is_some();
+            }
+            (dropped, dropped)
+        })
+    }
+}
+
+/// The host grants an installed plugin asks for, by the manifest the user reviewed.
+#[must_use]
+pub fn record_requested_grants(record: &InstalledPluginRecord) -> Vec<PluginHostGrant> {
+    (record.manifest.as_ref()).map_or_else(Vec::new, flow_engine::requested_host_grants)
+}
+
+/// Keeps only the answers to grants in `requested`: what an update or a roll back leaves of
+/// the answers of the version it replaces.
+pub(crate) fn keep_requested_grants(
+    record: &mut InstalledPluginRecord,
+    requested: &[PluginHostGrant],
+) {
+    let keep = |list: &[PluginGrantSetting]| -> Vec<PluginGrantSetting> {
+        let kept = list.iter().filter(|a| requested.contains(&a.grant));
+        kept.copied().collect()
+    };
+    record.grants = (record.grants.as_deref().map(keep)).filter(|l| !l.is_empty());
+    let projects = std::mem::take(&mut record.project_grants).into_iter();
+    let projects = projects.map(|(id, list)| (id, keep(&list)));
+    record.project_grants = projects.filter(|(_, l)| !l.is_empty()).collect();
+}
+
+/// A plugin's grants as the user sees them: what it asks for, the answers for the whole app
+/// and, with `project`, that project's, and what holds there. A project's answer wins over the
+/// app's either way; with no answer a grant is not given.
+#[must_use]
+pub fn plugin_grants_view(
+    requested: Vec<PluginHostGrant>,
+    record: Option<&InstalledPluginRecord>,
+    project: Option<&ProjectId>,
+) -> PluginGrantsView {
+    let app = record.and_then(|r| r.grants.clone()).unwrap_or_default();
+    let of_project = |p: &ProjectId| record.and_then(|r| r.project_grants.get(p).cloned());
+    let project = project.map(|p| of_project(p).unwrap_or_default());
+    let answer = |list: &[PluginGrantSetting], grant: PluginHostGrant| {
+        list.iter().find(|a| a.grant == grant).map(|a| a.allowed)
+    };
+    let holds = |grant: &PluginHostGrant| {
+        let here = project.as_deref().and_then(|list| answer(list, *grant));
+        here.or_else(|| answer(&app, *grant)).unwrap_or(false)
+    };
+    let effective = requested.iter().copied().filter(holds).collect();
+    PluginGrantsView {
+        requested,
+        app,
+        project,
+        effective,
     }
 }
 

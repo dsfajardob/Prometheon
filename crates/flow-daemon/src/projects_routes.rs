@@ -903,6 +903,9 @@ async fn delete_project(
             }],
         ));
     }
+    // A removed project that is added again comes back as itself, so its grant answers go now:
+    // the user is asked again (the answers live on the plugins' install records only).
+    crate::library_db::LibraryConfigStore::new(&state.data_dir).drop_project_grants(&project_id)?;
     // The entry stays, marked removed: its store is still summed in the consumption dashboard
     // until it is forgotten for good.
     let removed = state
@@ -933,6 +936,9 @@ async fn forget_project(
         return Err(Spec002ApiError::not_found(why));
     };
     crate::retention::delete_removed_project_branches(&state, &entry).await?;
+    // Its plugins' grant answers go with it (also those of a project removed before they were
+    // dropped at removal).
+    crate::library_db::LibraryConfigStore::new(&state.data_dir).drop_project_grants(&project_id)?;
     if state.db.forget_removed_workspace(&project_id).await? {
         state.workspaces.evict(&entry.root_path).await;
     }

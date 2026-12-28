@@ -215,7 +215,8 @@ async fn boot(tmp: &Path) -> TestResult<Booted> {
     std::fs::write(pkg.join("prometheon-plugin.json"), manifest.to_string())?;
     let source = json!({"kind": "local_folder", "path": pkg});
     let (_, shown) = call(&d, Method::POST, "/api/plugins/preview", source.clone()).await?;
-    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"]});
+    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"]});
     let (s, b) = call(&d, Method::POST, "/api/plugins/install", install).await?;
     assert_eq!(s, 201, "{b}");
     let ws = tmp.join("ws");

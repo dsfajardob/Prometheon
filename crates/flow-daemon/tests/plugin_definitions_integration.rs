@@ -123,7 +123,8 @@ async fn install(d: &RunningDaemon, source: &Value) -> TestResult<(StatusCode, V
         return Ok((status, preview));
     }
     let req = json!({ "source": source, "approved_review_hash": preview["review_hash"],
-                      "expected_pin": preview["pin"] });
+                      "expected_pin": preview["pin"],
+                      "confirmed_notice_hash": preview["notice"]["notice_hash"] });
     call(d, Method::POST, "/api/plugins/install", Some(req)).await
 }
 

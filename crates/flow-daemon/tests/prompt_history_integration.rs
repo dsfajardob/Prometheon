@@ -357,7 +357,8 @@ async fn adopt_records_the_experiment_over_the_original_and_undo_needs_its_revis
         Some(source.clone()),
     )
     .await?;
-    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"]});
+    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"]});
     let (st, b) = send(&d, Method::POST, "/api/plugins/install", Some(install)).await?;
     assert_eq!(st, StatusCode::CREATED, "{b}");
     let ws = tmp.path().join("ws");

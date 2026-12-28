@@ -1678,7 +1678,8 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
         Some(json!({
             "source": echo_src,
             "approved_review_hash": echo_prev["review_hash"],
-            "expected_pin": echo_prev["pin"]
+            "expected_pin": echo_prev["pin"],
+            "confirmed_notice_hash": echo_prev["notice"]["notice_hash"]
         })),
     )
     .await?;
@@ -1733,7 +1734,8 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
         Some(json!({
             "source": mod_src,
             "approved_review_hash": mod_prev["review_hash"],
-            "expected_pin": mod_prev["pin"]
+            "expected_pin": mod_prev["pin"],
+            "confirmed_notice_hash": mod_prev["notice"]["notice_hash"]
         })),
     )
     .await?;

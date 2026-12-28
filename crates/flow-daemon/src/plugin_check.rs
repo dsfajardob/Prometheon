@@ -6,8 +6,9 @@
 )]
 
 //! `flow-daemon plugin check <folder> [--smoke]` (PLUGSDK-01): the offline check of a plugin
-//! folder. It runs the checks preview and install make (`plugins_routes::check_package`) and
-//! prints the compatibility and the trust review. It binds no port and keeps everything in a
+//! folder. It runs the checks preview and install make (`plugins_routes::check_package`, the
+//! texts of the third-party notice included) and prints the compatibility, the notice the user
+//! confirms before install, and the trust review. It binds no port and keeps everything in a
 //! temporary folder: the app data folder it checks against is an empty one, never the user's.
 //!
 //! `--smoke` copies the plugin and makes a temporary workspace, then asks the server for
@@ -24,7 +25,7 @@ use std::{
 use flow_contracts::*;
 use flow_engine::{
     InstalledPluginInput, PluginLayerInputs, library_inject::PLUGIN_ACTION_INVOCATION_KIND,
-    resolve_effective_plugins,
+    plugin_third_party_notice, resolve_effective_plugins,
 };
 use flow_harnesses::{
     MAX_PLUGIN_OUTPUT_BYTES, PluginCallLimits, PluginServerSpec, list_plugin_tools, run_plugin_tool,
@@ -85,6 +86,7 @@ pub async fn run_plugin_check(folder: &Path, smoke: bool) -> Result<String, Chec
     report.push(format!(
         "Compatible with this app (plugin interface {PLUGIN_HOST_API_VERSION})."
     ));
+    report.extend(notice_sentences(&plugin_third_party_notice(m, &p.review)));
     report.push("What it can do:".to_owned());
     report.extend(
         review_sentences(&p.review)
@@ -130,6 +132,32 @@ fn incompatible_sentence(reason: &PluginIncompatibility) -> String {
             plugin_id,
         } => format!("The plugin {plugin_id} already uses the built-in module {host_module}."),
     }
+}
+
+/// The third-party notice as the plain sentences install shows before anything is written.
+fn notice_sentences(n: &PluginThirdPartyNotice) -> Vec<String> {
+    let author = (n.author.as_ref()).map_or_else(
+        || "No stated author.".to_owned(),
+        |a| format!("Made by {a}, as its manifest says."),
+    );
+    let grant = |g: &PluginHostGrant| match g {
+        PluginHostGrant::RunsStart => "start agent runs, which spend your own CLI subscriptions",
+        PluginHostGrant::RecordsRead => {
+            "read this project's sessions and past runs, through the runs it starts"
+        }
+        PluginHostGrant::DefinitionsPropose => "propose changes to your agents and flows",
+    };
+    let mut out = vec![
+        "Before install you confirm its notice:".to_owned(),
+        format!("  {author}"),
+        "  It runs programs on this computer, as you.".to_owned(),
+    ];
+    out.extend((n.requested_grants.iter()).map(|g| format!("  It can ask to {} ({g}).", grant(g))));
+    if !n.requested_grants.is_empty() {
+        out.push("  Installing gives none of these: you give each one afterwards.".to_owned());
+    }
+    out.push("  Prometheon has not reviewed it and cannot answer for what it does.".to_owned());
+    out
 }
 
 /// The trust review as the UI's plain sentences (`PluginTrustReview.tsx`), each with its values.

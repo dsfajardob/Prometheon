@@ -133,7 +133,8 @@ impl Env {
         let (_, shown) = self
             .call(Method::POST, "/api/plugins/preview", Some(source.clone()))
             .await?;
-        let req = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+        let req = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+            "confirmed_notice_hash": shown["notice"]["notice_hash"] });
         let (status, body) = self
             .call(Method::POST, "/api/plugins/install", Some(req))
             .await?;
@@ -762,7 +763,8 @@ async fn a_git_plugin_turned_on_for_a_project_is_fetched_there_and_stays_effecti
     let (_, diff) = e
         .call(Method::POST, &update, Some(json!({ "apply": false })))
         .await?;
-    let approve = json!({ "apply": true, "approved_review_hash": diff["review_hash"], "expected_pin": diff["to_pin"] });
+    let approve = json!({ "apply": true, "approved_review_hash": diff["review_hash"], "expected_pin": diff["to_pin"],
+        "confirmed_notice_hash": diff["notice"]["notice_hash"] });
     let (status, applied) = e.call(Method::POST, &update, Some(approve)).await?;
     assert_eq!(status, StatusCode::OK, "{applied}");
     assert!(applied.get("copy_failures").is_none(), "{applied}");
@@ -1179,7 +1181,8 @@ async fn a_config_planted_in_an_old_copy_never_runs_when_the_plugin_is_updated()
     let (_, diff) = e
         .call(Method::POST, &update, Some(json!({ "apply": false })))
         .await?;
-    let approve = json!({ "apply": true, "approved_review_hash": diff["review_hash"], "expected_pin": diff["to_pin"] });
+    let approve = json!({ "apply": true, "approved_review_hash": diff["review_hash"], "expected_pin": diff["to_pin"],
+        "confirmed_notice_hash": diff["notice"]["notice_hash"] });
     let (status, applied) = e.call(Method::POST, &update, Some(approve)).await?;
     assert_eq!(status, StatusCode::OK, "{applied}");
     assert!(applied.get("copy_failures").is_none(), "{applied}");

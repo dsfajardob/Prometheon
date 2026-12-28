@@ -91,7 +91,7 @@ async fn install_plugin(d: &RunningDaemon, dir: &Path) -> TestResult {
     let req = json!({
         "source": source,
         "approved_review_hash": shown["review_hash"],
-        "expected_pin": shown["pin"],
+        "expected_pin": shown["pin"], "confirmed_notice_hash": shown["notice"]["notice_hash"],
     });
     let (st, body) = call(d, Method::POST, "/api/plugins/install", Some(req), None).await?;
     assert_eq!(st, StatusCode::CREATED, "{body}");

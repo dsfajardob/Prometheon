@@ -4,15 +4,16 @@
 use std::collections::BTreeSet;
 
 use flow_contracts::{
-    Blake3Hash, PluginCapabilityKind, PluginCompatibility, PluginHostApiRange, PluginHostModuleId,
-    PluginIncompatibility, PluginKeyValue, PluginSettingField, PluginSettingFieldType, PluginSlot,
-    PluginTrustDiff, PluginTrustReview, PrometheonPluginManifest, is_safe_relative_path,
+    Blake3Hash, PLUGIN_AGENT_SWITCHES_MAX, PluginAgentSwitchDef, PluginCapabilityKind,
+    PluginCompatibility, PluginHostApiRange, PluginHostModuleId, PluginIncompatibility,
+    PluginKeyValue, PluginSettingField, PluginSettingFieldType, PluginSlot, PluginTrustDiff,
+    PluginTrustReview, PrometheonPluginManifest, is_safe_relative_path,
 };
 use serde_json::{Map, Number, Value, json};
 
 use crate::{
     ScannedFileEntry, collect_secret_pattern_hits, custom_program::is_valid_env_var_name,
-    library_scan::check_id,
+    extension_pack::check_pack_manifest_text, library_scan::check_id,
 };
 
 /// Manifest schema versions this host reads.
@@ -157,6 +158,26 @@ fn check_fields(fields: &[PluginSettingField], field: &str) -> Result<(), Plugin
     Ok(())
 }
 
+/// A plugin's agent switches: at most [`PLUGIN_AGENT_SWITCHES_MAX`], each id 1 to 64 of
+/// `a-z 0-9 _` and unique, and the label and description the agent editor shows held like the
+/// texts of the third-party notice (not blank, 200 characters at most, no control character).
+fn check_agent_switches(switches: &[PluginAgentSwitchDef]) -> Result<(), PluginManifestError> {
+    let field = "contributes.agent_switches";
+    check(switches.len() <= PLUGIN_AGENT_SWITCHES_MAX, field)?;
+    let id_byte = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    let shown = |text: &str| check_pack_manifest_text(text).is_ok();
+    let mut ids = BTreeSet::new();
+    for (i, s) in switches.iter().enumerate() {
+        let f = format!("{field}[{i}]");
+        let id_ok = check_id(&s.id, 64, id_byte, id_byte) && ids.insert(s.id.as_str());
+        check(id_ok, &format!("{f}.id"))?;
+        check(shown(&s.label), &format!("{f}.label"))?;
+        let description_ok = s.description.as_deref().is_none_or(shown);
+        check(description_ok, &format!("{f}.description"))?;
+    }
+    Ok(())
+}
+
 fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestError> {
     let id_head = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let id_ok = check_id(&m.plugin_id, 64, id_head, |b| {
@@ -210,8 +231,17 @@ fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestErro
     each(&c.session_templates, "contributes.session_templates", |s| {
         is_path(s)
     })?;
-    let has_tools = !c.actions.is_empty() || !c.context_providers.is_empty();
+    let has_tools =
+        !c.actions.is_empty() || !c.context_providers.is_empty() || c.host_listener.is_some();
     check(!has_tools || m.mcp_server.is_some(), "mcp_server")?;
+    if let Some(listener) = &c.host_listener {
+        let f = "contributes.host_listener";
+        check(is_token(&listener.tool), &format!("{f}.tool"))?;
+        let timeout_ok = (listener.timeout_seconds)
+            .is_none_or(|t| (1..=MAX_ACTION_TIMEOUT_SECONDS).contains(&t));
+        check(timeout_ok, &format!("{f}.timeout_seconds"))?;
+    }
+    check_agent_switches(&c.agent_switches)?;
     let action_ids: BTreeSet<&str> = c.actions.iter().map(|a| a.id.as_str()).collect();
     check(action_ids.len() == c.actions.len(), "contributes.actions")?;
     let provider_ids: BTreeSet<&str> = c.context_providers.iter().map(|p| p.id.as_str()).collect();
@@ -858,5 +888,107 @@ mod tests {
         let unflagged = review_of("/settings_schema/1/permission", json!(false));
         let dropped = diff_trust_reviews(&review, &unflagged);
         assert!(dropped.widens && dropped.added == PluginTrustReview::default());
+    }
+
+    #[test]
+    fn a_manifest_may_ask_for_records_listen_to_the_host_and_declare_switches() {
+        let with = |v: Value| {
+            let v = set(
+                v,
+                "/permissions/uses_grants",
+                json!(["runs.start", "records.read"]),
+            );
+            let listener = json!({ "tool": "on_host_event", "timeout_seconds": 60 });
+            let v = set(v, "/contributes/host_listener", listener);
+            let switches = json!([
+                { "id": "brain_write", "label": "Write notes", "writes": true },
+                { "id": "knowledge_enabled", "label": "Use the project's knowledge",
+                  "description": "Pinned notes open the prompt.", "default_on": true }
+            ]);
+            set(v, "/contributes/agent_switches", switches)
+        };
+        let Ok(manifest) = validate(&with(v2())) else {
+            panic!("the manifest should pass");
+        };
+        let contributes = manifest.contributes.unwrap_or_default();
+        assert_eq!(contributes.agent_switches.len(), 2);
+        assert!(contributes.host_listener.is_some());
+        let switch = |i: usize| json!({ "id": format!("s{i}"), "label": "S" });
+        let long = "x".repeat(201);
+        let cases = [
+            (
+                "/contributes/host_listener/tool",
+                json!("a b"),
+                "contributes.host_listener.tool",
+            ),
+            (
+                "/contributes/host_listener/timeout_seconds",
+                json!(0),
+                "contributes.host_listener.timeout_seconds",
+            ),
+            (
+                "/contributes/agent_switches/0/id",
+                json!("Brain"),
+                "contributes.agent_switches[0].id",
+            ),
+            (
+                "/contributes/agent_switches/1/id",
+                json!("brain_write"),
+                "contributes.agent_switches[1].id",
+            ),
+            (
+                "/contributes/agent_switches/0/id",
+                json!("x".repeat(65)),
+                "contributes.agent_switches[0].id",
+            ),
+            (
+                "/contributes/agent_switches/0/label",
+                json!(" "),
+                "contributes.agent_switches[0].label",
+            ),
+            (
+                "/contributes/agent_switches/1/description",
+                json!(long),
+                "contributes.agent_switches[1].description",
+            ),
+            (
+                "/contributes/agent_switches/0/label",
+                json!("Write\nnotes"),
+                "contributes.agent_switches[0].label",
+            ),
+            (
+                "/contributes/agent_switches",
+                json!((0..9).map(switch).collect::<Vec<_>>()),
+                "contributes.agent_switches",
+            ),
+        ];
+        for (ptr, new, field) in cases {
+            let want = Err(PluginManifestError::InvalidField {
+                field: field.to_owned(),
+            });
+            assert_eq!(
+                validate(&set(with(v2()), ptr, new)).map(|_| ()),
+                want,
+                "{ptr}"
+            );
+        }
+        // A listener is a tool of the plugin's server, so it needs one.
+        let mut serverless = with(v2());
+        if let Some(c) = serverless
+            .get_mut("contributes")
+            .and_then(Value::as_object_mut)
+        {
+            c.remove("actions");
+            c.remove("context_providers");
+            c.insert("surfaces".into(), json!([]));
+        }
+        let serverless = set(serverless, "/mcp_server", Value::Null);
+        let serverless = set(serverless, "/capabilities", json!(["commands"]));
+        assert_eq!(
+            validate(&serverless).map(|_| ()),
+            Err(PluginManifestError::InvalidField {
+                field: "mcp_server".to_owned()
+            })
+        );
     }
 }

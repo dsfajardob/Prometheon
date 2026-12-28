@@ -127,7 +127,8 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
     // The echo fixture, installed, approved and on for the project.
     let source = json!({ "kind": "local_folder", "path": fixtures.join("plugins/echo-plugin") });
     let shown = call(Method::POST, "/api/plugins/preview", source.clone(), None).await?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let installed = call(Method::POST, "/api/plugins/install", install, None).await?;
     let source_id = installed["record"]["source_id"]
         .as_str()
