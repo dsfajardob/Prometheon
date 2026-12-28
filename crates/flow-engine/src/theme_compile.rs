@@ -136,11 +136,33 @@ pub struct GeneratedPicture {
     pub svg: String,
 }
 
+/// One rule wrapped inside a host `@media (<query>)` block (for example
+/// `prefers-reduced-transparency: reduce` or `prefers-reduced-motion: reduce`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaRule {
+    pub query: String,
+    pub rule: Rule,
+}
+
+/// One host `@keyframes <name> { <body> }` block, deduplicated per stylesheet by `name`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keyframe {
+    pub name: String,
+    pub body: String,
+}
+
 /// What an effect module gives back for one effect of one style block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EffectOutput {
     pub rules: Vec<Rule>,
+    /// Rules that belong inside a host `@media (<query>)` block; the compiler groups them so
+    /// each query appears at most once per stylesheet.
+    pub media_rules: Vec<MediaRule>,
+    /// `@keyframes` blocks referenced by `rules`, deduplicated by name across the stylesheet.
+    pub keyframes: Vec<Keyframe>,
     pub pictures: Vec<GeneratedPicture>,
+    /// Effects left out because the part lacks the flag or place, reported in `CompiledTheme`.
+    pub skipped: Vec<String>,
     /// The part needs its own box (`position: relative; isolation: isolate`) for what is
     /// drawn on its pseudo-elements.
     pub isolate: bool,
@@ -579,6 +601,8 @@ pub fn compile_theme(input: &CompileInput<'_>) -> C<CompiledTheme> {
 #[derive(Default)]
 struct PartRules {
     rules: Vec<Rule>,
+    media_rules: Vec<MediaRule>,
+    keyframes: BTreeMap<String, String>,
     /// Parts that need their own box, by name.
     isolate: BTreeSet<String>,
 }
@@ -593,14 +617,18 @@ struct TokenRules {
 }
 
 fn write_rule(out: &mut String, rule: &Rule) {
+    write_rule_indented(out, rule, "");
+}
+
+fn write_rule_indented(out: &mut String, rule: &Rule, indent: &str) {
     if rule.declarations.is_empty() {
         return;
     }
-    let _ = writeln!(out, "{} {{", rule.selector);
+    let _ = writeln!(out, "{indent}{} {{", rule.selector);
     for (property, value) in &rule.declarations {
-        let _ = writeln!(out, "  {property}: {value};");
+        let _ = writeln!(out, "{indent}  {property}: {value};");
     }
-    out.push_str("}\n");
+    let _ = writeln!(out, "{indent}}}");
 }
 
 fn layer_names(c: &ThemeContract) -> C<String> {
@@ -640,8 +668,28 @@ fn stylesheet(cx: &Cx<'_>, tokens: &TokenRules, parts: &PartRules) -> C<String> 
         write_rule(&mut token_body, rule);
     }
     let mut part_body = String::new();
+    for (kf_name, kf_body) in &parts.keyframes {
+        let _ = write!(part_body, "@keyframes {} {{\n{kf_body}}}\n", name(kf_name)?);
+    }
     for rule in &parts.rules {
         write_rule(&mut part_body, rule);
+    }
+    let mut media_groups: BTreeMap<&str, Vec<&Rule>> = BTreeMap::new();
+    for entry in &parts.media_rules {
+        if entry.rule.declarations.is_empty() {
+            continue;
+        }
+        let group = media_groups.entry(entry.query.as_str()).or_default();
+        if !group.contains(&&entry.rule) {
+            group.push(&entry.rule);
+        }
+    }
+    for (query, grouped) in media_groups {
+        let _ = writeln!(part_body, "@media ({query}) {{");
+        for rule in grouped {
+            write_rule_indented(&mut part_body, rule, "  ");
+        }
+        part_body.push_str("}\n");
     }
     if cx.scope.kind != CompileScope::Builtin {
         let mut focus = Rule::new(format!("{} [data-part]:focus-visible", cx.scope.root(None)));
