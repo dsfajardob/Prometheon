@@ -85,22 +85,21 @@ describe('plugin slots (1440x900)', () => {
     await waitFor(() => { expect(screen.getByRole('status').textContent).toBe('Go finished.'); });
   });
 
-  it('opens the form of an action whose arguments have no default, checks it, sends its values, and reads the data again after an action ran', async () => {
+  it('opens the form of an action whose arguments have no default, allows optional args, checks typed bounds, and reads data again after an action ran', async () => {
     const field = { key: 'q', label: 'Q', field_type: 'string' } as const;
     const formOnly = { id: 'ask', label: 'Ask', tool: 't', arguments: [field, { key: 'n', label: 'N', field_type: 'integer', min: 1 } as const] };
     const asked = vi.fn(() => Promise.resolve(ok));
     const { unmount } = render(<PluginViewRenderer surface={surface('f')} actions={[formOnly]} confirmActions={false} host={host({ runAction: asked })} />);
     fireEvent.click(screen.getByTestId('plugin-action-ask'));
     expect(screen.getByTestId('plugin-action-form')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('plugin-form-submit'));
-    expect((await screen.findByTestId('plugin-form-error-q')).textContent).toBe('Fill this in.');
-    fireEvent.change(screen.getByTestId('plugin-form-field-q'), { target: { value: 'hello' } });
+    // Optional arguments may be left empty and are omitted from the sent arguments object.
     fireEvent.change(screen.getByTestId('plugin-form-field-n'), { target: { value: '0' } });
-    expect(screen.getByTestId('plugin-form-error-n').textContent).toBe('At least 1.');
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    expect((await screen.findByTestId('plugin-form-error-n')).textContent).toBe('At least 1.');
     expect(asked).not.toHaveBeenCalled();
     fireEvent.change(screen.getByTestId('plugin-form-field-n'), { target: { value: '2' } });
     fireEvent.click(screen.getByTestId('plugin-form-submit'));
-    await waitFor(() => { expect(asked).toHaveBeenCalledWith('ask', { q: 'hello', n: 2 }); });
+    await waitFor(() => { expect(asked).toHaveBeenCalledWith('ask', { n: 2 }); });
     await waitFor(() => { expect(screen.queryByTestId('plugin-action-form')).toBeNull(); });
     unmount();
     let reads = 0;
@@ -111,6 +110,104 @@ describe('plugin slots (1440x900)', () => {
     fireEvent.click(screen.getByTestId('plugin-action-go'));
     expect(await screen.findByText('read 2')).toBeTruthy();
     expect(runAction).toHaveBeenCalledWith('go', {});
+  });
+
+  it('fills data_file placeholders, hides or empties missing files, sends scope on actions, and populates invocation and definition_setting pickers', async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url.includes('/data/views/path/run_9.json')) {
+        return Promise.resolve(new Response(JSON.stringify({ kind: 'text', text: 'path data' }), { status: 200 }));
+      }
+      if (url.includes('/data/views/bad.json')) {
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'not json', plugin_refusal: { code: 'data_path_refused' } }), { status: 422 }));
+      }
+      if (url.includes('/data/')) {
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'missing' }), { status: 404 }));
+      }
+      if (url.includes('/actions/go')) {
+        return Promise.resolve(new Response(JSON.stringify(ok), { status: 200 }));
+      }
+      if (url.includes('/api/projects/proj/invocations')) {
+        return Promise.resolve(new Response(JSON.stringify([{
+          id: 'inv_1', run_id: 'run_9', node_id: 'n_1', agent_id: 'agt_1', iteration: 1, is_demo: false, succeeded: true,
+          started_at_utc_ms: 1_700_000_000_000, duration_ms: 500, input_tokens: 10, output_tokens: 20, incomplete_metrics: false,
+        }]), { status: 200 }));
+      }
+      if (url.includes('/api/agents')) {
+        return Promise.resolve(new Response(JSON.stringify([{
+          id: 'agt_1', name: 'Writer', role: 'Dev',
+          runtime: { runtime_kind: 'cli_harness', provider: 'ClaudeCode', model: 'sonnet', system_prompt: '', main_prompt: '', tools: { read: true, edit: false, shell: false, web: false, library_item_ids: [] } },
+          output_contract: { kind: 'any' }, budgets: { timeout_secs: 60 }, created_at_utc_ms: 1, updated_at_utc_ms: 1,
+        }]), { status: 200 }));
+      }
+      if (url.endsWith('/api/flows')) {
+        return Promise.resolve(new Response(JSON.stringify([{ id: 'flw_1', name: 'Main Flow', description: '', node_count: 2, edge_count: 1, updated_at_ms: 1 }]), { status: 200 }));
+      }
+      if (url.includes('/api/flows/flw_1')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          id: 'flw_1', name: 'Main Flow', description: '',
+          nodes: [
+            { id: 'n_1', label: 'Draft', kind: { Agent: { agent_id: 'agt_1' } }, position: { x: 0, y: 0 }, inputs: [], outputs: [] },
+            {
+              id: 'n_loop', label: 'Review loop',
+              kind: { LoopController: { policy: { max_iterations: 3, max_duration_ms: null, max_loop_tokens: null, max_run_tokens: null, break_on_quota_warning: false, until_data: [] } } },
+              position: { x: 100, y: 0 }, inputs: [], outputs: [],
+            },
+          ],
+          edges: [],
+          ui_meta: { turns: [], is_template: false, talk_lines: [{ id: 'tl_1', from_node: 'n_1', to_node: 'n_1', purpose: 'Critique' }] },
+        }), { status: 200 }));
+      }
+      return Promise.resolve(new Response('null', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const inspectorScope = { kind: 'inspector', workspace: '/w', nodeId: 'n_1', runId: 'run_9' } as const;
+      const api = createPluginHostApi('http://daemon.test', 'p', 'proj', vi.fn(), undefined, inspectorScope);
+
+      // Placeholder filled from scope.
+      expect(await api.loadData(surface('path', { slot: 'inspector_panel', view: 'text', data_file: 'views/path/{run_id}.json' }))).toEqual({ kind: 'text', text: 'path data', title: null, tone: null, mono: null });
+      // Missing data file answers null instead of throwing.
+      expect(await api.loadData(surface('missing', { slot: 'inspector_panel', view: 'text', data_file: 'views/absent.json' }))).toBeNull();
+      // 422 non-JSON answers PluginViewUnreadable.
+      await expect(api.loadData(surface('bad', { view: 'text', data_file: 'views/bad.json' }))).rejects.toBeInstanceOf(PluginViewUnreadable);
+
+      // Embedded read-only surface hides when its file does not exist yet.
+      const hidden = render(<PluginViewRenderer surface={surface('turn', { slot: 'session_view_section', view: 'text', data_file: 'views/absent.json' })} actions={[]} confirmActions={false} host={api} />);
+      await waitFor(() => { expect(hidden.container.innerHTML).toBe(''); });
+      hidden.unmount();
+
+      // App page or surface with actions shows quiet empty state when file is missing.
+      render(<PluginViewRenderer surface={surface('page', { slot: 'app_page', view: 'text', data_file: 'views/absent.json' })} actions={[]} confirmActions={false} host={api} />);
+      expect((await screen.findByTestId('plugin-view-empty')).textContent).toBe('Nothing to show yet.');
+      expect(screen.queryByTestId('plugin-view-error')).toBeNull();
+
+      // Action call forwards scope to the daemon.
+      await api.runAction('go', { a: 1 });
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://daemon.test/api/plugins/p/actions/go',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ project_id: 'proj', arguments: { a: 1 }, scope: { node_id: 'n_1', run_id: 'run_9' } }),
+        }),
+      );
+
+      // Invocation picker lists project invocations; definition_setting picker covers agent limits, flow nodes, loops, and talk lines.
+      const invChoices = await api.listChoices?.({ kind: 'invocation', agentId: 'agt_1' });
+      expect(invChoices).toHaveLength(1);
+      expect(invChoices?.[0]?.value).toBe('inv_1');
+      expect(invChoices?.[0]?.label).toContain('Writer');
+
+      const allSettings = await api.listChoices?.({ kind: 'definition_setting', promptsOnly: false });
+      const kinds = (allSettings ?? []).map((c) => JSON.stringify(c.value));
+      expect(kinds).toContain(JSON.stringify({ kind: 'agent_system_prompt', agent_id: 'agt_1' }));
+      expect(kinds).toContain(JSON.stringify({ kind: 'limit', limit: { kind: 'agent_max_turns', agent_id: 'agt_1' } }));
+      expect(kinds).toContain(JSON.stringify({ kind: 'flow_node_task', flow_id: 'flw_1', node_id: 'n_1' }));
+      expect(kinds).toContain(JSON.stringify({ kind: 'limit', limit: { kind: 'loop_max_iterations', flow_id: 'flw_1', node_id: 'n_loop' } }));
+      expect(kinds).toContain(JSON.stringify({ kind: 'talk_line', flow_id: 'flw_1', talk_line_id: 'tl_1' }));
+      expect(kinds).toContain(JSON.stringify({ kind: 'limit', limit: { kind: 'talk_line_max_messages', flow_id: 'flw_1', talk_line_id: 'tl_1' } }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reads views and action results through one parser: every part kept, host_event known, a view over a cap or of another kind not drawn', async () => {

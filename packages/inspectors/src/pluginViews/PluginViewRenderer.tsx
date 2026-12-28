@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { PLUGIN_ACTION_ARGUMENTS_MAX_BYTES, PluginViewUnreadable, parsePluginActionAnswer, utf8ByteLength } from '@prometheon/contracts';
 import type {
   PluginActionAnswer, PluginActionCall, PluginActionDef, PluginConfirm, PluginFormField, PluginGraphEdge, PluginHostApi, PluginSettingField,
-  PluginSurfaceDef, PluginTone, PluginToolResult, PluginViewData, Value,
+  PluginSurfaceDef, PluginSurfaceScope, PluginTone, PluginToolResult, PluginViewData, Value,
 } from '@prometheon/contracts';
 import {
   ActionMenu, Alert, AlertDescription, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
@@ -13,6 +13,8 @@ import {
 import { UnifiedDiffViewer } from '../outputs/UnifiedDiffViewer';
 import { FormView, defaultPatternChecker } from './FormView';
 import { MatrixView } from './MatrixView';
+import { ProposalsView } from './ProposalsView';
+import { RunsView } from './RunsView';
 import { StackView } from './StackView';
 import {
   Badges, CallBar, DiffLines, Entries, InlineSlot, PluginViewActionsContext, TONE_TEXT, ToneDot, cellText, formatValue, lineDiff, usePluginViewActions,
@@ -30,7 +32,9 @@ export interface PluginViewRendererProps {
   readonly declaredActions?: readonly PluginActionDef[] | undefined;
   /** The daemon's review says the plugin spends quota: every action asks first. */
   readonly confirmActions: boolean;
-  readonly host: Pick<PluginHostApi, 'loadData' | 'runAction'> & Partial<Pick<PluginHostApi, 'openSurface' | 'listChoices'>>;
+  readonly host: Pick<PluginHostApi, 'loadData' | 'runAction'> & Partial<Pick<PluginHostApi, 'openSurface' | 'listChoices' | 'runs' | 'proposals'>>;
+  /** Where this surface is drawn, forwarded to data placeholder resolution and action scope. */
+  readonly scope?: PluginSurfaceScope | undefined;
   /** Why the surface cannot be read or acted on here (no project open); nothing is loaded then. */
   readonly unavailable?: string | null | undefined;
   /** Runs a form's `pattern`; the app's worker, cut after 50 ms, when missing. */
@@ -38,6 +42,8 @@ export interface PluginViewRendererProps {
 }
 
 const MAX_TABLE_ROWS = 500;
+const MAX_DRAWN_ITEMS = 500;
+const MAX_DRAWN_CARDS = 200;
 /** How long an answer's Undo stays beside its message. */
 const UNDO_MS = 10_000;
 /** Where a surface's own buttons, and the form of an action, are clicked. */
@@ -61,16 +67,20 @@ function outcomeSentence(label: string, result: PluginToolResult): string {
   }
 }
 
-/** The form of an action's argument schema: what a surface button asks before it runs. */
+/**
+ * The form of an action's argument schema: what a surface button asks before it runs.
+ * `PluginSettingField` has no `required` flag, so arguments without defaults stay optional here
+ * and empty values are omitted on send; the plugin's tool checks any mutual requirements.
+ */
 function actionFormFields(action: PluginActionDef): PluginFormField[] {
   return (action.arguments ?? []).map((arg: PluginSettingField): PluginFormField => {
-    const base = { key: arg.key, label: arg.label, required: arg.default_value == null, help: arg.description ?? null, default_value: arg.default_value ?? null };
+    const base = { key: arg.key, label: arg.label, required: false, help: arg.description ?? null, default_value: arg.default_value ?? null };
     const bounds = { min: arg.min ?? null, max: arg.max ?? null };
     switch (arg.field_type) {
       case 'string': return { ...base, field: { type: 'text' } };
       case 'integer': return { ...base, field: { type: 'number', integer: true, ...bounds } };
       case 'number': return { ...base, field: { type: 'number', ...bounds } };
-      case 'boolean': return { ...base, required: false, default_value: arg.default_value ?? false, field: { type: 'boolean' } };
+      case 'boolean': return { ...base, default_value: arg.default_value ?? false, field: { type: 'boolean' } };
       case 'enum': return { ...base, field: { type: 'select', options: (arg.options ?? []).map((o) => ({ value: o, label: o })) } };
       default: return arg.field_type satisfies never;
     }
@@ -190,7 +200,7 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
   const { data, place } = props;
   const prefix = useId();
   const domId = (id: string): string => `${prefix}-${id}`;
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const ctx = usePluginViewActions();
   const { labels, outgoing, nodes } = useMemo(() => {
     const out = new Map<string, PluginGraphEdge[]>();
@@ -201,11 +211,12 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
     return { labels: new Map(data.nodes.map((n) => [n.id, n.label])), outgoing: out, nodes: ordered };
   }, [data]);
   if (data.nodes.length === 0 && data.empty_text != null) return <p className="text-sm text-muted-foreground" data-testid="plugin-view-graph">{data.empty_text}</p>;
+  const shown = nodes.slice(0, MAX_DRAWN_ITEMS);
   return (
     <div className="space-y-2">
       {data.summary != null ? <p className="text-xs text-muted-foreground tabular-nums">{data.summary}</p> : null}
       <ol className="space-y-2 text-sm" data-testid="plugin-view-graph">
-        {nodes.map((node) => {
+        {shown.map((node) => {
           const out = outgoing.get(node.id) ?? [];
           const open = node.open ?? null;
           const nodePlace = `${place}/node:${node.id}`;
@@ -245,6 +256,9 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
           );
         })}
       </ol>
+      {nodes.length > MAX_DRAWN_ITEMS ? (
+        <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_DRAWN_ITEMS, locale), total: formatNumber(nodes.length, locale) })}</p>
+      ) : null}
     </div>
   );
 }
@@ -263,27 +277,34 @@ export function PluginViewBody(props: { readonly data: PluginViewData; readonly 
   switch (data.kind) {
     case 'table':
       return <TableView data={data} place={place} />;
-    case 'key_value':
-      if (data.format === 'tiles') {
-        return (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3" data-testid="plugin-view-key-value">
-            {data.entries.map((e, i) => <StatTile key={i} label={e.label} value={e.value} />)}
-          </div>
-        );
-      }
-      return (
+    case 'key_value': {
+      const shownEntries = data.entries.slice(0, MAX_DRAWN_ITEMS);
+      const list = data.format === 'tiles' ? (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3" data-testid="plugin-view-key-value">
+          {shownEntries.map((e, i) => <StatTile key={i} label={e.label} value={e.value} />)}
+        </div>
+      ) : (
         <dl className="grid grid-cols-[minmax(0,12rem)_1fr] gap-x-4 gap-y-1 text-sm" data-testid="plugin-view-key-value">
-          {data.entries.map((e, i) => [
+          {shownEntries.map((e, i) => [
             <dt key={`k${String(i)}`} className="text-muted-foreground">{e.label}</dt>,
             <dd key={`v${String(i)}`} className="text-foreground tabular-nums">{e.value}</dd>,
           ])}
         </dl>
       );
-    case 'cards':
-      if (data.cards.length === 0 && data.empty_text != null) return <p className="text-sm text-muted-foreground" data-testid="plugin-view-cards">{data.empty_text}</p>;
+      if (data.entries.length <= MAX_DRAWN_ITEMS) return list;
       return (
+        <div className="space-y-2">
+          {list}
+          <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_DRAWN_ITEMS, locale), total: formatNumber(data.entries.length, locale) })}</p>
+        </div>
+      );
+    }
+    case 'cards': {
+      if (data.cards.length === 0 && data.empty_text != null) return <p className="text-sm text-muted-foreground" data-testid="plugin-view-cards">{data.empty_text}</p>;
+      const shownCards = data.cards.slice(0, MAX_DRAWN_CARDS);
+      const grid = (
         <div className="grid grid-cols-2 gap-3" data-testid="plugin-view-cards">
-          {data.cards.map((card, i) => {
+          {shownCards.map((card, i) => {
             const cardPlace = `${place}/card:${String(i)}`;
             const plain = card.badges ?? [];
             return (
@@ -310,6 +331,14 @@ export function PluginViewBody(props: { readonly data: PluginViewData; readonly 
           })}
         </div>
       );
+      if (data.cards.length <= MAX_DRAWN_CARDS) return grid;
+      return (
+        <div className="space-y-2">
+          {grid}
+          <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_DRAWN_CARDS, locale), total: formatNumber(data.cards.length, locale) })}</p>
+        </div>
+      );
+    }
     case 'text': {
       const body = data.mono === true
         ? <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-2 font-mono text-xs text-foreground" data-testid="plugin-view-text">{data.text}</pre>
@@ -354,11 +383,12 @@ export function PluginViewBody(props: { readonly data: PluginViewData; readonly 
         </div>
       );
     }
-    case 'trace':
+    case 'trace': {
       if (data.steps.length === 0 && data.empty_text != null) return <p className="text-sm text-muted-foreground" data-testid="plugin-view-trace">{data.empty_text}</p>;
-      return (
+      const shownSteps = data.steps.slice(0, MAX_DRAWN_ITEMS);
+      const list = (
         <ol className="space-y-1 text-sm" data-testid="plugin-view-trace">
-          {data.steps.map((step, i) => {
+          {shownSteps.map((step, i) => {
             const stepPlace = `${place}/step:${String(i)}`;
             return (
               <li key={i} className="flex gap-3">
@@ -379,6 +409,14 @@ export function PluginViewBody(props: { readonly data: PluginViewData; readonly 
           })}
         </ol>
       );
+      if (data.steps.length <= MAX_DRAWN_ITEMS) return list;
+      return (
+        <div className="space-y-2">
+          {list}
+          <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_DRAWN_ITEMS, locale), total: formatNumber(data.steps.length, locale) })}</p>
+        </div>
+      );
+    }
     case 'graph':
       return <GraphList data={data} place={place} />;
     case 'form':
@@ -387,10 +425,10 @@ export function PluginViewBody(props: { readonly data: PluginViewData; readonly 
       return <MatrixView data={data} place={place} />;
     case 'stack':
       return <StackView data={data} place={place} Body={PluginViewBody} />;
-    // Drawn by the host from its own records (Line C step 7); the data only says which.
     case 'runs':
+      return <RunsView data={data} place={place} />;
     case 'proposals':
-      return null;
+      return <ProposalsView data={data} place={place} />;
     default:
       return data satisfies never;
   }
@@ -426,8 +464,8 @@ interface Presented {
  * over a cap, or of a shape the host cannot read, draws nothing and says so.
  */
 export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement | null {
-  const { surface, actions, declaredActions, confirmActions, host, unavailable = null } = props;
-  const { loadData, runAction, openSurface, listChoices } = host;
+  const { surface, actions, declaredActions, confirmActions, host, scope, unavailable = null } = props;
+  const { loadData, runAction, openSurface, listChoices, runs, proposals } = host;
   const checkPattern = props.checkPattern ?? defaultPatternChecker();
   // The last read and the last action's answer, each for one surface and one host (project):
   // another surface or project counts as not read yet and has no answer.
@@ -447,7 +485,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   useEffect(() => {
     if (unavailable !== null) return undefined;
     let live = true;
-    loadData(surface).then(
+    (scope === undefined ? loadData(surface) : loadData(surface, scope)).then(
       (data) => { if (live) setRead({ surface, loadData, reload: reloads, data, error: null }); },
       (err: unknown) => {
         if (!live) return;
@@ -456,7 +494,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
       },
     );
     return (): void => { live = false; };
-  }, [surface, loadData, unavailable, reloads]);
+  }, [surface, scope, loadData, unavailable, reloads]);
 
   // An Undo is offered for a short while only.
   const undoNotice = notice?.undo != null ? notice : null;
@@ -489,7 +527,12 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   const execute = async (call: PluginActionCall, def: PluginActionDef, place: string, values: Readonly<Record<string, Value>> | undefined): Promise<boolean> => {
     // The confirmation can outlive the project: check again before sending.
     if (running.current || unavailable !== null) return false;
-    const args: Record<string, Value> = { ...(call.arguments ?? {}), ...(values ?? {}) };
+    // In the auto-generated header-action form, empty optional arguments are omitted so typed
+    // schema validation on the daemon does not reject blank optional numbers/enums.
+    const cleaned = place === ACTION_FORM_PLACE && values !== undefined
+      ? Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null && v !== ''))
+      : (values ?? {});
+    const args: Record<string, Value> = { ...(call.arguments ?? {}), ...cleaned };
     if (utf8ByteLength(JSON.stringify(args)) > PLUGIN_ACTION_ARGUMENTS_MAX_BYTES) {
       setNotice({ runAction, text: t('pluginView.argumentsTooLarge'), tone: 'danger', undo: null });
       return false;
@@ -499,7 +542,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
     setNotice(null);
     const label = labelOf(call);
     try {
-      const result = await runAction(call.action, args);
+      const result = await (scope === undefined ? runAction(call.action, args) : runAction(call.action, args, scope));
       let answer: PluginActionAnswer | null = null;
       let unreadable = false;
       if (result.outcome === 'ok' && !result.is_error) {
@@ -550,10 +593,17 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   );
   const ctx: PluginViewActions = {
     run, busy, labelOf, inline: shownInline, hideInline: (): void => { setInline(null); }, renderView, checkPattern, listChoices,
+    runs, proposals, onDataChanged: (): void => { setReloads((n) => n + 1); },
   };
 
   // A stack with no section hides its surface.
   if (data?.kind === 'stack' && data.sections.length === 0) return null;
+  // A read-only embedded surface whose data file does not exist yet (or whose scope lacks a
+  // placeholder id) stays hidden rather than cluttering the screen with an error or empty chrome.
+  const missing = unavailable === null && current !== null && loadError === null && data === null;
+  if (missing && actions.length === 0 && surface.slot !== 'app_page' && shownNotice === null && shownInline === null && shownPresented === null) {
+    return null;
+  }
 
   const blocked = busy || unavailable !== null;
   const choose = (action: PluginActionDef): void => {
@@ -602,8 +652,10 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
           <p className="text-sm text-muted-foreground">{unavailable}</p>
         ) : loadError !== null ? (
           <p className="text-sm text-status-error" data-testid="plugin-view-error">{loadError}</p>
-        ) : data === null ? (
+        ) : current === null ? (
           <p className="text-sm text-muted-foreground">{t('ui.common.loading')}</p>
+        ) : data === null ? (
+          <p className="text-sm text-muted-foreground" data-testid="plugin-view-empty">{t('pluginView.empty')}</p>
         ) : (
           <PluginViewBody data={data} place="view" />
         )}

@@ -1384,6 +1384,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/invocations",
+            format!("/api/projects/{}/invocations", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/invocations/{id}",
             "/api/invocations/inv_missing".to_owned(),
             StatusCode::NOT_FOUND,
@@ -1670,6 +1675,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/previews/{id}/logs",
             "/api/previews/prv_missing/logs".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/languages",
+            "/api/languages".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/languages/{tag}",
+            "/api/languages/es".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/languages/{tag}/catalog",
+            "/api/languages/es/catalog".to_owned(),
             StatusCode::NOT_FOUND,
         ),
     ];

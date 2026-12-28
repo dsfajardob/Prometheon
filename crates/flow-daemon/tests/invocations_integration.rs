@@ -1367,5 +1367,51 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
             .iter()
             .any(|i| i.id == consult_id && i.kind == Some(InvocationKind::Consult))
     );
+
+    // Verify GET /api/projects/{id}/invocations lists the project's non-demo invocations
+    // newest-first, supports agent_id filtering and limit, and 404s unknown projects.
+    let (proj_st, proj_invs): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+        &fx.router,
+        fx.addr,
+        Method::GET,
+        &format!("/api/projects/{}/invocations", fx.project_id),
+        None,
+    )
+    .await?;
+    assert_eq!(proj_st, StatusCode::OK);
+    assert_eq!(proj_invs.len(), 2);
+    let (filt_st, dev_only): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+        &fx.router,
+        fx.addr,
+        Method::GET,
+        &format!(
+            "/api/projects/{}/invocations?agent_id=agt_dev",
+            fx.project_id
+        ),
+        None,
+    )
+    .await?;
+    assert_eq!(filt_st, StatusCode::OK);
+    assert_eq!(dev_only.len(), 1);
+    assert_eq!(dev_only[0].id, "inv_work_1");
+    let (lim_st, one): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+        &fx.router,
+        fx.addr,
+        Method::GET,
+        &format!("/api/projects/{}/invocations?limit=1", fx.project_id),
+        None,
+    )
+    .await?;
+    assert_eq!(lim_st, StatusCode::OK);
+    assert_eq!(one.len(), 1);
+    let (miss_st, _): (StatusCode, Vec<u8>) = req_raw(
+        &fx.router,
+        fx.addr,
+        Method::GET,
+        "/api/projects/prj_unknown/invocations",
+        None,
+    )
+    .await?;
+    assert_eq!(miss_st, StatusCode::NOT_FOUND);
     Ok(())
 }
