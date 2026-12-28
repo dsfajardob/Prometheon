@@ -920,10 +920,46 @@ mod tests {
             "modes": ["light", "dark"], "theme": "theme.json", "touches": ["tokens", "parts"]
         }))?;
         let theme = serde_json::to_vec(&json!({
-            "tokens": { "shared": { "custom": {
-                "color": { "glass-fill": "oklch(0.2 0.01 60 / 0.66)", "glass-solid": "oklch(0.2 0.01 60)" },
-                "number": { "tilt-amt": 1.5 }, "length": { "blur-amt": 20 }
-            } } },
+            "tokens": {
+                "shared": {
+                    "color": { "primary": "oklch(0.565 0 0)" },
+                    "custom": {
+                        "number": { "tilt-amt": 1.5 }, "length": { "blur-amt": 20 }
+                    }
+                },
+                "light": {
+                    "color": {
+                        "background": "oklch(1 0 0)",
+                        "card": "oklch(1 0 0)",
+                        "popover": "oklch(1 0 0)",
+                        "sidebar": "oklch(1 0 0)",
+                        "canvas": "oklch(1 0 0)",
+                        "foreground": "oklch(0 0 0)",
+                        "card-foreground": "oklch(0 0 0)",
+                        "sidebar-foreground": "oklch(0 0 0)",
+                        "primary-foreground": "oklch(1 0 0)"
+                    },
+                    "custom": {
+                        "color": { "glass-fill": "oklch(0.96 0.01 60 / 0.66)", "glass-solid": "oklch(0.96 0.01 60)" }
+                    }
+                },
+                "dark": {
+                    "color": {
+                        "background": "oklch(0 0 0)",
+                        "card": "oklch(0 0 0)",
+                        "popover": "oklch(0 0 0)",
+                        "sidebar": "oklch(0 0 0)",
+                        "canvas": "oklch(0 0 0)",
+                        "foreground": "oklch(1 0 0)",
+                        "card-foreground": "oklch(1 0 0)",
+                        "sidebar-foreground": "oklch(1 0 0)",
+                        "primary-foreground": "oklch(0 0 0)"
+                    },
+                    "custom": {
+                        "color": { "glass-fill": "oklch(0.2 0.01 60 / 0.66)", "glass-solid": "oklch(0.2 0.01 60)" }
+                    }
+                }
+            },
             "parts": parts
         }))?;
         let files = [

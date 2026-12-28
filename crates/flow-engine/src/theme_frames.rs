@@ -1239,10 +1239,10 @@ mod tests {
         json!({
             "shared": {
                 "color": {
-                    "primary": "oklch(0.6 0.16 250)",
+                    "primary": "oklch(0.52 0.16 250)",
                     "border": "oklch(0.5 0.02 250)",
                     "status-error": "oklch(0.55 0.2 25)",
-                    "status-running": "oklch(0.65 0.16 150)"
+                    "status-running": "oklch(0.55 0.16 150)"
                 },
                 "custom": {
                     "color": {
@@ -1258,7 +1258,26 @@ mod tests {
                 },
                 "custom": {
                     "color": {
-                        "tape": "oklch(0.84 0.03 95)"
+                        "tape": "oklch(0.32 0.03 95)"
+                    }
+                }
+            }
+        })
+    }
+
+    fn golden_tokens() -> Value {
+        json!({
+            "shared": {
+                "color": {
+                    "primary": "oklch(0.6 0.16 250)",
+                    "border": "oklch(0.5 0.02 250)",
+                    "status-error": "oklch(0.55 0.2 25)",
+                    "status-running": "oklch(0.65 0.16 150)"
+                },
+                "custom": {
+                    "color": {
+                        "tape": "oklch(0.92 0.03 95)",
+                        "ink": "oklch(0.2 0 0)"
                     }
                 }
             }
@@ -2045,7 +2064,7 @@ mod tests {
     fn golden_generated_svgs_are_deterministic() -> R {
         let h = Harness::new()?;
         let theme_map: Map<String, Value> = serde_json::from_value(json!({
-            "tokens": base_tokens()
+            "tokens": golden_tokens()
         }))?;
         let base_map: Map<String, Value> = h.base.0.clone().into_iter().collect();
         let mv = ModeValues::new(&h.contract, &base_map, &theme_map, "light");
