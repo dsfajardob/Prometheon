@@ -21,6 +21,8 @@ set -- ${CAPTURE_PORTS:-3917 5917 9317}; DAEMON_PORT=$1; VITE_PORT=$2; CDP_PORT=
 W="$OUT/work"
 NODE="$(command -v node)"
 mkdir -p "$W/bin" "$W/ws"
+# The work folder is its own repo, so no screen ever shows an enclosing repository path.
+[ -d "$W/.git" ] || git -c init.defaultBranch=main init -q "$W"
 
 # Stop by port, and only what this script starts (matched by command line).
 stop_all() {

@@ -11,3 +11,4 @@
 - When you find a contract gap, don't invent around it. Report it to the orchestrator in your final report.
 - Final report, short: the commit tip, what was done, the gate exit, anything left or blocked, and any contract gap.
 - Privacy: some proposal pictures (`screens/03-harness-*.jpg` of kiln, bitfire, ink_2) show a local folder path of this machine. Never copy proposal pictures into a theme pack, a fixture or any repo; packs carry only their own assets.
+- More privacy: `05-live` pictures of ink and ink_2 show an account name, and all six proposals' `html/03-harness.html` hold a local path. Never copy proposal html or pictures anywhere; captures must show only the stand-in identity and stand-in paths.
