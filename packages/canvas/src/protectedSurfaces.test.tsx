@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { THEME_PROTECTED_FILES } from '@prometheon/contracts';
@@ -291,6 +292,53 @@ describe('the plugin notices start on Cancel and arm late (§4.3)', () => {
     fireEvent.click(install);
     await flush();
     expect(client.install).toHaveBeenCalledTimes(1);
+  });
+
+  it('Install counts its wait from when it shows, not from when the dialog opened', async () => {
+    vi.useFakeTimers();
+    const client = fakePlugins();
+    showInstall(client);
+    wait(3000); // the location is typed while the dialog is open
+    fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: 'https://example.test/n.git' } });
+    fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
+    await flush();
+    const install = screen.getByTestId('plugin-install-confirm');
+    fireEvent.click(install);
+    wait(ARMED_CONFIRM_DELAY_MS - 1);
+    fireEvent.click(install);
+    await flush();
+    expect(client.install).not.toHaveBeenCalled();
+
+    wait(1);
+    fireEvent.click(install);
+    await flush();
+    expect(client.install).toHaveBeenCalledTimes(1);
+  });
+
+  it('an update answer that replaces an armed one waits again, for a new pin and for a new review', async () => {
+    vi.useFakeTimers();
+    const client = fakePlugins();
+    const body = (preview: PluginUpdatePreview): ReactElement => (
+      <PluginUpdateBody entry={ENTRY} preview={preview} client={client} busy={false} act={vi.fn(runChange)} onDone={vi.fn()} onCancel={vi.fn()} />
+    );
+    const { rerender } = render(body(UPDATE));
+    wait(ARMED_CONFIRM_DELAY_MS);
+    const otherPin: PluginUpdatePreview = { ...UPDATE, to_pin: { kind: 'commit', commit: 'c' } };
+    rerender(body(otherPin));
+    fireEvent.click(screen.getByTestId('plugin-update-confirm'));
+    await flush();
+    expect(client.applyUpdate).not.toHaveBeenCalled();
+
+    wait(ARMED_CONFIRM_DELAY_MS);
+    rerender(body({ ...otherPin, review_hash: 'rh3' }));
+    fireEvent.click(screen.getByTestId('plugin-update-confirm'));
+    await flush();
+    expect(client.applyUpdate).not.toHaveBeenCalled();
+
+    wait(ARMED_CONFIRM_DELAY_MS);
+    fireEvent.click(screen.getByTestId('plugin-update-confirm'));
+    await flush();
+    expect(client.applyUpdate).toHaveBeenCalledWith('a', { apply: true, approved_review_hash: 'rh3', expected_pin: { kind: 'commit', commit: 'c' } });
   });
 
   it('a double click on the update button as it shows updates nothing; once armed, one click does', async () => {
