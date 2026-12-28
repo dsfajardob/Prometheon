@@ -113,9 +113,6 @@ async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effectiv
 
 /// Where a plugin's effectiveness is asked outside a run.
 pub(crate) enum PluginScope<'a> {
-    /// The app: the plugin as listed against the known projects (a Git copy there must still be
-    /// the approved one), with the app layer only.
-    App { known: &'a [PathBuf] },
     /// One project: the plugin as that project's list shows it (a missing Git copy is not
     /// fetched yet), with the app layer, the project's settings file and the project's change to
     /// every agent (`__all__`), the layers that apply to everything in the project. Agent, flow
@@ -131,26 +128,21 @@ pub(crate) struct OnHere {
 }
 
 /// The one effectiveness wrapper over `resolve_effective_plugins` outside a run (the plugin
-/// routes, the host modules' gate and session hook): the plugin as listed for `scope` (Off or On
-/// only, which also keeps a plugin whose manifest names another id, or a host module another
-/// plugin took, out), then the resolver with the scope's layers. `None` unless it is on.
+/// routes and the host API): the plugin as listed for `scope` (Off or On only, which also keeps
+/// a plugin whose manifest names another id out), then the resolver with the scope's layers.
+/// `None` unless it is on.
 pub(crate) async fn effective_for(
     app_data_dir: &std::path::Path,
     scope: PluginScope<'_>,
     id: &str,
 ) -> Option<OnHere> {
-    let (roots, missing_is_drift, project) = match scope {
-        PluginScope::App { known } => (known.to_vec(), false, None),
-        PluginScope::Project(root) => (vec![root.to_path_buf()], true, Some(root)),
-    };
+    let PluginScope::Project(root) = scope;
+    let roots = vec![root.to_path_buf()];
     // An unreadable settings file means no plugin, as in a run (fail closed).
-    let ps = match project {
-        None => ProjectSettingsFile::default(),
-        Some(root) => read_settings(root).await?,
-    };
+    let ps = read_settings(root).await?;
     let cfg = LibraryConfigStore::new(app_data_dir).load().ok()?;
     let (c, i) = (cfg.clone(), id.to_owned());
-    let listed = tokio::task::spawn_blocking(move || listed_in(&c, &roots, missing_is_drift, &i));
+    let listed = tokio::task::spawn_blocking(move || listed_in(&c, &roots, true, &i));
     let entry = listed.await.ok()??;
     // The files must still name this plugin (the manifest-id check), whatever the scope.
     if entry.manifest.plugin_id != id {

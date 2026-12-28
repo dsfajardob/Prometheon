@@ -13,11 +13,10 @@ use flow_contracts::{
     AgentId, ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AssetStore, BackupContentCounts,
     Blake3Hash, BreakReason, CardId, CommitAuthorMode, ComposedSystemPrompt, ContractError,
     ContractResult, DeliveryPolicy, EventStore, FlowGraph, FlowId, FlowSummary, FlowValue,
-    LabReviewId, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
-    RunResultBranch, RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind,
-    TokenUsage, TrialRunSummary, TrialRunView, TurnId, WorkspacePaths, generate_prefixed_ulid,
-    now_utc_ms,
+    NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult, PortId,
+    ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus,
+    RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind, TokenUsage, TrialRunSummary,
+    TrialRunView, TurnId, WorkspacePaths, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{mask_json_text, mask_secrets};
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
@@ -1073,32 +1072,6 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Marks a trial as the run of one Prompt Lab cell.
-    pub async fn set_trial_lab(&self, id: &RunId, lab: &LabRunRef) -> Result<(), DaemonError> {
-        let raw = serde_json::to_string(lab)?;
-        let masked = mask_json_text(&raw);
-        sqlx::query("UPDATE trial_runs SET lab_json = ?1 WHERE run_id = ?2")
-            .bind(masked.as_ref())
-            .bind(id.as_str())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Marks a trial as the one run of a Prompt Lab review.
-    pub async fn set_trial_review(
-        &self,
-        id: &RunId,
-        review: &LabReviewId,
-    ) -> Result<(), DaemonError> {
-        sqlx::query("UPDATE trial_runs SET review_id = ?1 WHERE run_id = ?2")
-            .bind(review.as_str())
-            .bind(id.as_str())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     pub async fn update_trial_output_check(
         &self,
         id: &RunId,
@@ -1139,26 +1112,24 @@ impl WorkspaceDb {
         &self,
         agent_id: &AgentId,
     ) -> Result<Vec<TrialRunSummary>, DaemonError> {
-        type Row8 = (
+        type Row6 = (
             String,
             String,
             i64,
             Option<i64>,
             Option<String>,
             Option<String>,
-            Option<String>,
-            Option<String>,
         );
         let sql =
-            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json,
-                   t.review_id, t.plugin_json FROM trial_runs t JOIN runs r ON r.id = t.run_id
+            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json,
+                   t.plugin_json FROM trial_runs t JOIN runs r ON r.id = t.run_id
                    WHERE t.agent_id = ?1 ORDER BY r.started_at_ms DESC, t.rowid DESC";
-        let rows: Vec<Row8> = sqlx::query_as(sql)
+        let rows: Vec<Row6> = sqlx::query_as(sql)
             .bind(agent_id.as_str())
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter()
-            .map(|(rid, st, started, finished, raw, lab, review, plugin)| {
+            .map(|(rid, st, started, finished, raw, plugin)| {
                 let chk = raw
                     .map(|s| serde_json::from_str::<OutputCheckResult>(&s))
                     .transpose()?;
@@ -1169,8 +1140,6 @@ impl WorkspaceDb {
                     started_at_ms: i64_to_u64(started),
                     finished_at_ms: finished.map(i64_to_u64),
                     passed: chk.as_ref().map(flow_engine::contract_met),
-                    lab: lab.and_then(|s| serde_json::from_str(&s).ok()),
-                    review: review.map(LabReviewId::new),
                     plugin: plugin.and_then(|s| serde_json::from_str(&s).ok()),
                 })
             })

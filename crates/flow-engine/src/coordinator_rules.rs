@@ -20,7 +20,7 @@ use crate::default_cli::resolve_model;
 use crate::overrides::resolve_agent_settings;
 use crate::preferences::validate_preferences;
 use crate::project_rules::resolve_agent_fallbacks;
-use crate::prompt_lab::backtick_fence;
+use crate::prompt_history::backtick_fence;
 
 // ─── Words ──────────────────────────────────────────────────────────────────
 

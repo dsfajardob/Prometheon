@@ -130,8 +130,6 @@ function parseReview(v: unknown, f: string): PluginTrustReview {
     network_hosts: strs(r, 'network_hosts', f), uses_grants: strs(r, 'uses_grants', f),
     spends_quota: r['spends_quota'] === true, script_files: strs(r, 'script_files', f),
     permission_settings: kv.map((e) => { const p = expectRecord(e, f); return { label: str(p, 'label', f), value: str(p, 'value', f) }; }),
-    ...(r['host_module'] != null ? { host_module: str(r, 'host_module', f) } : {}),
-    ...(r['ui_module'] != null ? { ui_module: str(r, 'ui_module', f) } : {}),
     ...(r['tools'] != null ? { tools: strs(r, 'tools', f) } : {}),
     ...(r['definition_files'] != null ? { definition_files: strs(r, 'definition_files', f) } : {}),
     ...(r['data_globs'] != null ? { data_globs: strs(r, 'data_globs', f) } : {}),
@@ -149,10 +147,9 @@ function parseIncompatibility(v: unknown, f: string): PluginIncompatibility {
   switch (r['reason']) {
     case 'unsupported_schema_version': return { reason: 'unsupported_schema_version', schema_version: num(r, 'schema_version', f) };
     case 'host_api_out_of_range': return { reason: 'host_api_out_of_range', min: num(r, 'min', f), max: num(r, 'max', f), host: num(r, 'host', f) };
-    case 'unknown_host_module': return { reason: 'unknown_host_module', host_module: str(r, 'host_module', f) };
+    case 'unsupported_manifest_field': return { reason: 'unsupported_manifest_field', field: str(r, 'field', f) };
     case 'unknown_capability': return { reason: 'unknown_capability', capability: str(r, 'capability', f) };
     case 'package_unreadable': return { reason: 'package_unreadable', detail: str(r, 'detail', f) };
-    case 'host_module_taken': return { reason: 'host_module_taken', host_module: str(r, 'host_module', f), plugin_id: str(r, 'plugin_id', f) };
     default: throw new Error(`Invalid PluginIncompatibility for ${f}`);
   }
 }

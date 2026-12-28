@@ -157,10 +157,25 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         .run_scratch_dir(&run_id, &node_id)
         .ok_or("invalid scratch dir")?;
 
-    let manifest: PrometheonPluginManifest = serde_json::from_str(include_str!(
-        "../../../plugins/knowledge/prometheon-plugin.json"
-    ))?;
-    let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/knowledge");
+    let manifest: PrometheonPluginManifest = serde_json::from_value(serde_json::json!({
+        "schema_version": 2,
+        "plugin_id": "knowledge",
+        "name": "Knowledge",
+        "version": "1.0.0",
+        "description": "Fixture plugin",
+        "capabilities": ["mcp_tools", "skill"],
+        "env_names": ["KNOWLEDGE_DEBUG"],
+        "settings_schema": [],
+        "mcp_server": {
+            "command": "node",
+            "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
+            "transport": "stdio"
+        },
+        "skill_file": "SKILL.md"
+    }))?;
+    let plugin_root = tmp.path().join("plugins/knowledge");
+    std::fs::create_dir_all(&plugin_root)?;
+    let skill_md = "# Knowledge\nUse the project notes.\n";
     let plugin_mcp = manifest.mcp_server.as_ref().ok_or("missing mcp_server")?;
     let resolved_args: Vec<String> = plugin_mcp
         .args
@@ -180,7 +195,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         read_only_dirs: None,
         model: None,
         effort: None,
-        system_prompt: include_str!("../../../plugins/knowledge/SKILL.md").to_owned(),
+        system_prompt: skill_md.to_owned(),
         prompt: "Inspect knowledge graph.".to_owned(),
         conversation: ConversationMode::Fresh,
         permissions: ToolPermissions {
@@ -208,7 +223,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
     cmd.program = fake_cli.to_string_lossy().into_owned();
     cmd.scratch_files.push(ScratchFile {
         relative_path: format!("skills/{}/SKILL.md", manifest.plugin_id),
-        contents: include_str!("../../../plugins/knowledge/SKILL.md").to_owned(),
+        contents: skill_md.to_owned(),
     });
     cmd.env = EnvChanges {
         set: BTreeMap::from([

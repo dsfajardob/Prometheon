@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import {
   PluginViewUnreadable,
@@ -20,8 +20,6 @@ import type {
   PluginSlot,
   PluginSurfaceScope,
   PluginSurfaceSource,
-  PluginUiModule,
-  PluginUiPlugin,
   PluginViewData,
   ProjectId,
   SelectedPluginSurface,
@@ -39,7 +37,6 @@ import {
 import { formatDateTime, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { PluginViewRenderer } from '@prometheon/inspectors';
-import { findPluginUi, loadPluginUi } from './pluginUiRegistry';
 
 /** The settings of one CLI agent a `definition_setting` field may pick, matching `settings_of`. */
 function agentSettingChoices(agent: AgentProfile, promptsOnly: boolean): PluginChoice[] {
@@ -245,33 +242,14 @@ export interface PluginSurfaceViewProps {
   readonly selected: SelectedPluginSurface;
   readonly scope: PluginSurfaceScope;
   readonly host: PluginHostApi;
-  readonly getPluginUi?: ((uiModule: string) => PluginUiPlugin | undefined) | undefined;
   /** Why the surface cannot be read here, such as no project open. */
   readonly unavailable?: string | null | undefined;
 }
 
-/** One surface: through its compiled module when the app has one, else drawn from its data. */
+/** One surface drawn from its declared view data (D-094). */
 export function PluginSurfaceView(props: PluginSurfaceViewProps): ReactElement | null {
-  const { selected, scope, host, getPluginUi = findPluginUi, unavailable = null } = props;
+  const { selected, scope, host, unavailable = null } = props;
   const { entry, surface } = selected;
-  const uiModule = entry.manifest.ui_module;
-  const ui = uiModule == null ? undefined : getPluginUi(uiModule);
-  const [loaded, setLoaded] = useState<{ readonly ui: PluginUiPlugin; readonly mod: PluginUiModule } | null>(null);
-  useEffect(() => {
-    if (ui === undefined) return undefined;
-    let live = true;
-    // A module that fails to load falls back to the declared surface.
-    loadPluginUi(ui).then(
-      (mod) => { if (live) setLoaded({ ui, mod }); },
-      () => { if (live) setLoaded({ ui, mod: { components: {} } }); },
-    );
-    return (): void => { live = false; };
-  }, [ui]);
-  if (ui !== undefined && loaded?.ui !== ui) return null;
-  const Compiled = loaded?.mod.components[surface.id];
-  if (Compiled !== undefined) {
-    return <Compiled pluginId={entry.manifest.plugin_id} surface={surface} scope={scope} host={host} />;
-  }
   const declared = entry.manifest.contributes?.actions ?? [];
   const actions = (surface.actions ?? []).flatMap((id) => declared.filter((a) => a.id === id));
   return (
@@ -293,12 +271,11 @@ export interface PluginSlotHostProps {
   readonly plugins: readonly PluginSurfaceSource[];
   /** Binds the host calls to one plugin in this scope; keep it stable across renders. */
   readonly createHost: (entry: PluginListEntry) => PluginHostApi;
-  readonly getPluginUi?: ((uiModule: string) => PluginUiPlugin | undefined) | undefined;
 }
 
 /** Every surface plugins that are on put in one slot; nothing at all when there is none. */
 export function PluginSlotHost(props: PluginSlotHostProps): ReactElement | null {
-  const { slot, scope, plugins, createHost, getPluginUi } = props;
+  const { slot, scope, plugins, createHost } = props;
   const selected = useMemo(() => selectPluginSurfaces(plugins, slot, scope), [plugins, slot, scope]);
   const hosts = useMemo(() => new Map(selected.map((s) => [s.entry.manifest.plugin_id, createHost(s.entry)])), [selected, createHost]);
   if (selected.length === 0) return null;
@@ -307,7 +284,7 @@ export function PluginSlotHost(props: PluginSlotHostProps): ReactElement | null 
       {selected.map((s) => {
         const host = hosts.get(s.entry.manifest.plugin_id);
         return host === undefined ? null : (
-          <PluginSurfaceView key={`${s.entry.manifest.plugin_id}/${s.surface.id}`} selected={s} scope={scope} host={host} getPluginUi={getPluginUi} />
+          <PluginSurfaceView key={`${s.entry.manifest.plugin_id}/${s.surface.id}`} selected={s} scope={scope} host={host} />
         );
       })}
     </div>

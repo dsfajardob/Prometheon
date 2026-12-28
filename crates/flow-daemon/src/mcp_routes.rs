@@ -369,24 +369,8 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .filter(|tool| ctx.grants.tools.contains(tool))
                 .map(|tool| tool_def(*tool))
                 .collect();
-            // A host module's tools, only where its plugin is on for this node. As at
-            // `tools/call`, the app's own name wins: a module tool named so is never listed.
-            let kind = crate::plugin_modules::run_kind(ctx.kind);
-            let modules =
-                (state.tool_service.host_modules).tool_specs(&ctx.run_id, &ctx.node_id, kind);
-            let own_names = [
-                TASK_PROGRESS_TOOL_NAME,
-                TASK_SUB_STARTED_TOOL_NAME,
-                TASK_SUB_ENDED_TOOL_NAME,
-            ];
-            let modules = modules
-                .into_iter()
-                .filter(|t| !own_names.contains(&t.name.as_str()));
-            let modules = modules.map(|t| {
-                json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })
-            });
             let own = std::iter::once(task_progress_def()).chain(task_sub_defs());
-            let tools: Vec<Value> = tools.into_iter().chain(modules).chain(own).collect();
+            let tools: Vec<Value> = tools.into_iter().chain(own).collect();
             rpc_ok(id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -411,14 +395,7 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                     service.call_plugin(ws, data, ticket, args).await
                 }
                 Ok(tool) => service.call(&state.workspaces, ticket, tool, args).await,
-                // Not a built-in tool: a host module tool offered to this node, if any.
-                Err(_) => match service
-                    .call_module(&state.workspaces, &state.data_dir, ticket, name, args)
-                    .await
-                {
-                    Some(result) => result,
-                    None => return rpc_err(id, -32601, format!("Unknown tool '{name}'")),
-                },
+                Err(_) => return rpc_err(id, -32601, format!("Unknown tool '{name}'")),
             };
             match result {
                 Ok(reply) => rpc_ok(id, tool_result(reply)),

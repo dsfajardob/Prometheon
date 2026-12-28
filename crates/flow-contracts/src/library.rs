@@ -1,8 +1,8 @@
 //! Library & open plugin contracts (HC2 zero-credential, HC8 workspace-scoped runtime data).
 
 use crate::{
-    HarnessId, InstalledPluginRecord, PluginContributions, PluginHostApiRange, PluginHostModuleId,
-    PluginPermissions, PluginSettingScope, impl_branded_id,
+    HarnessId, InstalledPluginRecord, PluginContributions, PluginHostApiRange, PluginPermissions,
+    PluginSettingScope, impl_branded_id,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -133,12 +133,6 @@ pub struct PrometheonPluginManifest {
     pub permissions: Option<PluginPermissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contributes: Option<PluginContributions>,
-    /// First-party only: a feature compiled into the daemon.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_module: Option<PluginHostModuleId>,
-    /// First-party only: a screen module compiled into the app.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_module: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LocalMcpServerConfig {

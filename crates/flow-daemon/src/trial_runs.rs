@@ -448,8 +448,6 @@ async fn start_agent_trial(
             workspace_root: req.workspace_root,
             brief: req.brief,
             agent: None,
-            lab: None,
-            review: None,
         })
         .await?;
     Ok((StatusCode::ACCEPTED, Json(resp)))
@@ -566,9 +564,8 @@ pub(crate) async fn start_trial_repo(
         .to_owned();
     db.insert_trial_run(run_id, &meta.0, &meta.1).await?;
 
-    // A review's folder is removed when it ends, so its row keeps no place among the kept ones.
     let sql = "SELECT t.run_id FROM trial_runs t JOIN runs r ON r.id = t.run_id \
-               WHERE t.review_id IS NULL ORDER BY r.started_at_ms DESC, t.rowid DESC";
+               ORDER BY r.started_at_ms DESC, t.rowid DESC";
     if let Ok(ids) = sqlx::query_scalar::<_, String>(sql)
         .fetch_all(db.pool())
         .await

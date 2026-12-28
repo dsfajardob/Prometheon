@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Mutex, MutexGuard},
 };
 
@@ -177,34 +177,12 @@ impl LibraryConfigStore {
     }
 
     fn resolve_plugins_dir(&self) -> Option<PathBuf> {
-        self.plugins_dir
-            .clone()
-            .filter(|p| p.is_dir())
-            .or_else(|| {
-                std::env::var_os("FLOW_PLUGINS_DIR")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_dir())
-            })
-            .or_else(|| {
-                let (exe, cwd) = (std::env::current_exe().ok(), std::env::current_dir().ok());
-                [
-                    Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
-                    cwd.as_deref(),
-                    exe.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .flat_map(Path::ancestors)
-                .map(|a| a.join("plugins"))
-                .find(|c| {
-                    std::fs::read_dir(c)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Result::ok)
-                        .any(|e| e.path().is_dir() && e.path().join(PLUGIN_MANIFEST_FILE).is_file())
-                })
-            })
+        self.plugins_dir.clone().filter(|p| p.is_dir()).or_else(|| {
+            std::env::var_os("FLOW_PLUGINS_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+        })
     }
 
     pub(crate) fn mutate<R>(

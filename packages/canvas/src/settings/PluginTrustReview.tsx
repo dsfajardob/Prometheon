@@ -12,10 +12,9 @@ export function incompatibleSentence(reason: PluginIncompatibility, locale: Loca
   switch (reason.reason) {
     case 'unsupported_schema_version': return say('pluginTrust.incompatible.schema', { version: String(reason.schema_version) });
     case 'host_api_out_of_range': return say('pluginTrust.incompatible.hostApi', { min: String(reason.min), max: String(reason.max), host: String(reason.host) });
-    case 'unknown_host_module': return say('pluginTrust.incompatible.unknownModule', { module: reason.host_module });
+    case 'unsupported_manifest_field': return say('pluginTrust.incompatible.unsupportedField', { field: reason.field });
     case 'unknown_capability': return say('pluginTrust.incompatible.unknownCapability', { capability: reason.capability });
     case 'package_unreadable': return say('pluginTrust.incompatible.unreadable', { detail: reason.detail });
-    case 'host_module_taken': return say('pluginTrust.incompatible.moduleTaken', { plugin: reason.plugin_id, module: reason.host_module });
     default: return reason satisfies never;
   }
 }
@@ -36,8 +35,6 @@ function sentencesOf(r: TrustReview, added: boolean, unprotected: readonly strin
   const rows: [MessageKey, readonly string[]][] = [
     ['pluginTrust.runs', r.runs],
     ['pluginTrust.scriptFiles', r.script_files],
-    ['pluginTrust.hostModule', one(r.host_module)],
-    ['pluginTrust.uiModule', one(r.ui_module)],
     ['pluginTrust.offers', (r.capabilities ?? []).map((c) => translate(locale, `pluginTrust.capability.${c}`))],
     ['pluginTrust.tools', actionTools],
     ['pluginTrust.hostListener', listenerTools],

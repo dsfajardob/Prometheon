@@ -218,8 +218,6 @@ export function parsePluginManifest(value: unknown, field: string): PrometheonPl
     ...optionalNullable(r, 'host_api', field, parseHostApi),
     ...optionalNullable(r, 'permissions', field, parsePermissions),
     ...optionalNullable(r, 'contributes', field, parseContributions),
-    ...optionalNullable(r, 'host_module', field, parseStr),
-    ...optionalNullable(r, 'ui_module', field, parseStr),
   };
 }
 

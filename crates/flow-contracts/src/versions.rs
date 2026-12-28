@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{FlowGraph, LabExperimentId, LabProposalId};
+use crate::{AgentId, FlowGraph, FlowId, NodeId};
 
 /// How many earlier versions of one definition are kept; older ones are removed on save.
 pub const MAX_KEPT_VERSIONS: u32 = 20;
@@ -24,19 +24,36 @@ pub enum VersionedEntityKind {
     Flow,
 }
 
+/// One prompt inside a definition whose version history can be read and restored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PromptTarget {
+    AgentSystemPrompt {
+        agent_id: AgentId,
+    },
+    AgentMainPrompt {
+        agent_id: AgentId,
+    },
+    /// The task of one agent node of a flow.
+    FlowNodeTask {
+        flow_id: FlowId,
+        node_id: NodeId,
+    },
+}
+
 /// Where a saved version came from. A save that does not say is a manual edit; versions saved
-/// before origins existed carry none. A save from outside may name only a manual edit: an
-/// experiment's version is written by the Prompt Lab's adopt route, a restore by the restore
-/// route, and the original by the first save of a definition that had no history.
+/// before origins existed carry none. A save from outside may name only a manual edit: a
+/// proposal's version is written by the host's accept route, a restore by the restore route, and
+/// the original by the first save of a definition that had no history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VersionOrigin {
     ManualEdit,
     LabExperiment {
-        experiment_id: LabExperimentId,
+        experiment_id: String,
     },
     AcceptedProposal {
-        proposal_id: LabProposalId,
+        proposal_id: String,
     },
     Restore,
     /// The definition as it was before its first saved change (a shipped or plugin definition

@@ -34,7 +34,6 @@ use flow_contracts::{
 use flow_daemon::{
     DaemonConfig, RunningDaemon, ToolContext,
     plugin_context::{SavedPluginLayers, plugin_still_allowed},
-    plugin_modules::test_module::{MODULE_ID, TOOL},
     run_manager::RunLaunch,
     start_daemon_with_detector,
 };
@@ -314,9 +313,9 @@ impl Env {
         Ok(())
     }
 
-    /// Writes the echo fixture plugin as `ID` to `dir`: its tools (`echo`, `env`, ...), the test
-    /// host module, an action and a context provider over `env`, and `CARGO_MANIFEST_DIR` (a
-    /// harmless variable cargo sets for tests) as the one variable it may read.
+    /// Writes the echo fixture plugin as `ID` to `dir`: its tools (`echo`, `env`, ...), an
+    /// action and a context provider over `env`, and `CARGO_MANIFEST_DIR` (a harmless variable
+    /// cargo sets for tests) as the one variable it may read.
     fn write_echo_package(dir: &Path) -> TestResult {
         let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins");
         std::fs::create_dir_all(dir)?;
@@ -326,7 +325,6 @@ impl Env {
         m["plugin_id"] = json!(ID);
         m["env_names"] = json!([]);
         m["permissions"] = json!({ "reads_env": ["CARGO_MANIFEST_DIR"] });
-        m["host_module"] = json!(MODULE_ID);
         m["contributes"] = json!({
             "actions": [{ "id": "env", "label": "Env", "tool": "env" }],
             "context_providers": [{ "id": "env", "label": "Env", "tool": "env" }],
@@ -359,13 +357,12 @@ impl Env {
             .to_owned()
     }
 
-    /// One helper `tools/call` with `ticket`: the plugin's `tool`, or the host module's tool.
-    async fn tool_call(&self, ticket: &str, plugin_tool: Option<&str>) -> TestResult<Value> {
-        let params = match plugin_tool {
-            Some(tool) => json!({ "name": AgentToolName::PluginTool,
-                "arguments": { "plugin_id": ID, "tool": tool, "arguments": {} } }),
-            None => json!({ "name": TOOL, "arguments": { "x": 1 } }),
-        };
+    /// One helper `tools/call` with `ticket` for the plugin's `tool`.
+    async fn tool_call(&self, ticket: &str, tool: &str) -> TestResult<Value> {
+        let params = json!({
+            "name": AgentToolName::PluginTool,
+            "arguments": { "plugin_id": ID, "tool": tool, "arguments": {} }
+        });
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
         let req = Request::builder()
             .method(Method::POST)
@@ -817,29 +814,21 @@ async fn a_plugin_turned_off_mid_run_is_refused_at_the_next_call_and_launch() ->
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let nodes = [("a", agent.as_str()), ("b", agent.as_str())];
 
-    // Turned off for the project while step a runs: the helper call and the module tool call
-    // after it are refused, and step b starts without the plugin's server.
+    // Turned off for the project while step a runs: the helper call after it is refused, and
+    // step b starts without the plugin's server.
     let ws = e.project("off", false).await?;
     std::fs::write(e.rec("a", "hold"), "")?;
     let run = e.start(&ws, &nodes, true).await?;
     e.wait_started("a").await?;
     let ticket = e.ticket(&run, "a", &ws);
-    let echo = e.tool_call(&ticket, Some("echo")).await?;
-    let module = e.tool_call(&ticket, None).await?;
-    assert!(
-        !refused_call(&echo) && !refused_call(&module),
-        "{echo} {module}"
-    );
+    let echo = e.tool_call(&ticket, "echo").await?;
+    assert!(!refused_call(&echo), "{echo}");
     let off = json!({ "scope": { "kind": "project", "workspace": ws }, "enabled": false });
     let enablement = format!("/api/plugins/{ID}/enablement");
     let (status, body) = e.call(Method::PUT, &enablement, Some(off)).await?;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let echo = e.tool_call(&ticket, Some("echo")).await?;
-    let module = e.tool_call(&ticket, None).await?;
-    assert!(
-        refused_call(&echo) && refused_call(&module),
-        "{echo} {module}"
-    );
+    let echo = e.tool_call(&ticket, "echo").await?;
+    assert!(refused_call(&echo), "{echo}");
     std::fs::write(e.rec("a", "go"), "")?;
     let (_, got) = e.finish(&run, &nodes).await?;
     assert!(got[0].contains("server.mjs"), "{}", got[0]);
@@ -892,7 +881,7 @@ async fn a_plugin_whose_files_change_mid_run_is_refused_at_the_next_call_and_lau
             .is_err_and(|why| why.contains("files changed since approved")),
         "{refused:?}"
     );
-    let echo = e.tool_call(&e.ticket(&run, "a", &ws), Some("echo")).await?;
+    let echo = e.tool_call(&e.ticket(&run, "a", &ws), "echo").await?;
     assert!(refused_call(&echo), "{echo}");
     std::fs::write(e.rec("a", "go"), "")?;
     let (_, got) = e.finish(&run, &nodes).await?;
@@ -957,7 +946,7 @@ async fn the_plugin_environment_is_the_same_through_mcp_wiring_the_helper_an_act
     let wired = json!({ "prometheon": prometheon, "reads": reads });
 
     // The helper, during the same step.
-    let helper = e.tool_call(&e.ticket(&run, "a", &ws), Some("env")).await?;
+    let helper = e.tool_call(&e.ticket(&run, "a", &ws), "env").await?;
     let helper = env_answer(&helper).ok_or_else(|| format!("helper: {helper}"))?;
 
     // A context provider for the same step.
@@ -1021,7 +1010,7 @@ async fn the_plugin_environment_is_the_same_through_mcp_wiring_the_helper_an_act
     assert_eq!(want("PROMETHEON_NODE_ID"), Some("a".to_owned()));
     assert_eq!(want("PROMETHEON_AGENT_ID"), Some(agent.clone()));
     assert_eq!(want("PROMETHEON_INVOCATION_KIND"), Some("work".to_owned()));
-    assert_eq!(want("PROMETHEON_HOST_API_VERSION"), Some("1".to_owned()));
+    assert_eq!(want("PROMETHEON_HOST_API_VERSION"), Some("2".to_owned()));
     let mut expected = wired.clone();
     let one_step = [
         "PROMETHEON_RUN_ID",

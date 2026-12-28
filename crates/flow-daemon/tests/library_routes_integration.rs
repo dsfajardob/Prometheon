@@ -176,32 +176,69 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
     let ws_dir = tmp.path().join("workspace");
+    let plugin_dir = tmp.path().join("plugin-pkg");
     std::fs::create_dir_all(&ws_dir)?;
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("prometheon-plugin.json"),
+        json!({
+            "schema_version": 2,
+            "plugin_id": "sample-notes",
+            "name": "Sample Notes",
+            "version": "1.0.0",
+            "description": "Fixture plugin",
+            "capabilities": ["mcp_tools"],
+            "env_names": [],
+            "settings_schema": [{
+                "key": "note_limit",
+                "label": "Note limit",
+                "field_type": "integer",
+                "default_value": 15,
+                "min": 1,
+                "max": 100
+            }],
+            "mcp_server": { "command": "node", "args": ["server.mjs"], "transport": "stdio" }
+        })
+        .to_string(),
+    )?;
     let daemon = boot_daemon(&data_dir).await?;
 
-    let (st, sources): (_, Vec<LibrarySourceRecord>) =
-        send_json(&daemon, Method::GET, "/api/library/sources", &[], None).await?;
+    let source = json!({ "kind": "local_folder", "path": plugin_dir });
+    let (st, shown): (_, serde_json::Value) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/plugins/preview",
+        &[],
+        Some(source.clone()),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(
-        sources
-            .iter()
-            .any(|s| s.kind == LibrarySourceKind::BuiltinPlugin
-                && s.id.as_str() == "src_builtin_knowledge")
-    );
+    let (st, _): (_, serde_json::Value) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/plugins/install",
+        &[],
+        Some(json!({
+            "source": source,
+            "approved_review_hash": shown["review_hash"],
+            "expected_pin": shown["pin"],
+            "confirmed_notice_hash": shown["notice"]["notice_hash"],
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
 
-    let (st, items): (_, Vec<LibraryScannedItem>) =
-        send_json(&daemon, Method::GET, "/api/library/items", &[], None).await?;
+    let (st, listed): (_, serde_json::Value) =
+        send_json(&daemon, Method::GET, "/api/plugins", &[], None).await?;
     assert_eq!(st, StatusCode::OK);
-    let knowledge = items
-        .iter()
-        .find(|i| {
-            i.kind == LibraryItemKind::Plugin
-                && i.plugin_manifest
-                    .as_ref()
-                    .is_some_and(|m| m.plugin_id == "knowledge")
+    let sample = listed["installed"]
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .find(|e| e["manifest"]["plugin_id"] == json!("sample-notes"))
         })
-        .ok_or("missing builtin knowledge plugin item")?;
-    assert!(!knowledge.enabled);
+        .ok_or("missing sample-notes plugin entry")?;
+    assert_eq!(sample["state"], json!("off"));
     assert!(!ws_dir.join(".prometheon").exists());
     assert!(!data_dir.join("library").exists());
 
@@ -209,7 +246,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
     let (st, err): (_, ApiErrorResponse) = send_json(
         &daemon,
         Method::PUT,
-        "/api/library/plugins/knowledge/settings",
+        "/api/library/plugins/sample-notes/settings",
         &[],
         Some(json!({
             "enabled": true,
@@ -224,7 +261,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
     let (st, _, _) = send_req(
         &daemon,
         Method::PUT,
-        "/api/library/plugins/knowledge/settings",
+        "/api/library/plugins/sample-notes/settings",
         &[],
         Some(json!({ "enabled": true, "settings": { "note_limit": 20 } })),
     )
@@ -233,7 +270,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
 
     let saved = LibraryConfigStore::new(&data_dir).load()?;
     assert_eq!(
-        saved.plugin_settings.get("knowledge"),
+        saved.plugin_settings.get("sample-notes"),
         Some(&json!({ "note_limit": 20 }))
     );
 
@@ -251,7 +288,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
     let (st, _, _) = send_req(
         &daemon,
         Method::PUT,
-        "/api/library/plugins/knowledge/settings",
+        "/api/library/plugins/sample-notes/settings",
         &[],
         Some(json!({
             "enabled": true,
@@ -264,25 +301,27 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
 
     let ps_raw = std::fs::read_to_string(WorkspacePaths::of(&ws_dir).settings_file)?;
     let ps: ProjectSettingsFile = serde_json::from_str(&ps_raw)?;
-    // Not installed: `enabled` is kept as a legacy entry; settings go to the project's layer.
-    assert!(ps.enabled_plugins.contains(&"knowledge".to_owned()));
     let saved = serde_json::to_value(&ps.plugins)?;
-    assert_eq!(saved["knowledge"]["settings"], json!({ "note_limit": 35 }));
+    assert_eq!(saved["sample-notes"]["enabled"], json!(true));
+    assert_eq!(
+        saved["sample-notes"]["settings"],
+        json!({ "note_limit": 35 })
+    );
 
-    let (st, items_proj): (_, Vec<LibraryScannedItem>) = send_json(
+    let (st, scopes): (_, serde_json::Value) = send_json(
         &daemon,
         Method::GET,
-        &format!("/api/library/items?project_id={}", project.id),
+        &format!("/api/plugins/scopes?project_id={}", project.id),
         &[],
         None,
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    let gr_proj = items_proj
-        .iter()
-        .find(|i| i.id == knowledge.id)
-        .ok_or("missing knowledge in project items")?;
-    assert!(gr_proj.enabled);
+    let effective = scopes["plugins"]
+        .as_array()
+        .and_then(|a| a.iter().find(|e| e["plugin_id"] == json!("sample-notes")))
+        .ok_or("missing sample-notes in project scopes")?;
+    assert_eq!(effective["effective"]["enabled"], json!(true));
 
     daemon.shutdown().await;
     Ok(())

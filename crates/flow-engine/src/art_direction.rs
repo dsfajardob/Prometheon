@@ -16,7 +16,7 @@ use flow_contracts::{
     PICTURE_SIDE_MIN_PX, PromptPartOrigin, session_runtime::InvocationKind,
 };
 
-use crate::{chat_rules::has_control_characters, prompt_lab::backtick_fence};
+use crate::{chat_rules::has_control_characters, prompt_history::backtick_fence};
 
 const CONTROL_CHAR_MESSAGE: &str = "Remove the control character.";
 const BRIEF_HEADER: &str = "## Project art direction\n\

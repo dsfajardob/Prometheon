@@ -248,8 +248,6 @@ pub fn project_card_timeline(
             | SessionEvent::SubagentStarted { .. }
             | SessionEvent::SubagentEnded { .. }
             | SessionEvent::ProcessLeftRunning { .. }
-            | SessionEvent::ProposalMade { .. }
-            | SessionEvent::ProposalSettled { .. }
             | SessionEvent::ChatMessage { .. }
             | SessionEvent::OldTextsCleaned { .. }
             | SessionEvent::ChangeSetRecorded { .. }

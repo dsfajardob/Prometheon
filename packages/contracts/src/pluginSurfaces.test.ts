@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { PluginActionCall, PluginBadge, PluginFormField, PluginListEntry, PluginState, PluginSurfaceDef, PluginViewData, Value } from './bindings';
-import { createPluginRegistry } from './plugins';
-import type { NodeKindTag, NodePlugin } from './plugins';
 import {
   PluginViewUnreadable, parsePluginActionAnswer, parsePluginViewData, parsePluginViewText, pluginActionScope, pluginCharCount, pluginPatternFlags,
   readPluginHostRefusal, resolvePluginDataFile, selectPluginSurfaces,
 } from './pluginSurfaces';
-import type { PluginSurfaceScope, PluginSurfaceSource, PluginUiPlugin } from './pluginSurfaces';
+import type { PluginSurfaceScope, PluginSurfaceSource } from './pluginSurfaces';
 
 function surface(id: string, slot: PluginSurfaceDef['slot'], sessionView?: 'board' | 'plan'): PluginSurfaceDef {
   return { id, title: id, slot, view: 'text', data_file: `${id}.json`, session_view: sessionView ?? null };
@@ -64,35 +62,6 @@ describe('selectPluginSurfaces', () => {
 
   it('returns an empty list when there are no plugins', () => {
     expect(selectPluginSurfaces([], 'app_page', APP)).toEqual([]);
-  });
-});
-
-function nodePlugin(kind: NodeKindTag): NodePlugin {
-  return {
-    kind, displayName: kind, description: '', accentClass: '',
-    createDefaultNode: (id, position) => ({ id, label: kind, position, kind: { Start: {} }, inputs: [], outputs: [] }),
-    getPorts: () => ({ inputs: [], outputs: [] }),
-    CardComponent: () => null,
-  };
-}
-const NODES = (['Start', 'End', 'Input', 'Agent', 'LoopController', 'Router'] as const).map(nodePlugin);
-
-function pluginUi(uiModule: string): PluginUiPlugin {
-  return { uiModule, load: () => Promise.resolve({ components: {} }) };
-}
-
-describe('registry plugin UI modules', () => {
-  it('returns the module of a ui_module, else the default', () => {
-    const own = pluginUi('knowledge');
-    const fallback = pluginUi('*');
-    const registry = createPluginRegistry(NODES, [], { pluginUis: [own], defaultPluginUi: fallback });
-    expect(registry.getPluginUi('knowledge')).toBe(own);
-    expect(registry.getPluginUi('other')).toBe(fallback);
-    expect(createPluginRegistry(NODES, []).getPluginUi('knowledge')).toBeUndefined();
-  });
-
-  it('refuses two modules for the same ui_module', () => {
-    expect(() => createPluginRegistry(NODES, [], { pluginUis: [pluginUi('k'), pluginUi('k')] })).toThrow('"k"');
   });
 });
 

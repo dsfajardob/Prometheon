@@ -24,7 +24,7 @@ use axum::{
 };
 use flow_contracts::{
     AcceptPluginProposalRequest, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata,
-    FlowGraph, FlowId, HarnessModelDef, LabProposalId, NodeId, PLUGIN_PROPOSAL_TEXT_MAX_BYTES,
+    FlowGraph, FlowId, HarnessModelDef, NodeId, PLUGIN_PROPOSAL_TEXT_MAX_BYTES,
     PLUGIN_PROPOSALS_MAX_PENDING, PluginDefinitionLimit, PluginDefinitionQuery,
     PluginDefinitionSetting, PluginDefinitionTarget, PluginHostEvent, PluginHostProjectRequest,
     PluginHostRefusal, PluginId, PluginProposal, PluginProposalId, PluginProposalImpact,
@@ -544,7 +544,7 @@ async fn accepted(
     let _ = write_setting(&mut host, &p.target, &value).map_err(|e| problem(field, e))?;
     let applied = read_setting(&host, &p.target).ok().flatten();
     let origin = VersionOrigin::AcceptedProposal {
-        proposal_id: LabProposalId::new(p.proposal_id.as_str()),
+        proposal_id: p.proposal_id.as_str().to_owned(),
     };
     let rev = def.write(st, host, origin, field).await?;
     let edited = value != p.proposed;

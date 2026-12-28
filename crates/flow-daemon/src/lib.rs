@@ -123,7 +123,6 @@ pub mod plugin_definitions;
 pub mod plugin_host_api;
 pub mod plugin_host_db;
 pub mod plugin_host_routes;
-pub mod plugin_modules;
 pub mod plugin_proposals;
 pub mod plugin_run_batches;
 pub mod plugins_routes;
@@ -575,9 +574,7 @@ async fn start_daemon_inner(
     let detection_cache =
         HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
 
-    // The host modules compiled into this daemon, built once; dormant until their plugin is on.
     let mut tool_service = tool_service::AgentToolService::default();
-    tool_service.host_modules = Arc::new(plugin_modules::HostModuleRegistry::compiled());
     tool_service.data_dir = Some(config.data_dir.clone());
     let helper_dir = std::env::current_exe()
         .ok()

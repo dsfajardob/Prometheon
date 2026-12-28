@@ -2406,16 +2406,6 @@ export type CleanCodeViolation = {
 	pattern: string,
 };
 
-/**
- *  When a session review is offered. Neither value starts a run: a review always waits for the
- *  user's click on its stated run count (D-088).
- */
-export type CoachTrigger = 
-/**  Only where the user asks for one. */
-"manual" | 
-/**  A finished session shows the offer of a review first. It still starts only on the click. */
-"offer_after_session";
-
 export type CodeLanguage = "Python" | "Shell";
 
 export type CodeNodeStdinPayload = {
@@ -5764,24 +5754,6 @@ export type IdentityOverview = {
 	commands?: string[],
 };
 
-/**
- *  What the invocations behind a proposal's target did over one stretch of time, each outcome
- *  its own count and never blended into one number (D-089). Counted over real work invocations
- *  of this workspace (never a demo, a consult, a trial or a lab run): those of the target's
- *  agent, or of the flow nodes the target belongs to. Zero means none happened, not unknown.
- */
-export type ImpactRecord = {
-	/**  Invocations counted. The other counts are parts of it and may overlap. */
-	runs: number,
-	succeeded: number,
-	/**  Invocations whose output the output check refused at least once. */
-	outputs_refused: number,
-	/**  Invocations the guard stopped as stuck. */
-	stuck: number,
-	/**  Invocations that moved to a fallback. */
-	fallback_moves: number,
-};
-
 export type ImportCustomAgentRequest = {
 	source_path: string,
 	library_item_id?: LibraryItemId | null,
@@ -6326,26 +6298,6 @@ export type InvocationSubAgentUsage = {
 	tokens?: SubRunTokens | null,
 };
 
-export type JudgeOutcome = { kind: "winner"; arm: LabArm } | { kind: "tie" } | 
-/**  The judge gave no usable answer. */
-{ kind: "no_verdict"; reason: string };
-
-/**
- *  What a blind judge said comparing two arms on one case. The judge saw the outputs without
- *  their arms; `compared` and `outcome` are stored already unblinded. Scores stay per arm and per
- *  criterion: no field holds a combined or overall score (D-089).
- */
-export type JudgeVerdict = {
-	experiment_id: LabExperimentId,
-	case_id: LabCaseId,
-	compared: [LabArm, LabArm],
-	outcome: JudgeOutcome,
-	judge_agent_id: AgentId,
-	judge_run_id: RunId,
-	scores?: LabArmScores[],
-	summary: string,
-};
-
 /**  The keep-awake preference with what the computer does about it now. */
 export type KeepAwakeStatus = {
 	/**  [`crate::AppSettings::keep_awake_while_running`], off when missing. */
@@ -6357,399 +6309,6 @@ export type KeepAwakeStatus = {
 
 /**  A rate over runs: said only from five runs (or sessions) up. */
 export type KpiValue = { kind: "value"; value: number; unit?: string | null; items: number } | { kind: "too_few_to_say"; items: number };
-
-/**
- *  The answer to `POST .../experiments/{id}/variants/{variant_id}/adopt`: the definition the
- *  experiment's target belongs to, as saved, with the revision before the write and after it
- *  (also its new `ETag`). `changed` is `false` when the prompt already had the variant's text;
- *  then nothing was written and `before` is `after` (none while no version is kept).
- */
-export type LabAdoptResponse = {
-	definition: Value,
-	before?: number | null,
-	after: number,
-	changed: boolean,
-};
-
-/**  Which side of a case a run is: the target's current saved version or one draft. */
-export type LabArm = { kind: "baseline" } | { kind: "variant"; variant_id: LabVariantId };
-
-/**  One arm's criterion scores. There is no combined or overall score (D-089). */
-export type LabArmScores = {
-	arm: LabArm,
-	criteria: LabCriterionScore[],
-};
-
-export type LabCancelResponse = {
-	/**  `false` when it was not running. */
-	cancelled: boolean,
-};
-
-/**  One input every variant is run against. Passes the shared secret scan wherever it is written. */
-export type LabCase = {
-	case_id: LabCaseId,
-	label: string,
-	input: LabCaseInput,
-};
-
-export type LabCaseId = string;
-
-export type LabCaseInput = { kind: "written"; text: string } | 
-/**  The recorded input of a past invocation (`GET /api/invocations/{id}`). */
-{ kind: "recorded_invocation"; invocation_id: string };
-
-/**  One arm run against one case. */
-export type LabCell = {
-	cell: LabRunRef,
-	status: LabCellStatus,
-	/**  The trial run behind the cell, once it started. */
-	run_id?: RunId | null,
-	output?: AssetHandle | null,
-	output_check?: OutputCheckResult | null,
-	duration_ms?: number | null,
-	usage?: TokenUsage | null,
-	/**  An estimate from catalog prices. */
-	estimated_cost_usd?: number | null,
-};
-
-/**  Where a cell is. A running cell the user stops becomes `Skipped` with `UserStopped`. */
-export type LabCellStatus = { kind: "queued" } | { kind: "running" } | { kind: "succeeded" } | { kind: "failed" } | { kind: "skipped"; reason: LabStopReason };
-
-/**
- *  The coach settings in force for one project: the plugin's settings with every layer applied
- *  ([`crate::EffectivePlugin::settings`]). They stay plugin settings (a project's change is in
- *  `ProjectSettingsFile::plugins`); the project settings file has no field of its own for them.
- */
-export type LabCoachSettings = {
-	/**  `None` until the user chooses a coach. */
-	coach_agent_id?: AgentId | null,
-	trigger: CoachTrigger,
-};
-
-/**  One rubric criterion's scores for one arm, over every verdict that scored it. */
-export type LabCriterionMean = {
-	criterion_id: string,
-	/**  `None` when no judge scored it. */
-	mean?: number | null,
-	scored: number,
-	/**  Scores under the pass mark of a must-pass criterion; 0 for any other criterion. */
-	failed_must_pass: number,
-};
-
-/**  One criterion's score, kept as its own column. */
-export type LabCriterionScore = {
-	criterion: string,
-	score: number,
-	out_of: number,
-	reason: string,
-};
-
-/**  Every case runs once on the baseline and once per variant: cases × (1 + variants) cell runs. */
-export type LabExperiment = {
-	experiment_id: LabExperimentId,
-	name: string,
-	target: PromptTarget,
-	/**  The drafts only; the baseline is the target's current saved version. */
-	variants: PromptVariant[],
-	cases: LabCase[],
-	scoring: LabScoring,
-	limits: LabLimits,
-	created_at_utc_ms: number,
-	/**  What a judge scores; without one it scores general quality. */
-	rubric?: LabRubric | null,
-};
-
-export type LabExperimentId = string;
-
-/**  One experiment in the list of a workspace's experiments. */
-export type LabExperimentSummary = {
-	experiment_id: LabExperimentId,
-	name: string,
-	target: PromptTarget,
-	case_count: number,
-	variant_count: number,
-	created_at_utc_ms: number,
-	/**  Whether this daemon is running it now. */
-	running: boolean,
-};
-
-/**
- *  An experiment with everything kept about it: cells, the user's marks and the judges'
- *  verdicts, each in its own list.
- */
-export type LabExperimentView = {
-	experiment: LabExperiment,
-	cells: LabCell[],
-	marks: LabMark[],
-	verdicts: JudgeVerdict[],
-	/**  Whether this daemon is running it now. */
-	running: boolean,
-};
-
-/**
- *  Asks a blind judge to compare each variant's stored output with the baseline's, case by case.
- *  Without `confirmed_preflight_hash` the answer is the judge's own preflight (its run count,
- *  no cell runs); sent again with that preflight's hash, the judge runs start. No cell runs again.
- */
-export type LabJudgeRequest = {
-	judge_agent_id: AgentId,
-	confirmed_preflight_hash?: Blake3Hash | null,
-};
-
-export type LabLimitKind = "runs" | "estimated_tokens" | "estimated_cost";
-
-/**  Bounds an experiment never passes. */
-export type LabLimits = {
-	/**  Cell runs (cases × (1 + variants)) plus judge runs. */
-	max_runs: number,
-	max_estimated_tokens?: number | null,
-	max_estimated_cost_usd?: number | null,
-	/**  Wall-clock cap of one run. */
-	run_timeout_secs?: number | null,
-};
-
-/**  The user's own mark on a cell (its arm is in `cell`). */
-export type LabMark = {
-	cell: LabRunRef,
-	mark: LabMarkKind,
-	note?: string | null,
-	marked_at_utc_ms: number,
-};
-
-export type LabMarkKind = "good" | "bad";
-
-/**  One run the preflight plans for a cell. */
-export type LabPlannedRun = {
-	cell: LabRunRef,
-	harness_id: HarnessId,
-	/**  `None` runs the harness's default model. */
-	model?: string | null,
-};
-
-/**
- *  What an experiment would cost, shown before anything runs. Tokens and cost are estimates
- *  from catalog prices, never measurements; the user confirms by sending `preflight_hash` back.
- */
-export type LabPreflight = {
-	experiment_id: LabExperimentId,
-	/**
-	 *  The saved definition revision the baseline arm runs. Part of `preflight_hash`, so a save
-	 *  after the preflight makes the confirmation stale.
-	 */
-	baseline_revision: number,
-	runs: LabPlannedRun[],
-	judge_runs: number,
-	runs_per_plan: LabRunsPerPlan[],
-	/**  An estimate. */
-	estimated_tokens: TokenUsage,
-	/**  An estimate; `None` when a model has no catalog price. */
-	estimated_cost_usd?: number | null,
-	/**
-	 *  How many past runs of the target the estimate rests on; `None` or 0 means a rough
-	 *  estimate from the texts alone.
-	 */
-	estimated_from_past_runs?: number | null,
-	/**
-	 *  The limits this experiment would pass; it does not start while any is listed.
-	 *  `EstimatedCost` listed with `estimated_cost_usd` at `None` means the cost is unknown (a
-	 *  model has no catalog price) while a cost limit is set.
-	 */
-	exceeded_limits: LabLimitKind[],
-	/**  Covers every planned run, the judge runs, the limits and `baseline_revision`. */
-	preflight_hash: Blake3Hash,
-};
-
-/**  A change to a prompt that a user accepted in the Prompt Lab. */
-export type LabProposalId = string;
-
-/**
- *  The answer to `GET /proposals`: with `session_id` or `experiment_id`, the reviews and
- *  proposals resting on that session or experiment; with neither, every one of the workspace
- *  (the inbox). Newest first.
- */
-export type LabProposalsResponse = {
-	/**  The coach settings in force for the project. */
-	coach: LabCoachSettings,
-	reviews: LabReview[],
-	proposals: ProposalView[],
-};
-
-/**  One review as kept in the Prompt Lab's file. */
-export type LabReview = {
-	review_id: LabReviewId,
-	source: LabReviewSource,
-	/**  The agent that ran it, as resolved when it started. */
-	agent_id: AgentId,
-	status: LabReviewStatus,
-	/**  Its one run, a trial run in a scratch folder. `None` only when no run could start. */
-	run_id?: RunId | null,
-	/**  How many proposals it stored. Zero when it found nothing to change or did not succeed. */
-	proposals: number,
-	/**
-	 *  One sentence saying why it failed or was discarded, or what of its reply was left out
-	 *  (a proposal naming a target that does not exist, a value the secret scan flags).
-	 */
-	detail?: string | null,
-	requested_at_utc_ms: number,
-	/**  `None` while it runs. */
-	finished_at_utc_ms?: number | null,
-};
-
-/**  One review: one read-only run of one agent. */
-export type LabReviewId = string;
-
-/**
- *  What a review would cost, shown before anything runs. Tokens and cost are estimates from the
- *  size of what the agent is given and from catalog prices, never measurements.
- */
-export type LabReviewPreflight = {
-	source: LabReviewSource,
-	agent_id: AgentId,
-	harness_id: HarnessId,
-	/**  `None` runs the harness's default model. */
-	model?: string | null,
-	/**  The plan as the CLI reports it; `None` when it reports none. */
-	plan_label?: string | null,
-	/**  The runs the review starts: always 1. */
-	runs: number,
-	/**  An estimate. */
-	estimated_tokens: TokenUsage,
-	/**  An estimate; `None` when the model has no catalog price. */
-	estimated_cost_usd?: number | null,
-	/**
-	 *  Covers the source, the agent with its harness and model, and the text the agent would be
-	 *  given, so a record or an agent that changed since makes the confirmation stale.
-	 */
-	preflight_hash: Blake3Hash,
-	/**
-	 *  One plain sentence when the review's CLI can still read the project's files: its class
-	 *  does not keep to the tool limits a run is given, or it cannot turn reading off. `None`
-	 *  where the review runs with no file tools.
-	 */
-	file_access?: string | null,
-};
-
-/**
- *  The body of `POST /reviews`. Without `confirmed_preflight_hash` the answer is the
- *  [`LabReviewPreflight`] and nothing starts; sent again with that preflight's hash, the one run
- *  starts. A hash that is no longer current is answered 409 `preflight_changed`.
- */
-export type LabReviewRequest = {
-	source: LabReviewSource,
-	/**
-	 *  The reviewing agent. Required for an experiment (the improver the user picked). Left out
-	 *  for a session, where the project's [`LAB_SETTING_COACH_AGENT_ID`] setting decides.
-	 */
-	agent_id?: AgentId | null,
-	confirmed_preflight_hash?: Blake3Hash | null,
-};
-
-/**  What a review read, and so what its proposals rest on. */
-export type LabReviewSource = 
-/**  A finished session of this workspace. */
-{ kind: "session"; session_id: SessionId } | 
-/**  An experiment of this workspace's Prompt Lab. */
-{ kind: "experiment"; experiment_id: LabExperimentId };
-
-/**  Where a review is. */
-export type LabReviewStatus = 
-/**  Its one run is going. */
-"running" | 
-/**  The run ended and its proposals, possibly none, are stored as pending. */
-"succeeded" | 
-/**  The run failed, or its reply held nothing readable. */
-"failed" | 
-/**
- *  Its reply was thrown away. No longer written: a change to the project or a definition
- *  while it ran is now said in a succeeded review's `detail`; kept for reviews stored before.
- */
-"discarded" | 
-/**  The user or Emergency Stop ended the run. */
-"cancelled";
-
-/**
- *  The criteria a judge scores. Validated purely (positive weights, unique safe ids, no secret)
- *  wherever it is written.
- */
-export type LabRubric = {
-	criteria: LabRubricCriterion[],
-};
-
-/**  One declared criterion, scored by a judge as a whole number from 1 to 5. */
-export type LabRubricCriterion = {
-	/**  1 to 64 ASCII letters, digits, `-` or `_`; unique in its rubric. */
-	criterion_id: string,
-	label: string,
-	/**  Positive; weighs the criterion in the rubric's own mean, never across columns. */
-	weight: number,
-	/**  A score under 3 on this criterion fails the output. */
-	must_pass?: boolean,
-};
-
-/**  Pushed while an experiment runs. */
-export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | 
-/**
- *  A run failed while its CLI is held (`reason` is the hold's); the experiment goes on by
- *  itself once the hold clears. Not an end: it sends no `Finished`.
- */
-{ kind: "paused"; experiment_id: LabExperimentId; reason: LimitHoldReason } | 
-/**
- *  `status` follows `stopped`: `Succeeded` or `Failed` (a run failed) only with `None`,
- *  when every run ran; `Cancelled` with `Some(_)`, whether a limit or the user stopped it.
- *  No other pair is sent. A pause (a limit hold or a quota wait) is not an end and sends no
- *  `Finished`.
- */
-{ kind: "finished"; experiment_id: LabExperimentId; status: RunStatus; 
-/**  Why it ended before its last run; `None` when every run ran. */
-stopped?: LabStopReason | null };
-
-/**  Where a lab run came from: one cell of one experiment. */
-export type LabRunRef = {
-	experiment_id: LabExperimentId,
-	case_id: LabCaseId,
-	arm: LabArm,
-};
-
-/**  How many runs land on one CLI and subscription plan. */
-export type LabRunsPerPlan = {
-	harness_id: HarnessId,
-	/**  The plan as the CLI reports it; `None` when it reports none. */
-	plan_label?: string | null,
-	runs: number,
-};
-
-/**  A reason not to trust a score yet; the UI must show it beside the score. */
-export type LabScoreCaution = 
-/**  The arm finished fewer cases than `needed`. */
-{ kind: "few_cases"; cases: number; needed: number } | 
-/**  The judge and the user's marks disagree on most cases both judged. */
-{ kind: "judge_disagrees_with_user"; disagreed: number; compared: number };
-
-/**
- *  The extra automated scorer of an experiment. Output checks and the user's own marks always
- *  apply; this only picks what scores cells besides them. Scores stay separate columns, never one
- *  number (D-089). A judge scores the experiment's [`LabRubric`] when it has one.
- */
-export type LabScoring = 
-/**  No automated scorer besides the output checks. */
-{ kind: "checks_only" } | 
-/**  A judge agent compares two outputs of a case without knowing which arm made which. */
-{ kind: "blind_judge"; judge_agent_id: AgentId };
-
-/**  Starts an experiment the user confirmed with the hash of the preflight they saw. */
-export type LabStartRequest = {
-	confirmed_preflight_hash: Blake3Hash,
-};
-
-/**  An experiment or a judge request started; follow it over the experiment's WebSocket. */
-export type LabStartResponse = {
-	experiment_id: LabExperimentId,
-};
-
-/**  Why runs were left out. */
-export type LabStopReason = { kind: "limit"; limit: LabLimitKind } | { kind: "user_stopped" };
-
-export type LabVariantId = string;
 
 /**
  *  A catalog: message key to text. A pack's catalog and the core's English export have this one
@@ -8632,12 +8191,6 @@ export type PluginHostListenerDef = {
 	timeout_seconds?: number | null,
 };
 
-/**
- *  The name of a first-party feature compiled into the daemon. Going away with the host
- *  modules (D-093): the host API of [`crate::plugin_host`] replaces them.
- */
-export type PluginHostModuleId = string;
-
 /**  The body of a proposal's `refuse` and `undo`, and of a batch's `decline` and `cancel`. */
 export type PluginHostProjectRequest = {
 	project_id: ProjectId,
@@ -8714,16 +8267,16 @@ export type PluginImpactRecord = {
 };
 
 /**  Why a plugin cannot be turned on in this host. */
-export type PluginIncompatibility = { reason: "unsupported_schema_version"; schema_version: number } | { reason: "host_api_out_of_range"; min: number; max: number; host: number } | { reason: "unknown_host_module"; host_module: PluginHostModuleId } | 
+export type PluginIncompatibility = { reason: "unsupported_schema_version"; schema_version: number } | { reason: "host_api_out_of_range"; min: number; max: number; host: number } | 
+/**  A manifest field this host no longer supports (such as `host_module` or `ui_module`). */
+{ reason: "unsupported_manifest_field"; field: string } | 
 /**  A capability this host does not know, read from the raw manifest. */
 { reason: "unknown_capability"; capability: string } | 
 /**
  *  The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
  *  secret, a file over the caps, a manifest that does not validate); `detail` says which.
  */
-{ reason: "package_unreadable"; detail: string } | 
-/**  Another installed plugin already names this host module: one module, one plugin. */
-{ reason: "host_module_taken"; host_module: PluginHostModuleId; plugin_id: PluginId };
+{ reason: "package_unreadable"; detail: string };
 
 export type PluginInspectorTraceDef = {
 	label: string,
@@ -9689,8 +9242,6 @@ export type PluginTrustReview = {
 	 *  `default_value` as JSON.
 	 */
 	permission_settings?: PluginKeyValue[],
-	host_module?: PluginHostModuleId | null,
-	ui_module?: string | null,
 	/**
 	 *  Each action and context provider as `<kind>:<id>-><tool>`, and the host listener as
 	 *  `host_listener:-><tool>`.
@@ -10379,10 +9930,6 @@ export type PrometheonPluginManifest = {
 	host_api?: PluginHostApiRange | null,
 	permissions?: PluginPermissions | null,
 	contributes?: PluginContributions | null,
-	/**  First-party only: a feature compiled into the daemon. */
-	host_module?: PluginHostModuleId | null,
-	/**  First-party only: a screen module compiled into the app. */
-	ui_module?: string | null,
 };
 
 export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | 
@@ -10470,175 +10017,10 @@ export type PromptSourceShare = {
 	estimated: boolean,
 };
 
-/**  The prompt an experiment varies. */
+/**  One prompt inside a definition whose version history can be read and restored. */
 export type PromptTarget = { kind: "agent_system_prompt"; agent_id: AgentId } | { kind: "agent_main_prompt"; agent_id: AgentId } | 
 /**  The task of one agent node of a flow. */
 { kind: "flow_node_task"; flow_id: FlowId; node_id: NodeId };
-
-/**
- *  One draft of the target prompt; the target's current saved version is the baseline, never a
- *  variant. Passes the shared secret scan wherever it is written.
- */
-export type PromptVariant = {
-	variant_id: LabVariantId,
-	label: string,
-	text: string,
-	/**  A model to try instead of the target's own. */
-	model?: string | null,
-	effort?: EffortId | null,
-	/**  Add-ons this variant turns on or off, or whose settings it changes, by plugin id. */
-	plugins?: { [key in PluginId]: PluginOverride } | null,
-};
-
-/**
- *  One change an agent proposed, with its reason and what it rests on. Written by the Prompt Lab
- *  host module only, in its own file in the plugin's data folder of the workspace; a pending or
- *  refused proposal has changed no definition.
- * 
- *  Values are text: a prompt, a task or a talk line's purpose as it is, a limit as a whole
- *  number in decimal, a model or an effort as its id. Each passes the shared secret scan before
- *  it is stored and again before it is written to a definition.
- */
-export type Proposal = {
-	proposal_id: LabProposalId,
-	/**  The review that made it. */
-	review_id: LabReviewId,
-	target: ProposalTarget,
-	/**
-	 *  The target's value when the review read it. `None` when the setting was not set there
-	 *  (no task on the node, no effort, no purpose, no cap); never an empty stand-in.
-	 */
-	before?: string | null,
-	/**  The value the agent proposed, never changed afterwards. */
-	proposed: string,
-	/**
-	 *  The value the acceptance wrote: `proposed`, or the user's edit of it. `None` until
-	 *  accepted. An undo is refused when the target no longer holds it.
-	 */
-	applied?: string | null,
-	/**
-	 *  A unified diff from `before` to `applied` once accepted, to `proposed` until then.
-	 *  Rendered by the pure proposal rules, never by a screen.
-	 */
-	diff: string,
-	/**  Why the agent proposes it, in its own words. */
-	reason: string,
-	evidence: ProposalEvidence,
-	/**  The agent that ran the review. */
-	author_agent_id: AgentId,
-	status: ProposalStatus,
-	/**
-	 *  The revision the acceptance wrote in the history of the target's definition. `None`
-	 *  until accepted.
-	 */
-	produced_revision?: number | null,
-	/**  The revision the undo wrote in that same history. `None` unless undone. */
-	undo_revision?: number | null,
-	created_at_utc_ms: number,
-	/**
-	 *  When the acceptance was written; kept after an undo, so the record after it still has
-	 *  its start. `None` until accepted.
-	 */
-	accepted_at_utc_ms?: number | null,
-	/**  When the user last accepted, refused or undid it. `None` while pending. */
-	settled_at_utc_ms?: number | null,
-};
-
-/**  The body of `POST /proposals/{id}/accept`. */
-export type ProposalAcceptRequest = {
-	/**
-	 *  The user's edit of the proposed value, written in its place (the proposal becomes
-	 *  `accepted_after_edit`). Left out: the proposed value is written as it is.
-	 */
-	edited_value?: string | null,
-};
-
-/**  The record one proposal rests on. */
-export type ProposalEvidence = 
-/**
- *  A finished session. `run_ids` are the runs of that session the reason points at; empty
- *  when the agent named none that exist there (the proposal then rests on the session as a
- *  whole).
- */
-{ kind: "session"; session_id: SessionId; run_ids: RunId[] } | 
-/**  The cells, marks and verdicts of one experiment. */
-{ kind: "experiment"; experiment_id: LabExperimentId };
-
-/**
- *  The record before and after an accepted proposal. Computed on every read from the
- *  workspace's invocations (read-only) and never stored.
- */
-export type ProposalImpact = {
-	/**
-	 *  Invocations that started before `Proposal::accepted_at_utc_ms` and since the previous
-	 *  accepted or undone change of the same target (or the start of the record).
-	 */
-	before: ImpactRecord,
-	/**
-	 *  Invocations that started after it and before its undo (`Proposal::settled_at_utc_ms`) or
-	 *  the next accepted or undone change of the same target, whichever is first.
-	 */
-	after: ImpactRecord,
-	/**
-	 *  With fewer runs than this on either side, a screen shows the counts and compares
-	 *  nothing (the same threshold as `AgentPerformanceRecord::min_runs_threshold`).
-	 */
-	min_runs_threshold: number,
-	/**
-	 *  The runs counted are those around the setting, not its own (a round limit: every step of
-	 *  its flow; a talk line: the steps at its two ends), so a screen draws no success rate.
-	 */
-	runs_around?: boolean,
-};
-
-/**  A numeric limit a proposal changes. Its value is a whole number written in decimal. */
-export type ProposalLimit = 
-/**  `InvocationBudgets::timeout_secs` of an agent, in seconds. */
-{ kind: "agent_timeout_secs"; agent_id: AgentId } | 
-/**  `InvocationBudgets::max_turns` of an agent. */
-{ kind: "agent_max_turns"; agent_id: AgentId } | 
-/**  `InvocationBudgets::max_consults` of an agent. */
-{ kind: "agent_max_consults"; agent_id: AgentId } | 
-/**  `LoopPolicy::max_iterations` of a loop node of a flow: its rounds. */
-{ kind: "loop_max_iterations"; flow_id: FlowId; node_id: NodeId } | 
-/**  `FlowTalkLineDef::max_messages` of a talk line of a flow. */
-{ kind: "talk_line_max_messages"; flow_id: FlowId; talk_line_id: string };
-
-/**
- *  Where a proposal is. Only the user moves it out of `Pending`; `Refused` and `Undone` are
- *  final, and only an accepted proposal can be undone.
- */
-export type ProposalStatus = "pending" | 
-/**  Written as proposed. */
-"accepted" | 
-/**  Written with the user's own edit of the proposed value. */
-"accepted_after_edit" | 
-/**  Nothing was written: the target is byte for byte as it was. */
-"refused" | 
-/**  Accepted, then the value before was written back as a new version. */
-"undone";
-
-/**
- *  The one setting of one definition a proposal changes. The first three kinds are those of
- *  [`crate::PromptTarget`], with the same wire shape. The definition is the agent or the flow the
- *  target names; its history is where an accepted proposal becomes a version.
- */
-export type ProposalTarget = { kind: "agent_system_prompt"; agent_id: AgentId } | { kind: "agent_main_prompt"; agent_id: AgentId } | 
-/**  The task of one agent node of a flow (`AgentOverride::main_prompt` on the node). */
-{ kind: "flow_node_task"; flow_id: FlowId; node_id: NodeId } | 
-/**  What the agents of one talk line talk about (`FlowTalkLineDef::purpose`). */
-{ kind: "talk_line"; flow_id: FlowId; talk_line_id: string } | { kind: "limit"; limit: ProposalLimit } | 
-/**  An agent's model id (`AgentRuntimeConfig::CliHarness::model`). */
-{ kind: "agent_model"; agent_id: AgentId } | 
-/**  An agent's effort id (`AgentRuntimeConfig::CliHarness::effort`). */
-{ kind: "agent_effort"; agent_id: AgentId };
-
-/**  One proposal as listed. */
-export type ProposalView = {
-	proposal: Proposal,
-	/**  Only for an accepted or undone proposal. */
-	impact?: ProposalImpact | null,
-};
 
 /**  A document a passed check made read-only for later steps, as it was when it was locked. */
 export type ProtectedDocumentSnapshot = {
@@ -12440,26 +11822,6 @@ reason?: string | null } |
 /**  A process that ran below the invocation's CLI was still alive when the run ended. */
 { type: "process_left_running"; invocation_id: string; process: RunProcessRecord } | { type: "error_occurred"; scope: string; message: string; details?: string | null } | 
 /**
- *  A review of this session by the Prompt Lab stored a proposal as pending (FTR-COACH).
- *  Nothing changed: the proposal is in the plugin's own file in the workspace and no
- *  definition was written. Logged in the reviewed session only (a proposal that rests on an
- *  experiment has no session and logs nothing), after the proposal is stored.
- */
-{ type: "proposal_made"; proposal_id: LabProposalId; review_id: LabReviewId; target: ProposalTarget; 
-/**  The agent that ran the review. */
-author_agent_id: AgentId } | 
-/**
- *  The user accepted, refused or undid a proposal made from this session (nobody else
- *  can); `status` is never `pending`. Logged after the definition file and the proposal
- *  were written.
- */
-{ type: "proposal_settled"; proposal_id: LabProposalId; status: ProposalStatus; 
-/**
- *  The revision written in the history of the target's definition: the acceptance's,
- *  or the undo's. `None` for a refusal, which writes nothing.
- */
-revision?: number | null } | 
-/**
  *  A message was added to one of the session's chat threads, by the user, the coordinator,
  *  an agent or the app. Carries the message as the API gives it and is stored in the same
  *  transaction as the message's row. The session engine does not act on it.
@@ -14211,13 +13573,6 @@ export type TrialRunSummary = {
 	finished_at_ms?: number | null,
 	/**  Whether the output met the agent's output contract. `None` until the run has finished. */
 	passed?: boolean | null,
-	/**  The Prompt Lab cell this trial ran for; `None` for a trial the user started by hand. */
-	lab?: LabRunRef | null,
-	/**
-	 *  The Prompt Lab review this trial ran for (FTR-COACH); `None` for every other trial.
-	 *  Like `lab`, it marks a run the lab started: one that takes a pool permit.
-	 */
-	review?: LabReviewId | null,
 	/**
 	 *  The plugin run this trial ran for (D-093); `None` for every other trial. It marks a run
 	 *  a plugin started through the host API: one that takes a pool permit and is listed under
@@ -14943,31 +14298,6 @@ export type ValidationSeverity = "error" | "warning";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
-/**  One arm's evidence, each kind its own column, never blended into one number (D-089). */
-export type VariantScore = {
-	arm: LabArm,
-	/**  Cases whose cell finished, succeeded or failed. */
-	cases: number,
-	/**  Finished cells with an output check, and those whose check passed. */
-	checks_run: number,
-	checks_passed: number,
-	/**  The weighted mean of `rubric_criteria`' means; `None` without a rubric score. */
-	rubric_mean?: number | null,
-	rubric_criteria: LabCriterionMean[],
-	judge_wins: number,
-	judge_losses: number,
-	judge_ties: number,
-	marks_good: number,
-	marks_bad: number,
-	mean_duration_ms?: number | null,
-	tokens: TokenUsage,
-	/**  An estimate; `None` when nothing ran or a run has no catalog price. */
-	estimated_cost_usd?: number | null,
-	/**  The estimate over succeeded cells whose output check, if any, passed. */
-	cost_per_passing_output_usd?: number | null,
-	cautions: LabScoreCaution[],
-};
-
 /**
  *  One changed field between two versions. `before` or `after` is missing when the field was
  *  added or removed.
@@ -14987,11 +14317,11 @@ export type VersionDiffResponse = {
 
 /**
  *  Where a saved version came from. A save that does not say is a manual edit; versions saved
- *  before origins existed carry none. A save from outside may name only a manual edit: an
- *  experiment's version is written by the Prompt Lab's adopt route, a restore by the restore
- *  route, and the original by the first save of a definition that had no history.
+ *  before origins existed carry none. A save from outside may name only a manual edit: a
+ *  proposal's version is written by the host's accept route, a restore by the restore route, and
+ *  the original by the first save of a definition that had no history.
  */
-export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; experiment_id: LabExperimentId } | { kind: "accepted_proposal"; proposal_id: LabProposalId } | { kind: "restore" } | 
+export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; experiment_id: string } | { kind: "accepted_proposal"; proposal_id: string } | { kind: "restore" } | 
 /**
  *  The definition as it was before its first saved change (a shipped or plugin definition
  *  that was never saved), kept so its first text stays restorable.

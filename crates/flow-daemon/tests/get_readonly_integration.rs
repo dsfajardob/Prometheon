@@ -467,26 +467,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     assert_eq!(enable_st, StatusCode::NO_CONTENT);
-    // The Prompt Lab's host module on for the project, so its gated GETs are audited too.
-    let lab_pkg = tmp.path().join("lab_pkg");
-    tokio::fs::create_dir_all(&lab_pkg).await?;
-    let lab = json!({ "schema_version": 2, "plugin_id": "prompt-lab", "name": "Lab", "version": "1.0.0",
-        "description": "Lab", "capabilities": [], "env_names": [], "settings_schema": [], "host_module": "prompt_lab" });
-    std::fs::write(lab_pkg.join("prometheon-plugin.json"), lab.to_string())?;
-    let source = json!({ "kind": "local_folder", "path": lab_pkg });
-    let preview = Some(source.clone());
-    let (_, shown) = send_raw(&daemon, Method::POST, "/api/plugins/preview", preview).await?;
-    let shown: serde_json::Value = serde_json::from_slice(&shown)?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
-        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
-    let (lab_st, _) =
-        send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
-    assert_eq!(lab_st, StatusCode::CREATED);
-    let enable =
-        json!({ "scope": { "kind": "project", "workspace": project.root_path }, "enabled": true });
-    let lab_on = "/api/plugins/prompt-lab/enablement";
-    let (lab_st, _) = send_raw(&daemon, Method::PUT, lab_on, Some(enable)).await?;
-    assert_eq!(lab_st, StatusCode::NO_CONTENT);
     let plugin_data = WorkspacePaths::of(&project.root_path)
         .plugin_data_dir("echo-plugin")
         .ok_or("plugin data dir")?;
@@ -1700,16 +1680,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         discover_source_get_routes()?,
         "every daemon GET route must be listed"
     );
-    // Host module GETs, behind their module's gate (outside the scan of `src/*.rs` above).
-    let module_cases: Vec<(&str, String, StatusCode)> = vec![(
-        "/api/modules/prompt_lab/proposals",
-        format!(
-            "/api/modules/prompt_lab/proposals?project_id={}&session_id={}",
-            project.id, session.id
-        ),
-        StatusCode::OK,
-    )];
-    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
+    for (pattern, uri, expected) in &cases {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "GET {pattern} ({uri})");
     }
@@ -1761,7 +1732,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .collect();
     assert_eq!(after_project, expected_project, "GET touched project_dir");
     let warm_before_project = snapshot_tree(&project_dir)?;
-    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
+    for (pattern, uri, expected) in &cases {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "warm GET {pattern} ({uri})");
     }

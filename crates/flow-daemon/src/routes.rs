@@ -734,7 +734,6 @@ pub fn build_router(
         .merge(crate::languages_routes::languages_router())
         .merge(crate::plugin_host_routes::plugin_host_router())
         .merge(crate::plugin_host_api::plugin_host_api_router())
-        .merge(crate::plugin_modules::modules_router(&state))
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())

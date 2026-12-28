@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PluginViewUnreadable } from '@prometheon/contracts';
 import type {
-  PluginHostApi, PluginListEntry, PluginScopeEntry, PluginState, PluginSurfaceDef, PluginToolResult, PluginUiPlugin, PluginViewData, PrometheonPluginManifest,
+  PluginHostApi, PluginListEntry, PluginScopeEntry, PluginState, PluginSurfaceDef, PluginToolResult, PluginViewData, PrometheonPluginManifest,
 } from '@prometheon/contracts';
 import { createPluginsApiClient, usePluginsStore, useProjectStore } from '@prometheon/domain';
 import { PluginViewBody, PluginViewRenderer } from '@prometheon/inspectors';
@@ -29,26 +29,20 @@ describe('plugin slots (1440x900)', () => {
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-  it('renders nothing at all without a surface, and loads no compiled module while its plugin is off', () => {
-    const load = vi.fn(() => Promise.resolve({ components: {} }));
-    const ui: PluginUiPlugin = { uiModule: 'mod', load };
-    for (const plugins of [[], [entry('p', 'off', { ui_module: 'mod' })], [entry('p', 'needs_approval', { ui_module: 'mod' })]]) {
-      const { container, unmount } = render(<PluginSlotHost slot="app_page" scope={{ kind: 'app' }} plugins={plugins.map((e) => ({ entry: e }))} createHost={(): PluginHostApi => host()} getPluginUi={(): PluginUiPlugin => ui} />);
+  it('renders nothing at all without an active surface, and calls loadData only while its plugin is on', async () => {
+    const loadData = vi.fn(() => Promise.resolve<PluginViewData>({ kind: 'text', text: 'from data' }));
+    for (const plugins of [[], [entry('p', 'off')], [entry('p', 'needs_approval')]]) {
+      const { container, unmount } = render(<PluginSlotHost slot="app_page" scope={{ kind: 'app' }} plugins={plugins.map((e) => ({ entry: e }))} createHost={(): PluginHostApi => host({ loadData })} />);
       expect(container.innerHTML).toBe('');
       unmount();
     }
-    expect(load).not.toHaveBeenCalled();
-  });
+    expect(loadData).not.toHaveBeenCalled();
 
-  it('draws a surface through its compiled module when there is one, else from its data, loading the module once', async () => {
-    const load = vi.fn(() => Promise.resolve({ components: { page: (): ReactElement => <p>compiled page</p> } }));
-    const ui: PluginUiPlugin = { uiModule: 'mod', load };
-    const plugin = entry('p', 'on', { ui_module: 'mod', contributes: { surfaces: [surface('page'), surface('other')] } });
-    const stable = host();
-    render(<PluginSlotHost slot="app_page" scope={{ kind: 'app' }} plugins={[{ entry: plugin }]} createHost={(): PluginHostApi => stable} getPluginUi={(m): PluginUiPlugin | undefined => (m === 'mod' ? ui : undefined)} />);
-    expect(await screen.findByText('compiled page')).toBeTruthy();
-    expect(await screen.findByText('from data')).toBeTruthy();
-    expect(load).toHaveBeenCalledTimes(1);
+    const plugin = entry('p', 'on', { contributes: { surfaces: [surface('page'), surface('other')] } });
+    const stable = host({ loadData });
+    render(<PluginSlotHost slot="app_page" scope={{ kind: 'app' }} plugins={[{ entry: plugin }]} createHost={(): PluginHostApi => stable} />);
+    expect((await screen.findAllByText('from data'))).toHaveLength(2);
+    expect(loadData).toHaveBeenCalledTimes(2);
   });
 
   it.each<[PluginViewData, string]>([

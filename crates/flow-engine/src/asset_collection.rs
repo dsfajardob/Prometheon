@@ -17,7 +17,7 @@ use flow_contracts::{
 use crate::asset_paths::{case_clashes, portable_path_problem};
 use crate::asset_probe::{probe_file_type, type_named_by};
 use crate::clean_code::path_matches;
-use crate::prompt_lab::backtick_fence;
+use crate::prompt_history::backtick_fence;
 
 const OCTET_STREAM: &str = "application/octet-stream";
 
