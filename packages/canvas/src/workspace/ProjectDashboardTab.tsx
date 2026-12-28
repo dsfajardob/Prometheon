@@ -12,7 +12,7 @@ import type {
 } from '@prometheon/contracts';
 import { PROJECT_MEASURES } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
-import { Button, Icon, Input, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Icon, Input, NativeSelect, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -220,7 +220,7 @@ function Tile(props: {
   const { view } = props;
   const id = view.tile.id;
   return (
-    <section data-testid={`dashboard-tile-${id}`} aria-label={view.tile.title} className="space-y-3 rounded-lg border border-border bg-card p-4 shadow-card">
+    <section {...part('card')} data-testid={`dashboard-tile-${id}`} aria-label={view.tile.title} className="space-y-3 rounded-lg border border-border bg-card p-4 shadow-card">
       <div className="flex items-start justify-between gap-2">
         <h3 className="text-mid font-medium text-foreground">{view.tile.title}</h3>
         <div className="flex items-center gap-0.5">
@@ -254,7 +254,7 @@ function AddTileForm(props: { readonly onAdd: (title: string, source: string, pi
   };
   const options = [...Object.keys(PROJECT_MEASURES).map((k) => ({ value: k, label: measureLabel(k) })), { value: 'pin', label: tr('projectDash.pinned') }];
   return (
-    <form data-testid="dashboard-add-form" onSubmit={submit} className="grid grid-cols-1 items-end gap-3 rounded-lg border border-border bg-card p-4 md:grid-cols-5">
+    <form {...part('panel')} data-testid="dashboard-add-form" onSubmit={submit} className="grid grid-cols-1 items-end gap-3 rounded-lg border border-border bg-card p-4 md:grid-cols-5">
       <label className="space-y-1 text-xs text-muted-foreground">
         {tr('projectDash.title')}
         <Input testId="dashboard-add-title" value={title} onChange={(e) => { setTitle(e.currentTarget.value); }} placeholder={tr('projectDash.titlePlaceholder')} />

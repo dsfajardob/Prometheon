@@ -32,6 +32,7 @@ import {
   ToggleGroup,
   ToggleGroupItem,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -182,6 +183,7 @@ function SettingsCheckbox(props: {
   return (
     <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
       <input
+        {...part('checkbox')}
         type="checkbox"
         checked={props.checked}
         disabled={props.disabled}
@@ -498,7 +500,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             >
               {(control) => (
                 <select
-                  {...control} data-testid="project-settings-default-cli-select" disabled={isBusy}
+                  {...control} {...part('field')} data-testid="project-settings-default-cli-select" disabled={isBusy}
                   value={shownCli?.harness_id ?? ''}
                   onChange={(e): void => { const id = e.currentTarget.value; updateDraft({ cli: id.length > 0 ? { harness_id: id } : null }); }}
                   className={`${FIELD_CLASS} max-w-48`}
@@ -516,7 +518,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             >
               {(control) => (
                 <input
-                  {...control} type="number" min={1} step={1} placeholder={t('projectSettings.auto')} data-testid="project-settings-cards-input" disabled={isBusy}
+                  {...control} {...part('field')} type="number" min={1} step={1} placeholder={t('projectSettings.auto')} data-testid="project-settings-cards-input" disabled={isBusy}
                   value={draft.cardsText ?? (userCards.value !== null ? String(userCards.value) : '')} aria-invalid={cardsError !== undefined}
                   onChange={(e): void => { updateDraft({ cardsText: e.currentTarget.value }); }}
                   className={`${FIELD_CLASS} w-20 tabular-nums`}
@@ -643,6 +645,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                       <Badge key={envName} variant="outline" testId={`project-settings-env-chip-${envName}`} className="gap-1 font-mono">
                         <span>{envName}</span>
                         <button
+                          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                           type="button"
                           aria-label={t('ui.attachment.remove', { name: envName })}
                           data-testid={`project-settings-env-remove-${envName}`}

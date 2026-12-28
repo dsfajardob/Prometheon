@@ -1,26 +1,4 @@
 {
   "area": "workspace",
-  "counts": {
-    "packages/canvas/src/workspace/AgentsTab.tsx": {"T2":10,"T3":7},
-    "packages/canvas/src/workspace/ArtDirectionTab.tsx": {"T3":3},
-    "packages/canvas/src/workspace/BaseFlowCanvas.tsx": {"T3":1},
-    "packages/canvas/src/workspace/ContextFilesSection.tsx": {"T2":3},
-    "packages/canvas/src/workspace/FlowsTab.tsx": {"T2":2,"T3":3},
-    "packages/canvas/src/workspace/FolderPreflightPanel.tsx": {"T3":2},
-    "packages/canvas/src/workspace/FoldersTab.tsx": {"T2":19,"T3":2},
-    "packages/canvas/src/workspace/GitInitConfirmModal.tsx": {"T2":1,"T3":1},
-    "packages/canvas/src/workspace/ProjectAgentsOverridesView.tsx": {"T2":8,"T3":10},
-    "packages/canvas/src/workspace/ProjectDashboardTab.tsx": {"T3":2},
-    "packages/canvas/src/workspace/ProjectEnvironmentPanel.tsx": {"T2":6,"T3":2},
-    "packages/canvas/src/workspace/ProjectHomePage.tsx": {"T2":4,"T3":1},
-    "packages/canvas/src/workspace/ProjectSessionsTab.tsx": {"T2":2,"T3":3},
-    "packages/canvas/src/workspace/ProjectSettingsTab.tsx": {"T2":4},
-    "packages/canvas/src/workspace/ProjectWorkspaceView.tsx": {"T2":1},
-    "packages/canvas/src/workspace/SpecDiffPanel.tsx": {"T3":3},
-    "packages/canvas/src/workspace/SpecProgressPanel.tsx": {"T2":1,"T3":3},
-    "packages/canvas/src/workspace/SpecsTab.tsx": {"T2":6,"T3":2},
-    "packages/canvas/src/workspace/TargetBranchPicker.tsx": {"T2":1},
-    "packages/canvas/src/workspace/TriggerEditorModal.tsx": {"T2":2},
-    "packages/canvas/src/workspace/TriggersTab.tsx": {"T2":2,"T3":2}
-  }
+  "counts": {}
 }

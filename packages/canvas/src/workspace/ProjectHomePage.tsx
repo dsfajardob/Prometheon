@@ -23,6 +23,7 @@ import {
   formatDateTime,
   formatNumber,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -332,6 +333,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     </span>
                   </label>
                   <input
+                    {...part('field')}
                     id="new-project-name"
                     name="name"
                     type="text"
@@ -368,6 +370,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   </label>
                   <div className="flex items-center gap-2">
                     <input
+                      {...part('field')}
                       id="new-project-root-path"
                       name="root_path"
                       type="text"
@@ -425,6 +428,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     Description
                   </label>
                   <input
+                    {...part('field')}
                     id="new-project-description"
                     name="description"
                     type="text"
@@ -458,6 +462,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     {t('home.newProject.subdir')}
                   </label>
                   <input
+                    {...part('field')}
                     id="new-project-subdir"
                     name="asset_output_subdir"
                     type="text"
@@ -561,6 +566,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   return (
                     <article
                       key={project.id}
+                      {...part('card', { state: isActive ? 'selected' : undefined })}
                       data-testid={`project-card-${project.id}`}
                       data-available={isUnavailable ? 'false' : 'true'}
                       className={

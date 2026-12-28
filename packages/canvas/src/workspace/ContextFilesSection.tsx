@@ -19,6 +19,7 @@ import {
   Panel,
   TermHint,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -101,6 +102,7 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
               {tr('contextFiles.pinnedSize', { used: pinnedKb, cap: capKb })}
             </span>
             <input
+              {...part('field')}
               ref={picker} type="file" multiple accept={CONTEXT_FILE_ACCEPT} className="hidden"
               data-testid="context-files-input" onChange={(e): void => { void onPick(e); }}
             />
@@ -148,6 +150,7 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
                   <td className="py-1.5">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground">
                       <input
+                        {...part('switch')}
                         type="checkbox" role="switch" aria-checked={f.pinned} checked={f.pinned} disabled={busy || f.text_bytes === 0}
                         aria-label={tr('contextFiles.pin', { name: f.filename })} data-testid={`context-file-${f.id}-pin`} className="size-4 shrink-0 cursor-pointer accent-primary"
                         onChange={(e): void => { void store().updateContextFile(files, project.id, f.id, { pinned: e.currentTarget.checked }); }}
@@ -178,6 +181,7 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
             <span className="block text-muted-foreground">{tr('contextFiles.specsHint')}</span>
           </span>
           <input
+            {...part('switch')}
             type="checkbox" role="switch" data-testid="context-files-specs-switch" className="size-4 shrink-0 cursor-pointer accent-primary"
             checked={current?.include_specs_as_context ?? project.settings?.include_specs_as_context ?? true}
             aria-checked={current?.include_specs_as_context ?? project.settings?.include_specs_as_context ?? true}

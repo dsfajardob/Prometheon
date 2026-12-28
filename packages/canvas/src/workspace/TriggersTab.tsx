@@ -32,6 +32,7 @@ import {
   PageContainer,
   SectionHeading,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -188,10 +189,11 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
           const allowed = canEnableTrigger(t);
           const first = next[0];
           return (
-            <section key={t.id} id={`trigger-card-${t.id}`} tabIndex={-1} data-testid={`trigger-${t.id}`} data-highlighted={highlighted === t.id ? 'true' : undefined} className={`flex flex-col gap-2 rounded-lg border bg-card p-4 text-xs focus-visible:outline-none ${highlighted === t.id ? 'border-primary ring-2 ring-ring/40' : 'border-border'}`}>
+            <section key={t.id} {...part('card', { state: highlighted === t.id ? 'attention' : undefined })} id={`trigger-card-${t.id}`} tabIndex={-1} data-testid={`trigger-${t.id}`} data-highlighted={highlighted === t.id ? 'true' : undefined} className={`flex flex-col gap-2 rounded-lg border bg-card p-4 text-xs focus-visible:outline-none ${highlighted === t.id ? 'border-primary ring-2 ring-ring/40' : 'border-border'}`}>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-2" title={allowed ? undefined : say('triggersTab.needCeiling')}>
                   <input
+                    {...part('switch')}
                     type="checkbox"
                     role="switch"
                     data-testid={`trigger-enabled-${t.id}`}
@@ -232,7 +234,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
                   const title = `${new Date(r.fired_at_utc_ms).toLocaleString(locale)} · ${say(look.label)}${r.detail != null ? ` · ${r.detail}` : ''}`;
                   const sid = r.session_id;
                   return sid != null ? (
-                    <button key={r.idempotency_key} type="button" title={title} aria-label={title} data-outcome={r.outcome} data-testid={`trigger-run-link-${sid}`} className={`size-3 cursor-pointer rounded-sm ${look.className}`} onClick={(): void => { onOpenSession?.(sid); }} />
+                    <button key={r.idempotency_key} {...part('chip')} type="button" title={title} aria-label={title} data-outcome={r.outcome} data-testid={`trigger-run-link-${sid}`} className={`size-3 cursor-pointer rounded-sm ${look.className}`} onClick={(): void => { onOpenSession?.(sid); }} />
                   ) : (
                     <span key={r.idempotency_key} title={title} aria-label={title} data-outcome={r.outcome} className={`size-3 rounded-sm ${look.className}`} />
                   );
@@ -240,7 +242,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
                 {history.length === 0 ? <span className="text-muted-foreground">{say('triggersTab.noStarts')}</span> : null}
               </div>
               {preview !== undefined ? (
-                <div data-testid={`trigger-preview-${t.id}`} className="rounded-md border border-border bg-muted p-2">
+                <div {...part('well')} data-testid={`trigger-preview-${t.id}`} className="rounded-md border border-border bg-muted p-2">
                   <p className="font-medium text-foreground">{`${preview.outcome != null ? say('triggersTab.would', { what: say(OUTCOME[preview.outcome].label).toLowerCase() }) : say('triggersTab.wouldNot')}${preview.detail != null ? `: ${preview.detail}` : ''}`}</p>
                   <p className="text-muted-foreground">{say('triggersTab.session', { title: preview.launch.title })}</p>
                   {preview.launch.brief.length > 0 ? <p className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">{preview.launch.brief}</p> : null}

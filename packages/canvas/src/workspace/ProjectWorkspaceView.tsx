@@ -30,7 +30,7 @@ import type {
   Spec003ApiClient,
   RetentionApiClient,
 } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, Icon, useI18n } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, Icon, part, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { RenameField } from '../settings/RenameField';
@@ -549,6 +549,7 @@ export function ProjectWorkspaceView(
               return (
                 <button
                   key={tab}
+                  {...part('tab', { state: isSelected ? 'selected' : undefined })}
                   id={`workspace-tab-${tab}`}
                   type="button"
                   role="tab"

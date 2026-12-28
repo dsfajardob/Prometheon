@@ -14,6 +14,7 @@ import {
   PopoverContent,
   PopoverTrigger,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -44,6 +45,7 @@ export function DeliveryTimingSelect(props: DeliveryTimingSelectProps): ReactEle
   return (
     <select
       {...aria}
+      {...part('field')}
       data-testid={testId}
       value={value}
       disabled={disabled}
