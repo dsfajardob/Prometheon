@@ -347,7 +347,6 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
           state: { selected: isSelected, current: turn.id === liveTurnId, ran: turn.status === 'Done' || turn.status === 'Failed' },
         })}
         data-testid={`turn-line-node-${turn.id}`}
-        data-status={turn.status}
         aria-pressed={isSelected}
         onClick={() => {
           onSelectTurn(turn.id);
