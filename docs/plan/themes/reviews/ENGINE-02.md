@@ -120,3 +120,107 @@ So a report list is needed. Under the existing ruling, the wire field belongs to
 ## Outside this task, for ENGINE-03 and ENGINE-05
 
 A `decoration` or `frame` on `dialog`, `drawer`, `popover` or `toast` is drawn on that part's pseudo-element. Where the protected wrapper sits inside such an element (AlertDialogContent inside DialogContent, per the PARTS-01 rules in GAPS), an `after` picture can cover a guarded surface. The compiler should write no decoration on a part whose element contains a protected subtree, or the wrapper should stack above it with its own isolation and z-index.
+
+## Fix check (tip `e3767a10`)
+
+Checked 2026-12-28 by the same reviewer. The fix round is one commit, `c5ccc9f5..e3767a10`. Line numbers below are those of `e3767a10`.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| ENGINE-02 | `e3767a10` | **PASS**: findings 1 to 8 are fixed and hold against fresh attempts to get round them. Minor 11, 12, 13 and the second half of 15 are fixed, with one leftover each in 11 and 13 (below). The items left (9, 10, 14, the first half of 15) are acceptable for this task, provided they are logged. No regressions |
+
+Method:
+- I read the fix diff: `images.rs`, `assets.rs`, `check.rs`, `manifest.rs`, `walk.rs`, `values.rs`, `tokens.rs`, `across.rs`, `art.rs`, `icons.rs`, `parts.rs`, `clean.rs`, `mod.rs`, plus `extension_pack.rs`, `language_pack.rs` and `theme_contract.rs`.
+- In a scratch copy of the tip, the branch's tests pass (`cargo test -p flow-engine --lib -- theme_ language_pack extension_pack`: 43 passed, 1 ignored, the preview sheet). Clippy is clean (`cargo clippy -p flow-engine --all-targets -- -D warnings`). All 90 hostile fixtures pass their test.
+- I re-ran my 136 earlier probes (A to K) on both tips and compared the verdicts. Every change is a refusal that used to be a pass: A23, A24, C13, C15, C16, D01, D04, D06, D09, F02, F03, G03, I02, I03, I04, I09, J03, K05 and K06. Nothing that was refused now passes.
+- I added 62 new probes (L, M and four language-pack cases). Across all of them, 0 panics; the slowest new case, 20,000 unique keys, takes 75 ms.
+
+### Findings 1 to 8
+
+1. **Fixed: the still-picture check now fails closed.**
+   - PNG (`images.rs:111`): the walk has no count cap. It answers "still" only on reaching IDAT, refuses an acTL before it, and treats running out of bytes or an IEND before IDAT as unread, which is refused `wrong_format`.
+   - WebP (`:141`): the walk covers the whole RIFF body and needs image data. ANIM, ANMF or the VP8X animation flag anywhere counts as moving.
+   - AVIF (`:179`): refused for `avis` among any of its brands, or a top-level `moov`. Its top-level boxes must cover the file exactly.
+   - Attempts and results:
+     - Refused `animated`: an acTL after 5,000 fillers (L04); the VP8X flag alone (L10); an ANMF after an odd chunk with its pad (L11); an ANMF after a simple VP8L (L13); `avis` only in compatible_brands (L16); `moov` in a last box of size 0 (L17), in a 64-bit size box (L18), under major brand `avif` (L20) and after 70 boxes (L21).
+     - Refused `wrong_format`: a chunk length of 0xFFFFFFFF (L02) or 2^31−1 (L06); IEND before IDAT (L05); a WebP chunk size of 0xFFFFFFFF (L09); an odd chunk with no pad (L12); a WebP with no image data (L14); bytes after the last AVIF box (L19).
+     - Pass, and correctly so:
+       - A truncated IDAT (L01) is a broken still picture.
+       - An acTL after IDAT (L03) is skipped by APNG decoders.
+       - A RIFF size that ends before an ANIM and ANMF tail (L07): libwebp's demuxer stops reading at the end of the RIFF body.
+       - A RIFF size larger than the file (L08) is a truncated still picture.
+       - A `moov` nested under `meta` (L15): libavif and the other readers look for `moov` only at the top level.
+2. **Fixed: numbers written as text.**
+   - Code: `art.rs:111` (sprite fps and frames), `icons.rs:41` (icon grid) and `across.rs:277` (meter zones) read through `number_at`, the same parser the field check uses, and refuse a value it cannot read.
+   - Probes: I02, I03, I04 and I09 are now refused. So are `"24.0"` and `" 24"` for fps (L53, L54), a good zone written as text under the low zone (L55), and a text zone over its bound (L56).
+3. **Fixed: dangling custom colors and the scrim chain.**
+   - Code:
+     - A custom value that names something unknown is left out, along with everything that stands on it, until nothing changes (`tokens.rs:107-118`, `:124`).
+     - A custom color given in fewer modes than its use is read in is refused (`walk.rs:173`).
+     - A scrim chain the pack writes into must end in a color whose alpha can be checked against the bounds (`across.rs:175`).
+   - Probes:
+     - A chain a → b → unknown leaves a, b and the primary that uses them out, and reports them; the returned theme holds no `{custom.…}` (L42).
+     - A scrim on such a chain is left out, so the base scrim stays (L43, K06).
+     - Each of these is refused: light-only custom colors used in a two-mode pack (L40); an alpha of 0.01 reached directly, through a token or through a custom color (L44, L45, L49b); a light scrim that resolves to the base's opaque primary (L46); cycles through the scrim and through a custom color (L48, L49).
+     - Light-only custom colors pass in a light-only pack (L41, L47).
+4. **Fixed: `install.json`.**
+   - Code: the file is known only when `ThemeCheckContext.installed` is set, and never as a link (`check.rs:108`).
+   - Probes: refused in a source pack (C15, M01), as a link even in an installed pack (C16, M02), and under another letter case (M03). It is accepted in an installed pack (M01 `[installed]`). A theme file named `Install.json` is refused (M04).
+5. **Fixed: duplicate keys.**
+   - Code: `parse_pack_json` (`extension_pack.rs:298`) reads every JSON file of a theme pack with a visitor that refuses a key given twice in any object. Nesting depth stays under serde's limit (130 levels: `unreadable`, L37).
+   - Refused probes: a key twice at depth 61 with a secret in the first copy (L30); inside arrays in `icons.json` (L31); in a `vectors.json` path (L32); `core.min` twice in the manifest (L33); and a key that appears twice only after a `\u` escape is decoded (L34).
+   - A near-duplicate key (`"a "`) is kept, and the secret it holds is refused (L35).
+6. **Fixed: guarded entries are checked, then listed.**
+   - Code: a guarded part, slot, art slot or anchor is checked like any other, then left out and recorded in `CheckedThemePack.ignored` (`parts.rs:43`, `:231`, `art.rs:24`, `:142`). This is not on the wire yet, as GAPS rules.
+   - Probes: an invalid guarded slot or part is refused (G03, J03). G01 and J01 list the entries they ignore. A pack holding only guarded entries still answers `nothing_to_use` (G02, J02).
+7. **Fixed: size.** `theme_pack/` is 16 files. The largest are `tests.rs` (598 lines) and `walk.rs` (555), all under 800. About 3,800 lines are non-test code, which is moved code under the row's `[size-ok]`. `theme_contract.rs` is judged below.
+8. **Fixed: a token block for a mode the pack lacks is refused** (`tokens.rs:45-49`): F02, F03, and L50 to L52, including an empty block.
+
+### The minor findings
+
+- **11 (WAV length): fixed as reported, with a leftover.** A byte rate that disagrees with the sample rate and frame size is refused (`assets.rs:52`, D09). Two other files still read shorter than they play. The length comes from `asset_measures`, which predates the task.
+  - L25: a WAV with a 1 s `data` chunk and then a 59 s one passes. Players built on FFmpeg, as in Chromium, move on to the next `data` chunk.
+  - L27: an Ogg file whose last page claims 1 s after 60 s of pages passes. Only the last granule is read (`asset_measures.rs:394`).
+  - Not blocking, because this is a sound's length cap, not a security boundary. Suggested fix: refuse a second `data` chunk, and take the largest granule over every page of the stream.
+- **12: fixed.** A huge radius is answered with the field's bounds, 0 to 32 (K03).
+- **13: fixed, with a leftover.**
+  - Fixed: a folder ending in a dot is refused (C13). The manifest's file names are compared case-folded (`manifest.rs:247`).
+  - Leftover nit: a folder whose name differs only in case from a file at the top level, such as `Theme.json/a.png` beside `theme.json` (M05), passes. On a disk that ignores case, the install would fail to write one of them. Harmless, but cheap to refuse along with the rest.
+- **15, second half: fixed.** `ContractError` pointers now carry their key (`theme_contract.rs` around `:310`, `:760`, `:775` and `:803`).
+
+### The items left, judged
+
+- **9 (bidi and zero-width characters in manifest texts; B01, B02 still pass): acceptable to leave here, but not past PACK-01.**
+  - Why leave it here: the check lives in the shared `check_pack_text`, so changing it would also change language packs, which this row keeps unchanged.
+  - Why PACK-01 at the latest: the name and author appear in the consent notice, where a bidi override can change what the user reads.
+  - Action: log it in GAPS for PACK-01, or for a shared-helper fix that covers both kinds at once.
+- **10 (secrets in PNG text chunks, bytes after IEND; D03, D05 still pass): acceptable.**
+  - Assets are served as pictures, never read as text by agents, and scanning binary chunks invites false positives.
+  - The polyglot risk belongs to the serving task: serve assets with `X-Content-Type-Options: nosniff` and the media type from the sniff. Note it in GAPS for the compiler or serving task.
+- **14 (anchors count as applied while no touch covers them; K01 passes with `touches: []`): acceptable as a contract gap.** Which touch annotations fall under is a contract decision (gap g). Leave it logged.
+- **15, first half (secret locations in mixed formats): acceptable.** It is cosmetic; unify the formats when PACK-01 shows them.
+
+### Language packs
+
+Their behaviour is unchanged. The diff to `language_pack.rs` adds one function, `read_language_pack_json`, plus documentation and a test, and changes no existing check. No daemon or UI code reads language packs yet, so nothing calls the new function. The probes confirm it refuses a key twice in the catalog, deep in the manifest and through a `\u` escape.
+
+Refusing duplicate keys is acceptable for language packs too:
+- A language pack is downloaded content, and a key given twice is the same hiding place for a secret.
+- No tool writes duplicate keys on purpose (RFC 8259 asks for unique names).
+- The refusal uses `unreadable` and never quotes the text.
+
+Two follow-ups:
+- The module documentation says the daemon reads sources with this function. The language installer, when it is written, must do so.
+- `docs/LANGUAGES.md` should tell authors about the rule.
+
+### `theme_contract.rs` (1,497 lines, about 1,340 of them non-test)
+
+Leave it for now. RULES.md forbids dispatching a task into a file over about 800 lines. No later row of `LINE-C-THEMES-BUILD.md` names this file, and its content is one cohesive reader.
+
+However, §F's "contract changes after wave 1" fixes may need to change the reader. Add the file to the oversized list, so that the first such fix either gets a split task first or a brief that names the one function to edit.
+
+### Nits for the author or PACK-01 (not blocking)
+
+- **Stale documentation.** `theme_pack/mod.rs:10-11` and the doc comment on `CheckedThemePack::ignored` (`:124-127`) still say a token block for a missing mode is listed in `ignored`. The code refuses it (`tokens.rs:45`), which is the better outcome.
+- **Duplicate entry paths.** `check.rs:37` keeps the first of two entries with the same path. The second is neither counted nor checked. A folder cannot hold two, but an archive can. PACK-01 should refuse duplicate paths when it reads an archive, or the check should refuse them itself.
+- **An AVIF that starts with the icon signature.** `assets.rs:14` tries AVIF before the signature table. So a file whose first four bytes are `00 00 01 00` (the ICO signature, read here as an `ftyp` box of 256 bytes) passes as AVIF (L23). Chromium chooses its decoder from the first bytes and checks ICO before AVIF, so it would decode this file as an icon. Nothing in an icon animates. Refusing an AVIF that starts with `00 00 01 00` or `00 00 02 00` closes this.
