@@ -141,3 +141,41 @@ Scope and size: 7 files, all of them in the row, +352 −18. Without the test, 1
   - Simulated packs: `--spacing` at 0.3 and 0.2 rem; `md` at 40 and `xs` at 20 px.
   - The 4 px variant of the classes.
 - Scans: an AST scan of the primitives' `className` and of `FIELD_CLASS` across `packages/` and `plugins/`, and a comparison of string literals, base against tip.
+
+## Fix check (tip `4035561a`)
+
+| Task | Tip | Verdict |
+|---|---|---|
+| PARTS-02 | `4035561a` | **PASS**. Findings 1 and 2 are closed. The 18 px floor difference is accepted (below). Finding 3 stands for the orchestrator |
+
+**What changed.** `b56475b8..4035561a` touches two files, `classNames.ts` and `partsControls.test.tsx`, +30 −22.
+- The string literals of the six source files were compared again. Only the five class strings changed, `0.25rem` to `4px`. Every other change is a comment or the test.
+
+**Finding 1, closed.** Measured in headless Brave with the stylesheet built from the merge, base against fix, the same markup. Roots of 9, 12, 14, 16, 20 and 24 px; both densities; in the page and in a canvas inside it.
+- At 16, 20 and 24 px, every size is identical to the base: `md`, `sm`, `xs`, `icon` and `icon-sm`. So is every override in use today: `h-6`, `h-7`, `size-6` and `h-auto`.
+- At 14 px it is identical except `xs` at Compact, 16.797 → 18 px.
+- The author's live probe (`PARTS-02/probe/roots.json`: 6 screens, roots of 14, 16 and 20 px, both densities) shows the same. Its only mismatches are eight `xs` buttons at 14 px Compact, 18 px against 16.797.
+
+**Finding 2, closed.** The comment (`classNames.ts:35-38`) now says what happens.
+- Measured at 16 px: a larger override loses. `md` with `h-9` or `h-[36px]` draws 32 px, `sm` with `h-8` draws 28 and `icon` with `size-10` draws 32. `h-auto` still wins.
+- The test's comment points to that rule.
+
+**Test.** It checks roots of 14, 16 and 20 px in both densities against `max(18, k × spacing)`. It passes.
+
+**Merge onto the current epic tip** `e871684e` (APPEARANCE-04 and EPICFIX-01 now merged): no conflict.
+- tsc exits 0. UI vitest: 151 of 151. Full vitest: 2,874 of 2,874. `oxlint --type-aware --deny-warnings` exits 0.
+- The caller scan on this tip finds the same 60 overrides and 86 `FIELD_CLASS` uses (one line number moved).
+
+**The floor: accepted; it does not have to match today exactly.**
+1. **The contract requires it.** `control.min_scaled_px` is 18: "never goes under". Packs need it: a pack with a 20 px `xs` would draw 16 px at Compact without it. Dropping it to keep the old 16.8 px would leave the floor enforced nowhere.
+2. **It never shows by default.** It appears only when the browser's default font is set below 16 px. It never shows in the desktop app or at a browser's default settings.
+3. **Nothing gets worse.** Controls only grow, nothing clips, and click targets get larger.
+
+It reaches further than the comment says (`classNames.ts:32-33`: "only at Compact under a root of 15px or less, where xs stops at 18px"). Measured:
+- At a 12 px root (Chrome's "Small" preset) and Compact: `sm` goes 16.8 → 18 and `xs` 14.4 → 18; `md` stays at 19.2.
+- At 9 px ("Very small"): all three draw 18 px in both densities and in the canvas. The base gave 13.5 to 18 at Comfortable and 10.8 to 14.4 at Compact.
+- The same three reasons hold there.
+
+Comment nit, not blocking: correct it when TOKENS-03 rewrites this formula (finding 3). For example: "wherever 6, 7 or 8 spacing units fall under 18px: below a 15px root at Compact, below 12px at Comfortable".
+
+**For the orchestrator.** Record the floor difference as accepted in the GAPS row "PARTS-02". Finding 3 (the gap 1 follow-up: scale written by the compiler, the `h-[max(` form kept, canvas reset, row owners, before PARTS-05) is unchanged.
