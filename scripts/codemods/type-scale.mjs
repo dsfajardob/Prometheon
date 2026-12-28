@@ -4,11 +4,12 @@
  * §5.4 of docs/plan/LINE-C-THEMES.md): pixel type sizes and literal radii become the named steps a
  * theme can change.
  *
- *   node scripts/codemods/type-scale.mjs [--check] [--list] [<repo root>]
+ *   node scripts/codemods/type-scale.mjs [--round] [--check] [--list] [<repo root>]
  *
  * Rewrites the non-test `.ts` and `.tsx` files of packages/{ui,nodes,inspectors,canvas}/src in
  * place, then prints how many classes it replaced, held and left. `--check` writes nothing and exits
  * 1 when a file would change. `--list` also names every class it held or left, with its file and line.
+ * `--round` also moves the values with no exact step to the nearest step (ROUNDINGS, spec §5.4).
  *
  * Only exact steps, so nothing moves under today's tokens (packages/canvas/src/styles.css):
  *   text-[9px] -> text-4xs, text-[10px] -> text-3xs, text-[11px] -> text-2xs, text-[13px] -> text-mid;
@@ -17,7 +18,8 @@
  * Variant prefixes (`hover:`, `sm:`, `group-hover:`) and the important mark stay as they are.
  *
  * Left as they are: any other `text-[...]` or `rounded-[...]` (no step has its value: the half
- * pixels, 12px, 0.9em, radii of 1.5, 2 and 5px), and a bare `rounded` that is not in a class string
+ * pixels, 12px, 0.9em, radii of 1.5, 2 and 5px; with `--round`, only 0.9em, which is relative on
+ * purpose), and a bare `rounded` that is not in a class string
  * (an identifier, a word in a comment). A bare `rounded` counts as a class only inside a quoted
  * string on one line whose every word reads as a utility class.
  *
@@ -46,6 +48,21 @@ export const STEPS = new Map([
   ['rounded', 'rounded-sm'],
   ['rounded-[4px]', 'rounded-sm'],
   ['rounded-[3px]', 'rounded-xs'],
+]);
+
+/**
+ * With `--round`: each value with no exact step, and the nearest step, which moves it by at most half
+ * a pixel (one pixel for the radii). 11.5px goes down, as 12px has no step of one property: `text-xs`
+ * also sets the line height, which on the two sidebar flow rows that use 12px changes nothing seen.
+ */
+export const ROUNDINGS = new Map([
+  ['text-[9.5px]', 'text-3xs'],
+  ['text-[10.5px]', 'text-2xs'],
+  ['text-[11.5px]', 'text-2xs'],
+  ['text-[12px]', 'text-xs'],
+  ['rounded-[1.5px]', 'rounded-xs'],
+  ['rounded-[2px]', 'rounded-xs'],
+  ['rounded-[5px]', 'rounded-sm'],
 ]);
 
 /**
@@ -139,10 +156,10 @@ export function openingTags(src, name) {
 const lineAt = (src, index) => src.slice(0, index).split('\n').length;
 
 /**
- * Rewrites one file. `file` is its path relative to the repo root (it selects the holds).
- * Returns the new text and what was replaced, held and left, each with its line.
+ * Rewrites one file. `file` is its path relative to the repo root (it selects the holds); `round`
+ * also applies ROUNDINGS. Returns the new text and what was replaced, held and left, each with its line.
  */
-export function transform(src, file) {
+export function transform(src, file, { round = false } = {}) {
   const holds = HOLDS.filter((h) => h.file === file).map((h) => ({ ...h, ranges: h.inside ? openingTags(src, h.inside) : null }));
   const replaced = [];
   const held = [];
@@ -155,7 +172,7 @@ export function transform(src, file) {
     const start = m.index;
     const end = start + token.length;
     const line = lineAt(src, start);
-    const step = STEPS.get(token);
+    const step = STEPS.get(token) ?? (round ? ROUNDINGS.get(token) : undefined);
     if (step === undefined) { left.push({ token, line }); continue; }
     if (token === 'rounded' && !inClassString(src, start, end)) { notClasses.push({ token, line }); continue; }
     const hold = holds.find((h) => h.token === token && (h.ranges === null || h.ranges.some(([a, b]) => start >= a && end <= b)));
@@ -169,12 +186,12 @@ export function transform(src, file) {
 }
 
 /** Runs the codemod over `root`; writes only when `write` is true. Returns the totals and the lists. */
-export function run(root, { write }) {
+export function run(root, { write, round = false }) {
   const report = { changed: [], replaced: new Map(), held: [], left: [], notClasses: [] };
   for (const file of sourceFiles(root)) {
     const path = join(root, file);
     const src = readFileSync(path, 'utf8');
-    const r = transform(src, file);
+    const r = transform(src, file, { round });
     for (const x of r.replaced) report.replaced.set(`${x.token} -> ${x.step}`, (report.replaced.get(`${x.token} -> ${x.step}`) ?? 0) + 1);
     report.held.push(...r.held.map((x) => ({ file, ...x })));
     report.left.push(...r.left.map((x) => ({ file, ...x })));
@@ -189,15 +206,15 @@ export function run(root, { write }) {
 
 function main(argv) {
   const flags = new Set(argv.filter((a) => a.startsWith('--')));
-  const unknown = [...flags].filter((f) => f !== '--check' && f !== '--list');
+  const unknown = [...flags].filter((f) => f !== '--check' && f !== '--list' && f !== '--round');
   const roots = argv.filter((a) => !a.startsWith('--'));
   if (unknown.length > 0 || roots.length > 1) {
-    console.error('usage: node scripts/codemods/type-scale.mjs [--check] [--list] [<repo root>]');
+    console.error('usage: node scripts/codemods/type-scale.mjs [--round] [--check] [--list] [<repo root>]');
     return 2;
   }
   const root = resolve(roots[0] ?? join(import.meta.dirname, '..', '..'));
   const check = flags.has('--check');
-  const report = run(root, { write: !check });
+  const report = run(root, { write: !check, round: flags.has('--round') });
   const total = [...report.replaced.values()].reduce((a, b) => a + b, 0);
   console.log(`${check ? 'would replace' : 'replaced'} ${total} classes in ${report.changed.length} files`);
   for (const [k, n] of [...report.replaced].sort(byKey)) console.log(`  ${k}: ${n}`);

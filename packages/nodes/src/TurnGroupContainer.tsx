@@ -323,14 +323,14 @@ export function TurnGroupContainer(
               <span
                 data-testid={`turn-group-subtitle-${turn.id}`}
                 title={secondaryLine}
-                className="shrink-0 truncate text-[10.5px] font-normal leading-4 tabular-nums text-muted-foreground"
+                className="shrink-0 truncate text-2xs font-normal leading-4 tabular-nums text-muted-foreground"
               >
                 {secondaryLine}
               </span>
               {turn.conversation_turns !== undefined &&
               turn.conversation_turns !== null &&
               turn.conversation_turns >= 2 ? (
-                <span className="shrink-0 truncate text-[10.5px] font-normal leading-4 tabular-nums text-status-accent">
+                <span className="shrink-0 truncate text-2xs font-normal leading-4 tabular-nums text-status-accent">
                   {`· ${String(turn.conversation_turns)} turns`}
                 </span>
               ) : null}
@@ -448,7 +448,7 @@ export function TurnGroupContainer(
               title={t('nodes.step.outputTitle', { output: fallbackOutputBadge })}
               className="inline-flex shrink-0 items-center gap-1.5 font-mono text-3xs leading-4 text-foreground/80"
             >
-              <span className="font-sans text-[9.5px] text-muted-foreground">
+              <span className="font-sans text-3xs text-muted-foreground">
                 {t('nodes.step.out')}
               </span>
               <span>{fallbackOutputBadge}</span>

@@ -30,6 +30,15 @@ void test('leaves sizes and radii that have no exact step, and lists them', () =
   assert.equal(r.replaced.length, 0);
 });
 
+void test('--round moves the values with no exact step to the nearest step, and keeps 0.9em', () => {
+  const src = '<p className="text-[9.5px] md:text-[10.5px] text-[11.5px] text-[12px] text-[0.9em] rounded-[1.5px] rounded-[2px] rounded-[5px] text-[11px]" />';
+  const r = transform(src, 'packages/ui/src/X.tsx', { round: true });
+  assert.equal(r.out, '<p className="text-3xs md:text-2xs text-2xs text-xs text-[0.9em] rounded-xs rounded-xs rounded-sm text-2xs" />');
+  assert.deepEqual(r.left.map((x) => x.token), ['text-[0.9em]']);
+  assert.equal(transform(r.out, 'packages/ui/src/X.tsx', { round: true }).out, r.out);
+  assert.equal(out(src), src.replace('text-[11px]', 'text-2xs'));
+});
+
 void test('maps a bare rounded only inside a class string', () => {
   assert.equal(out('<span className="rounded bg-muted px-1.5 font-mono" />'), '<span className="rounded-sm bg-muted px-1.5 font-mono" />');
   assert.equal(out("joinClassNames('rounded border px-1.5 hover:!bg-accent', x)"), "joinClassNames('rounded-sm border px-1.5 hover:!bg-accent', x)");

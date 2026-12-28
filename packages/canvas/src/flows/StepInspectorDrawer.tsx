@@ -334,7 +334,7 @@ function StepTakesControl(props: {
                     {field.name}
                   </span>
                 </span>
-                <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                <span className="shrink-0 text-2xs text-muted-foreground">
                   {t(DATA_FIELD_TYPE_LABELS[field.field_type])}
                 </span>
               </label>
@@ -383,7 +383,7 @@ function StepTakesControl(props: {
             onKeyDown={(event): void => {
               if (event.key === 'Enter') { event.preventDefault(); commitFields(event.currentTarget.value); }
             }}
-            className="h-6 w-full font-mono text-[10.5px]"
+            className="h-6 w-full font-mono text-2xs"
           />
         )
       ) : null}
@@ -954,7 +954,7 @@ export function StepInspectorDrawer(
                           {`${src.label} · ${src.kindLabel}`}
                         </span>
                       </span>
-                      <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                      <span className="shrink-0 text-2xs text-muted-foreground">
                         {src.provenanceLabel}
                       </span>
                     </button>
@@ -1041,7 +1041,7 @@ export function StepInspectorDrawer(
                       });
                     }}
                     className={cn(
-                      'cursor-pointer rounded-sm px-2 py-1 text-center font-mono text-[10.5px] transition-colors',
+                      'cursor-pointer rounded-sm px-2 py-1 text-center font-mono text-2xs transition-colors',
                       isActive
                         ? 'bg-card font-medium text-foreground shadow-card'
                         : 'text-muted-foreground hover:text-foreground',
@@ -1268,7 +1268,7 @@ export function StepInspectorDrawer(
                           <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                           <span className="min-w-0">
                             <span className="block truncate font-medium text-foreground">{memberTitle}</span>
-                            <span className="block truncate text-[10.5px] text-muted-foreground">
+                            <span className="block truncate text-2xs text-muted-foreground">
                               {otherStepTitles.length > 0 ? `${subtitleText} · ${t('flowCanvas.alsoIn', { titles: otherStepTitles.join(', ') })}` : subtitleText}
                             </span>
                           </span>
@@ -1282,7 +1282,7 @@ export function StepInspectorDrawer(
                     </div>
                     {!isInputMember ? (
                       <div className="flex items-center justify-between gap-2 px-2 pb-1">
-                        <span className="text-[10.5px] font-medium text-muted-foreground">{t('stepInspector.context')}</span>
+                        <span className="text-2xs font-medium text-muted-foreground">{t('stepInspector.context')}</span>
                         <ToggleGroup
                           size="xs"
                           value={member.ui_meta?.override_patch?.context_mode ?? rosterAgents.find((a) => a.id === agentInfo?.agentId)?.ui_meta?.context_mode ?? 'fresh'}
@@ -1299,7 +1299,7 @@ export function StepInspectorDrawer(
                     ) : null}
                     {!isInputMember ? (
                       <div className="flex items-center justify-between gap-2 px-2 pb-1">
-                        <span className="shrink-0 text-[10.5px] font-medium text-muted-foreground">{t('stepInspector.mayChange')}</span>
+                        <span className="shrink-0 text-2xs font-medium text-muted-foreground">{t('stepInspector.mayChange')}</span>
                         <Input
                           key={(member.ui_meta?.owned_paths ?? []).join(',')}
                           defaultValue={(member.ui_meta?.owned_paths ?? []).join(', ')}
@@ -1310,7 +1310,7 @@ export function StepInspectorDrawer(
                             const paths = e.currentTarget.value.split(',').map((p) => p.trim()).filter((p) => p.length > 0);
                             useFlowGraphStore.getState().updateNode({ ...member, ui_meta: { ...(member.ui_meta ?? {}), owned_paths: paths.length > 0 ? paths : null } });
                           }}
-                          className="h-6 max-w-48 font-mono text-[10.5px]"
+                          className="h-6 max-w-48 font-mono text-2xs"
                         />
                       </div>
                     ) : null}
@@ -1326,13 +1326,13 @@ export function StepInspectorDrawer(
                     {!isInputMember && turnTasks.length >= 2 ? (
                       <div className="space-y-1 px-2 pb-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10.5px] font-medium text-muted-foreground">{t('stepInspector.stepOutput')}</span>
+                          <span className="text-2xs font-medium text-muted-foreground">{t('stepInspector.stepOutput')}</span>
                           <select
                             aria-label={t('stepInspector.outputTypeFor', { name: memberTitle, step: step.title })}
                             data-testid={`step-turn-task-output-${member.id}-${step.id}`}
                             value={activeTask?.output_kind ?? ''}
                             onChange={(e): void => { updateMemberTurnTask({ output_kind: STEP_OUTPUT_KIND_OPTIONS.find((k) => k === e.currentTarget.value) ?? null }); }}
-                            className="h-6 rounded-sm border border-input bg-field px-1.5 font-mono text-[10.5px] text-foreground focus:border-ring focus:outline-none"
+                            className="h-6 rounded-sm border border-input bg-field px-1.5 font-mono text-2xs text-foreground focus:border-ring focus:outline-none"
                           >
                             <option value="">{t('stepInspector.default')}</option>
                             {STEP_OUTPUT_KIND_OPTIONS.map((kind) => (<option key={kind} value={kind}>{kind}</option>))}
@@ -1345,7 +1345,7 @@ export function StepInspectorDrawer(
                           value={activeTask?.task_prompt ?? ''}
                           placeholder={`${t('stepInspector.taskFor', { name: memberTitle, step: step.title })}...`}
                           onChange={(e): void => { updateMemberTurnTask({ task_prompt: e.currentTarget.value.length > 0 ? e.currentTarget.value : null }); }}
-                          className="w-full resize-none rounded-sm border border-input bg-field px-2 py-1 font-mono text-[10.5px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+                          className="w-full resize-none rounded-sm border border-input bg-field px-2 py-1 font-mono text-2xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                         />
                       </div>
                     ) : null}

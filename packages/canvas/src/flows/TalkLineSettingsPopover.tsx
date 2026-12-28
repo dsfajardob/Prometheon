@@ -12,7 +12,7 @@ const DIRECTION_OPTIONS: readonly { readonly value: TalkDirection; readonly labe
   { value: 'reverse', label: 'talkLine.reverse', title: 'talkLine.reverseTitle' },
 ];
 
-const SMALL_FIELD = 'h-6 rounded-sm border border-input bg-field px-1.5 text-[10.5px] text-foreground focus:border-ring focus:outline-none';
+const SMALL_FIELD = 'h-6 rounded-sm border border-input bg-field px-1.5 text-2xs text-foreground focus:border-ring focus:outline-none';
 
 function parseLimit(raw: string): number | null {
   const parsed = Number(raw);

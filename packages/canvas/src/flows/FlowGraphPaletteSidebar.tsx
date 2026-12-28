@@ -490,7 +490,7 @@ export function FlowGraphPaletteSidebar(
                 <span className="truncate text-xs font-medium text-sidebar-foreground">
                   {agent.name}
                 </span>
-                <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
+                <span className="shrink-0 font-mono text-3xs text-muted-foreground">
                   {outputKind}
                 </span>
               </div>
@@ -504,7 +504,7 @@ export function FlowGraphPaletteSidebar(
                 {usedTurnCount > 0 ? (
                   <span
                     data-testid={`palette-agent-turns-${agent.id}`}
-                    className="shrink-0 text-[9.5px] tabular-nums text-muted-foreground"
+                    className="shrink-0 text-3xs tabular-nums text-muted-foreground"
                   >
                     {usedTurnCount === 1
                       ? t('palette.inSteps.one', { n: usedTurnCount })

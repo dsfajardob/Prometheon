@@ -105,8 +105,8 @@ export function NavFlows(props: NavFlowsProps): ReactElement | null {
             }}
             className={
               activePage === 'flows' && flow.id === activeFlowId
-                ? 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md bg-primary/14 px-2.5 text-left text-[12px] font-medium text-foreground'
-                : 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                ? 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md bg-primary/14 px-2.5 text-left text-xs font-medium text-foreground'
+                : 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
             }
           >
             <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

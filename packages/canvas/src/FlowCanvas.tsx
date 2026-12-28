@@ -661,7 +661,7 @@ function AgentDataInputsFooter(
                 `${t('flowCanvas.dataInput', { label: singleInput.label, kind: singleInput.dataKindLabel })} → ${nodeLabel}`,
               );
             }}
-            className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 font-mono text-3xs leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <span className="min-w-0 truncate">
               {singleInput.isStepOutput === true
@@ -686,8 +686,8 @@ function AgentDataInputsFooter(
           ariaLabel={t('flowCanvas.configureInputs', { node: nodeLabel })}
           className={
             inputs.length === 0 || showCountOnly
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {inputs.length === 0 ? (
@@ -800,7 +800,7 @@ function InputDataFeedsFooter(
     >
       {feeds.length > 0 ? (
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[9.5px] leading-none tabular-nums text-muted-foreground">
+          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-3xs leading-none tabular-nums text-muted-foreground">
             <ArrowUpRight
               className={cn(
                 'h-2.5 w-2.5 shrink-0',
@@ -824,7 +824,7 @@ function InputDataFeedsFooter(
                   `${nodeLabel} → ${firstConsumer.label} (${t(feeds.length === 1 ? 'flowCanvas.feedsNodes.one' : 'flowCanvas.feedsNodes.other', { n: num(feeds.length) })})`,
                 );
               }}
-              className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-[9.5px] leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+              className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-3xs leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
             >
               <span className="min-w-0 truncate">{firstConsumer.label}</span>
             </button>
@@ -844,8 +844,8 @@ function InputDataFeedsFooter(
           ariaLabel={t('flowCanvas.configureFeeds', { node: nodeLabel })}
           className={
             feeds.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {feeds.length === 0 ? (
@@ -1125,7 +1125,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                   );
                 }}
                 className={cn(
-                  'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-[9.5px] leading-none transition-colors',
+                  'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-3xs leading-none transition-colors',
                   visiblePartners.length === 1 ? 'max-w-[116px]' : 'max-w-[58px]',
                   partner.highlighted
                     ? 'bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
@@ -1152,15 +1152,15 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ariaLabel={t('flowCanvas.configureTalk', { node: nodeLabel })}
           className={
             partners.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
               : compact
                 ? cn(
-                    '!border-0 !shadow-none h-[15px] gap-0.5 rounded px-1 text-[9.5px] font-normal leading-none tabular-nums',
+                    '!border-0 !shadow-none h-[15px] gap-0.5 rounded px-1 text-3xs font-normal leading-none tabular-nums',
                     hasHighlightedPartner
                       ? '!bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
                       : '!bg-transparent text-status-accent/90 hover:!bg-status-accent/12 hover:text-status-accent',
                   )
-                : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
+                : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
           }
         >
           {partners.length === 0 ? (
@@ -1505,7 +1505,7 @@ function StepOutputEditorPopover(
           ariaLabel={t('flowCanvas.configureOutput', { step: turn.title })}
           className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 rounded px-1.5 font-mono text-3xs font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
         >
-          <span className="font-sans text-[9.5px] font-normal text-muted-foreground">
+          <span className="font-sans text-3xs font-normal text-muted-foreground">
             {t('flowCanvas.out')}
           </span>
           <span
@@ -1628,7 +1628,7 @@ function StepOutputEditorPopover(
               >
                 {t('flowCanvas.conversationTurns')}
               </label>
-              <span className="text-[9.5px] text-muted-foreground">
+              <span className="text-3xs text-muted-foreground">
                 Multi-agent talk
               </span>
             </div>
@@ -1744,7 +1744,7 @@ const PrometheonTurnGroupNode: ComponentType<
           title={t('flowCanvas.yoloGate')}
           className="pointer-events-none absolute top-1/2 -right-3 flex -translate-y-1/2 flex-col items-center gap-0.5"
         >
-          <span aria-hidden="true" className="size-3 rotate-45 rounded-[2px] border border-status-warning bg-status-warning/25" />
+          <span aria-hidden="true" className="size-3 rotate-45 rounded-xs border border-status-warning bg-status-warning/25" />
           <span className="rounded-sm bg-popover/90 px-1 text-4xs font-medium text-status-warning">{t('flowCanvas.auto')}</span>
         </span>
       ) : null}

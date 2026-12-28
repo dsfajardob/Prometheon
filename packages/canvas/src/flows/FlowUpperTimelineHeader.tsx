@@ -242,7 +242,7 @@ function TimelineGateDiamond(props: {
       title={title}
       className={`relative inline-flex size-4 shrink-0 items-center justify-center ${className}`}
     >
-      <span aria-hidden="true" className="size-2.5 rotate-45 rounded-[2px] border border-status-warning/75 bg-status-warning/18" />
+      <span aria-hidden="true" className="size-2.5 rotate-45 rounded-xs border border-status-warning/75 bg-status-warning/18" />
       <span className="sr-only">{title}</span>
     </span>
   );
@@ -817,7 +817,7 @@ export function FlowUpperTimelineHeader(
           >
             <span
               aria-hidden="true"
-              className="size-1.5 shrink-0 rounded-[1.5px] bg-muted-foreground/60"
+              className="size-1.5 shrink-0 rounded-xs bg-muted-foreground/60"
             />
             <span className="inline-flex min-w-0 items-center">
               <span className="min-w-0 truncate">{stepOutput.name}</span>
@@ -1092,7 +1092,7 @@ export function FlowUpperTimelineHeader(
             <span
               aria-hidden="true"
               title={t('flowGraph.timeline.end')}
-              className="flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-secondary text-muted-foreground"
+              className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-secondary text-muted-foreground"
             >
               <Square className="h-2.5 w-2.5" fill="currentColor" />
             </span>
@@ -1234,7 +1234,7 @@ export function FlowUpperTimelineHeader(
                 {describeStepRuns(previewTurn, previewMembers, t, locale).join(' · ')}
               </dd>
               <dt className="text-muted-foreground">{t('flowGraph.timeline.handover')}</dt>
-              <dd className="min-w-0 truncate font-mono text-[10.5px] text-foreground">
+              <dd className="min-w-0 truncate font-mono text-2xs text-foreground">
                 {formatFlowStepOutputBadge(
                   resolveFlowStepOutputSpec(
                     previewTurn,
@@ -1245,7 +1245,7 @@ export function FlowUpperTimelineHeader(
               </dd>
             </dl>
 
-            <span className="text-[10.5px] leading-4 text-muted-foreground">
+            <span className="text-2xs leading-4 text-muted-foreground">
               {t('flowGraph.timeline.previewHint')}
             </span>
           </div>

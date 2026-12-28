@@ -198,7 +198,7 @@ export function DisableImpactConfirmModal(
                       {effect.affected_downstream.map((downstreamId) => (
                         <span
                           key={downstreamId}
-                          className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-foreground"
+                          className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground"
                         >
                           {downstreamId}
                         </span>
@@ -207,7 +207,7 @@ export function DisableImpactConfirmModal(
                   ) : null}
 
                   {effect.validation_errors.length > 0 ? (
-                    <ul className="space-y-1 rounded-md border border-status-error/30 bg-status-error/8 px-2.5 py-2 text-[11.5px] text-status-error">
+                    <ul className="space-y-1 rounded-md border border-status-error/30 bg-status-error/8 px-2.5 py-2 text-2xs text-status-error">
                       {effect.validation_errors.map((errMsg, index) => (
                         <li key={`${effect.node_id}-err-${String(index)}`}>
                           {errMsg}
