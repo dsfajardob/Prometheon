@@ -5,12 +5,19 @@ import type {
   NodeRunStatus,
   NodeRuntimeState,
   PortSpec,
+  ThemePartKind,
+  ThemePartVariant,
+  ThemeStatusName,
 } from '@prometheon/contracts';
 import {
+  BUILTIN_THEME_RUNTIME,
   Badge,
   NodeStatusBadge,
   QuotaStatusBadge,
   TokenChip,
+  getLocale,
+  part,
+  translate,
 } from '@prometheon/ui';
 import type { BadgeTone, UiQuotaKind } from '@prometheon/ui';
 import { Handle, Position, useStore } from '@xyflow/react';
@@ -42,6 +49,110 @@ export function isNodeCardDisabled(node: FlowNode): boolean {
   return 'Agent' in node.kind && node.kind.Agent.overrides?.enabled === false;
 }
 
+/** Maps a node run status to the theme contract's five-way run status (`data-status`). */
+export function resolveNodePartStatus(
+  status: NodeRunStatus | undefined,
+): ThemeStatusName {
+  if (status === undefined) return 'idle';
+  switch (status) {
+    case 'Pending':
+    case 'Skipped':
+    case 'Cancelled':
+      return 'idle';
+    case 'Running':
+      return 'running';
+    case 'RolledBack':
+      return 'blocked';
+    case 'Succeeded':
+      return 'done';
+    case 'Failed':
+      return 'failed';
+    default:
+      return status satisfies never;
+  }
+}
+
+/** Maps a node (or its display label when `node` is omitted) to the contract's `node-card` kind. */
+export function resolveNodePartKind(
+  node: FlowNode | undefined,
+  kindLabel: string,
+): ThemePartKind<'node-card'> | undefined {
+  if (node !== undefined) {
+    const kind = node.kind;
+    if ('Start' in kind) return 'start';
+    if ('End' in kind) return 'end';
+    if ('Input' in kind) return 'input';
+    if ('LoopController' in kind) return 'loop';
+    if ('Router' in kind) return 'gate';
+    if ('SubFlow' in kind) return 'subflow';
+    if ('Code' in kind) return 'agent';
+    if ('Agent' in kind || 'Harness' in kind) {
+      return node.ui_meta?.gate_role != null ? 'gate' : 'agent';
+    }
+    return kind satisfies never;
+  }
+  const normalized = kindLabel.trim().toLowerCase();
+  if (normalized.length === 0) return undefined;
+  const locale = getLocale();
+  if (normalized === 'input' || normalized === translate(locale, 'nodes.slot.input').toLowerCase()) {
+    return 'input';
+  }
+  if (
+    normalized === 'agent' ||
+    normalized === 'code' ||
+    normalized === translate(locale, 'modelControl.layer.agent').toLowerCase() ||
+    normalized === translate(locale, 'nodes.code.kind').toLowerCase()
+  ) {
+    return 'agent';
+  }
+  if (normalized === 'loop') return 'loop';
+  if (
+    normalized === 'gate' ||
+    normalized === 'router' ||
+    normalized === translate(locale, 'nodes.router.kind').toLowerCase()
+  ) {
+    return 'gate';
+  }
+  if (normalized === 'start' || normalized === translate(locale, 'nodes.start.kind').toLowerCase()) {
+    return 'start';
+  }
+  if (normalized === 'end' || normalized === translate(locale, 'nodes.end.kind').toLowerCase()) {
+    return 'end';
+  }
+  if (
+    normalized === 'subflow' ||
+    normalized === 'flow' ||
+    normalized === translate(locale, 'glossary.flow.label').toLowerCase()
+  ) {
+    return 'subflow';
+  }
+  return undefined;
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validates a theme runtime port shape against the contract's `port` variants. */
+export function resolvePortShape(shape: unknown): ThemePartVariant<'port'> {
+  switch (shape) {
+    case 'dot':
+    case 'square':
+    case 'ring':
+    case 'socket':
+      return shape;
+    default:
+      return 'dot';
+  }
+}
+
+function getDefaultPortShape(): ThemePartVariant<'port'> {
+  const ports = BUILTIN_THEME_RUNTIME.graph?.['ports'];
+  return isPlainRecord(ports) ? resolvePortShape(ports['shape']) : 'dot';
+}
+
+export const DEFAULT_PORT_SHAPE: ThemePartVariant<'port'> = getDefaultPortShape();
+
 export interface NodeCardShellProps {
   readonly nodeId: NodeId;
   readonly title: string;
@@ -65,6 +176,10 @@ export interface NodeCardShellProps {
   readonly disabled?: boolean | undefined;
   readonly zoomTier?: ZoomDetailTier | undefined;
   readonly middleSlot?: ReactNode | undefined;
+  readonly cardVariant?: ThemePartVariant<'node-card'> | undefined;
+  readonly nodeKind?: ThemePartKind<'node-card'> | undefined;
+  readonly portShape?: ThemePartVariant<'port'> | undefined;
+  readonly dragging?: boolean | undefined;
 }
 
 // From this share of a limit the ring warns, and from the second it reads as reached.
@@ -171,30 +286,37 @@ function computePortTopPercent(index: number, count: number): number {
 
 function renderInputMicroHandle(
   nodeId: NodeId,
-  port: PortSpec,
+  portSpec: PortSpec,
   index: number,
   count: number,
+  portShape: ThemePartVariant<'port'>,
+  isDisabled: boolean,
 ): ReactElement {
-  const portTitle = `${port.label} (${port.data_type})`;
+  const portTitle = `${portSpec.label} (${portSpec.data_type})`;
   const topPercent = computePortTopPercent(index, count);
 
   return (
     <div
-      key={port.id}
-      data-testid={`port-row-in-${port.id}`}
+      key={portSpec.id}
+      data-testid={`port-row-in-${portSpec.id}`}
       style={{ top: `${String(topPercent)}%` }}
       className="pointer-events-none absolute left-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center"
     >
       <Handle
+        {...part('port', {
+          variant: portShape,
+          kind: 'input',
+          state: { disabled: isDisabled },
+        })}
         type="target"
         position={Position.Left}
-        id={port.id}
+        id={portSpec.id}
         title={portTitle}
-        data-port-type={port.data_type}
+        data-port-type={portSpec.data_type}
         data-port-direction="Input"
         data-port-node-id={nodeId}
-        data-port-id={port.id}
-        {...(port.is_loop_feedback ? { 'data-port-feedback': 'true' } : {})}
+        data-port-id={portSpec.id}
+        {...(portSpec.is_loop_feedback ? { 'data-port-feedback': 'true' } : {})}
         className="prometheon-port-handle !pointer-events-auto"
       />
       <span className="sr-only">{portTitle}</span>
@@ -204,30 +326,37 @@ function renderInputMicroHandle(
 
 function renderOutputMicroHandle(
   nodeId: NodeId,
-  port: PortSpec,
+  portSpec: PortSpec,
   index: number,
   count: number,
+  portShape: ThemePartVariant<'port'>,
+  isDisabled: boolean,
 ): ReactElement {
-  const portTitle = `${port.label} (${port.data_type})`;
+  const portTitle = `${portSpec.label} (${portSpec.data_type})`;
   const topPercent = computePortTopPercent(index, count);
 
   return (
     <div
-      key={port.id}
-      data-testid={`port-row-out-${port.id}`}
+      key={portSpec.id}
+      data-testid={`port-row-out-${portSpec.id}`}
       style={{ top: `${String(topPercent)}%` }}
       className="pointer-events-none absolute right-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center justify-end"
     >
       <Handle
+        {...part('port', {
+          variant: portShape,
+          kind: 'output',
+          state: { disabled: isDisabled },
+        })}
         type="source"
         position={Position.Right}
-        id={port.id}
+        id={portSpec.id}
         title={portTitle}
-        data-port-type={port.data_type}
+        data-port-type={portSpec.data_type}
         data-port-direction="Output"
         data-port-node-id={nodeId}
-        data-port-id={port.id}
-        {...(port.is_loop_feedback ? { 'data-port-feedback': 'true' } : {})}
+        data-port-id={portSpec.id}
+        {...(portSpec.is_loop_feedback ? { 'data-port-feedback': 'true' } : {})}
         className="prometheon-port-handle !pointer-events-auto"
       />
       <span className="sr-only">{portTitle}</span>
@@ -259,10 +388,16 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     disabled,
     zoomTier = 'near',
     middleSlot,
+    cardVariant = 'standard',
+    nodeKind,
+    portShape = DEFAULT_PORT_SHAPE,
+    dragging = false,
   } = props;
 
   const isDisabled =
     disabled ?? (node !== undefined ? isNodeCardDisabled(node) : false);
+  const partKind = nodeKind ?? resolveNodePartKind(node, kindLabel);
+  const partStatus = resolveNodePartStatus(runtime?.status);
 
   const quotaUi =
     runtime !== undefined
@@ -297,6 +432,12 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
 
   return (
     <div
+      {...part('node-card', {
+        variant: cardVariant,
+        kind: partKind,
+        state: { selected, disabled: isDisabled, dragging },
+        status: partStatus,
+      })}
       data-node-id={nodeId}
       data-node-kind={kindLabel}
       data-selected={selected ? 'true' : 'false'}
@@ -312,10 +453,21 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
         borderClass,
       )}
     >
-      {inputs.map((port, index) => renderInputMicroHandle(nodeId, port, index, inputs.length))}
-      {outputs.map((port, index) => renderOutputMicroHandle(nodeId, port, index, outputs.length))}
+      {inputs.map((portSpec, index) =>
+        renderInputMicroHandle(nodeId, portSpec, index, inputs.length, portShape, isDisabled),
+      )}
+      {outputs.map((portSpec, index) =>
+        renderOutputMicroHandle(nodeId, portSpec, index, outputs.length, portShape, isDisabled),
+      )}
 
-      <header className="flex min-w-0 items-center justify-between gap-1.5">
+      <header
+        {...part('node-header', {
+          variant: cardVariant,
+          kind: partKind,
+          status: partStatus,
+        })}
+        className="flex min-w-0 items-center justify-between gap-1.5"
+      >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span
             aria-hidden="true"
@@ -341,6 +493,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
           ) : null}
           {zoomTier !== 'far' ? headerRight : null}
           <span
+            {...part('status-glyph', { variant: 'dot', status: partStatus })}
             aria-hidden="true"
             data-testid={`node-status-dot-${nodeId}`}
             className={joinClassNames(
@@ -386,7 +539,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
             </>
           ) : null}
           {footerSlot !== undefined ? (
-            <div className="nodrag nopan border-t border-border/70 pt-1">{footerSlot}</div>
+            <div {...part('node-footer')} className="nodrag nopan border-t border-border/70 pt-1">{footerSlot}</div>
           ) : null}
         </>
       ) : null}

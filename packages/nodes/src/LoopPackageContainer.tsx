@@ -12,6 +12,7 @@ import type {
   NodeRunStatus,
   NodeRuntimeState,
   PortSpec,
+  ThemePartVariant,
 } from '@prometheon/contracts';
 import {
   Badge,
@@ -20,12 +21,14 @@ import {
   TokenChip,
   formatNumber,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
 import { ArrowLeftRight, Plus } from 'lucide-react';
+import { DEFAULT_PORT_SHAPE, resolveNodePartStatus } from './NodeCardShell';
 import { joinClassNames } from './classNames';
 import { loopEndConditionText } from './loopEndConditionText';
 import {
@@ -45,6 +48,7 @@ export interface LoopPackageContainerProps {
   readonly onAddStepInsideLoop?: (loopNodeId: NodeId) => void;
   /** How many of the loop's members are flow steps: with any, the box frames them and counts passes. */
   readonly subflowMemberCount?: number | undefined;
+  readonly portShape?: ThemePartVariant<'port'> | undefined;
 }
 
 interface PositionedPort {
@@ -220,8 +224,10 @@ export function LoopPackageContainer(
     minHeight,
     onAddStepInsideLoop,
     subflowMemberCount,
+    portShape = DEFAULT_PORT_SHAPE,
   } = props;
   const { t } = useI18n();
+  const partStatus = resolveNodePartStatus(runtime?.status);
 
   const resolvedPorts =
     node.inputs.length === 0 && node.outputs.length === 0
@@ -327,6 +333,7 @@ export function LoopPackageContainer(
 
   return (
     <div
+      {...part('loop-frame', { state: { selected } })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-feedback-active={feedbackActive ? 'true' : undefined}
@@ -347,7 +354,14 @@ export function LoopPackageContainer(
       />
 
       {/* Compact Single-Row 40px Header */}
-      <header className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-border px-3">
+      <header
+        {...part('node-header', {
+          variant: 'standard',
+          kind: 'loop',
+          status: partStatus,
+        })}
+        className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-border px-3"
+      >
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           <ArrowLeftRight
             className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
@@ -462,6 +476,7 @@ export function LoopPackageContainer(
           ) : null}
 
           <span
+            {...part('status-glyph', { variant: 'dot', status: partStatus })}
             aria-hidden="true"
             data-testid={`node-status-dot-${node.id}`}
             className={joinClassNames(
@@ -566,15 +581,15 @@ export function LoopPackageContainer(
         </div>
 
         {/* Outer Left Input Handles */}
-        {positionedInputs.map(({ port, topPercent }) => {
-          const portTitle = `${port.label} (${port.data_type})`;
+        {positionedInputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
           const isFeedback =
-            port.is_loop_feedback || port.id === CANONICAL_PORTS.LOOP_FEEDBACK;
+            portSpec.is_loop_feedback || portSpec.id === CANONICAL_PORTS.LOOP_FEEDBACK;
           const isLit = isFeedback && feedbackActive;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-in-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-in-${portSpec.id}`}
               data-port-rail="outer-left"
               data-feedback-active={isLit ? 'true' : undefined}
               style={{ top: `${String(topPercent)}%` }}
@@ -584,22 +599,23 @@ export function LoopPackageContainer(
               )}
             >
               <Handle
+                {...part('port', { variant: portShape, kind: 'input' })}
                 type="target"
                 position={Position.Left}
-                id={port.id}
+                id={portSpec.id}
                 title={portTitle}
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-port-direction="Input"
                 data-port-node-id={node.id}
-                data-port-id={port.id}
+                data-port-id={portSpec.id}
                 {...(isFeedback ? { 'data-port-feedback': 'true' } : {})}
                 className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-direction="Input"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
               >
                 {portTitle}
               </span>
@@ -608,32 +624,33 @@ export function LoopPackageContainer(
         })}
 
         {/* Inner Left Dispatch Output Handle (continue -> leftmost packaged step) */}
-        {innerLeftOutputs.map(({ port, topPercent }) => {
-          const portTitle = `${port.label} (${port.data_type})`;
+        {innerLeftOutputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-out-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-out-${portSpec.id}`}
               data-port-rail="inner-left"
               style={{ top: `${String(topPercent)}%` }}
               className="pointer-events-none absolute left-2 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center"
             >
               <Handle
+                {...part('port', { variant: portShape, kind: 'output' })}
                 type="source"
                 position={Position.Right}
-                id={port.id}
+                id={portSpec.id}
                 title={portTitle}
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-port-direction="Output"
                 data-port-node-id={node.id}
-                data-port-id={port.id}
+                data-port-id={portSpec.id}
                 className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-direction="Output"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
               >
                 {portTitle}
               </span>
@@ -642,34 +659,35 @@ export function LoopPackageContainer(
         })}
 
         {/* Outer Right Output Handles */}
-        {outerRightOutputs.map(({ port, topPercent }) => {
-          const portTitle = `${port.label} (${port.data_type})`;
-          const isExit = port.id === CANONICAL_PORTS.LOOP_EXIT;
+        {outerRightOutputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
+          const isExit = portSpec.id === CANONICAL_PORTS.LOOP_EXIT;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-out-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-out-${portSpec.id}`}
               data-port-rail="outer-right"
               style={{ top: `${String(topPercent)}%` }}
               className="pointer-events-none absolute right-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center justify-end"
             >
               <Handle
+                {...part('port', { variant: portShape, kind: 'output' })}
                 type="source"
                 position={Position.Right}
-                id={port.id}
+                id={portSpec.id}
                 title={portTitle}
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-port-direction="Output"
                 data-port-node-id={node.id}
-                data-port-id={port.id}
+                data-port-id={portSpec.id}
                 {...(isExit ? { 'data-port-exit': 'true' } : {})}
                 className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-direction="Output"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
               >
                 {portTitle}
               </span>
