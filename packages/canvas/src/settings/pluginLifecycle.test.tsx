@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { BrowseDirectoryResponse, PluginListEntry, PluginPreview, PluginTrustReview, PluginUpdatePreview, PrometheonPluginManifest } from '@prometheon/contracts';
 import { PluginsApiError, createPluginsApiClient, usePluginsStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
-import { setLocale } from '@prometheon/ui';
+import { ARMED_CONFIRM_DELAY_MS, setLocale } from '@prometheon/ui';
 import { PluginsSectionView } from './PluginsSection';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -37,6 +37,8 @@ async function renderSection(client: PluginsApiClient): Promise<void> {
   render(<PluginsSectionView client={client} onDirtyChange={vi.fn()} focusedEntryId={null} onBrowseDirectory={browse} />);
   await waitFor(() => { expect(usePluginsStore.getState().loaded).toBe(true); });
 }
+/** A plugin notice's confirm ignores a press for its first moments on screen (§4.3): wait them out. */
+const armed = (): Promise<void> => act(() => new Promise<void>((resolve) => { setTimeout(resolve, ARMED_CONFIRM_DELAY_MS); }));
 const menu = (id: string, item: string): void => { fireEvent.click(screen.getByTestId(`plugin-menu-${id}`)); fireEvent.click(screen.getByTestId(`plugin-${item}-${id}`)); };
 
 describe('Plugin install, update and uninstall (1440x900)', () => {
@@ -70,6 +72,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(client.preview).toHaveBeenCalledWith(source);
     expect(client.install).not.toHaveBeenCalled();
     expect(FORBIDDEN_CLASSES.test(screen.getByTestId('plugins-dialog').outerHTML)).toBe(false);
+    await armed();
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     await waitFor(() => { expect(client.install).toHaveBeenCalledWith({ source, approved_review_hash: 'rh', expected_pin: { kind: 'content_hash', hash: 'c1' } }); });
@@ -98,7 +101,9 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     look('/plugins/c');
     answer({ kind: 'local_folder', path: '/plugins/notes' }, preview({ review_hash: 'hb' }));
     answer({ kind: 'local_folder', path: '/plugins/c' }, preview({ review_hash: 'hc' }));
-    fireEvent.click(await screen.findByTestId('plugin-install-confirm'));
+    await screen.findByTestId('plugin-install-confirm');
+    await armed();
+    fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     await waitFor(() => { expect(client.install).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'local_folder', path: '/plugins/c' }, approved_review_hash: 'hc' })); });
   });
 
@@ -108,7 +113,9 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     fireEvent.click(screen.getByTestId('plugins-install'));
     fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: '/plugins/n' } });
     fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
-    fireEvent.click(await screen.findByTestId('plugin-install-confirm'));
+    await screen.findByTestId('plugin-install-confirm');
+    await armed();
+    fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     expect((await screen.findByTestId('plugins-error')).textContent).toBe('The plugin changed. Review it again.');
     expect([screen.queryByTestId('plugin-asks'), screen.queryByTestId('plugin-install-preview-button') !== null]).toEqual([null, true]);
   });
@@ -147,6 +154,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(dialog.textContent).not.toContain('OLD_VAR');
     expect(dialog.textContent).not.toContain('does not spend');
     expect(screen.getByTestId('plugin-update-confirm').textContent).toBe(button);
+    await armed();
     fireEvent.click(screen.getByTestId('plugin-update-confirm'));
     await waitFor(() => { expect(client.applyUpdate).toHaveBeenCalledWith('a', { apply: true, approved_review_hash: 'rh2', expected_pin: { kind: 'commit', commit: 'b' } }); });
   });

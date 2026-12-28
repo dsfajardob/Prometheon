@@ -10,7 +10,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppSettingsState, NotificationPort } from '@prometheon/domain';
-import { Button, useI18n } from '@prometheon/ui';
+import { Button, Protected, useI18n } from '@prometheon/ui';
 
 /** How long a session must have run, seen from this page, before the question is asked. */
 export const NOTIFICATION_PROMPT_DELAY_MS = 60_000;
@@ -82,6 +82,7 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
 
   return (
     // Always mounted, so a screen reader announces the question politely when it appears.
+    <Protected level="guarded">
     <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-40" data-testid="notification-prompt-region">
       {shown ? (
         <div
@@ -96,5 +97,6 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
         </div>
       ) : null}
     </div>
+    </Protected>
   );
 }

@@ -4,7 +4,7 @@ import type { ChosenBranch, DeleteImpactCounts, RetentionItemKind, UndeliveredBr
 import type { DeletePreview, RetentionApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
-  formatNumber, translate, useI18n,
+  Protected, formatNumber, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 
@@ -118,6 +118,8 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   return (
     <AlertDialog open={target !== null} onOpenChange={(open): void => { if (!open) close(); }}>
       {target !== null ? (
+        // Guarded (D-099), inside the open gate; box-less, and the dialog is a fixed overlay.
+        <Protected level="guarded" as="div">
         <AlertDialogContent testId="delete-impact-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('deleteImpact.title', { name: target.name })}</AlertDialogTitle>
@@ -194,6 +196,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
             )}
           </AlertDialogFooter>
         </AlertDialogContent>
+        </Protected>
       ) : null}
     </AlertDialog>
   );

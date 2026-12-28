@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { PluginIncompatibility, PluginTrustReview as TrustReview } from '@prometheon/contracts';
-import { translate, useI18n } from '@prometheon/ui';
+import { Protected, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
 
 /**
@@ -51,11 +51,13 @@ function sentencesOf(r: TrustReview, added: boolean, unprotected: readonly strin
 /**
  * What a plugin can do, in plain sentences; manifest text is rendered as text only. `unprotected`
  * names approved permission settings an update drops, which widens it without adding anything.
+ * A third-party notice: locked to the built-in look under every theme (D-099).
  */
 export function PluginTrustReview(props: { readonly review: TrustReview; readonly added?: boolean; readonly unprotected?: readonly string[] }): ReactElement {
   const { locale, t } = useI18n();
   const rows = sentencesOf(props.review, props.added === true, props.unprotected ?? [], locale);
   return (
+    <Protected level="locked">
     <ul className="space-y-1.5 text-xs text-foreground" data-testid="plugin-asks">
       {rows.map(([key, values]) => (
         <li key={key}>
@@ -64,5 +66,6 @@ export function PluginTrustReview(props: { readonly review: TrustReview; readonl
         </li>
       ))}
     </ul>
+    </Protected>
   );
 }

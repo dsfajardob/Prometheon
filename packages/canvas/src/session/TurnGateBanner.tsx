@@ -15,6 +15,7 @@ import {
   Button,
   DropdownMenuItem,
   FIELD_CLASS,
+  Protected,
   useI18n,
 } from '@prometheon/ui';
 
@@ -55,6 +56,7 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
     });
   };
   return (
+    <Protected level="guarded">
     <div role="region" aria-label={t('gateBanner.region')} data-testid="turn-gate-banner" className="space-y-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
       <div className="flex items-center gap-3">
         <Hand className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
@@ -150,5 +152,6 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
         </AlertDialogContent>
       </AlertDialog>
     </div>
+    </Protected>
   );
 }

@@ -9,7 +9,7 @@ import { pluginErrorSentence } from './pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm, getLocale, translate, useI18n,
+  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm, Protected, getLocale, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -191,16 +191,18 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
     );
   };
 
-  const dialog = ((): { readonly title: string; readonly body: ReactNode } | null => {
+  // `notice`: what a plugin may do, asked before install or update; that dialog is locked (D-099).
+  const dialog = ((): { readonly title: string; readonly body: ReactNode; readonly notice: boolean } | null => {
     if (open === null) return null;
     switch (open.kind) {
       case 'install':
         return {
           title: t('settings.entry.plugins-install'),
-          body: <PluginInstallBody client={client} busy={pending.has('install')} act={(name, change): Promise<boolean> => act('install', name, change)} onDone={close} onError={setNotice} onBrowseDirectory={onBrowseDirectory} />,
+          body: <PluginInstallBody client={client} busy={pending.has('install')} act={(name, change): Promise<boolean> => act('install', name, change)} onDone={close} onCancel={close} onError={setNotice} onBrowseDirectory={onBrowseDirectory} />,
+          notice: true,
         };
       case 'settings':
-        return { title: t('settings.plugins.settingsTitle', { name: open.entry.manifest.name }), body: <SettingsBody entry={open.entry} client={client} onDone={close} onError={setNotice} /> };
+        return { title: t('settings.plugins.settingsTitle', { name: open.entry.manifest.name }), body: <SettingsBody entry={open.entry} client={client} onDone={close} onError={setNotice} />, notice: false };
       case 'uninstall':
         return null;
       case 'update': {
@@ -208,7 +210,8 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
         const { plugin_id: id, name } = entry.manifest;
         return {
           title: updateIsCurrent(preview) ? t('settings.plugins.upToDate', { name }) : t('settings.plugins.updateTo', { name, version: preview.to_version }),
-          body: <PluginUpdateBody entry={entry} preview={preview} client={client} busy={pending.has(id)} act={(change): Promise<boolean> => act(id, name, change)} onDone={close} />,
+          body: <PluginUpdateBody entry={entry} preview={preview} client={client} busy={pending.has(id)} act={(change): Promise<boolean> => act(id, name, change)} onDone={close} onCancel={close} />,
+          notice: true,
         };
       }
       case 'usage':
@@ -219,11 +222,21 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
               {open.usage.map((u) => <li key={u.workspace} className="flex justify-between gap-4"><span className="text-foreground">{projectName(u.workspace)}</span><span className="text-muted-foreground tabular-nums">{sizeText(u.bytes)}</span></li>)}
             </ul>
           ),
+          notice: false,
         };
       default:
         return open satisfies never;
     }
   })();
+
+  // A notice puts it in a box-less locked element inside the dialog's open gate: the dialog is a
+  // fixed overlay, so nothing moves.
+  const dialogShell = (
+    <DialogContent testId="plugins-dialog">
+      <DialogHeader><DialogTitle>{dialog?.title ?? ''}</DialogTitle></DialogHeader>
+      <div className="space-y-3">{dialog?.body}{errorLine}</div>
+    </DialogContent>
+  );
 
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-plugins">
@@ -248,10 +261,7 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
         </section>
       ) : null}
       <Dialog open={dialog !== null} onOpenChange={(isOpen): void => { if (!isOpen) close(); }}>
-        <DialogContent testId="plugins-dialog">
-          <DialogHeader><DialogTitle>{dialog?.title ?? ''}</DialogTitle></DialogHeader>
-          <div className="space-y-3">{dialog?.body}{errorLine}</div>
-        </DialogContent>
+        {dialog?.notice === true ? <Protected level="locked" as="div">{dialogShell}</Protected> : dialogShell}
       </Dialog>
       <AlertDialog open={open?.kind === 'uninstall'} onOpenChange={(isOpen): void => { if (!isOpen) close(); }}>
         <AlertDialogContent testId="plugin-uninstall-dialog">
