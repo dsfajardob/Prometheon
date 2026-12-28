@@ -334,16 +334,16 @@ describe('AppNav and ShellLayout across all four nav.model values', () => {
     expect(screen.getByRole('main').className).toContain('flex-1');
   });
 
-  it('renders AppRail placeholder as top bar until NAV-05 and AppDock as dock (NAV-04)', () => {
+  it('renders AppRail as rail (NAV-05) and AppDock as dock (NAV-04)', () => {
     const baseProps = { savedFlows: [], activeFlowId: 'flow_1', onSelectFlow: vi.fn() };
     const { rerender } = render(<AppRail {...baseProps} />);
-    expect(screen.getByTestId('app-topbar')).toBeTruthy();
+    expect(screen.getByTestId('app-rail')).toBeTruthy();
     rerender(<AppDock {...baseProps} />);
     expect(screen.getByTestId('app-dock')).toBeTruthy();
 
     act(() => { setActiveThemePack(packWithSlots({ 'nav.model': 'rail' })); });
     rerender(<AppNav {...baseProps} />);
-    expect(screen.getByTestId('app-topbar')).toBeTruthy();
+    expect(screen.getByTestId('app-rail')).toBeTruthy();
 
     act(() => { setActiveThemePack(packWithSlots({ 'nav.model': 'dock' })); });
     rerender(<AppNav {...baseProps} />);
