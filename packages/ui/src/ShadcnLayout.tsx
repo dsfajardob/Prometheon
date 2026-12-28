@@ -2,8 +2,10 @@ import { useCallback, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import type { ThemePartTone } from '@prometheon/contracts';
 import { cn } from './classNames';
+import { SlotArt } from './effects/SlotArt';
 import { part } from './theming/part';
 import type { PartStateFacet } from './theming/part';
+import { useProtectedLevel } from './theming/Protected';
 
 export interface CardProps {
   readonly className?: string | undefined;
@@ -168,7 +170,19 @@ export interface EmptyProps {
   readonly children: ReactNode;
 }
 
-export function Empty(props: EmptyProps): ReactElement {
+export type EmptyArtSlot = 'empty.default' | 'empty.sessions';
+
+export interface EmptyRootProps extends EmptyProps {
+  /** Theme art slot rendered above the empty state; defaults to `'empty.default'`. */
+  readonly artSlot?: EmptyArtSlot | undefined;
+}
+
+const EMPTY_ART_CLASS = 'pointer-events-none max-h-32 max-w-48 shrink-0';
+
+export function Empty(props: EmptyRootProps): ReactElement {
+  const protectedLevel = useProtectedLevel();
+  const artSlot: EmptyArtSlot = props.artSlot ?? 'empty.default';
+
   return (
     <div
       {...part('empty')}
@@ -178,6 +192,18 @@ export function Empty(props: EmptyProps): ReactElement {
         props.className,
       )}
     >
+      {/* Skip theme art inside guarded/locked surfaces (e.g. ErrorState) so crash screens stay plain. */}
+      {protectedLevel === null ? (
+        <SlotArt
+          slot={artSlot}
+          className={EMPTY_ART_CLASS}
+          fallback={
+            artSlot === 'empty.sessions' ? (
+              <SlotArt slot="empty.default" className={EMPTY_ART_CLASS} />
+            ) : null
+          }
+        />
+      ) : null}
       {props.children}
     </div>
   );
