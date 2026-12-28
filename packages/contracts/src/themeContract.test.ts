@@ -294,6 +294,8 @@ describe('the theme contract', () => {
     expect(THEME_STEP_ORDER_STATES['flow-editor']).toEqual(['idle', 'hover']);
     expect(THEME_STEP_ORDER_STATES['session-graph']).toEqual(['idle', 'ran', 'running', 'failed', 'selected']);
     expect(THEME_HOST_EDGES).toEqual({ anchor: 'step-order' });
+    // The branch taken when no condition holds has a paint of its own (today: the warning color).
+    expect(kinds).toContain(record(graph['conditional_default'], 'conditional_default')['kind']);
     // One entry holds for every kind, and no kind takes its name.
     expect(THEME_EDGE_ALL).toBe(record(graph['edge_all'], 'edge_all')['key']);
     expect(kinds).not.toContain(THEME_EDGE_ALL);
@@ -349,9 +351,15 @@ describe('the theme contract', () => {
     for (const part of ['step-title', 'board-column-title', 'session-tile-title']) {
       expect(flagsOf(part), part).toContain('note_text');
     }
-    // Today's section headings and card titles are 14 px: a heading step reaches them.
+    // Today's section headings and card titles are 14 px, galley's are 48 px: a heading step reaches both.
     for (const step of ['heading-1', 'heading-2', 'heading-3']) {
-      expect(Number(record(record(tokens['text'], 'text')[step], step)['min']), step).toBeLessThanOrEqual(14);
+      const { min, max } = record(record(tokens['text'], 'text')[step], step);
+      expect(Number(min), step).toBeLessThanOrEqual(14);
+      expect(Number(max), step).toBeGreaterThanOrEqual(48);
+    }
+    // galley's page titles are 124 px, its step names 104 px, its numerals and its question 128 and 124 px.
+    for (const [part, size] of [['page-title', 124], ['step-title', 104], ['meter-numeral', 128], ['question-title', 124]] as const) {
+      expect(THEME_PART_DISPLAY_MAX[part], part).toBeGreaterThanOrEqual(size);
     }
   });
 
@@ -525,6 +533,13 @@ describe('the theme contract', () => {
     const ansi = colorTokens.filter((token) => token.startsWith('term-ansi-'));
     expect(ansi).toHaveLength(16);
     for (const signal of ansi) expect(advised).toContainEqual({ signal, surface: 'term-background', floor: 'signal' });
+    // Every edge color on the canvas, and an edge as it is drawn: at its opacity, over the canvas.
+    for (const signal of colorTokens.filter((token) => token.startsWith('edge-'))) {
+      expect(advised).toContainEqual({ signal, surface: 'canvas', floor: 'signal' });
+    }
+    const drawn = record(advisories['edges'], 'advisories.edges');
+    expect(drawn['surface']).toBe('canvas');
+    expect(text(drawn['rule'], 'edges.rule')).toContain('opacity');
   });
 
   it('lists protected files that exist, each with a known level', () => {

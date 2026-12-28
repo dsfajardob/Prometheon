@@ -2,7 +2,7 @@
   "version": 1,
   "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
   "changes": {
-    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; five edge kinds (next-round, internal, router-on, router-back, step-order), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral (now up to 128 px); switch; tones on status-glyph; port.lit; the gauge parts; the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; heading steps from 14 px; a font that refers to a role; what touches counts; the opacity of a vector color. Nothing was renamed or removed."
+    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts; the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), step-title to 104 px (54), meter-numeral to 128 px (96). Nothing was renamed or removed."
   },
   "naming": {
     "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
@@ -579,7 +579,7 @@
         "type": "length",
         "unit": "px",
         "min": 14,
-        "max": 40,
+        "max": 48,
         "flag": "heading"
       },
       "heading-2": {
@@ -587,7 +587,7 @@
         "type": "length",
         "unit": "px",
         "min": 14,
-        "max": 40,
+        "max": 48,
         "flag": "heading"
       },
       "heading-3": {
@@ -595,7 +595,7 @@
         "type": "length",
         "unit": "px",
         "min": 14,
-        "max": 40,
+        "max": 48,
         "flag": "heading"
       },
       "note": { "css": "--text-note", "type": "length", "unit": "px", "min": 16, "max": 28, "flag": "note_text" }
@@ -761,7 +761,7 @@
     "nav-section-label": { "group": "shell", "flags": ["text", "label"] },
     "page": { "group": "shell", "flags": ["surface", "decorable"] },
     "page-header": { "group": "shell", "flags": ["surface", "decorable"] },
-    "page-title": { "group": "shell", "flags": ["text", "display", "heading", "markable"], "display_max": 96 },
+    "page-title": { "group": "shell", "flags": ["text", "display", "heading", "markable"], "display_max": 128 },
     "section-heading": { "group": "shell", "flags": ["text", "heading", "markable"] },
     "legend": { "group": "shell", "flags": ["text", "label", "heading"] },
     "toolbar": { "group": "shell", "flags": ["surface", "glass", "decorable"] },
@@ -1031,7 +1031,7 @@
       "group": "graph",
       "statuses": ["idle", "running", "blocked", "done", "failed"],
       "flags": ["text", "label", "display", "note_text", "markable", "in_canvas"],
-      "display_max": 54
+      "display_max": 104
     },
     "loop-frame": { "group": "graph", "states": ["selected"], "flags": ["surface", "decorable", "in_canvas"] },
     "port": {
@@ -1045,7 +1045,7 @@
       "group": "graph",
       "kinds": [
         "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back",
-        "step-order"
+        "step-order", "conditional-default"
       ],
       "states": ["selected"],
       "flags": ["surface", "text", "label", "note_text", "in_canvas"]
@@ -1893,7 +1893,7 @@
     "json": "In theme.json, graph: { background, edges: { all, <kind>: paint and path, with <state>: paint }, ports: { shape, lit }, charts }.",
     "edge_kinds": [
       "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back",
-      "step-order"
+      "step-order", "conditional-default"
     ],
     "edge_kinds_note": {
       "handoff": "An output handed on to the next agent or step.",
@@ -1905,7 +1905,8 @@
       "internal": "A handoff between two agents inside one loop.",
       "router-on": "From a loop's Router on into the loop.",
       "router-back": "Back to a loop's Router.",
-      "step-order": "The line of the step order: from Start through the Inputs and each step to End in the flow editor, and between the steps in the session graph. It carries the output label of each step."
+      "step-order": "The line of the step order: from Start through the Inputs and each step to End in the flow editor, and between the steps in the session graph. It carries the output label of each step.",
+      "conditional-default": "The branch of a condition that is taken when no condition holds. Its label reads default."
     },
     "edge_states": ["idle", "ran", "running", "failed", "hover", "selected"],
     "edge_state_order": ["idle", "ran", "hover", "selected", "running", "failed"],
@@ -1924,6 +1925,10 @@
       "path": "Takes every path form, like any kind: the cable of faceplate, the sketch of kiln and of galley. Where the line turns back to start the next row, the route is the host's.",
       "label": "The output label of a step is the part edge-label with the kind step-order.",
       "today": "edge-default at 1.75 px on a step path with the radius 8; triangle arrowheads in edge-internal, and in status-success into End; the lines of the picked step edge-active at 2.25 px; no other state painted. base holds these numbers, so the built-in look does not move."
+    },
+    "conditional_default": {
+      "kind": "conditional-default",
+      "today": "status-warning at 1.75 px with the dash 6 4, on the path of conditional; 2.25 px when selected, in the same color. base holds these numbers, so the built-in look does not move."
     },
     "edge": {
       "path": {
@@ -2366,6 +2371,12 @@
     "rule": "Measured like a contrast pair, in both modes, and reported as a warning with its ratio and its floor: in theme check, also under --strict, and in the report of an install. An advisory never refuses a pack and fails no check.",
     "why": "These colors are quiet on purpose in many looks: a terminal palette is the choice of its author, and an edge may sit back from the nodes. The numbers are still worth a look.",
     "terminal": "Each ANSI color on the terminal background. The colors that are meant to sink into it are not reported: term-ansi-0 where term-background is darker than term-foreground, term-ansi-7 and term-ansi-15 where it is lighter.",
+    "edges": {
+      "rule": "An edge is measured as it is drawn. Every paint of graph.edges that has a color, per kind and per state and resolved over base, is taken at the opacity it has there, laid over canvas (contrast_rules.translucent), and measured against canvas.",
+      "surface": "canvas",
+      "floor": "signal",
+      "note": "The edge tokens of pairs are measured at full strength as well, so a pack with no graph of its own still gets its numbers."
+    },
     "pairs": [
       { "signal": "term-ansi-0", "surface": "term-background", "floor": "signal" },
       { "signal": "term-ansi-1", "surface": "term-background", "floor": "signal" },
@@ -2390,6 +2401,7 @@
       { "signal": "status-error", "surface": "canvas", "floor": "signal" },
       { "signal": "status-accent", "surface": "canvas", "floor": "signal" },
       { "signal": "edge-default", "surface": "canvas", "floor": "signal" },
+      { "signal": "edge-hover", "surface": "canvas", "floor": "signal" },
       { "signal": "edge-internal", "surface": "canvas", "floor": "signal" },
       { "signal": "edge-active", "surface": "canvas", "floor": "signal" }
     ]

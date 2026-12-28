@@ -477,7 +477,7 @@ export interface ThemePartKinds {
   readonly 'node-card': 'agent' | 'input' | 'loop' | 'gate' | 'start' | 'end' | 'subflow';
   readonly 'node-header': 'agent' | 'input' | 'loop' | 'gate' | 'start' | 'end' | 'subflow';
   readonly 'port': 'input' | 'output';
-  readonly 'edge-label': 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back' | 'step-order';
+  readonly 'edge-label': 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back' | 'step-order' | 'conditional-default';
   readonly 'chat-bubble': 'agent' | 'user' | 'system';
   readonly 'diff-line': 'added' | 'removed' | 'context';
 }
@@ -489,7 +489,7 @@ export const THEME_PART_KINDS: { readonly [P in keyof ThemePartKinds]: readonly 
   'node-card': ['agent', 'input', 'loop', 'gate', 'start', 'end', 'subflow'],
   'node-header': ['agent', 'input', 'loop', 'gate', 'start', 'end', 'subflow'],
   'port': ['input', 'output'],
-  'edge-label': ['handoff', 'talk', 'loop', 'conditional', 'data', 'next-round', 'internal', 'router-on', 'router-back', 'step-order'],
+  'edge-label': ['handoff', 'talk', 'loop', 'conditional', 'data', 'next-round', 'internal', 'router-on', 'router-back', 'step-order', 'conditional-default'],
   'chat-bubble': ['agent', 'user', 'system'],
   'diff-line': ['added', 'removed', 'context'],
 };
@@ -640,14 +640,14 @@ export type ThemePartStatus<P extends ThemePartName> = P extends keyof ThemePart
 
 /** The largest size in px a display part may be set at; the host holds a display step to it. */
 export const THEME_PART_DISPLAY_MAX: Readonly<Partial<Record<ThemePartName, number>>> = {
-  'page-title': 96,
+  'page-title': 128,
   'stat-value': 96,
   'meter-numeral': 128,
   'hero-value': 200,
   'hero-numeral': 200,
   'hero-word': 200,
   'hero-line': 200,
-  'step-title': 54,
+  'step-title': 104,
   'question-title': 128,
   'answer-key': 64,
 };
@@ -1038,7 +1038,7 @@ export const THEME_SOUND_SLOTS: readonly ThemeSoundSlot[] = ['notify'];
 /** A kind of edge a theme paints. */
 export type ThemeEdgeKind =
   | 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back'
-  | 'step-order';
+  | 'step-order' | 'conditional-default';
 
 /** A state of an edge a theme paints. */
 export type ThemeEdgeState = 'idle' | 'ran' | 'running' | 'failed' | 'hover' | 'selected';
