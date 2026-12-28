@@ -23,7 +23,7 @@ import {
   usePluginsStore,
 } from '@prometheon/domain';
 import type { FlowApiClient } from '@prometheon/domain';
-import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, cn, getLocale, part, translate, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import {
   Bot,
@@ -337,6 +337,7 @@ export function FlowGraphPaletteSidebar(
     onAddSubFlow,
   } = props;
   const { t } = useI18n();
+  const paletteSide = useThemeSlot('palette.side');
   const [picker, setPicker] = useState<FlowPicker | null>(null);
   const topFlowId = useFlowGraphStore((state) => state.flowId);
   const topFlowName = useFlowGraphStore((state) => state.name);
@@ -569,9 +570,14 @@ export function FlowGraphPaletteSidebar(
 
   return (
     <aside
+      {...part('panel')}
       data-testid="flow-graph-palette-sidebar"
+      data-side={paletteSide}
       aria-label={t('palette.aria')}
-      className="prometheon-sidebar-scroll flex h-full w-56 shrink-0 flex-col gap-5 overflow-y-auto border-r border-sidebar-border bg-sidebar px-2 pt-3 pb-2 text-sidebar-foreground"
+      className={cn(
+        'prometheon-sidebar-scroll flex h-full w-56 shrink-0 flex-col gap-5 overflow-y-auto border-sidebar-border bg-sidebar px-2 pt-3 pb-2 text-sidebar-foreground',
+        paletteSide === 'right' ? 'order-5 border-l' : 'order-1 border-r',
+      )}
     >
       {/* Section A: Nodes */}
       <section aria-label={t('palette.nodesAria')} className="space-y-1">

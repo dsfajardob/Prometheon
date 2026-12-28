@@ -94,6 +94,7 @@ import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { AppSidebar, toggleSidebarFromKeyboard } from './AppSidebar';
+import { ShellLayout } from './shell/ShellLayout';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
@@ -1399,24 +1400,26 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
         <DashboardClientContext.Provider value={consumptionClient}>
-        <div
-          data-testid="flow-workbench"
-          className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
-        >
-          <SkipToContentLink />
-{chromeless ? null : (
-          <AppSidebar
-            savedFlows={savedFlows}
-            activeFlowId={flowId}
-            onSelectFlow={handleSelectSavedFlow}
-            onSelectWorkspaceProject={handleSelectWorkspaceProject}
-            onOpenAgentLibrary={handleOpenAgentLibrary}
-            spec002Client={resolvedSpec002Client}
-          />
-          )}
-
-          <main id={MAIN_CONTENT_ID} data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
-            <ConnectionStatusStrip />
+        <ShellLayout
+          testId="flow-workbench"
+          mainId={MAIN_CONTENT_ID}
+          mainLive={offline ? 'offline' : 'online'}
+          skipLink={<SkipToContentLink />}
+          nav={
+            chromeless ? null : (
+              <AppSidebar
+                savedFlows={savedFlows}
+                activeFlowId={flowId}
+                onSelectFlow={handleSelectSavedFlow}
+                onSelectWorkspaceProject={handleSelectWorkspaceProject}
+                onOpenAgentLibrary={handleOpenAgentLibrary}
+                spec002Client={resolvedSpec002Client}
+              />
+            )
+          }
+          main={
+            <>
+              <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
@@ -1525,9 +1528,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
-          </main>
-
-          <NewSessionModal
+            </>
+          }
+          overlays={
+            <>
+              <NewSessionModal
             isOpen={isNewSessionModalOpen}
             projects={workspaceProjects.filter((p) => p.archived_at_utc_ms == null || p.id === activeBackendProjectId)}
             defaultProjectId={activeBackendProjectId}
@@ -1577,7 +1582,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           <Toaster />
           <LiveAnnouncer />
           <ShellAnnouncements />
-        </div>
+            </>
+          }
+        />
         </DashboardClientContext.Provider>
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>

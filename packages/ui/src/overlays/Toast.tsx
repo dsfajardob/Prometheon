@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
-import type { ThemePartTone } from '@prometheon/contracts';
+import type { ThemePartTone, ThemeSlotValues } from '@prometheon/contracts';
 import { Button } from '../Button';
 import { cn } from '../classNames';
 import { useI18n } from '../i18n';
 import { part } from '../theming/part';
+import { useThemeSlot } from '../theming/runtime';
 
 export type ToastTone = 'info' | 'success' | 'warning' | 'error';
 
@@ -149,6 +150,23 @@ function toastPartTone(tone: ToastTone): ThemePartTone<'toast'> {
   }
 }
 
+function toastCornerClass(corner: ThemeSlotValues['toast.corner']): string {
+  switch (corner) {
+    case 'bottom-right':
+      return 'bottom-4 right-4';
+    case 'bottom-left':
+      return 'bottom-4 left-4';
+    case 'top-right':
+      return 'top-4 right-4';
+    case 'top-left':
+      return 'top-4 left-4';
+    case 'bottom-center':
+      return 'bottom-4 left-1/2 -translate-x-1/2';
+    default:
+      return corner satisfies never;
+  }
+}
+
 export function Toaster(): ReactElement | null {
   const entries = useSyncExternalStore(
     subscribeToasts,
@@ -156,16 +174,28 @@ export function Toaster(): ReactElement | null {
     getToastsSnapshot,
   );
   const { t } = useI18n();
+  const corner = useThemeSlot('toast.corner');
+  const navModel = useThemeSlot('nav.model');
 
   if (entries.length === 0) {
     return null;
   }
 
+  const dockOffsetStyle =
+    corner === 'bottom-center' && navModel === 'dock'
+      ? { bottom: 'calc(var(--dock-clearance) + 1rem)' }
+      : undefined;
+
   return (
     <div
       aria-live="polite"
       data-testid="prometheon-toaster"
-      className="pointer-events-none fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2"
+      data-corner={corner}
+      {...(dockOffsetStyle !== undefined ? { style: dockOffsetStyle } : {})}
+      className={cn(
+        'pointer-events-none fixed z-50 flex max-w-sm flex-col gap-2',
+        toastCornerClass(corner),
+      )}
     >
       {entries.map((entry) => {
         const dotClass =

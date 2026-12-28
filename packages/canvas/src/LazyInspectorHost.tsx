@@ -53,7 +53,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, ErrorBoundary, getLocale, toast, translate, trapTab, useFocusReturn, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBoundary, cn, getLocale, toast, translate, trapTab, useFocusReturn, useI18n, useThemeSlot } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
@@ -226,6 +226,7 @@ export function LazyInspectorHost(
   const { t } = useI18n();
 
   const overlay = useOverlaysCanvas();
+  const inspectorSide = useThemeSlot('inspector.side');
   // Overlaying, the whole host is the trapped surface: its mode tabs and actions sit inside it,
   // so the drawers within stay docked (a trap of their own would leave the tabs out).
   const hostRef = useRef<HTMLDivElement>(null);
@@ -411,11 +412,15 @@ export function LazyInspectorHost(
         : {})}
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
+      data-side={inspectorSide}
       className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
     >
       <div
         data-testid="inspector-host-mode-bar"
-        className="flex flex-wrap items-center justify-between gap-1.5 border-l border-border bg-background px-3 pt-2.5 pb-1"
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-1.5 border-border bg-background px-3 pt-2.5 pb-1',
+          inspectorSide === 'left' ? 'border-r' : 'border-l',
+        )}
       >
         <NodeFallbackBadge
           agent={resolvedRosterAgents.find((a) => a.id === describeNodeAgent(node, resolvedRosterAgents).agentId)}

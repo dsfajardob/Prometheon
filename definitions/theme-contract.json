@@ -2612,8 +2612,8 @@
       {
         "surface": "emergency-stop",
         "level": "guarded",
-        "files": [],
-        "note": "Stop everything is drawn by NavStopButton in packages/canvas/src/shell/nav/NavFooterActions.tsx, which renders no <Protected> yet. The task that wraps it lists the file."
+        "files": ["packages/canvas/src/shell/nav/NavFooterActions.tsx"],
+        "note": "Stop everything is drawn by NavStopButton in packages/canvas/src/shell/nav/NavFooterActions.tsx, wrapped in <Protected level=\"guarded\">."
       },
       {
         "surface": "state-strip",

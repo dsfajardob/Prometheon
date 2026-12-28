@@ -1,0 +1,132 @@
+import type { ReactElement, ReactNode } from 'react';
+import { cn, useThemeSlot } from '@prometheon/ui';
+
+export interface ShellLayoutProps {
+  /** Leading keyboard-first skip link rendered before shell regions. */
+  readonly skipLink?: ReactNode | undefined;
+  /** Top bar / context bar region (`topbar`, `rail`, `dock`). */
+  readonly top?: ReactNode | undefined;
+  /** Navigation column region (`sidebar`, `rail`), placed by `nav.side`. */
+  readonly nav?: ReactNode | undefined;
+  /** Primary page content inside `<main>`. */
+  readonly main: ReactNode;
+  /** Optional shell-level inspector column, placed by `inspector.side`. */
+  readonly inspector?: ReactNode | undefined;
+  /** Bottom chrome region (e.g. command line). */
+  readonly footer?: ReactNode | undefined;
+  /** Floating bottom overlay region (e.g. `dock` navigation). */
+  readonly floatBottom?: ReactNode | undefined;
+  /** Global modals, command palette, toasts and live announcers. */
+  readonly overlays?: ReactNode | undefined;
+  /** `id` on `<main>` (skip-to-content target). */
+  readonly mainId?: string | undefined;
+  /** `data-live` connectivity state on `<main>`. */
+  readonly mainLive?: 'online' | 'offline' | undefined;
+  /** Root `data-testid`; defaults to `'flow-workbench'`. */
+  readonly testId?: string | undefined;
+  /** Additional classes on the shell root container. */
+  readonly className?: string | undefined;
+}
+
+/**
+ * Owns the single `h-screen` workbench frame and lays out its named regions
+ * (`top`, `nav`, `main`, `inspector`, `footer`, `float-bottom`) from the active
+ * theme's shell slots (`nav.side`, `inspector.side`). Uses flex `order` so
+ * mirroring a slot never unmounts stateful children.
+ */
+export function ShellLayout(props: ShellLayoutProps): ReactElement {
+  const {
+    skipLink,
+    top,
+    nav,
+    main,
+    inspector,
+    footer,
+    floatBottom,
+    overlays,
+    mainId,
+    mainLive,
+    testId = 'flow-workbench',
+    className,
+  } = props;
+
+  const navSide = useThemeSlot('nav.side');
+  const inspectorSide = useThemeSlot('inspector.side');
+
+  return (
+    <div
+      data-testid={testId}
+      data-nav-side={navSide}
+      data-inspector-side={inspectorSide}
+      className={cn(
+        'relative flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground',
+        className,
+      )}
+    >
+      {skipLink}
+
+      {top != null ? (
+        <div data-shell-region="top" className="shrink-0">
+          {top}
+        </div>
+      ) : null}
+
+      <div
+        data-shell-region="body"
+        className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      >
+        {nav != null ? (
+          <div
+            data-shell-region="nav"
+            data-side={navSide}
+            className={cn(
+              'flex h-full shrink-0',
+              navSide === 'right' ? 'order-5' : 'order-1',
+            )}
+          >
+            {nav}
+          </div>
+        ) : null}
+
+        {inspector != null ? (
+          <div
+            data-shell-region="inspector"
+            data-side={inspectorSide}
+            className={cn(
+              'flex h-full shrink-0',
+              inspectorSide === 'left' ? 'order-2' : 'order-4',
+            )}
+          >
+            {inspector}
+          </div>
+        ) : null}
+
+        <main
+          {...(mainId !== undefined ? { id: mainId } : {})}
+          data-shell-region="main"
+          {...(mainLive !== undefined ? { 'data-live': mainLive } : {})}
+          className="prometheon-ambient order-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        >
+          {main}
+        </main>
+      </div>
+
+      {footer != null ? (
+        <div data-shell-region="footer" className="shrink-0">
+          {footer}
+        </div>
+      ) : null}
+
+      {floatBottom != null ? (
+        <div
+          data-shell-region="float-bottom"
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center"
+        >
+          {floatBottom}
+        </div>
+      ) : null}
+
+      {overlays}
+    </div>
+  );
+}

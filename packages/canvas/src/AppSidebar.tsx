@@ -8,7 +8,7 @@ import {
   useNavigationStore,
 } from '@prometheon/domain';
 import type { PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { useI18n } from '@prometheon/ui';
+import { cn, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { resolveApiBaseUrl } from './origin';
 import { PlanMeterStrip } from './plans/PlanMeterStrip';
@@ -81,6 +81,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   // Kept here, not in the list, so a fold and an unfold leave the search as it was.
   const [searchQuery, setSearchQuery] = useState<string>('');
   const sidebarWidthPx = useNavigationStore((state) => state.sidebarWidthPx);
+  const navSide = useThemeSlot('nav.side');
+  const isRight = navSide === 'right';
+  const [dragging, setDragging] = useState(false);
 
   const layout = { orientation: 'vertical', compact: sidebarCollapsed } as const;
   const listLayout = { orientation: 'vertical', compact: false } as const;
@@ -95,49 +98,63 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const endDrag = (): void => {
     if (drag.current === null) return;
     drag.current = null;
+    setDragging(false);
     useNavigationStore.getState().setSidebarWidth(useNavigationStore.getState().sidebarWidthPx);
   };
 
   return (
     <aside
+      {...part('nav', { variant: 'sidebar' })}
       data-testid="app-sidebar"
       data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-      className={
-        sidebarCollapsed
-          ? 'flex h-full w-14 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none transition-[width] duration-150'
-          : 'relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none'
-      }
+      data-side={navSide}
+      className={cn(
+        'flex h-full shrink-0 flex-col border-sidebar-border bg-sidebar text-sidebar-foreground select-none',
+        isRight ? 'border-l' : 'border-r',
+        sidebarCollapsed ? 'w-14 transition-[width] duration-150' : 'relative',
+      )}
       {...(sidebarCollapsed ? {} : { style: { width: `${String(sidebarWidthPx)}px` } })}
     >
       {sidebarCollapsed ? null : (
         <div
           role="separator" aria-orientation="vertical" aria-label={t('shell.sidebar.width')} tabIndex={0} data-testid="sidebar-resize-handle"
+          {...part('resize-handle', { variant: 'vertical', state: dragging ? 'dragging' : undefined })}
           aria-valuemin={SIDEBAR_WIDTH_MIN_PX} aria-valuemax={SIDEBAR_WIDTH_MAX_PX} aria-valuenow={sidebarWidthPx}
           onPointerDown={(event): void => {
             drag.current = { startX: event.clientX, startWidth: sidebarWidthPx };
+            setDragging(true);
             event.currentTarget.setPointerCapture?.(event.pointerId);
           }}
           onPointerMove={(event): void => {
             const start = drag.current;
-            if (start !== null) useNavigationStore.getState().setSidebarWidth(start.startWidth + event.clientX - start.startX, false);
+            if (start !== null) {
+              const delta = isRight ? start.startX - event.clientX : event.clientX - start.startX;
+              useNavigationStore.getState().setSidebarWidth(start.startWidth + delta, false);
+            }
           }}
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
           onKeyDown={(event): void => {
-            const step = event.key === 'ArrowRight' ? RESIZE_STEP_PX : event.key === 'ArrowLeft' ? -RESIZE_STEP_PX : 0;
-            if (step === 0) return;
+            const rawStep = event.key === 'ArrowRight' ? RESIZE_STEP_PX : event.key === 'ArrowLeft' ? -RESIZE_STEP_PX : 0;
+            if (rawStep === 0) return;
             event.preventDefault();
-            useNavigationStore.getState().setSidebarWidth(sidebarWidthPx + step);
+            useNavigationStore.getState().setSidebarWidth(sidebarWidthPx + (isRight ? -rawStep : rawStep));
           }}
-          className="absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize transition-colors hover:bg-ring/20 focus-visible:bg-ring/40 focus-visible:outline-none"
+          className={cn(
+            'absolute inset-y-0 z-10 w-2 cursor-col-resize transition-colors hover:bg-ring/20 focus-visible:bg-ring/40 focus-visible:outline-none',
+            isRight ? '-left-1' : '-right-1',
+          )}
         />
       )}
       {/* Top Header */}
       <div
+        {...part('nav-header')}
         className={
           sidebarCollapsed
             ? 'flex h-12 shrink-0 items-center justify-center px-2'
-            : 'flex h-12 shrink-0 items-center justify-between pr-2 pl-3'
+            : isRight
+              ? 'flex h-12 shrink-0 flex-row-reverse items-center justify-between pr-3 pl-2'
+              : 'flex h-12 shrink-0 items-center justify-between pr-2 pl-3'
         }
       >
         {!sidebarCollapsed ? <NavBrand {...listLayout} /> : null}
@@ -154,9 +171,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {sidebarCollapsed ? (
-            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+            <PanelLeftOpen className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
           ) : (
-            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+            <PanelLeftClose className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
           )}
         </button>
       </div>

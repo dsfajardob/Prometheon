@@ -67,6 +67,7 @@ import {
   toast,
   translate,
   useI18n,
+  useThemeSlot,
 } from '@prometheon/ui';
 import { SubflowCardContext } from '@prometheon/nodes';
 import type { SubflowCardInfo } from '@prometheon/nodes';
@@ -233,6 +234,12 @@ export function DedicatedFlowGraphView(
     harnessClient,
   } = props;
   const { locale, t } = useI18n();
+  const paletteSide = useThemeSlot('palette.side');
+  const inspectorSide = useThemeSlot('inspector.side');
+  const inspectorOverlayClass =
+    inspectorSide === 'left'
+      ? 'max-xl:absolute max-xl:inset-y-0 max-xl:left-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:order-2 xl:flex xl:h-full xl:shrink-0'
+      : 'max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:order-4 xl:flex xl:h-full xl:shrink-0';
 
   const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
   const isDraftMode = isBuilderDraft === true || builderDraftId !== undefined;
@@ -889,7 +896,11 @@ export function DedicatedFlowGraphView(
         onToggleValidationPanel={(): void => { setIsValidationPanelOpen((prev) => !prev); }}
       />
 
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div
+        data-palette-side={paletteSide}
+        data-inspector-side={inspectorSide}
+        className="relative flex min-h-0 flex-1 overflow-hidden"
+      >
         {bannerMessages.length > 0 ? (
           <div className="pointer-events-none absolute inset-x-0 top-14 z-40 flex justify-center px-4">
             <div className="pointer-events-auto w-full max-w-xl rounded-lg shadow-pop">
@@ -914,7 +925,7 @@ export function DedicatedFlowGraphView(
           />
         ) : null}
 
-        <div className="relative min-h-0 min-w-0 flex-1">
+        <div className="relative order-3 min-h-0 min-w-0 flex-1">
           {viewMode === 'graph' ? (
             <button
               type="button"
@@ -933,9 +944,13 @@ export function DedicatedFlowGraphView(
               onClick={(): void => {
                 setIsPaletteCollapsed((prev) => !prev);
               }}
-              className="absolute top-1/2 left-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-r-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className={
+                paletteSide === 'right'
+                  ? 'absolute top-1/2 right-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-l-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                  : 'absolute top-1/2 left-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-r-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+              }
             >
-              {isPaletteCollapsed ? (
+              {(paletteSide === 'right' ? !isPaletteCollapsed : isPaletteCollapsed) ? (
                 <ChevronRight className="h-3 w-3" aria-hidden="true" />
               ) : (
                 <ChevronLeft className="h-3 w-3" aria-hidden="true" />
@@ -1036,7 +1051,7 @@ export function DedicatedFlowGraphView(
         </div>
 
         {isInterfaceOpen ? (
-          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+          <div data-inspector-side={inspectorSide} className={inspectorOverlayClass}>
             <FlowInterfaceEditorDrawer
               key={flowId}
               agents={rosterAgents}
@@ -1045,7 +1060,7 @@ export function DedicatedFlowGraphView(
             />
           </div>
         ) : !isDraftMode && isVersionHistoryOpen ? (
-          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+          <div data-inspector-side={inspectorSide} className={inspectorOverlayClass}>
             <VersionHistoryDrawer
               kind="flow"
               entityId={flowId}
@@ -1059,7 +1074,7 @@ export function DedicatedFlowGraphView(
             />
           </div>
         ) : focusedFlow !== null ? (
-          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+          <div data-inspector-side={inspectorSide} className={inspectorOverlayClass}>
             <InPlaceSubFlowEditDrawer
               key={focusedFlow.frameId}
               flow={focusedFlow.flow}
@@ -1075,7 +1090,7 @@ export function DedicatedFlowGraphView(
             />
           </div>
         ) : inspectableNode !== null ? (
-          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+          <div data-inspector-side={inspectorSide} className={inspectorOverlayClass}>
             <LazyInspectorHost
               node={inspectableNode}
               registry={registry}
@@ -1089,7 +1104,7 @@ export function DedicatedFlowGraphView(
             />
           </div>
         ) : selectedStep !== null ? (
-          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+          <div data-inspector-side={inspectorSide} className={inspectorOverlayClass}>
             <StepInspectorDrawer
               step={selectedStep}
               orderedSteps={orderedSteps}

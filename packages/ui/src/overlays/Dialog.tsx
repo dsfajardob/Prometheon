@@ -4,8 +4,9 @@ import { Button } from '../Button';
 import { cn } from '../classNames';
 import { focusablesIn, trapTab, useFocusReturn } from '../focusTrap';
 import { useI18n } from '../i18n';
-import { Protected } from '../theming/Protected';
+import { Protected, slotFollowsTheme } from '../theming/Protected';
 import { part } from '../theming/part';
+import { useThemeSlot } from '../theming/runtime';
 
 interface DialogContextValue {
   readonly open: boolean;
@@ -87,6 +88,11 @@ export function DialogContent(props: DialogContentProps): ReactElement {
   } = props;
   const ctx = useContext(DialogContext);
   const { t } = useI18n();
+  const rawPlacement = useThemeSlot('dialog.placement');
+  const placement =
+    role === 'alertdialog' && !slotFollowsTheme('guarded', 'dialog.placement')
+      ? 'center'
+      : rawPlacement;
   const panelRef = useRef<HTMLDivElement>(null);
   useFocusReturn(panelRef, (panel) => focusablesIn(panel)[0] ?? panel.parentElement);
 
@@ -98,8 +104,11 @@ export function DialogContent(props: DialogContentProps): ReactElement {
   // `m-0`: a dialog rendered inside a `space-y-*` list would take its margin and stop short of the edge.
   const backdrop = {
     ...part('scrim'),
-    className:
-      'fixed inset-0 z-50 m-0 flex items-center justify-center bg-scrim p-4 outline-none backdrop-blur-xs',
+    'data-placement': placement,
+    className: cn(
+      'fixed inset-0 z-50 m-0 flex justify-center bg-scrim p-4 outline-none backdrop-blur-xs',
+      placement === 'top' ? 'items-start pt-16' : 'items-center',
+    ),
     tabIndex: -1,
     onKeyDown: keepFocusInside,
     onClick: (event: MouseEvent<HTMLDivElement>): void => {
@@ -113,6 +122,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
     <div
       ref={panelRef}
       {...part('dialog', { state: 'open' })}
+      data-placement={placement}
       role={role}
       aria-modal="true"
       {...(ariaLabel !== undefined

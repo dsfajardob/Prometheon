@@ -5,6 +5,7 @@ import { useI18n } from './i18n';
 import { cn, isDialogOpen, isEditableElementFocused } from './classNames';
 import { trapTab, useFocusReturn } from './focusTrap';
 import { part } from './theming/part';
+import { useThemeSlot } from './theming/runtime';
 
 export interface DrawerShellProps {
   readonly title: string;
@@ -27,6 +28,8 @@ export interface DrawerShellProps {
    * closes. A drawer docked beside the canvas (the default) does neither.
    */
   readonly overlay?: boolean | undefined;
+  /** Which side the drawer docks against; defaults to the `inspector.side` theme slot. */
+  readonly side?: 'left' | 'right' | undefined;
 }
 
 /** The app sidebar's width (`w-60`): a remembered width never covers it. */
@@ -72,12 +75,22 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     overlay = false,
   } = props;
 
+  const slotSide = useThemeSlot('inspector.side');
+  const side = props.side ?? slotSide;
+  const isLeft = side === 'left';
+  const [dragging, setDragging] = useState(false);
+
   const [widthPx, setWidthPx] = useState<number>(() =>
     readWidth(storageKey, defaultWidth, minWidth, upperWidth(maxWidth, storageKey)),
   );
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(
     null,
   );
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => (): void => {
+    dragCleanupRef.current?.();
+  }, []);
 
   // On close the focus goes back to the opener when it was inside the drawer.
   const panelRef = useRef<HTMLElement>(null);
@@ -127,12 +140,16 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       const upper = upperWidth(maxWidth, storageKey);
       let latest = widthPx;
 
+      setDragging(true);
+
       function handleMouseMove(moveEvent: globalThis.MouseEvent): void {
         const drag = dragStateRef.current;
         if (drag === null) {
           return;
         }
-        const delta = drag.startX - moveEvent.clientX;
+        const delta = isLeft
+          ? moveEvent.clientX - drag.startX
+          : drag.startX - moveEvent.clientX;
         const clamped = Math.max(
           minWidth,
           Math.min(upper, Math.round(drag.startWidth + delta)),
@@ -143,6 +160,8 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
 
       function handleMouseUp(): void {
         dragStateRef.current = null;
+        dragCleanupRef.current = null;
+        setDragging(false);
         if (storageKey !== undefined) {
           try {
             localStorage.setItem(storageKey, String(latest));
@@ -154,10 +173,14 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         window.removeEventListener('mouseup', handleMouseUp);
       }
 
+      dragCleanupRef.current = (): void => {
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', handleMouseUp);
+      };
       window.addEventListener('mousemove', handleMouseMove);
       window.addEventListener('mouseup', handleMouseUp);
     },
-    [maxWidth, minWidth, resizable, storageKey, widthPx],
+    [isLeft, maxWidth, minWidth, resizable, storageKey, widthPx],
   );
 
   return (
@@ -165,6 +188,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     <aside
       ref={panelRef}
       {...part('drawer', { variant: overlay ? 'overlay' : 'inline', state: 'open' })}
+      data-side={side}
       {...(overlay
         ? {
             tabIndex: -1,
@@ -177,7 +201,8 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       style={{ width: `${String(widthPx)}px` }}
       className={cn(
-        'relative flex h-full shrink-0 flex-col outline-none border-l border-border bg-background text-foreground shadow-pop',
+        'relative flex h-full shrink-0 flex-col outline-none border-border bg-background text-foreground shadow-pop',
+        isLeft ? 'border-r' : 'border-l',
         storageKey === undefined ? 'max-w-[45vw]' : 'max-w-[calc(100vw-15rem)]',
       )}
     >
@@ -187,8 +212,12 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
           aria-orientation="vertical"
           aria-label={t('ui.drawer.resize')}
           data-testid="drawer-resize-handle"
+          {...part('resize-handle', { variant: 'vertical', state: dragging ? 'dragging' : undefined })}
           onMouseDown={handleResizeStart}
-          className="absolute inset-y-0 -left-1 w-2 cursor-col-resize transition-colors hover:bg-primary/30 active:bg-primary/50"
+          className={cn(
+            'absolute inset-y-0 w-2 cursor-col-resize transition-colors hover:bg-primary/30 active:bg-primary/50',
+            isLeft ? '-right-1' : '-left-1',
+          )}
         />
       ) : null}
 
