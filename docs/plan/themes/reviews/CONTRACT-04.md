@@ -82,3 +82,35 @@ The edit does what its 1.2 entry says. It adds without renaming or removing, eve
   - The new `layout` rule (anchors) changes what an existing name means inside version 1. No pack exists yet, so nothing breaks today.
 - **For ENGINE-06:** `dialog-header`, `command` and `command-input` hold muted text under their own classes: the description, the placeholder, the group headings and the empty line. Their pairs measure only the main text, and the contract test allows one pair per part. When a theme gives one of these parts a fill, the muted text is not checked. Either measure `muted-foreground` against a part's themed fill as well, or allow a second pair per part.
 - **`follows` relies on base leaving its followers out.** Base has no terminal section today. If TOKENS-03 writes `terminal.font` into base, a theme's mono no longer reaches the terminal. A test that base sets no field marked `follows` would keep that from happening.
+
+## Fix check (2026-12-28)
+
+| Task | Tip | Verdict |
+|---|---|---|
+| CONTRACT-04 | `91bd76c3` (on `5922ecdc`) | **PASS**. Both blocking findings and findings 4 and 5 are fixed, and so are all the nits |
+
+The fix is `git show 91bd76c3`: 3 files, +79 −19. It was checked on a scratch merge onto the epic tip `0174f9be`, which now includes ENGINE-02. The merge is clean.
+
+- **Finding 1, tilt.** `effects.tilt.or_state_parts` is `card`, `board-card` and `node-card`, each of which has `dragging`. `row` and `resize-handle` drop out. The descriptor gains `or_state` and `or_state_parts`. A test makes every effect with `or_state` name its parts and checks that each part has that state. The key is new, so v1.1 readers keep working.
+- **Finding 2, art.** `assets.art.rule` and `outcomes` settle the three cases:
+  - two form keys: refused (`invalid_value`);
+  - no form key: ignored and listed in `unknown_names`, and the slot shows the built-in look;
+  - a form the slot does not take: the same.
+  The test reads the refusal codes and report fields from `crates/flow-contracts/src/themes.rs`, so a renamed code fails it. `unknown_names` fits, because on a newer pack the form, or the wider `takes`, is what this core does not know.
+- **Finding 4.** The scroll part is declined, with the reason in a note on the token `scrollbar`: the browser draws the scrollbar and there is no element to style.
+- **Finding 5.** `max_bytes`, `arc_slack`, `number.decimals` and `value_rules.max_bytes` are now read from `theme_values.rs` (`MAX_PATH_BYTES`, `SLACK`, `SCALE`, `MAX_VALUE_BYTES`). A new test checks that base sets no font role that follows another, and no terminal font.
+- **Nits.** The `images` prose now matches its term. The notes on `button.open` and `command-input` say how each state matches. `command-input` drops `control`; v1.1 has no such part, so nothing is removed. `fields_of` uses root paths. The `tokens` line shows the custom level.
+- **Runs on the merge `1491214d`.**
+  - `export-theme-contract.mjs --check`: exit 0. `--scan-icons --check`: exit 0 (134 from 139 identifiers in 139 files and 3 drawn). `--format` leaves the JSON unchanged.
+  - Contracts vitest: 16 files, 509 tests pass. With `packages/ui` and `protectedSurfaces.test.tsx`: 34 files, 726 tests pass.
+  - `tsc --build --checkers 4`: exit 0. theme-tools: 12 pass, 4 skipped.
+  - `cargo test -p flow-engine --lib theme`: 29 pass and 1 ignored, among them `the_built_in_pack_passes…`, `the_contract_reads_into_the_model` and `every_hostile_pack_is_refused…`. So the base pack passes all 64 pairs under ENGINE-02's own checker. `cargo test -p flow-contracts --lib theme`: 6 pass.
+- **ENGINE-02's reader on the epic reads v1.2, new keys included.** I built a scratch binary from `crates/flow-engine/src/theme_contract.rs` at `0174f9be` and read v1.1, v1.2 and the fixed v1.2 with it: no error, 112 parts, 64 pairs, `command-input` flags `surface` and `text`. `or_state_parts` and `assets.art.outcomes` stay in `raw` and are not typed: `EffectSpec.parts` of tilt is empty.
+
+For the orchestrator. Until ENGINE-03 switches, ENGINE-02 on the epic differs from the data in two places:
+- it still lets `row` and `resize-handle` tilt while dragging (`theme_pack/parts.rs:157-162` reads `or_state` only);
+- it refuses an art with no form or with a form its slot does not take (`theme_pack/art.rs:51-61`), where `outcomes` says to report and ignore it.
+
+Add both to the ENGINE-03 switch list in the CONTRACT-04 row of `GAPS.md`, which names neither today.
+
+Nit, from the first commit, missed in the first review: `at_most` now has two shapes. On a slot it is a slot name (`"meter.low-zone"`). In `token_groups.density` it is a map (`{ "compact": "comfortable" }`, which ENGINE-02 reads at `across.rs:228`). The descriptor describes only the first. One sentence in the descriptor saying so is enough.
