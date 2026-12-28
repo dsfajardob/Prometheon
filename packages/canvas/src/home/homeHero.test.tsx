@@ -543,4 +543,20 @@ describe('HomeOverviewPage layout switching and state preservation', () => {
     expect(builderInputBefore.value).toBe('Build a release pipeline');
     expect(screen.getByTestId('home-section-flows')).toBe(flowsSectionBefore);
   });
+
+  it('numbers table rows and opens the session on digit key when list.hotkeys=numbered', () => {
+    setActiveThemePack(makePack({ 'home.sessions': 'table', 'list.hotkeys': 'numbered' }));
+    const onOpenSession = vi.fn();
+    const sessions = [
+      makeRunningSession({ id: 'ses_1', title: 'Sound effects' }),
+      makeRunningSession({ id: 'ses_2', title: 'Hop physics' }),
+    ];
+    render(<RunningNowSection sessions={sessions} agents={createStarterAgents()} onOpenSession={onOpenSession} />);
+
+    expect(screen.getByTestId('home-running-hotkey-ses_1').textContent).toBe('1');
+    expect(screen.getByTestId('home-running-hotkey-ses_2').textContent).toBe('2');
+
+    fireEvent.keyDown(window, { key: '2' });
+    expect(onOpenSession).toHaveBeenCalledWith('ses_2');
+  });
 });

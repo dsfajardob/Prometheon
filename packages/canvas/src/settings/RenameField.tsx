@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { useI18n } from '@prometheon/ui';
+import { part, useI18n } from '@prometheon/ui';
 
 export interface RenameFieldProps {
   readonly value: string;
@@ -35,6 +35,7 @@ export function RenameField(props: RenameFieldProps): ReactElement {
   return (
     <span className={`flex min-w-0 flex-col gap-0.5 ${className ?? ''}`}>
       <input
+        {...part('field', { size: 'sm', state: { invalid: error !== null } })}
         type="text"
         aria-label={label}
         data-testid={testId}

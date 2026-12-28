@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import { PlanWindowsContext, planMeterView, tightestWindow, uncolouredNote, windowShare, windowTone } from '@prometheon/contracts';
 import type { PlanMeterView, PlanText } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
+import { part, useI18n } from '@prometheon/ui';
 import { useAgentRosterStore, useNavigationStore, usePlanMeterStore, useSessionStore } from '@prometheon/domain';
 import type { PlanMeterClient } from '@prometheon/domain';
 import { TONE_FILL } from './PlansPage';
@@ -60,6 +60,7 @@ export function PlanMeterStrip(props: { readonly client: PlanMeterClient | null;
   if (bars.length === 0) return null;
   return (
     <button
+      {...part('nav-item', { variant: 'sidebar' })}
       type="button" data-testid="sidebar-plan-meters" aria-label={`${t('shell.page.plans')}. ${bars.map((b) => b.text).join('; ')}`}
       onClick={(): void => { useNavigationStore.getState().setActivePage('plans'); }}
       className={`flex shrink-0 cursor-pointer flex-col gap-1 rounded-md transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 ${compact ? 'mx-2 px-1 py-1.5' : 'mx-2 px-2 py-1.5'}`}

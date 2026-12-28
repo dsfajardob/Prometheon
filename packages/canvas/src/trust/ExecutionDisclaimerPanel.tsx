@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentProfile, LinkedFolder } from '@prometheon/contracts';
 import { canAgentRunShell, useDisclaimerStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, Icon, Protected, useArmedConfirm, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, Icon, Protected, part, useArmedConfirm, useI18n } from '@prometheon/ui';
 
 export interface ExecutionDisclaimerPanelProps {
   /** The dialog variant: the confirm button is the one filled action and the box takes focus. */
@@ -67,6 +67,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
       <div className="flex items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-foreground">
           <input
+            {...part('checkbox', { state: { checked: understood } })}
             type="checkbox"
             data-testid="execution-disclaimer-understood"
             className="accent-primary"

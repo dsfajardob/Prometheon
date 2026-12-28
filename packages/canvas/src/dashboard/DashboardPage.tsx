@@ -7,7 +7,7 @@ import { readDashboardState, writeDashboardState } from '@prometheon/domain';
 import type { DashboardApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button,
-  NativeSelect, PageContainer, PageHeader, formatNumber, translate, getLocale, useI18n,
+  NativeSelect, PageContainer, PageHeader, formatNumber, translate, getLocale, part, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { BigNumbers, ConsumptionChart, Disclosures, KpiRow } from './DashboardChartsAndKpis';
@@ -125,7 +125,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
               <li key={`${c.label}-${String(i)}`} className="flex items-center gap-1">
                 {i > 0 ? <span aria-hidden="true">›</span> : null}
                 {i === trail.length - 1 ? <span aria-current="page" className="text-foreground">{c.label}</span>
-                  : <button type="button" className="hover:text-foreground" onClick={c.go}>{c.label}</button>}
+                  : <button {...part('link')} type="button" className="hover:text-foreground" onClick={c.go}>{c.label}</button>}
               </li>
             ))}
           </ol></nav>
@@ -150,15 +150,15 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
             }} />
           {params.preset === 'custom' ? (
             <>
-              <input type="date" aria-label={t('dashboard.from')} className={DATE} value={params.from_day ?? ''} onChange={(e) => { set({ from_day: e.currentTarget.value || null }); }} />
-              <input type="date" aria-label={t('dashboard.to')} className={DATE} value={params.to_day ?? ''} onChange={(e) => { set({ to_day: e.currentTarget.value || null }); }} />
+              <input {...part('field', { size: 'sm' })} type="date" aria-label={t('dashboard.from')} className={DATE} value={params.from_day ?? ''} onChange={(e) => { set({ from_day: e.currentTarget.value || null }); }} />
+              <input {...part('field', { size: 'sm' })} type="date" aria-label={t('dashboard.to')} className={DATE} value={params.to_day ?? ''} onChange={(e) => { set({ to_day: e.currentTarget.value || null }); }} />
             </>
           ) : null}
           <Button size="sm" variant="ghost" aria-expanded={filtersOpen} onClick={() => { setFiltersOpen(!filtersOpen); }}>{t('dashboard.filters')}</Button>
           {[...FILTERS, { field: 'trigger_id', cut: null, label: 'dashboard.filter.trigger' } as const].map((f) => (params[f.field] ? (
             <Badge key={f.field} variant="outline">
               {t(f.label)}: {(f.cut === null ? undefined : options?.[f.cut]?.find((r) => r.key === params[f.field])?.label) ?? params[f.field]}
-              <button type="button" aria-label={t('dashboard.clearFilter', { filter: t(f.label) })} className="ml-1" onClick={() => { set({ [f.field]: null }); }}>×</button>
+              <button {...part('button', { variant: 'ghost', size: 'xs' })} type="button" aria-label={t('dashboard.clearFilter', { filter: t(f.label) })} className="ml-1" onClick={() => { set({ [f.field]: null }); }}>×</button>
             </Badge>
           ) : null))}
           {response === null ? null : (

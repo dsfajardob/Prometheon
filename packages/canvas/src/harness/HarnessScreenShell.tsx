@@ -21,6 +21,7 @@ import {
   PageContainer,
   PageHeader,
   SectionHeading,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -337,7 +338,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                       <p role="alert" data-testid={`harness-command-error-${spec.command}`} className="text-xs text-status-error">{entry.error}</p>
                     ) : null}
                     {entry?.report !== undefined && entry.report !== null ? (
-                      <div data-testid={`harness-command-report-${spec.command}`} className="space-y-2 rounded-md bg-muted/50 p-3">
+                      <div {...part('well')} data-testid={`harness-command-report-${spec.command}`} className="space-y-2 rounded-md bg-muted/50 p-3">
                         {CustomDisplay !== undefined ? (
                           <CustomDisplay descriptor={descriptor} spec={spec} report={entry.report} />
                         ) : (
@@ -360,6 +361,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                             </Button>
                             {rawOpenCommands[spec.command] ? (
                               <pre
+                                {...part('code')}
                                 data-testid={`harness-command-raw-${spec.command}`}
                                 className="max-h-60 overflow-auto rounded-sm border border-border bg-background/60 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground"
                               >

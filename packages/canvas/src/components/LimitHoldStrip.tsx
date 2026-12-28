@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, HarnessOverview, LimitHoldSummary, ModelCatalogOverridesFile } from '@prometheon/contracts';
 import { useRunTelemetryStore, type LimitsApiClient } from '@prometheon/domain';
 import { limitReasonLabel, proposeFallbackCandidates } from '@prometheon/nodes';
-import { Button, NativeSelect, Protected, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, NativeSelect, Protected, getLocale, part, translate, useI18n } from '@prometheon/ui';
 
 const POLL_MS = 30_000;
 
@@ -65,7 +65,7 @@ export function LimitHoldStrip(props: LimitHoldStripProps): ReactElement | null 
 
   return (
     <Protected level="guarded">
-    <div data-testid="limit-hold-strip" className="space-y-1.5 border-b border-border bg-muted/40 px-4 py-2 text-xs text-foreground">
+    <div {...part('alert', { tone: 'warning' })} data-testid="limit-hold-strip" className="space-y-1.5 border-b border-border bg-muted/40 px-4 py-2 text-xs text-foreground">
       {holds.map((hold) => (
         <LimitHoldRow
           key={`${hold.workspace_root}:${hold.harness_id}`}

@@ -9,7 +9,7 @@ import { pluginErrorSentence } from './pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm, Protected, getLocale, translate, useI18n,
+  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm, Protected, getLocale, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -67,7 +67,9 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
   };
   return (
     <>
-      <PluginSettingsForm schema={fields} values={values} errors={errors} onChange={(key, value): void => { setDraft((p) => ({ ...p, [key]: value })); }} />
+      <div className="px-5 py-4">
+        <PluginSettingsForm schema={fields} values={values} errors={errors} onChange={(key, value): void => { setDraft((p) => ({ ...p, [key]: value })); }} />
+      </div>
       <DialogFooter><Button variant="primary" size="sm" testId="plugin-settings-save" disabled={saving} onClick={(): void => { void save(); }}>{t('plans.save')}</Button></DialogFooter>
     </>
   );
@@ -83,20 +85,22 @@ function UninstallBody(props: { readonly usage: readonly PluginDataUsage[] | nul
   const bytes = usage?.reduce((sum, u) => sum + u.bytes, 0) ?? null;
   return (
     <>
-      <AlertDialogDescription>{t('settings.plugins.uninstallBody')}</AlertDialogDescription>
-      {usage === null ? <p className="text-xs text-muted-foreground">{t('settings.plugins.sizeUnknown')}</p>
-        : usage.length === 0 ? <p className="text-xs text-muted-foreground">{t('settings.plugins.noData')}</p> : (
-          <ul className="space-y-1 text-xs" data-testid="plugin-uninstall-projects">
-            {usage.map((u) => <li key={u.workspace} className="flex justify-between gap-4"><span className="text-foreground">{projectName(u.workspace)}</span><span className="text-muted-foreground tabular-nums">{sizeText(u.bytes)}</span></li>)}
-          </ul>
-        )}
-      {usage === null || usage.length > 0 ? (
-        <label className="flex items-center gap-2 text-xs text-foreground">
-          <input type="checkbox" checked={deleteData} data-testid="plugin-uninstall-delete-data" className="size-4 accent-primary" onChange={(e): void => { setDeleteData(e.currentTarget.checked); }} />
-          {t(usage !== null && usage.length > 1 ? 'settings.plugins.deleteDataMany' : 'settings.plugins.deleteData')}
-          {bytes !== null && <span className="text-muted-foreground tabular-nums" data-testid="plugin-uninstall-size">{sizeText(bytes)}</span>}
-        </label>
-      ) : null}
+      <div className="space-y-3 px-5 py-4">
+        <AlertDialogDescription>{t('settings.plugins.uninstallBody')}</AlertDialogDescription>
+        {usage === null ? <p className="text-xs text-muted-foreground">{t('settings.plugins.sizeUnknown')}</p>
+          : usage.length === 0 ? <p className="text-xs text-muted-foreground">{t('settings.plugins.noData')}</p> : (
+            <ul className="space-y-1 text-xs" data-testid="plugin-uninstall-projects">
+              {usage.map((u) => <li key={u.workspace} className="flex justify-between gap-4"><span className="text-foreground">{projectName(u.workspace)}</span><span className="text-muted-foreground tabular-nums">{sizeText(u.bytes)}</span></li>)}
+            </ul>
+          )}
+        {usage === null || usage.length > 0 ? (
+          <label className="flex items-center gap-2 text-xs text-foreground">
+            <input {...part('checkbox', { state: { checked: deleteData } })} type="checkbox" checked={deleteData} data-testid="plugin-uninstall-delete-data" className="size-4 accent-primary" onChange={(e): void => { setDeleteData(e.currentTarget.checked); }} />
+            {t(usage !== null && usage.length > 1 ? 'settings.plugins.deleteDataMany' : 'settings.plugins.deleteData')}
+            {bytes !== null && <span className="text-muted-foreground tabular-nums" data-testid="plugin-uninstall-size">{sizeText(bytes)}</span>}
+          </label>
+        ) : null}
+      </div>
       <AlertDialogFooter>
         <Button variant="ghost" size="sm" testId="plugin-uninstall-cancel" onClick={props.onCancel}>{t('ui.common.cancel')}</Button>
         <Button variant="destructive" size="sm" testId="plugin-uninstall-confirm" disabled={busy} onClick={(): void => { props.onConfirm(deleteData); }}>{t('settings.plugins.uninstall')}</Button>
@@ -180,6 +184,7 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
           <DropdownMenuItem disabled={waiting} destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'uninstall', entry, usage: await client.dataUsage(id).catch(() => null) })); }}>{t('settings.plugins.uninstall')}</DropdownMenuItem>
         </ActionMenu>
         <input
+          {...part('switch', { state: { checked: on } })}
           type="checkbox" role="switch" aria-checked={on} checked={on} aria-busy={waiting} aria-label={t('settings.plugins.switch', { name })} data-testid={`plugin-switch-${id}`}
           disabled={waiting || (entry.state !== 'on' && entry.state !== 'off')} className="size-4 accent-primary disabled:opacity-50"
           onChange={(e): void => {
@@ -217,10 +222,14 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
       case 'usage':
         return {
           title: t('settings.plugins.dataTitle', { name: open.entry.manifest.name }),
-          body: open.usage.length === 0 ? <p className="text-xs text-muted-foreground">{t('settings.plugins.noDataAny')}</p> : (
-            <ul className="space-y-1 text-xs" data-testid="plugin-usage-list">
-              {open.usage.map((u) => <li key={u.workspace} className="flex justify-between gap-4"><span className="text-foreground">{projectName(u.workspace)}</span><span className="text-muted-foreground tabular-nums">{sizeText(u.bytes)}</span></li>)}
-            </ul>
+          body: (
+            <div className="px-5 py-4">
+              {open.usage.length === 0 ? <p className="text-xs text-muted-foreground">{t('settings.plugins.noDataAny')}</p> : (
+                <ul className="space-y-1 text-xs" data-testid="plugin-usage-list">
+                  {open.usage.map((u) => <li key={u.workspace} className="flex justify-between gap-4"><span className="text-foreground">{projectName(u.workspace)}</span><span className="text-muted-foreground tabular-nums">{sizeText(u.bytes)}</span></li>)}
+                </ul>
+              )}
+            </div>
           ),
           notice: false,
         };
@@ -234,7 +243,10 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
   const dialogShell = (
     <DialogContent testId="plugins-dialog">
       <DialogHeader><DialogTitle>{dialog?.title ?? ''}</DialogTitle></DialogHeader>
-      <div className="space-y-3">{dialog?.body}{errorLine}</div>
+      <div className="flex flex-col">
+        {dialog?.body}
+        {errorLine !== null ? <div className="px-5 pb-3">{errorLine}</div> : null}
+      </div>
     </DialogContent>
   );
 
@@ -268,9 +280,9 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
           {open?.kind === 'uninstall' ? (
             <>
               <AlertDialogHeader><AlertDialogTitle>{t('settings.plugins.uninstallTitle', { name: open.entry.manifest.name })}</AlertDialogTitle></AlertDialogHeader>
-              <div className="space-y-3">
+              <div className="flex flex-col">
                 <UninstallBody usage={open.usage} busy={pending.has(open.entry.manifest.plugin_id)} onCancel={close} onConfirm={(d): void => { void uninstall(open.entry, d); }} />
-                {errorLine}
+                {errorLine !== null ? <div className="px-5 pb-3">{errorLine}</div> : null}
               </div>
             </>
           ) : null}

@@ -23,6 +23,7 @@ import {
   cn,
   formatNumber,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -182,7 +183,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
             </div>
           ) : null}
 
-          <section data-testid="builder-save-summary" className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
+          <section {...part('card')} data-testid="builder-save-summary" className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone="info" className="tabular-nums">{t('builder.saveDialog.creations', { n: formatNumber(summary.creations.length, locale) })}</Badge>
               <Badge tone="warning" className="tabular-nums">{t('builder.saveDialog.edits', { n: formatNumber(summary.edits.length, locale) })}</Badge>
@@ -215,7 +216,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
                 const key = getConflictResolutionKey(conflict);
                 const selected = conflictChoices[key];
                 return (
-                  <div key={key} data-testid={`builder-save-conflict-${conflict.target_id}`} className="space-y-2 rounded-lg border border-status-warning/40 bg-card p-3">
+                  <div key={key} {...part('card')} data-testid={`builder-save-conflict-${conflict.target_id}`} className="space-y-2 rounded-lg border border-status-warning/40 bg-card p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Badge variant="outline">{conflict.target_kind}</Badge>
@@ -233,6 +234,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
                         const isPicked = selected === opt.value;
                         return (
                           <button
+                            {...part('chip', { state: { pressed: isPicked } })}
                             key={opt.value}
                             type="button"
                             role="radio"
@@ -268,11 +270,13 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
                   const checked = approvedIds.includes(perm.id);
                   return (
                     <label
+                      {...part('row')}
                       key={perm.id}
                       data-testid={`builder-permission-row-${perm.id}`}
                       className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-card p-2.5 text-card-foreground hover:border-border-strong"
                     >
                       <input
+                        {...part('checkbox', { state: { checked } })}
                         type="checkbox"
                         data-testid={`builder-permission-checkbox-${perm.id}`}
                         checked={checked}
@@ -294,8 +298,8 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
           ) : null}
 
           {savePreview !== null && savePreview.json_diff.trim().length > 0 ? (
-            <details className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <summary className="cursor-pointer text-2xs font-medium text-muted-foreground hover:text-foreground">
+            <details {...part('well')} className="rounded-lg border border-border bg-muted/30 p-2.5">
+              <summary {...part('button', { variant: 'ghost' })} className="cursor-pointer text-2xs font-medium text-muted-foreground hover:text-foreground">
                 {t('builder.saveDialog.diffPreview')}
               </summary>
               <pre className="mt-2 max-h-40 overflow-auto font-mono text-2xs text-foreground">{savePreview.json_diff}</pre>

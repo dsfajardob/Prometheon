@@ -10,7 +10,7 @@ import {
 } from '@prometheon/domain';
 import type { CoordinatorFieldErrors, CoordinatorSettingsField } from '@prometheon/domain';
 import { MAX_FALLBACKS, proposeFallbackCandidates } from '@prometheon/nodes';
-import { FIELD_CLASS, SectionHeading, SettingRow, cn, getLocale, translate, useI18n } from '@prometheon/ui';
+import { FIELD_CLASS, SectionHeading, SettingRow, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams, SettingRowControlProps } from '@prometheon/ui';
 import { defaultCliOptionsIn } from './defaultCliWords';
 import { SettingsClientsContext } from './SettingsPage';
@@ -78,7 +78,7 @@ function Select(props: {
   const { value, options, onChange, disabled, testId, control, ariaLabel } = props;
   return (
     <select
-      {...control} aria-label={ariaLabel} data-testid={testId} disabled={disabled || options.length < 2} value={value}
+      {...control} {...part('field', { size: 'sm' })} aria-label={ariaLabel} data-testid={testId} disabled={disabled || options.length < 2} value={value}
       onChange={(e): void => { onChange(e.currentTarget.value); }} className={`${FIELD_CLASS} w-48`}
     >
       {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}

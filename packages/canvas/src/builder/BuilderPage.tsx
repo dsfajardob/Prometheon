@@ -20,6 +20,7 @@ import {
   TokenChip,
   cn,
   getLocale,
+  part,
   toast,
   translate,
   useI18n,
@@ -91,6 +92,7 @@ function BuilderMessageCard(props: {
 
   return (
     <article
+      {...part('card')}
       data-testid={`builder-message-${message.id}`}
       className={cn(
         'space-y-2 rounded-lg border p-3',
@@ -343,7 +345,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   return (
     <div data-testid="builder-page" className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-canvas text-foreground">
       {!hideChatSidebar ? (
-        <aside aria-label={t('builder.chats')} className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
+        <aside {...part('panel')} aria-label={t('builder.chats')} className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">Builder</h2>
           <Button variant="primary" size="sm" testId="builder-new-chat-btn" onClick={(): void => { void handleStartNewChat(); }}>
@@ -354,6 +356,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
 
         <label className="flex cursor-pointer items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
           <input
+            {...part('checkbox', { state: { checked: includeArchived } })}
             type="checkbox"
             data-testid="builder-include-archived"
             checked={includeArchived}
@@ -371,10 +374,11 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               const isActive = chat.id === activeChatId;
               const isRenaming = renamingChatId === chat.id;
               return (
-                <div key={chat.id} data-testid={`builder-chat-item-${chat.id}`} className={cn('flex items-start gap-1.5 rounded-lg border p-2 transition-colors', isActive ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-transparent hover:bg-muted/70')}>
+                <div key={chat.id} {...part('row', { state: { current: isActive } })} data-testid={`builder-chat-item-${chat.id}`} className={cn('flex items-start gap-1.5 rounded-lg border p-2 transition-colors', isActive ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-transparent hover:bg-muted/70')}>
                   {isRenaming ? (
                     <div className="flex min-w-0 flex-1 items-center gap-1">
                       <input
+                        {...part('field', { size: 'xs' })}
                         type="text"
                         aria-label={t('builder.chatTitle')}
                         data-testid={`builder-chat-rename-input-${chat.id}`}
@@ -390,7 +394,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
                     </div>
                   ) : (
                     <>
-                      <button type="button" onClick={(): void => { void useBuilderStore.getState().selectChat(client, chat.id, projectId); }} className="min-w-0 flex-1 cursor-pointer text-left">
+                      <button {...part('button', { variant: 'ghost' })} type="button" onClick={(): void => { void useBuilderStore.getState().selectChat(client, chat.id, projectId); }} className="min-w-0 flex-1 cursor-pointer text-left">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-xs font-medium text-foreground">{chat.title}</span>
                           {chat.archived ? <Badge variant="outline">{t('builder.archived')}</Badge> : null}
@@ -421,6 +425,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>{t('glossary.orchestrator.label')}</span>
             <select
+              {...part('field', { size: 'sm' })}
               aria-label={t('builder.orchestratorAgent')}
               data-testid="builder-orchestrator-select"
               value={effectiveOrchestratorId}
@@ -449,7 +454,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
 
         <div data-testid="builder-message-list" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           {messages.length === 0 && !isStreaming ? (
-            <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center text-xs text-muted-foreground">
+            <div {...part('empty')} className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center text-xs text-muted-foreground">
               {t('builder.empty')}
             </div>
           ) : null}
@@ -462,7 +467,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
             />
           ))}
           {isStreaming ? (
-            <article data-testid="builder-streaming-bubble" className="mr-8 space-y-2 rounded-lg border border-primary/40 bg-card p-3 text-card-foreground">
+            <article {...part('card')} data-testid="builder-streaming-bubble" className="mr-8 space-y-2 rounded-lg border border-primary/40 bg-card p-3 text-card-foreground">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-foreground">Builder</span>
@@ -482,7 +487,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           ) : null}
         </div>
 
-        <footer className="border-t border-border bg-card p-3">
+        <footer {...part('panel')} className="border-t border-border bg-card p-3">
           {blockedReason !== null ? (
             <div data-testid="builder-default-cli-blocked" className="mb-2 flex items-center justify-between gap-3 text-xs">
               <p role="status" className="text-status-warning">{blockedReason}</p>
@@ -493,6 +498,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           ) : null}
           <div className="flex items-end gap-2">
             <textarea
+              {...part('field')}
               data-testid="builder-composer-input"
               aria-label={t('builder.message')}
               rows={3}
@@ -513,7 +519,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
         </footer>
       </section>
 
-      <aside aria-label={t('builder.draftPreview')} className="flex w-96 shrink-0 flex-col border-l border-border bg-card text-card-foreground">
+      <aside {...part('panel')} aria-label={t('builder.draftPreview')} className="flex w-96 shrink-0 flex-col border-l border-border bg-card text-card-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('builder.draftPreview')}</h2>
           {activeDraft?.edited_by_hand_pending_note === true ? <Badge tone="warning" testId="builder-edited-by-hand-badge">{t('builder.editedByHand')}</Badge> : null}

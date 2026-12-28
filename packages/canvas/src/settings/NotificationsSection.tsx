@@ -9,7 +9,7 @@ import {
   useAppSettingsStore,
 } from '@prometheon/domain';
 import type { NotificationPermissionState } from '@prometheon/domain';
-import { Button, SettingRow, useI18n } from '@prometheon/ui';
+import { Button, SettingRow, part, useI18n } from '@prometheon/ui';
 import type { SettingRowControlProps } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -22,7 +22,7 @@ function Switch(props: { readonly control?: SettingRowControlProps; readonly che
   const { control, checked, disabled, testId, onChange } = props;
   return (
     <input
-      {...control} type="checkbox" role="switch" aria-checked={checked} checked={checked} disabled={disabled}
+      {...control} {...part('switch', { state: { checked } })} type="checkbox" role="switch" aria-checked={checked} checked={checked} disabled={disabled}
       data-testid={testId} className={SWITCH_CLASS} onChange={(e): void => { onChange(e.currentTarget.checked); }}
     />
   );

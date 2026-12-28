@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
-import { Icon, useI18n } from '@prometheon/ui';
+import { Icon, part, useI18n } from '@prometheon/ui';
 import { formatSessionStatusDotClass } from '../session/sessionFormatters';
 
 /** The sessions inside one top session, every child right after its parent, and how many of them wait. */
@@ -101,6 +101,7 @@ export function SessionsInsideCount(props: {
   }
   return (
     <button
+      {...part('button', { variant: 'ghost', size: 'xs' })}
       type="button"
       data-testid={testId}
       aria-expanded={open}
@@ -132,6 +133,7 @@ export function FlowStepSegments(props: { readonly top: Session; readonly inside
         const words = runs.length === 0 ? t('home.inside.notStarted', { label }) : t('home.inside.done', { label, done, total: runs.length });
         return (
           <span
+            {...part('pill')}
             key={step.node_id}
             role="img"
             data-testid={`home-continue-flow-${top.id}-${step.node_id}`}

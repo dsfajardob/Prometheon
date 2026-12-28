@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport } from '@prometheon/contracts';
 import type { DiagnosticsApiClient } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, PageContainer, PageHeader, SectionHeading, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, PageContainer, PageHeader, SectionHeading, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 /** The page's words, as catalog keys; the checks' own sentences are the daemon's. */
@@ -118,7 +118,7 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
               count={checks.length > 1 ? checks.length : undefined}
               hint={id === 'git' ? t('diagnostics.gitHint') : undefined}
             />
-            <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+            <ul {...part('card')} className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
               {checks.map((check, i) => <CheckRow key={`${check.subject ?? ''}-${String(i)}`} check={check} testId={`diagnostics-check-${id}-${String(i)}`} />)}
             </ul>
           </section>

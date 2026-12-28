@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
-import { SectionHeading, useI18n } from '@prometheon/ui';
+import { SectionHeading, part, useI18n } from '@prometheon/ui';
 import { formatAge, useMinuteNow } from './NeedsYouSection';
 
 export interface WhatHappenedSectionProps {
@@ -33,6 +33,7 @@ export function WhatHappenedSection(props: WhatHappenedSectionProps): ReactEleme
             <li key={row.id} data-testid={`activity-item-${row.id}`}>
               {sessionId.length > 0 ? (
                 <button
+                  {...part('row')}
                   type="button"
                   className={`${rowClass} transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none`}
                   onClick={(): void => { onOpenSession(sessionId); }}

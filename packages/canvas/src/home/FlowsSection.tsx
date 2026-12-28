@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { instantiateTemplateWithFallback, useFlowGraphStore, useNavigationStore } from '@prometheon/domain';
 import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
-import { Button, Icon, SectionHeading, useI18n } from '@prometheon/ui';
+import { Button, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { FlowRunFacts } from '../flows/FlowsOverviewPage';
 import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
@@ -81,6 +81,7 @@ export function FlowsSection(props: FlowsSectionProps): ReactElement {
           {flows.map((flow) => (
             <li key={flow.id} data-testid={`home-flow-${flow.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-mid">
               <button
+                {...part('link')}
                 type="button"
                 title={flow.name}
                 disabled={onOpenFlow === undefined}

@@ -24,7 +24,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient } from '@prometheon/domain';
-import { Button, SectionHeading, formatRelativeTime, useI18n } from '@prometheon/ui';
+import { Button, SectionHeading, formatRelativeTime, part, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { rememberSession } from '../session/SessionTreeBreadcrumb';
 
@@ -309,7 +309,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
     // A session inside is named by its path, the top first: `Top › Parent › Child`.
     const path = item.session_path_titles ?? [];
     const sessionName = path.length > 0 ? [...path, item.session_title].join(' › ') : item.session_title;
-    const where = [item.project_name, sessionName].filter((part) => part.length > 0);
+    const where = [item.project_name, sessionName].filter((seg) => seg.length > 0);
     return (
       <li
         key={item.id}
@@ -327,7 +327,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
           <p className={`text-mid ${quiet ? 'text-muted-foreground' : 'font-medium text-card-foreground'}`}>{item.sentence}</p>
           {reason.length > 0 ? <p className="text-xs text-muted-foreground">{reason}</p> : null}
           <p className="text-xs text-muted-foreground">
-            {where.map((part) => `${part} · `).join('')}
+            {where.map((seg) => `${seg} · `).join('')}
             <span className="tabular-nums">{formatAge(item.waiting_since_utc_ms, now)}</span>
           </p>
           {failure !== undefined ? <p role="alert" className="text-xs text-status-error">{failure}</p> : null}
@@ -359,7 +359,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
       {items.length === 0 ? (
         <p data-testid="home-needs-you-empty" className="text-mid text-muted-foreground">{t('home.needsYou.empty')}</p>
       ) : (
-        <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
+        <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
           {shown.map((item) => renderRow(item, false))}
         </ul>
       )}

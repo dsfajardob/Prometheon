@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeletePreview, RecentlyDeletedEntry, RetentionApiClient } from '@prometheon/domain';
-import { Protected, translate, useI18n } from '@prometheon/ui';
+import { Protected, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { countLines } from './DeleteImpactDialog';
 
@@ -23,6 +23,7 @@ export function RecordsChoice({ item, checked, onChange }: RecordsChoiceProps): 
     <Protected level="guarded">
     <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground" title={folder}>
       <input
+        {...part('checkbox', { state: { checked } })}
         type="checkbox"
         className="mt-0.5 size-4 shrink-0 accent-primary"
         data-testid="settings-recently-deleted-purge-records"

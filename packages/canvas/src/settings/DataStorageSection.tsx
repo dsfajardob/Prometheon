@@ -28,6 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
   DropdownMenuItem,
+  part,
   FieldErrorText,
   FolderPickerModal,
   Icon,
@@ -364,7 +365,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
         />
         <SettingRow label={t('settings.entry.data-daily-backup')} description={t('settings.storage.dailyHint')} source={dailyEnabled ? 'user' : 'app_default'} error={dailyState.error} testId="settings-data-daily-backup" focused={focusedEntryId === 'data-daily-backup'}>
           {(control) => (
-            <input {...control} type="checkbox" role="switch" aria-checked={dailyEnabled} checked={dailyEnabled} disabled={storageClient == null || dailyState.busy} data-testid="settings-data-daily-backup-switch" className="size-4 accent-primary disabled:opacity-50" onChange={(e): void => { void toggleDailyBackup(e.currentTarget.checked); }} />
+            <input {...control} {...part('switch', { state: { checked: dailyEnabled } })} type="checkbox" role="switch" aria-checked={dailyEnabled} checked={dailyEnabled} disabled={storageClient == null || dailyState.busy} data-testid="settings-data-daily-backup-switch" className="size-4 accent-primary disabled:opacity-50" onChange={(e): void => { void toggleDailyBackup(e.currentTarget.checked); }} />
           )}
         </SettingRow>
         {backup.result !== null ? (
@@ -423,6 +424,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
         source="app_default" error={error?.at === 'import' && preview === null ? error.text : null} testId="settings-data-import" focused={focusedEntryId === 'data-import'}
       >
         <input
+          {...part('field')}
           ref={fileInput} type="file" accept="application/json,.json" className="sr-only" tabIndex={-1} aria-hidden="true"
           data-testid="settings-data-import-file"
           onChange={(e): void => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file !== undefined) void previewFile(file); }}
@@ -493,7 +495,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
             </div>
             {restore.preview !== null ? (
               <>
-                <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3" data-testid="settings-restore-preview-counts">
+                <div {...part('well')} className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3" data-testid="settings-restore-preview-counts">
                   <div className="flex items-center justify-between gap-2 text-muted-foreground tabular-nums">
                     <span>{t('settings.storage.archiveSize')} <strong className="font-medium text-foreground">{formatBytes(restore.preview.total_bytes)}</strong></span>
                     <span>{t('settings.storage.fileChanges', { replaced: restore.preview.replacements.files_replaced, added: restore.preview.replacements.files_added, removed: restore.preview.replacements.files_removed })}</span>

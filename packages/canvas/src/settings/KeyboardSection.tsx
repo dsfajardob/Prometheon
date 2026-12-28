@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { SettingsSectionProps } from '@prometheon/contracts';
 import { KEYBOARD_SHORTCUTS, getLocalStorage, readSingleKeyShortcuts, writeSingleKeyShortcuts } from '@prometheon/domain';
-import { SettingRow, useI18n } from '@prometheon/ui';
+import { SettingRow, part, useI18n } from '@prometheon/ui';
 import { ShortcutKeys, modifierKeyLabel, shortcutLabel } from '../search/KeyboardShortcutsModal';
 
 /**
@@ -23,7 +23,7 @@ export default function KeyboardSection(props: SettingsSectionProps): ReactEleme
       >
         {(control) => (
           <input
-            {...control} type="checkbox" role="switch" aria-checked={singleKeys} checked={singleKeys} data-testid="settings-single-keys-switch"
+            {...control} {...part('switch', { state: { checked: singleKeys } })} type="checkbox" role="switch" aria-checked={singleKeys} checked={singleKeys} data-testid="settings-single-keys-switch"
             className="size-4 accent-primary"
             onChange={(e): void => { const on = e.currentTarget.checked; writeSingleKeyShortcuts(getLocalStorage(), on); setSingleKeys(on); }}
           />

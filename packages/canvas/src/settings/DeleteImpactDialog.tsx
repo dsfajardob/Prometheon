@@ -4,7 +4,7 @@ import type { ChosenBranch, DeleteImpactCounts, RetentionItemKind, UndeliveredBr
 import type { DeletePreview, RetentionApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
-  Protected, formatNumber, translate, useI18n,
+  Protected, formatNumber, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 
@@ -163,6 +163,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
                     return (
                       <label key={k} title={b.folder} className="flex cursor-pointer items-center gap-2">
                         <input
+                          {...part('checkbox', { state: { checked: ticked.has(k) } })}
                           type="checkbox"
                           className="size-4 accent-primary"
                           data-testid={shared ? `delete-impact-branch-${b.branch}@${b.folder}` : `delete-impact-branch-${b.branch}`}

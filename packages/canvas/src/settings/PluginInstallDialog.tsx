@@ -84,20 +84,22 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
   };
   return (
     <Protected level="locked">
-    <div ref={rootRef} className="space-y-3">
-      <div className="flex items-center gap-2">
-        <Input value={location} placeholder={t('pluginInstall.location')} ariaLabel={t('pluginInstall.location')} testId="plugin-install-location" onChange={(e): void => { setLocation(e.currentTarget.value); forget(); }} />
-        {onBrowseDirectory !== undefined
-          ? <Button variant="secondary" size="sm" testId="plugin-install-choose-folder" disabled={looking} onClick={(): void => { setPicking(true); }}>{t('pluginInstall.chooseFolder')}</Button> : null}
-      </div>
-      {preview !== null ? (
-        <div className="space-y-2" data-testid="plugin-install-preview">
-          <p className="text-sm text-foreground">{preview.result.manifest.name} <span className="text-xs text-muted-foreground tabular-nums">{preview.result.manifest.version}</span></p>
-          {compat?.status === 'incompatible'
-            ? <p className="text-xs text-muted-foreground" data-testid="plugin-install-incompatible">{incompatibleSentence(compat.reason, locale)}</p>
-            : <PluginTrustReview review={preview.result.trust_review} />}
+    <div ref={rootRef} className="flex flex-col">
+      <div className="space-y-3 px-5 py-4">
+        <div className="flex items-center gap-2">
+          <Input value={location} placeholder={t('pluginInstall.location')} ariaLabel={t('pluginInstall.location')} testId="plugin-install-location" onChange={(e): void => { setLocation(e.currentTarget.value); forget(); }} />
+          {onBrowseDirectory !== undefined
+            ? <Button variant="secondary" size="sm" testId="plugin-install-choose-folder" disabled={looking} onClick={(): void => { setPicking(true); }}>{t('pluginInstall.chooseFolder')}</Button> : null}
         </div>
-      ) : null}
+        {preview !== null ? (
+          <div className="space-y-2" data-testid="plugin-install-preview">
+            <p className="text-sm text-foreground">{preview.result.manifest.name} <span className="text-xs text-muted-foreground tabular-nums">{preview.result.manifest.version}</span></p>
+            {compat?.status === 'incompatible'
+              ? <p className="text-xs text-muted-foreground" data-testid="plugin-install-incompatible">{incompatibleSentence(compat.reason, locale)}</p>
+              : <PluginTrustReview review={preview.result.trust_review} />}
+          </div>
+        ) : null}
+      </div>
       <DialogFooter>
         <Button variant="ghost" size="sm" testId="plugin-install-cancel" autoFocus onClick={onCancel}>{t('ui.common.cancel')}</Button>
         {preview === null

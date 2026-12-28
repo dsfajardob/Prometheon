@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useNavigationStore } from '@prometheon/domain';
-import { Input, PageContainer, PageHeader, getLocale, glossaryTerms, useI18n } from '@prometheon/ui';
+import { Input, PageContainer, PageHeader, getLocale, glossaryTerms, part, useI18n } from '@prometheon/ui';
 import type { GlossaryTerm, Locale } from '@prometheon/ui';
 
 /** The terms in `locale` whose label or explanation holds the query, in that language's alphabetical order. */
@@ -51,6 +51,7 @@ export function GlossaryPage(): ReactElement {
           <dl data-testid="glossary-list" className="flex max-w-2xl flex-col gap-1">
             {shown.map((term) => (
               <div
+                {...part('row', { state: { current: term.id === termId } })}
                 key={term.id}
                 id={glossaryTermAnchorId(term.id)}
                 tabIndex={-1}
