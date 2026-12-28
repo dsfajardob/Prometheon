@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
     DaemonConfig, cli, install,
+    languages_routes::language_check,
     plugin_check::{CheckFailure, run_plugin_check},
     start_daemon_with_platform,
     triggers_routes::request_trigger_run,
@@ -118,6 +119,28 @@ enum Command {
         #[command(subcommand)]
         command: PluginCommand,
     },
+    /// Language pack tools; they start no daemon.
+    Language {
+        #[command(subcommand)]
+        command: LanguageCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LanguageCommand {
+    /// Check a language pack offline, as install would, against this core's English. Binds no
+    /// port and never reads --data-dir. Exits 1 when refused (or, with --strict, incomplete),
+    /// 2 on bad usage.
+    Check {
+        /// The pack folder (holding prometheon-language.json) or a single-file pack.
+        pack: PathBuf,
+        /// Also fail on any missing, unknown or mismatched key.
+        #[arg(long)]
+        strict: bool,
+        /// Check against this English catalog instead (the en.json of another core version).
+        #[arg(long)]
+        english: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -179,6 +202,20 @@ async fn main() -> ExitCode {
     if let Some(Command::Plugin { command }) = &cli.command {
         return plugin_check(command).await;
     }
+    if let Some(Command::Language { command }) = &cli.command {
+        let LanguageCommand::Check {
+            pack,
+            strict,
+            english,
+        } = command;
+        let (report, code) = language_check(pack, *strict, english.as_deref());
+        if code == 0 {
+            println!("{report}");
+        } else {
+            eprintln!("{report}");
+        }
+        return ExitCode::from(code);
+    }
     // This computer's services, chosen once: the data folder, the daemon and the browser.
     let platform = native_platform_services();
     let os_data_dir = || platform_data_dir(platform.as_ref(), |name| std::env::var_os(name));
@@ -214,7 +251,7 @@ async fn main() -> ExitCode {
             };
             Some(request_trigger_run(&data_dir, &id, &req).await)
         }
-        Some(Command::Plugin { .. } | Command::Start) | None => None,
+        Some(Command::Plugin { .. } | Command::Language { .. } | Command::Start) | None => None,
     };
     if let Some(answer) = request {
         return finish(answer);

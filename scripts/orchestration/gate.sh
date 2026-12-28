@@ -378,6 +378,11 @@ c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|acces
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
 
 node scripts/sync-definitions.mjs --check > "$tmp.sync" 2>&1 && echo "== definitions bundle ok" || { fail=1; echo "== definitions bundle STALE (run: node scripts/sync-definitions.mjs)"; tail -10 "$tmp.sync"; }
+# The English catalog the daemon checks language packs against (definitions/languages/en.json),
+# exported from packages/ui/src/i18n/en.ts. Skipped in a checkout made before it existed.
+if [ -f definitions/languages/en.json ]; then
+  node scripts/export-english-catalog.mjs --check > "$tmp.en" 2>&1 && echo "== english catalog ok" || { fail=1; echo "== english catalog STALE (run: node scripts/export-english-catalog.mjs)"; tail -5 "$tmp.en"; }
+fi
 if [ -f scripts/theme-tools/theme-tools.test.mjs ]; then
   node --test scripts/theme-tools/theme-tools.test.mjs > "$tmp.themetools" 2>&1 && echo "== theme tools tests ok" || { fail=1; echo "== theme tools tests FAILED"; tail -15 "$tmp.themetools"; }
 fi
