@@ -353,12 +353,15 @@ fn is_immutable_asset_path(path: &str) -> bool {
         return false;
     };
     let mut parts = rest.split('/');
-    let (Some(id), Some("assets"), Some(file), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    crate::themes_routes::is_theme_asset_file(id, file)
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(id), Some("assets"), Some(file), None) => {
+            crate::themes_routes::is_theme_asset_file(id, file)
+        }
+        (Some(id), Some("raw"), Some(file), None) => {
+            crate::themes_routes::is_theme_raw_css_file(id, file)
+        }
+        _ => false,
+    }
 }
 
 /// `/api/sessions/<id>/assets/<asset id>/scene/<file>`: a file of a kept scene. Its own page is
@@ -1649,6 +1652,26 @@ mod tests {
                 "same-site GET theme asset with bad extension without Origin is blocked",
                 Method::GET,
                 "/api/themes/kiln/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.html",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                false,
+            ),
+            (
+                "same-site GET theme raw CSS without Origin",
+                Method::GET,
+                "/api/themes/kiln/raw/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.css",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                true,
+            ),
+            (
+                "same-site GET theme raw CSS with bad extension without Origin is blocked",
+                Method::GET,
+                "/api/themes/kiln/raw/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.html",
                 Some("127.0.0.1:8421"),
                 None,
                 Some("same-site"),

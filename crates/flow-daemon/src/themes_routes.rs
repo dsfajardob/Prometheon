@@ -34,7 +34,7 @@ use axum::{
     extract::{Path as AxumPath, State},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use flow_contracts::{
     BUILTIN_THEME_ID, Blake3Hash, BuiltinTheme, CompiledThemePack, ExtensionCompatibility,
@@ -76,8 +76,8 @@ const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 const SERVED_ASSET_EXTENSIONS: [&str; 8] =
     ["png", "jpeg", "webp", "avif", "svg", "woff2", "ogg", "wav"];
 
-/// The theme pack routes of `docs/plan/LINE-C-THEMES.md` §6.5 (raw CSS consent/serving routes
-/// land in RAW-01).
+/// The theme pack routes of `docs/plan/LINE-C-THEMES.md` §6.5, including raw CSS consent and
+/// serving (`RAW-01`).
 pub fn themes_router() -> Router<AppState> {
     Router::new()
         .route("/themes", get(list).post(install))
@@ -85,6 +85,8 @@ pub fn themes_router() -> Router<AppState> {
         .route("/themes/{id}", get(read_one).delete(remove))
         .route("/themes/{id}/compiled", get(compiled))
         .route("/themes/{id}/assets/{file}", get(serve_asset))
+        .route("/themes/{id}/raw-css", put(set_raw_css_consent))
+        .route("/themes/{id}/raw/{file}", get(serve_raw_css))
 }
 
 /// Whether `id` is a safe theme pack folder name matching [`flow_contracts::THEME_PACK_ID_PATTERN`].
@@ -109,6 +111,25 @@ pub fn is_theme_asset_file(id: &str, file: &str) -> bool {
     validate_blake3_hash(&Blake3Hash::new(hash)).is_ok() && SERVED_ASSET_EXTENSIONS.contains(&ext)
 }
 
+/// Whether `(id, file)` is a well-formed immutable raw CSS request (`<safe_id>`, `<64hex>.css`).
+#[must_use]
+pub fn is_theme_raw_css_file(id: &str, file: &str) -> bool {
+    if !is_safe_theme_id(id) {
+        return false;
+    }
+    let Some(hash) = file.strip_suffix(".css") else {
+        return false;
+    };
+    validate_blake3_hash(&Blake3Hash::new(hash)).is_ok()
+}
+
+fn raw_css_switch_on_sync(data_dir: &Path) -> bool {
+    crate::settings::read_user_settings_best_effort_sync(data_dir)
+        .appearance
+        .and_then(|a| a.raw_theme_css)
+        .unwrap_or(false)
+}
+
 /// At start, before any route answers: puts back what a theme pack write of the last run did not
 /// finish ([`PackStore::writing`]).
 pub async fn recover_theme_packs(data_dir: &Path) {
@@ -127,9 +148,10 @@ pub(crate) fn list_installed_packs_readonly(
         return Ok(Vec::new());
     }
     let core = CoreThemes::load_inner(None)?;
+    let raw_css_enabled = raw_css_switch_on_sync(data_dir);
     Ok(installed_ids(&store, &core.contract)
         .into_iter()
-        .map(|id| load_installed_pack(data_dir, &store, &core, &id, false).view)
+        .map(|id| load_installed_pack(data_dir, &store, &core, &id, raw_css_enabled, false).view)
         .collect())
 }
 
@@ -148,7 +170,7 @@ pub(crate) fn is_installed_pack_usable(data_dir: &Path, id: &str) -> bool {
     if core.contract.is_reserved_id(id) {
         return false;
     }
-    load_installed_pack(data_dir, &store, &core, id, false)
+    load_installed_pack(data_dir, &store, &core, id, false, false)
         .view
         .unusable
         .is_none()
@@ -303,6 +325,11 @@ struct LoadedInstalled {
     /// compute `unchanged` directly from disk).
     disk_files: Vec<(String, Vec<u8>)>,
     checked_assets: Vec<(String, String, &'static str)>,
+    /// Checked raw CSS text when the installed pack carries one and passed checks.
+    raw_css_text: Option<String>,
+    /// True iff the developer switch is on, the pack is usable, and its install record confirms
+    /// this exact version's raw CSS notice hash.
+    raw_css_active: bool,
 }
 
 fn read_installed_manifest_best_effort(folder: &Folder, id: &str) -> Option<ThemePackManifest> {
@@ -316,6 +343,7 @@ fn load_installed_pack(
     store: &PackStore,
     core: &CoreThemes,
     id: &str,
+    raw_css_enabled: bool,
     include_raw_css_text: bool,
 ) -> LoadedInstalled {
     let pack_cap = usize::try_from(core.contract.assets.limits.pack_bytes)
@@ -444,6 +472,8 @@ fn load_installed_pack(
                 compiled: Err(refusal),
                 disk_files: Vec::new(),
                 checked_assets: Vec::new(),
+                raw_css_text: None,
+                raw_css_active: false,
             };
         }
     };
@@ -469,6 +499,8 @@ fn load_installed_pack(
             compiled: Err(refusal),
             disk_files,
             checked_assets: Vec::new(),
+            raw_css_text: None,
+            raw_css_active: false,
         };
     };
 
@@ -493,6 +525,7 @@ fn load_installed_pack(
         .raw_css
         .as_deref()
         .map(|css| raw_css_notice(&checked.manifest, css, include_raw_css_text));
+    let raw_css_text = checked.raw_css;
     let checked_assets = checked
         .assets
         .iter()
@@ -504,6 +537,13 @@ fn load_installed_pack(
         Ok(compiled) => {
             if !compiled.contrast.is_empty() {
                 report.contrast.clone_from(&compiled.contrast);
+            }
+            let raw_css_active = raw_css_enabled
+                && raw_css.as_ref().is_some_and(|n| {
+                    record.confirmed_raw_css_notice_hash.as_ref() == Some(&n.notice_hash)
+                });
+            if let Some(rc) = report.raw_css.as_mut() {
+                rc.used = raw_css_active;
             }
             let preview_path = checked.manifest.preview.as_deref().and_then(|pid| {
                 compiled
@@ -528,6 +568,8 @@ fn load_installed_pack(
                 compiled: Ok(compiled),
                 disk_files,
                 checked_assets,
+                raw_css_text,
+                raw_css_active,
             }
         }
         Err(refusal) => {
@@ -546,6 +588,8 @@ fn load_installed_pack(
                 compiled: Err(refusal),
                 disk_files,
                 checked_assets,
+                raw_css_text: None,
+                raw_css_active: false,
             }
         }
     }
@@ -563,7 +607,7 @@ fn installed_unchanged(
     if !store.contains(id) {
         return false;
     }
-    let loaded = load_installed_pack(data_dir, store, core, id, false);
+    let loaded = load_installed_pack(data_dir, store, core, id, false, false);
     loaded.view.unusable.is_none()
         && !loaded.disk_files.is_empty()
         && files_notice_hash(&loaded.disk_files) == *notice_hash
@@ -581,7 +625,7 @@ fn installed_valid_manifest(
     if !store.contains(id) {
         return None;
     }
-    let loaded = load_installed_pack(data_dir, store, core, id, false);
+    let loaded = load_installed_pack(data_dir, store, core, id, false, false);
     (loaded.view.unusable.is_none()).then_some(loaded.view.manifest)
 }
 
@@ -616,9 +660,12 @@ async fn list(State(state): State<AppState>) -> Answer<Json<ThemesListResponse>>
     let store = store(&state);
     blocking(move || {
         let core = CoreThemes::load()?;
+        let raw_css_enabled = raw_css_switch_on_sync(&data_dir);
         let installed = installed_ids(&store, &core.contract)
             .into_iter()
-            .map(|id| load_installed_pack(&data_dir, &store, &core, &id, false).view)
+            .map(|id| {
+                load_installed_pack(&data_dir, &store, &core, &id, raw_css_enabled, false).view
+            })
             .collect();
         Ok(Json(ThemesListResponse {
             core_version: CORE_VERSION.to_owned(),
@@ -806,6 +853,24 @@ async fn install(
         let _writes = store.writing();
         let status =
             if installed_unchanged(&data_dir, &store, &core, id, &prepared.notice.notice_hash) {
+                if let Some(given_raw) = request.confirmed_raw_css_notice_hash {
+                    let current =
+                        load_installed_pack(&data_dir, &store, &core, id, raw_css_enabled, false);
+                    if current.view.record.confirmed_raw_css_notice_hash.as_ref()
+                        != Some(&given_raw)
+                    {
+                        let mut record = current.view.record;
+                        record.confirmed_raw_css_notice_hash = Some(given_raw);
+                        let written: Vec<(&str, &[u8])> = current
+                            .disk_files
+                            .iter()
+                            .map(|(p, b)| (p.as_str(), b.as_slice()))
+                            .collect();
+                        store
+                            .install_tree(id, &written, &record)
+                            .map_err(internal)?;
+                    }
+                }
                 StatusCode::OK
             } else {
                 if installed_valid_manifest(&data_dir, &store, &core, id).is_some()
@@ -850,7 +915,8 @@ async fn install(
                 cache_evict(&data_dir, id);
                 StatusCode::CREATED
             };
-        let installed = load_installed_pack(&data_dir, &store, &core, id, true).view;
+        let installed =
+            load_installed_pack(&data_dir, &store, &core, id, raw_css_enabled, true).view;
         Ok((status, Json(installed)))
     })
     .await
@@ -865,8 +931,9 @@ async fn read_one(
     blocking(move || {
         let core = CoreThemes::load()?;
         require_installed_id(&store, &core.contract, &id)?;
+        let raw_css_enabled = raw_css_switch_on_sync(&data_dir);
         Ok(Json(
-            load_installed_pack(&data_dir, &store, &core, &id, true).view,
+            load_installed_pack(&data_dir, &store, &core, &id, raw_css_enabled, true).view,
         ))
     })
     .await
@@ -881,9 +948,160 @@ async fn compiled(
     blocking(move || {
         let core = CoreThemes::load()?;
         require_installed_id(&store, &core.contract, &id)?;
-        let loaded = load_installed_pack(&data_dir, &store, &core, &id, false);
+        let raw_css_enabled = raw_css_switch_on_sync(&data_dir);
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, raw_css_enabled, false);
         let compiled = loaded.compiled.map_err(refused)?;
-        Ok(Json(compiled.pack.clone()))
+        let mut pack = compiled.pack.clone();
+        if loaded.raw_css_active
+            && let Some(css) = loaded.raw_css_text.as_deref()
+        {
+            let hash = blake3::hash(css.as_bytes()).to_hex();
+            pack.raw_css_path = Some(format!("/api/themes/{id}/raw/{hash}.css"));
+        } else {
+            pack.raw_css_path = None;
+        }
+        Ok(Json(pack))
+    })
+    .await
+}
+
+struct ParsedRawCssConsentRequest {
+    use_raw_css: bool,
+    confirmed_notice_hash: Option<Blake3Hash>,
+}
+
+fn parse_raw_css_consent_request(
+    value: Value,
+) -> Result<ParsedRawCssConsentRequest, ThemePackRefusal> {
+    let mut obj = match value {
+        Value::Object(map) => map,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            return Err(unreadable("The raw CSS request is not a JSON object."));
+        }
+    };
+    let use_raw_css = obj
+        .remove("use")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| unreadable("The raw CSS request's use is not a boolean."))?;
+    let confirmed_notice_hash = match obj.remove("confirmed_notice_hash") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(Blake3Hash::new(s)),
+        Some(_) => {
+            return Err(unreadable(
+                "The raw CSS request's confirmed_notice_hash is not text.",
+            ));
+        }
+    };
+    Ok(ParsedRawCssConsentRequest {
+        use_raw_css,
+        confirmed_notice_hash,
+    })
+}
+
+async fn set_raw_css_consent(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Body,
+) -> Answer<Json<InstalledThemePack>> {
+    let raw_body = read_json_body(body).await?;
+    let request = parse_raw_css_consent_request(raw_body).map_err(refused)?;
+    let raw_css_enabled = read_user_settings(&state.data_dir)
+        .await
+        .ok()
+        .and_then(|s| s.appearance)
+        .and_then(|a| a.raw_theme_css)
+        .unwrap_or(false);
+    let data_dir = state.data_dir.clone();
+    let store = store(&state);
+    blocking(move || {
+        if !raw_css_enabled {
+            return Err(refused(ThemePackRefusal::RawCssOff));
+        }
+        let core = CoreThemes::load()?;
+        let _writes = store.writing();
+        require_installed_id(&store, &core.contract, &id)?;
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, true, true);
+        let _ = loaded.compiled.map_err(refused)?;
+        let next_hash = if request.use_raw_css {
+            let expected = loaded.view.raw_css.as_ref().map(|n| &n.notice_hash);
+            if expected.is_some() && request.confirmed_notice_hash.as_ref() == expected {
+                request.confirmed_notice_hash
+            } else {
+                return Err(refused(ThemePackRefusal::NoticeNotConfirmed));
+            }
+        } else {
+            None
+        };
+        if loaded.view.record.confirmed_raw_css_notice_hash != next_hash {
+            let mut record = loaded.view.record;
+            record.confirmed_raw_css_notice_hash = next_hash;
+            let written: Vec<(&str, &[u8])> = loaded
+                .disk_files
+                .iter()
+                .map(|(p, b)| (p.as_str(), b.as_slice()))
+                .collect();
+            store
+                .install_tree(&id, &written, &record)
+                .map_err(internal)?;
+            return Ok(Json(
+                load_installed_pack(&data_dir, &store, &core, &id, true, true).view,
+            ));
+        }
+        Ok(Json(loaded.view))
+    })
+    .await
+}
+
+fn raw_css_response(bytes: Vec<u8>) -> Response {
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/css; charset=utf-8"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(IMMUTABLE_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+async fn serve_raw_css(
+    State(state): State<AppState>,
+    AxumPath((id, file)): AxumPath<(String, String)>,
+) -> Answer<Response> {
+    let data_dir = state.data_dir.clone();
+    let store = store(&state);
+    blocking(move || {
+        let not_found = || Spec002ApiError::not_found("Theme raw CSS not found.").into_response();
+        if !is_theme_raw_css_file(&id, &file) {
+            return Err(not_found());
+        }
+        if !raw_css_switch_on_sync(&data_dir) {
+            return Err(not_found());
+        }
+        let core = CoreThemes::load()?;
+        if core.contract.is_reserved_id(&id) || !store.contains(&id) {
+            return Err(not_found());
+        }
+        let Some(hash) = file.strip_suffix(".css") else {
+            return Err(not_found());
+        };
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, true, false);
+        if !loaded.raw_css_active {
+            return Err(not_found());
+        }
+        let Some(css) = loaded.raw_css_text else {
+            return Err(not_found());
+        };
+        if blake3::hash(css.as_bytes()).to_hex().as_str() != hash {
+            return Err(not_found());
+        }
+        Ok(raw_css_response(css.into_bytes()))
     })
     .await
 }
@@ -938,7 +1156,7 @@ async fn serve_asset(
         let Some((hash, ext)) = file.split_once('.') else {
             return Err(Spec002ApiError::not_found("Theme asset not found.").into_response());
         };
-        let loaded = load_installed_pack(&data_dir, &store, &core, &id, false);
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, false, false);
         let compiled = loaded.compiled.map_err(refused)?;
 
         // Check packaged assets first (by BLAKE3 hash and verified media-type extension).
@@ -995,6 +1213,40 @@ mod tests {
         assert!(!is_theme_asset_file("kiln", "short.png"));
         assert!(!is_theme_asset_file("../kiln", &format!("{hash}.png")));
         assert!(!is_theme_asset_file("con", &format!("{hash}.png")));
+    }
+
+    #[test]
+    fn theme_raw_css_file_validator_and_headers_are_strict() {
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert!(is_theme_raw_css_file("kiln", &format!("{hash}.css")));
+        assert!(is_theme_raw_css_file("ink_2", &format!("{hash}.css")));
+        assert!(!is_theme_raw_css_file("kiln", &format!("{hash}.html")));
+        assert!(!is_theme_raw_css_file("kiln", &format!("{hash}.png")));
+        assert!(!is_theme_raw_css_file("kiln", "short.css"));
+        assert!(!is_theme_raw_css_file("../kiln", &format!("{hash}.css")));
+        assert!(!is_theme_raw_css_file("con", &format!("{hash}.css")));
+
+        let resp = raw_css_response(b".a { color: red; }\n".to_vec());
+        assert_eq!(resp.status(), StatusCode::OK);
+        let headers = resp.headers();
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/css; charset=utf-8")
+        );
+        assert_eq!(
+            headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some(IMMUTABLE_CACHE_CONTROL)
+        );
     }
 
     #[test]

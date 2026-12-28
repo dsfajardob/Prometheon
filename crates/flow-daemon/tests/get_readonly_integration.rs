@@ -709,6 +709,67 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     .to_hex()
     .to_string();
 
+    // Seed a theme pack with checked raw CSS + switch + consent so GET /api/themes/{id}/raw/{file}
+    // exercises its full 200 OK read-only path during the audit.
+    let raw_css_text = "[data-part=\"card\"] { letter-spacing: 0.02em; }\n";
+    let raw_pack_inline = json!({
+        "kind": "inline",
+        "pack": {
+            "manifest": {
+                "schema_version": 1,
+                "id": "raw_audit",
+                "name": "Raw Audit",
+                "version": "1.0.0",
+                "author": "Audit",
+                "core": { "min": "0.1.0" },
+                "contract": 1,
+                "modes": ["dark"],
+                "theme": "theme.json",
+                "raw_css": "raw.css",
+                "touches": ["tokens", "raw_css"]
+            },
+            "theme": { "tokens": { "shared": { "radius": { "md": 4 } } } },
+            "raw_css": raw_css_text
+        }
+    });
+    let (raw_sw_st, _) = send_raw(
+        &daemon,
+        Method::PATCH,
+        "/api/settings",
+        Some(json!({ "appearance": { "raw_theme_css": true } })),
+    )
+    .await?;
+    assert_eq!(raw_sw_st, StatusCode::OK);
+    let (raw_prev_st, raw_prev): (_, ThemePackPreview) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes/preview",
+        Some(raw_pack_inline.clone()),
+    )
+    .await?;
+    assert_eq!(raw_prev_st, StatusCode::OK);
+    let raw_notice_hash = raw_prev
+        .notice
+        .raw_css
+        .as_ref()
+        .ok_or("missing raw_css notice")?
+        .notice_hash
+        .clone();
+    let (raw_inst_st, raw_inst): (_, InstalledThemePack) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes",
+        Some(json!({
+            "source": raw_pack_inline,
+            "confirmed_notice_hash": raw_prev.notice.notice_hash,
+            "confirmed_raw_css_notice_hash": raw_notice_hash,
+        })),
+    )
+    .await?;
+    assert_eq!(raw_inst_st, StatusCode::CREATED);
+    assert_eq!(raw_inst.manifest.id.0, "raw_audit");
+    let raw_css_hash = blake3::hash(raw_css_text.as_bytes()).to_hex().to_string();
+
     // Remove disk config files so GET /config-file proves it renders in memory without writing.
     let _ = tokio::fs::remove_file(agent_config_path(&data_dir, &agent.id)).await;
     let _ = tokio::fs::remove_file(flow_config_path(&data_dir, &flow.id)).await;
@@ -1658,6 +1719,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/themes/{id}/assets/{file}",
             format!("/api/themes/sentinel/assets/{sentinel_tile_hash}.png"),
+            StatusCode::OK,
+        ),
+        (
+            "/api/themes/{id}/raw/{file}",
+            format!("/api/themes/raw_audit/raw/{raw_css_hash}.css"),
             StatusCode::OK,
         ),
     ];
