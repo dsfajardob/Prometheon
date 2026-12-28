@@ -302,12 +302,36 @@ fn cli_of(agent: &AgentProfile) -> Option<(&HarnessId, Option<&str>)> {
     }
 }
 
+/// The active plan label per CLI from the user's plan prices (latest entry effective on or
+/// before today).
+async fn plan_labels(st: &AppState) -> BTreeMap<HarnessId, String> {
+    let Ok(settings) = crate::settings::read_user_settings(&st.data_dir).await else {
+        return BTreeMap::new();
+    };
+    let today = flow_engine::pricing::price_date_of(now_utc_ms());
+    let prices = settings.plan_prices.unwrap_or_default();
+    let mut best: BTreeMap<HarnessId, (flow_contracts::PriceDate, String)> = BTreeMap::new();
+    for p in prices {
+        if today.is_some_and(|d| p.effective_from > d) || p.plan_name.trim().is_empty() {
+            continue;
+        }
+        let newer = best
+            .get(&p.harness_id)
+            .is_none_or(|(date, _)| p.effective_from >= *date);
+        if newer {
+            best.insert(p.harness_id, (p.effective_from, p.plan_name));
+        }
+    }
+    best.into_iter().map(|(h, (_, name))| (h, name)).collect()
+}
+
 /// Plans runs and reservations against the definitions, the catalog and the project's records as
 /// they are now.
 struct Planner<'a> {
     st: &'a AppState,
     ctx: &'a HostCtx,
     catalogs: BTreeMap<HarnessId, HarnessCatalogView>,
+    plans: BTreeMap<HarnessId, String>,
     store: Option<Arc<WorkspaceStore>>,
     past: HashMap<AgentId, Vec<TokenUsage>>,
 }
@@ -318,6 +342,7 @@ impl<'a> Planner<'a> {
             st,
             ctx,
             catalogs: catalogs(st).await?,
+            plans: plan_labels(st).await,
             store: read_store(st, ctx).await?,
             past: HashMap::new(),
         })
@@ -615,11 +640,12 @@ impl<'a> Planner<'a> {
         let words = u64::try_from(estimate_token_count(&format!("{prompts}\n{input}")));
         let past = self.past_of(&spec.agent_id).await;
         let estimate = estimate_run_tokens(words.unwrap_or(u64::MAX), past);
+        let plan_label = self.plans.get(&harness).cloned();
         let planned = PlannedRun {
             key: spec.key.clone(),
             agent_id: spec.agent_id.clone(),
             harness_id: harness,
-            plan_label: None,
+            plan_label,
             model,
             effort,
             tools_asked: spec.tools,
@@ -684,10 +710,11 @@ impl<'a> Planner<'a> {
             let harness = harness.clone();
             let past = self.past_of(&r.agent_id).await;
             let estimate = estimate_run_tokens(0, past);
+            let plan_label = self.plans.get(&harness).cloned();
             out.push(PlannedReservation {
                 reservation: r.clone(),
                 harness_id: harness,
-                plan_label: None,
+                plan_label,
                 write_tools: keeps_write_tools(&agent),
                 estimate_per_run: estimate,
                 cost_per_run: self.cost(&agent, estimate),
@@ -823,13 +850,14 @@ pub(crate) async fn request(
     if let Some(open) = open_batch(st, ctx) {
         return Err(PluginHostRefusal::BatchOpen { batch_id: open });
     }
+    let title = req.title.trim();
     let mut planner = Planner::new(st, ctx).await?;
     let planned = planner.runs(&req.runs, &[], "runs").await?;
     let reservations = planner.reservations(&req.follow_ups).await?;
     let head = PreflightHead {
         plugin_id: &ctx.plugin_id,
         project_id: &ctx.project_id,
-        title: &req.title,
+        title,
         group: req.group.as_deref(),
     };
     let preflight = compute_preflight(
@@ -846,7 +874,7 @@ pub(crate) async fn request(
     let view = PluginRunBatchView {
         batch_id: batch_id.clone(),
         plugin_id: ctx.plugin_id.clone(),
-        title: req.title.trim().to_owned(),
+        title: title.to_owned(),
         group: req.group.clone(),
         status: PluginRunBatchStatus::AwaitingConfirmation,
         limits: req.limits.clone(),
@@ -1162,7 +1190,10 @@ pub(crate) async fn confirm(
             status: view.status,
         });
     }
-    if reads_records(&batch.specs) && !holding.contains(&PluginHostGrant::RecordsRead) {
+    let reserves_records = view.follow_ups_left.iter().any(|r| r.reads_records);
+    if (reserves_records || reads_records(&batch.specs))
+        && !holding.contains(&PluginHostGrant::RecordsRead)
+    {
         return Err(PluginHostRefusal::GrantMissing {
             grant: PluginHostGrant::RecordsRead,
         });
@@ -1322,7 +1353,10 @@ impl Runner {
             let Some(pos) = next else {
                 break (PluginRunBatchStatus::Finished, None);
             };
-            if let Some(reason) = self.why_stop(&batch.view).await {
+            let (Some(spec), Some(run)) = (batch.specs.get(pos), batch.view.runs.get(pos)) else {
+                break (PluginRunBatchStatus::Finished, None);
+            };
+            if let Some(reason) = self.why_stop(&batch.view, spec).await {
                 break (
                     PluginRunBatchStatus::Stopped {
                         reason: reason.clone(),
@@ -1330,9 +1364,6 @@ impl Runner {
                     Some(reason),
                 );
             }
-            let (Some(spec), Some(run)) = (batch.specs.get(pos), batch.view.runs.get(pos)) else {
-                break (PluginRunBatchStatus::Finished, None);
-            };
             match Box::pin(self.one(spec, &batch.view)).await {
                 Ran::Ended => {
                     let view = get_batch(&self.st, self.ctx(), &self.id).await;
@@ -1377,13 +1408,21 @@ impl Runner {
         }
     }
 
-    /// Why no further run may start: a cancel, the plugin off or without `runs.start`, or a limit.
-    async fn why_stop(&self, view: &PluginRunBatchView) -> Option<PluginRunStopReason> {
+    /// Why no further run may start: a cancel, the plugin off or missing a grant this run needs,
+    /// or a limit.
+    async fn why_stop(
+        &self,
+        view: &PluginRunBatchView,
+        spec: &PluginRunSpec,
+    ) -> Option<PluginRunStopReason> {
         if self.live.cancel.is_cancelled() {
             return Some(self.live.stop_reason());
         }
+        let needs_records = spec.input.iter().any(PluginRunInputPart::reads_records);
         match on_with_grants(&self.st, self.ctx()).await {
-            Ok((_, holding)) if holding.contains(&PluginHostGrant::RunsStart) => {}
+            Ok((_, holding))
+                if holding.contains(&PluginHostGrant::RunsStart)
+                    && (!needs_records || holding.contains(&PluginHostGrant::RecordsRead)) => {}
             Ok(_) | Err(_) => return Some(PluginRunStopReason::PluginOff),
         }
         let limit = limit_reached(
@@ -1431,7 +1470,12 @@ impl Runner {
             }
         };
         let outputs = self.outputs(view, spec).await;
-        let earlier: Vec<&str> = view.runs.iter().map(|r| r.key.as_str()).collect();
+        let earlier: Vec<&str> = view
+            .runs
+            .iter()
+            .take_while(|r| r.key != spec.key)
+            .map(|r| r.key.as_str())
+            .collect();
         let prepared = match Planner::new(&self.st, self.ctx()).await {
             Ok(mut planner) => planner.run(spec, "run", &earlier, Some(&outputs)).await,
             Err(refusal) => Err(refusal),

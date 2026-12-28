@@ -407,10 +407,11 @@ mod tests {
             root: PathBuf::from("/w"),
         };
         let (raw, guard) = host.mint(ctx.clone(), HostTicketCall::Action, Duration::from_secs(5));
-        // 64 hex digits of two v4 UUIDs: 244 random bits, at least the 128 the contract asks.
+        // 64 hex digits of two v4 UUIDs (6 fixed version/variant bits each): 244 random bits.
         let digits = raw.trim_start_matches("pht_");
         assert_eq!(digits.len(), 64);
-        assert!(244 >= flow_contracts::PLUGIN_HOST_TICKET_MIN_BITS);
+        let random_bits = u32::try_from(digits.len() * 4 - 12).unwrap_or(0);
+        assert!(random_bits >= flow_contracts::PLUGIN_HOST_TICKET_MIN_BITS);
         assert!(host.redeem(&raw).is_some_and(|t| t.ctx == ctx));
         assert!(host.redeem("pht_other").is_none());
         drop(guard);

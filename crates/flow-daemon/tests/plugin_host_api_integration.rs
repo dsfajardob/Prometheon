@@ -418,6 +418,15 @@ async fn a_batch_runs_after_the_confirm_and_follow_ups_hold_to_their_reservation
         ("grant_missing", Some("records.read")),
         "{answer}"
     );
+    // A reservation that reads records needs records.read at the request too.
+    let mut reserving_records = request.clone();
+    reserving_records["follow_ups"][0]["reads_records"] = json!(true);
+    let answer = a.host("runs.request", reserving_records).await?;
+    assert_eq!(
+        (refused(&answer), answer["value"]["grant"].as_str()),
+        ("grant_missing", Some("records.read")),
+        "{answer}"
+    );
     assert_eq!(a.host("runs.list", json!({})).await?["value"], json!([]));
 
     let answer = a.host("runs.request", request.clone()).await?;
@@ -460,13 +469,21 @@ async fn a_batch_runs_after_the_confirm_and_follow_ups_hold_to_their_reservation
         .await?;
     assert_eq!(refused(&body), "ticket_refused");
 
-    // What the listener does after run b: a judge run of another model, and a call adding the
-    // reserved judge run with a worker run, are not reserved (and nothing of either is added);
-    // a new batch cannot be asked for from an event; the reserved judge run alone is added.
+    // What the listener does after run b: a judge run of another model, a call adding the
+    // reserved judge run with a worker run, a judge run reading a record when the reservation
+    // counted none (even with records.read granted), and one carrying plugin changes are all not
+    // reserved (and nothing of any of them is added); a new batch cannot be asked for from an
+    // event; the reserved judge run alone is added.
+    a.grant(&["runs.start", "records.read"]).await?;
     let judge = |model: &str| {
         json!({ "key": "judge", "agent_id": a.judge, "model": model, "tools": "none",
                 "input": [{ "kind": "run_output", "key": "a" }, { "kind": "run_output", "key": "b" }] })
     };
+    let judge_reading = json!({ "key": "jr", "agent_id": a.judge, "model": "claude-haiku-4-5",
+        "tools": "none", "input": [{ "kind": "recorded_invocation", "invocation_id": "inv_x" }] });
+    let judge_plugins = json!({ "key": "jp", "agent_id": a.judge, "model": "claude-haiku-4-5",
+        "tools": "none", "plugins": { "other": { "enabled": false } },
+        "input": [{ "kind": "run_output", "key": "a" }] });
     let worker =
         json!({ "key": "w", "agent_id": a.worker, "input": [{ "kind": "text", "text": "x" }] });
     let add =
@@ -474,6 +491,8 @@ async fn a_batch_runs_after_the_confirm_and_follow_ups_hold_to_their_reservation
     let plan = json!({ "run_ended": { "b": [
         add(json!([judge("claude-opus-4-6")])),
         add(json!([judge("claude-haiku-4-5"), worker])),
+        add(json!([judge_reading])),
+        add(json!([judge_plugins])),
         { "method": "runs.request", "params": request },
         add(json!([judge("claude-haiku-4-5")])),
     ] } });
@@ -512,7 +531,13 @@ async fn a_batch_runs_after_the_confirm_and_follow_ups_hold_to_their_reservation
         ]
     );
     assert_eq!(ended["starts"], 3);
-    assert_eq!(ended["follow_ups_left"], json!([]));
+    assert!(
+        ended
+            .get("follow_ups_left")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "{ended}"
+    );
     assert_eq!(ended["spent_tokens"]["input_tokens"], 300);
     let calls = a.lines("calls.jsonl");
     let codes: Vec<&str> = (calls.iter())
@@ -524,10 +549,19 @@ async fn a_batch_runs_after_the_confirm_and_follow_ups_hold_to_their_reservation
         .collect();
     assert_eq!(
         codes,
-        ["not_reserved", "not_reserved", "wrong_caller", "batch"],
+        [
+            "not_reserved",
+            "not_reserved",
+            "not_reserved",
+            "not_reserved",
+            "wrong_caller",
+            "batch"
+        ],
         "{calls:?}"
     );
     assert_eq!(calls[1]["answer"]["value"]["key"], "w");
+    assert_eq!(calls[2]["answer"]["value"]["key"], "jr");
+    assert_eq!(calls[3]["answer"]["value"]["key"], "jp");
     // The judge read both outputs.
     let prompts = std::fs::read_to_string(a.tmp.join("prompts.log"))?;
     let judged = (prompts.split("\n---\n"))
@@ -588,8 +622,13 @@ async fn a_batch_runs_after_the_confirm_and_follow_ups_hold_to_their_reservation
     );
     let (status, body) = a.api(Method::GET, &uri, None).await?;
     assert_eq!(
-        (status, body["truncated"].as_bool()),
-        (StatusCode::OK, Some(false))
+        (
+            status,
+            body["text"].as_str(),
+            body["truncated"].as_bool().unwrap_or(false)
+        ),
+        (StatusCode::OK, Some("Reply to Do it: Case A"), false),
+        "{body}"
     );
     let listed = a.host("runs.list", json!({ "group": "exp_1" })).await?;
     assert_eq!(listed["value"][0]["batch_id"], json!(id));

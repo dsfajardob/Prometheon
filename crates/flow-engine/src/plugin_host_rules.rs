@@ -1175,14 +1175,14 @@ mod tests {
             serde_json::from_value(json!([{ "kind": "session_record", "session_id": "ses_1" }]))
                 .unwrap();
         assert_eq!(
-            take_follow_ups(&reserve(false), &[reading.clone()]),
+            take_follow_ups(&reserve(false), std::slice::from_ref(&reading)),
             Err("r".to_owned())
         );
         assert_eq!(take_follow_ups(&reserve(true), &[reading]), Ok(Vec::new()));
         // A reservation that reads records still takes a run that reads none.
         let plain = spec("p", "agt_judge", None, "none");
         assert_eq!(
-            take_follow_ups(&reserve(true), &[plain.clone()]),
+            take_follow_ups(&reserve(true), std::slice::from_ref(&plain)),
             Ok(Vec::new())
         );
         let mut changing = plain;
@@ -1244,7 +1244,13 @@ mod tests {
             cost_per_run: None,
         };
         let runs = [planned("a"), planned("b")];
-        let p = compute_preflight(head, &runs, &[reservation.clone()], &limits, None);
+        let p = compute_preflight(
+            head,
+            &runs,
+            std::slice::from_ref(&reservation),
+            &limits,
+            None,
+        );
         assert_eq!((p.runs, p.follow_up_runs), (2, 1));
         assert_eq!((p.runs_with_write_tools, p.runs_reading_records), (2, 1));
         assert_eq!(p.runs_per_plan.len(), 1);
@@ -1252,15 +1258,33 @@ mod tests {
         // A reserved run has no price, so the cost is not known.
         assert_eq!(p.estimated_cost_usd, None);
         assert!(p.exceeded_limits.is_empty());
-        let again = compute_preflight(head, &runs, &[reservation.clone()], &limits, None);
+        let again = compute_preflight(
+            head,
+            &runs,
+            std::slice::from_ref(&reservation),
+            &limits,
+            None,
+        );
         assert_eq!(again.preflight_hash, p.preflight_hash);
         let mut changed = runs.clone();
         changed[1].input_hash = text_hash("other");
-        let other = compute_preflight(head, &changed, &[reservation.clone()], &limits, None);
+        let other = compute_preflight(
+            head,
+            &changed,
+            std::slice::from_ref(&reservation),
+            &limits,
+            None,
+        );
         assert_ne!(other.preflight_hash, p.preflight_hash);
         let mut model = runs.clone();
         model[0].model = None;
-        let other = compute_preflight(head, &model, &[reservation.clone()], &limits, None);
+        let other = compute_preflight(
+            head,
+            &model,
+            std::slice::from_ref(&reservation),
+            &limits,
+            None,
+        );
         assert_ne!(other.preflight_hash, p.preflight_hash);
         // A reservation that reads no record is another confirmation.
         let mut plain = reservation.clone();

@@ -416,12 +416,13 @@ fn host_helper(url: &str, ticket: &str, stdin: &str) -> (i32, String, String) {
 fn host_helper_posts_the_call_from_stdin_with_the_plugin_ticket() {
     let call = r#"{"method":"runs.list","params":{}}"#;
     let (url, server) = fake_host();
-    let (code, out, _) = host_helper(&url, "pht_test", call);
-    let (path, bearer, seen) = server.join().unwrap_or_else(|_| panic!("server"));
+    let (code, out, err) = host_helper(&url, "pht_test", call);
     assert_eq!(
         (code, out.trim()),
-        (0, r#"{"answer":"batches","value":[]}"#)
+        (0, r#"{"answer":"batches","value":[]}"#),
+        "{err}"
     );
+    let (path, bearer, seen) = server.join().unwrap_or_else(|_| panic!("server"));
     assert_eq!(
         (path.as_str(), bearer.as_str()),
         ("/api/plugin-host", "pht_test")
@@ -429,10 +430,10 @@ fn host_helper_posts_the_call_from_stdin_with_the_plugin_ticket() {
     assert_eq!(seen["method"], "runs.list");
 
     let (url, server) = fake_host();
-    let (code, out, _) = host_helper(&url, "pht_other", call);
+    let (code, out, err) = host_helper(&url, "pht_other", call);
+    assert_eq!(code, 1, "{out} {err}");
+    assert!(out.contains("ticket_refused"), "{out} {err}");
     drop(server.join());
-    assert_eq!(code, 1);
-    assert!(out.contains("ticket_refused"), "{out}");
 
     let (code, _, err) = host_helper("http://127.0.0.1:9/api/plugin-host", "pht_test", "[1]");
     assert_eq!(code, 2);

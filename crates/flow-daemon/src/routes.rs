@@ -544,7 +544,8 @@ impl HarnessDetectionCache {
 async fn reject_builder_tokens_outside_mcp(req: Request<Body>, next: Next) -> Response {
     let path = req.uri().path();
     let run_ticket_allowed = (path == crate::mcp_routes::MCP_PATH
-        || path == crate::coordinator_tools::COORDINATOR_MCP_PATH)
+        || path == crate::coordinator_tools::COORDINATOR_MCP_PATH
+        || path == crate::plugin_host_api::PLUGIN_HOST_PATH)
         && !req.headers().contains_key("x-builder-token");
     if path != "/api/builder/mcp"
         && !run_ticket_allowed

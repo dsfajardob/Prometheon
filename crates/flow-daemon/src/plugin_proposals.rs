@@ -541,7 +541,8 @@ async fn accepted(
         return Err(PluginHostRefusal::TargetChanged);
     }
     listed(st, &def, &p.target, field, &value).await?;
-    let applied = write_setting(&mut host, &p.target, &value).map_err(|e| problem(field, e))?;
+    let _ = write_setting(&mut host, &p.target, &value).map_err(|e| problem(field, e))?;
+    let applied = read_setting(&host, &p.target).ok().flatten();
     let origin = VersionOrigin::AcceptedProposal {
         proposal_id: LabProposalId::new(p.proposal_id.as_str()),
     };
