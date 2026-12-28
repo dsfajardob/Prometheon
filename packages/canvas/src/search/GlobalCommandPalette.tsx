@@ -5,9 +5,8 @@ import { APP_PAGES } from '@prometheon/domain';
 import type { AppPage, AttentionRow } from '@prometheon/domain';
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
-  setLocale, useI18n, useTheme,
+  useI18n, useTheme,
 } from '@prometheon/ui';
-import type { Locale } from '@prometheon/ui';
 import { searchSettings } from '../settings/settingsSearch';
 
 /** The kinds of hit, in the order their groups are shown; each heading is `palette.kind.<kind>`. */
@@ -44,8 +43,6 @@ export interface GlobalCommandPaletteProps {
   /** Opens where the item is settled: its session, or Home for one that has none. */
   readonly onOpenNeedsYou: (item: AttentionRow) => void;
   readonly onOpenHit: (hit: SearchHit) => void;
-  /** Switches the app's language and saves it as `locale.language`; without it the language only switches. */
-  readonly onSetLanguage?: ((next: Locale) => void) | undefined;
   /** Templates, harness screens and the like: listed once a word they hold is typed. */
   readonly entries?: readonly PaletteEntry[] | undefined;
 }
@@ -118,10 +115,9 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
   const waiting = typed ? needsYou : needsYou.slice(0, NEEDS_YOU_SHOWN);
   const entryGroups = matchEntries(props.entries ?? [], query);
   const theme = useTheme();
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   // The words of the sidebar's entries: the palette's "Go to" mirrors them.
   const pageLabel = (page: AppPage): string => t(`shell.page.${page}`);
-  const otherLocale: Locale = locale === 'es' ? 'en' : 'es';
   const nextTheme = theme.resolvedTheme === 'dark' ? 'light' : 'dark';
   return (
     <CommandDialog open={open} onOpenChange={(next): void => { if (!next) setQuery(''); onOpenChange(next); }} title={t('shell.page.search')} testId="global-command-palette">
@@ -144,12 +140,6 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
             </CommandItem>
             <CommandItem keywords={['Theme', 'dark', 'light', 'appearance', 'mode']} testId="palette-toggle-theme" onSelect={done(() => { theme.setPreference(nextTheme); })}>
               {t(nextTheme === 'dark' ? 'palette.darkTheme' : 'palette.lightTheme')}
-            </CommandItem>
-            <CommandItem
-              keywords={['Language', 'Idioma', 'English', 'Español', 'Spanish', 'inglés', 'español']} testId={`palette-language-${otherLocale}`}
-              onSelect={done(() => { (props.onSetLanguage ?? setLocale)(otherLocale); })}
-            >
-              {t(otherLocale === 'es' ? 'palette.toSpanish' : 'palette.toEnglish')}
             </CommandItem>
           </CommandGroup>
           {waiting.length > 0 ? (

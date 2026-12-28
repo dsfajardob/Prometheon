@@ -85,7 +85,7 @@ export const PERSONAL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'display-name', get label() { return L('settings.personal.displayName'); }, keywords: ['name', 'profile', 'author', 'you'] },
   { id: 'time-format', get label() { return L('settings.personal.timeFormat'); }, keywords: ['time', 'clock', '12-hour', '24-hour'] },
   { id: 'date-format', get label() { return L('settings.personal.dateFormat'); }, keywords: ['date', 'day', 'month', 'iso'] },
-  { id: 'language', get label() { return L('language.label'); }, keywords: ['language', 'idioma', 'english', 'spanish', 'español'] },
+  { id: 'language', get label() { return L('language.label'); }, keywords: ['language', 'locale', 'translation', 'language pack'] },
   { id: 'start-screen', get label() { return L('settings.personal.startScreen'); }, keywords: ['start', 'open', 'home', 'first screen'] },
   { id: 'ask-duplicate_flow', get label() { return L('settings.entry.ask-duplicate_flow'); }, keywords: ['confirm', 'ask', 'duplicate', 'copy'] },
   { id: 'ask-delete_flow', get label() { return L('settings.entry.ask-delete_flow'); }, keywords: ['confirm', 'ask', 'delete', 'remove', 'undo'] },

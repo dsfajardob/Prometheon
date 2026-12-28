@@ -23,7 +23,6 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type { OverridesApiClient } from '@prometheon/domain';
-import { setLocale } from '@prometheon/ui';
 import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 
@@ -187,20 +186,6 @@ function ConnectedStepInspector(props: {
 }
 
 describe('DisableImpactConfirmModal', () => {
-  it('speaks Spanish', () => {
-    setLocale('es');
-    try {
-      render(<DisableImpactConfirmModal open={true} mode="disable_node" targetLabel="Builder" onConfirm={vi.fn()} onCancel={vi.fn()}
-        effects={[{ node_id: 'node-warn', severity: 'changes_flow', summary: 'x', affected_downstream: ['node-ship'], validation_errors: [] }]} />);
-      const modal = screen.getByTestId('disable-impact-confirm-modal');
-      expect(modal.textContent).toContain('¿Desactivar Builder?');
-      expect(within(modal).getByTestId('disable-impact-severity-node-warn').textContent).toBe('Cambia el flujo');
-      expect(screen.getByTestId('disable-impact-confirm-button').textContent).toBe('Desactivar de todos modos');
-    } finally {
-      setLocale(null);
-    }
-  });
-
   it('renders no_effect, changes_flow, and breaks_flow severities, errors, and both modes', () => {
     const effects: readonly DisabledNodeEffect[] = [
       {

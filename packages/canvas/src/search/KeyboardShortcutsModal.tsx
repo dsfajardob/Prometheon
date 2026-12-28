@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import type { AppPage, KeyboardShortcut } from '@prometheon/domain';
 import { resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
-import { CATALOGS, Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused, isMessageKey, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
@@ -94,10 +94,6 @@ export function ShortcutKeys(props: { readonly keys: readonly string[]; readonly
       ))}
     </span>
   );
-}
-
-function isMessageKey(key: string): key is MessageKey {
-  return Object.hasOwn(CATALOGS.en, key);
 }
 
 /** A shortcut's description in the app's language; one the catalog lacks keeps the registry's English. */

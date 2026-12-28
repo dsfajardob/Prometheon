@@ -1,7 +1,6 @@
 import type { AgentProfile, AssetWay, FlowNode } from '@prometheon/contracts';
 import { cleanup, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { setLocale } from '@prometheon/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AgentCard, agentNodePlugin } from './index';
 
@@ -66,21 +65,6 @@ describe('an asset worker looks like one (1440x900 desktop baseline)', () => {
         expect(screen.getByTestId('agent-output-badge-agt_card').textContent, c.name).toBe('Asset');
       }
       unmount();
-    }
-  });
-
-  it('reads in Spanish', () => {
-    setLocale('es');
-    try {
-      render(<AgentCard agent={makeAgent('agt_card', ['template', 'picture'])} onEdit={(): void => undefined} />);
-      const cases: readonly (readonly [string, string])[] = [
-        [badgeTexts('agent-asset-ways-agt_card').join(' | '), 'Plantilla | Imagen'],
-        [screen.getByTestId('agent-asset-ways-agt_card-picture').getAttribute('title') ?? '', 'El generador de imágenes de su CLI'],
-        [screen.getByTestId('agent-edit-agt_card').textContent ?? '', 'Editar'],
-      ];
-      for (const [said, expected] of cases) expect(said).toBe(expected);
-    } finally {
-      setLocale(null);
     }
   });
 

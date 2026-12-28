@@ -4,7 +4,7 @@ import type { LabArm, LabExperiment, LabExperimentView, LabPreflight, LabRunEven
 import { findPluginUi, loadPluginUi } from '../pluginUiRegistry';
 import { AGENT_LAB_SURFACE, COACH_PROPOSALS_SURFACE, PROMPT_LAB_SURFACE, createPromptLabUi } from './index';
 import type { PromptLabClient, PromptLabTarget } from './PromptLabPage';
-import { setLocale } from '@prometheon/ui';
+import { setLanguagePack, setLocale } from '@prometheon/ui';
 
 const T: PromptLabTarget[] = [
   { key: 'system:a1', label: 'Writer · system prompt', agentId: 'a1', agentName: 'Writer', target: { kind: 'agent_system_prompt', agent_id: 'a1' }, current: 'Be brief.\nUse lists.' },
@@ -117,18 +117,21 @@ describe('Prompt Lab workbench (1440x900)', () => {
     });
   });
 
-  it('saves an empty label as the English default and says only the shown default in Spanish (LANGUAGE-FIX)', async () => {
-    setLocale('es');
+  it('saves an empty label as the English default and says only the shown default in the pack\'s words (LANGUAGE-FIX)', async () => {
+    // A made-up pack (`qps` is a private-use code): the core's tests read no real language.
+    setLanguagePack({ language: 'qps', name: 'Pseudo', messages_hash: 'h', messages: { 'promptLab.variantN': '[Variant {n}]', 'promptLab.caseN': '[Case {n}]' } });
+    setLocale('qps');
     try {
       const exp: LabExperiment = { ...EXP, variants: [{ variant_id: 'v1', label: 'Variant 1', text: 'Be brief.' }], cases: [{ case_id: 'c1', label: 'Case 1', input: { kind: 'written', text: 'Say hi' } }] };
       const { client } = fake({ getExperiment: vi.fn(() => Promise.resolve(view({ experiment: exp }))) });
       await openLab(client);
-      expect(screen.getAllByTestId('lab-matrix-column').map((c) => c.textContent)).toContain('Variante 1');
-      expect(text('lab-matrix')).toContain('Caso 1');
+      expect(screen.getAllByTestId('lab-matrix-column').map((c) => c.textContent)).toContain('[Variant 1]');
+      expect(text('lab-matrix')).toContain('[Case 1]');
       fireEvent.change(screen.getByTestId('lab-draft'), { target: { value: 'Be short.' } });
       fireEvent.click(screen.getByTestId('lab-save-variant'));
       expect(client.putVariant).toHaveBeenCalledWith('exp1', expect.objectContaining({ label: 'Variant 2' }));
     } finally {
+      setLanguagePack(null);
       setLocale(null);
     }
   });

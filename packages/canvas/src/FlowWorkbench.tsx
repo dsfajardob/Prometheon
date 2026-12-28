@@ -51,7 +51,6 @@ import {
   selectAttentionCount,
   turnRoundFlowEngine,
   useAgentRosterStore,
-  useAppSettingsStore,
   useAttentionStore,
   useCatalogStore,
   useConnectionStore,
@@ -83,9 +82,9 @@ import type {
 import { LimitHoldsProvider } from '@prometheon/nodes';
 import {
   AgentAvatarUrlsContext, ErrorBoundary, GlossaryNavigationProvider, I18nProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
-  TooltipProvider, glossaryTerms, setLocale, translate, useAnnounceTransition, useI18n,
+  TooltipProvider, glossaryTerms, translate, useAnnounceTransition, useI18n,
 } from '@prometheon/ui';
-import type { GlossaryTermId, Locale } from '@prometheon/ui';
+import type { GlossaryTermId } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { connectionErrorText } from './connectionErrorText';
 import { validationErrorText } from './flows/validationWords';
@@ -1365,10 +1364,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const { locale } = useI18n();
-  const setLanguage = (next: Locale): void => {
-    setLocale(next);
-    if (workerClient != null) void useAppSettingsStore.getState().patch(workerClient, { locale: { language: next } });
-  };
   // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
   const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
     ...flowTemplates.map((template): PaletteEntry => ({
@@ -1559,7 +1554,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(item.session_id, item.turn_id == null ? undefined : 'turn');
             }}
             onOpenHit={openSearchHit}
-            onSetLanguage={setLanguage}
             entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />

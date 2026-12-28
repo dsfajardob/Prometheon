@@ -1,11 +1,11 @@
+import type { LanguageTag } from '@prometheon/contracts';
 import type { en } from './en';
 
 /**
- * A language whose catalog is compiled into the app today. `locale.language` saves a language
- * tag (D-092), which may name a pack this build has no catalog for: `localeForSavedLanguage`
- * turns it into one of these.
+ * A language tag (D-092): `en` for the English built into the app, else the tag of an installed
+ * language pack (`es`, `pt-BR`). A tag whose pack is missing shows English.
  */
-export type Locale = 'en' | 'es';
+export type Locale = LanguageTag;
 
 /** Every message the app says; English is the reference catalog. */
 export type MessageKey = keyof typeof en;
