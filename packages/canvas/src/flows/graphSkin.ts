@@ -99,8 +99,8 @@ export interface GraphSkin {
     readonly loop: GraphEdgeLabel;
     readonly spine: GraphEdgeLabel;
   };
-  /** Corner radii and step path options. `step` is xyflow's own default, which its step edges take. */
-  readonly corners: { readonly step: number; readonly loopRail: number; readonly spine: SmoothStepPathOptions; readonly spineWrap: SmoothStepPathOptions };
+  /** Corner radii and path options. Step edges with none of their own take xyflow's default radius, 5. */
+  readonly corners: { readonly loopRail: number; readonly spine: SmoothStepPathOptions; readonly spineWrap: SmoothStepPathOptions };
   readonly background: { readonly variant: BackgroundVariant; readonly gap: number; readonly size: number; readonly color: GraphColor };
   readonly toolbar: GraphToolbar;
   readonly minimap: { readonly nodeStrokeWidth: number; readonly maskColor: GraphColor };
@@ -200,7 +200,7 @@ export const BASE_GRAPH_SKIN: GraphSkin = {
       fill: 'var(--canvas)', fillOpacity: 0.92, border: { color: 'transparent', width: 0 }, padding: [4, 1.5], radius: 3,
     },
   },
-  corners: { step: 5, loopRail: 8, spine: { borderRadius: 8, offset: 20 }, spineWrap: { borderRadius: 12, offset: 28 } },
+  corners: { loopRail: 8, spine: { borderRadius: 8, offset: 20 }, spineWrap: { borderRadius: 12, offset: 28 } },
   background: { variant: BackgroundVariant.Dots, gap: 20, size: 1.2, color: 'var(--canvas-dots)' },
   toolbar: { position: 'bottom', align: 'start' },
   minimap: { nodeStrokeWidth: 2, maskColor: 'var(--xy-minimap-mask-background-color)' },

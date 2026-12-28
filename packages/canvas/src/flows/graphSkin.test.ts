@@ -90,7 +90,9 @@ function edgeObjectsOf(graph: FlowGraph): unknown {
   };
 }
 
-// Taken from the code before GRAPH-01 moved its paint into graphSkin.ts.
+// One per shipped flow, over every edge object the flow editor builds for it. GRAPH-01 took them on
+// the code before it moved the paint into graphSkin.ts. Take them again only when a shipped flow is
+// changed or added; the failure message prints the new table.
 const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   flw_single_agent: '1db5dc9da3334d',
   tpl_bounded_loop: '1d56de6f50afa3',
@@ -112,6 +114,71 @@ const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   tpl_tool_assets: '0455e345de5cdf',
 };
 
+const COLOR = String.raw`(var\(--|transparent|currentColor)`;
+/** One line that writes an edge, arrow, label chip or corner value instead of taking it from the skin. */
+const LITERAL_LINE: readonly RegExp[] = [
+  /MarkerType|BackgroundVariant|ArrowClosed|['"`]arrow(closed)?['"`]/,
+  /marker(End|Start)\s*[:=]\s*\{?\s*[{'"`]/,
+  /dash(array)?\s*[:=]\s*\{?([^,;]*\?)?\s*['"`]/i,
+  new RegExp(String.raw`stroke(Color|Width|Opacity)?\s*[:=]\s*\{?([^,;]*\?)?\s*['"\`]?(\d|${COLOR})`, 'i'),
+  /\b(radius|borderRadius|offset)\s*[:=]\s*\d/,
+  /\blabel(Style|BgStyle|BgPadding|BgBorderRadius)\s*[:=]\s*\{?\s*[[{\d'"`]/,
+  /\bopacity=\{?\s*['"`]?\d/,
+];
+/** The same over several lines: a stroke or dash ternary, and the props of the background, toolbar and mini map. */
+const LITERAL_SPAN: readonly RegExp[] = [
+  new RegExp(String.raw`(stroke|dash)\w*\s*[:=]\s*\{?[^;,{}]*?\n\s*[?:]\s*['"\`]?(\d|${COLOR})`, 'gi'),
+  /<Background\b[^>]*?\b(variant|gap|size|color)=/g,
+  /<Controls\b[^>]*?\bposition=\{?\s*['"`]/g,
+  /<MiniMap\b[^>]*?\b(nodeStrokeWidth|maskColor)=\{?\s*['"`\d]/g,
+];
+
+/** The lines of `source` that hold a graph paint literal, as `line: text`. */
+function graphLiterals(source: string): readonly string[] {
+  const lines = source.split('\n');
+  const found = new Set<number>();
+  lines.forEach((line, index) => {
+    if (LITERAL_LINE.some((pattern) => pattern.test(line))) found.add(index);
+  });
+  for (const pattern of LITERAL_SPAN) {
+    for (const match of source.matchAll(pattern)) {
+      found.add(source.slice(0, match.index + match[0].length).split('\n').length - 1);
+    }
+  }
+  return [...found].sort((a, b) => a - b).map((index) => `${String(index + 1)}: ${(lines[index] ?? '').trim()}`);
+}
+
+/** Each form a literal had in the five files before GRAPH-01. */
+const PLANTED_LITERALS: readonly string[] = [
+  'const arrow = { type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15 };',
+  "const arrow = { type: 'arrowclosed', color: stroke, width: 13, height: 13 };",
+  "markerEnd: { type: 'arrowclosed', color, width: 14, height: 14 },",
+  "markerEnd: 'url(#arrow)',",
+  '<Background variant={BackgroundVariant.Dots} />',
+  "strokeDasharray: '5 4',",
+  'strokeDasharray="3 2"',
+  "const strokeDasharray = isTalkLine ? '3 4' : isConditional ? '6 4' : undefined;",
+  "style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },",
+  'strokeWidth: isSelected ? 2.25 : 1.75,',
+  'stroke="var(--border-strong)"',
+  'strokeWidth={1.25}',
+  "strokeColor: 'var(--status-accent)',",
+  "stroke={hasLoop ? 'var(--status-warning)' : 'var(--border-strong)'}",
+  'strokeOpacity={hasLoop ? 0.55 : 1}',
+  "const strokeColor = isTalkLine\n    ? 'var(--status-accent)'\n    : 'var(--edge-default)';",
+  "const stroke = isSelected\n  ? 'var(--edge-active)'\n  : 'var(--edge-internal)';",
+  'const radius = 8;',
+  'pathOptions: isRowWrap\n  ? { borderRadius: 12, offset: 28 }\n  : { borderRadius: 8, offset: 20 },',
+  '<Background\n  gap={20}\n  size={1.2}\n  color="var(--canvas-dots)"\n/>',
+  '<Controls position="bottom-left" showInteractive={false} />',
+  '<MiniMap\n  pannable\n  nodeStrokeWidth={2}\n  maskColor="var(--xy-minimap-mask-background-color)"\n/>',
+  "labelStyle: { fill: 'var(--muted-foreground)', fontSize: 10 },",
+  "labelBgStyle: {\n  fill: 'var(--popover)',\n  fillOpacity: 0.92,\n},",
+  'labelBgPadding: [6, 3] as [number, number],',
+  'labelBgBorderRadius: 4,',
+  'opacity="0.6"',
+];
+
 describe('graph skin (GRAPH-01)', () => {
   it('builds the same edge objects for every shipped flow as before the paint moved', () => {
     const flowIds = Object.values(COMPILED_FLOWS).map((compiled) => compiled.flow_id).sort();
@@ -119,7 +186,21 @@ describe('graph skin (GRAPH-01)', () => {
     const fingerprints = Object.fromEntries(
       flowIds.map((flowId) => [flowId, fingerprint(canonical(edgeObjectsOf(findBuiltInFlowGraphTemplate(flowId))))] as const),
     );
-    expect(fingerprints).toEqual(EDGE_FINGERPRINTS);
+    const changed = [...new Set([...flowIds, ...Object.keys(EDGE_FINGERPRINTS)])].filter(
+      (flowId) => fingerprints[flowId] !== EDGE_FINGERPRINTS[flowId],
+    );
+    const table = flowIds.map((flowId) => `  ${flowId}: '${fingerprints[flowId] ?? ''}',`).join('\n');
+    expect(
+      changed,
+      [
+        `The edge objects the flow editor builds changed for: ${changed.join(', ')}.`,
+        'If you changed or added a shipped flow (definitions/flows, then scripts/sync-definitions.mjs and',
+        'scripts/export-compiled-flows.mjs), take the fingerprints again in the same commit, with no paint change:',
+        `replace EDGE_FINGERPRINTS in graphSkin.test.ts with\n${table}`,
+        'If you changed no shipped flow, the edges themselves changed (paint, labels, ids or ends): that is a',
+        'visual change, which the base skin must not make.',
+      ].join('\n'),
+    ).toEqual([]);
   });
 
   it('answers today\'s paint for every edge kind and state, the background and the toolbar', () => {
@@ -167,33 +248,57 @@ describe('graph skin (GRAPH-01)', () => {
       echo: { width: 1.25, opacity: 0.45 },
     });
     expect(strokeProps(skin.session.talk.idle)).toEqual({ stroke: 'var(--status-accent)', strokeOpacity: 0.55, strokeWidth: 1.4, strokeDasharray: '4 4' });
-    expect(strokeProps(skin.session.talk.active)).toEqual({ stroke: 'var(--status-accent)', strokeOpacity: 0.95, strokeWidth: 2.2, strokeDasharray: '5 4' });
+    expect(skin.session).toEqual({
+      talk: {
+        idle: { color: 'var(--status-accent)', opacity: 0.55, width: 1.4, dash: '4 4' },
+        active: { color: 'var(--status-accent)', opacity: 0.95, width: 2.2, dash: '5 4' },
+      },
+      nextRound: { stroke: { color: 'var(--edge-internal)', width: 1.5, dash: '5 5' }, arrow: { size: 14 } },
+      nextRoundLabel: { color: 'var(--muted-foreground)', size: 10, fill: 'var(--popover)', fillOpacity: 0.92 },
+      slice: { color: 'var(--edge-active)', width: 2.25 },
+      stageLink: { color: 'currentColor', width: 1.25, dash: '2.5 2.5' },
+    });
+    expect(edgeLabelProps(skin.session.nextRoundLabel)).toEqual({
+      labelStyle: { fill: 'var(--muted-foreground)', fontSize: 10 },
+      labelBgStyle: { fill: 'var(--popover)', fillOpacity: 0.92 },
+    });
+    expect(edgeLabelProps(skin.project.loopLabel)).toEqual({
+      labelStyle: { fill: 'var(--foreground)', fontSize: 10, fontWeight: 600, fontFamily: 'var(--font-mono)' },
+      labelBgStyle: { fill: 'var(--card)', fillOpacity: 0.94, stroke: 'var(--status-warning)', strokeWidth: 1 },
+      labelBgPadding: [6, 3],
+      labelBgBorderRadius: 4,
+    });
+    expect(skin.preview).toEqual({
+      anchor: { color: 'var(--border-strong)', width: 1 },
+      step: { color: 'var(--border-strong)', opacity: 1, width: 1 },
+      loopStep: { color: 'var(--status-warning)', opacity: 0.55, width: 1 },
+      loop: { color: 'var(--status-warning)', width: 1, dash: '3 2' },
+      link: { color: 'var(--edge-default)', width: 1.2 },
+      talk: { color: 'var(--status-accent)', width: 1, dash: '2 3' },
+      talkOpacity: 0.6,
+    });
+    expect(skin.minimap).toEqual({ nodeStrokeWidth: 2, maskColor: 'var(--xy-minimap-mask-background-color)' });
     expect(edgeLabelProps(skin.labels.loop)).toEqual({
       labelStyle: { fill: 'var(--status-warning)', fontSize: 10, fontWeight: 600, fontFamily: 'var(--font-mono)' },
       labelBgStyle: { fill: 'var(--popover)', fillOpacity: 0.94, stroke: 'var(--status-warning)', strokeWidth: 1 },
       labelBgPadding: [6, 3],
       labelBgBorderRadius: 4,
     });
-    expect(skin.corners).toEqual({ step: 5, loopRail: 8, spine: { borderRadius: 8, offset: 20 }, spineWrap: { borderRadius: 12, offset: 28 } });
+    expect(skin.corners).toEqual({ loopRail: 8, spine: { borderRadius: 8, offset: 20 }, spineWrap: { borderRadius: 12, offset: 28 } });
     expect(skin.background).toEqual({ variant: 'dots', gap: 20, size: 1.2, color: 'var(--canvas-dots)' });
     expect(toolbarPanelPosition(skin.toolbar)).toBe('bottom-left');
     expect(toolbarPanelPosition({ position: 'top', align: 'center' })).toBe('top-center');
   });
 
-  it('leaves no stroke, dash, marker or background literal in the five graph files', () => {
-    const literal = [
-      /MarkerType|BackgroundVariant/,
-      /markerEnd:\s*\{/,
-      /dash(array)?\s*[:=]\s*\{?\s*['"`]/i,
-      /stroke(width|opacity)?\s*[:=]\s*\{?\s*['"`]?\d/i,
-      /stroke\s*[:=]\s*\{?\s*['"`](var\(|transparent|currentColor)/i,
-      /stroke(width|opacity)?\s*:\s*[^,]*\?\s*['"`]?(\d|var\()/i,
-      /stroke\s*=\s*isSelected/,
-    ];
-    expect(Object.keys(SKINNED_SOURCES)).toHaveLength(5);
-    for (const [file, source] of Object.entries(SKINNED_SOURCES)) {
-      const found = source.split('\n').filter((line) => literal.some((pattern) => pattern.test(line)));
-      expect({ file, found }).toEqual({ file, found: [] });
+  it('catches every form a graph paint literal took before GRAPH-01', () => {
+    for (const form of PLANTED_LITERALS) {
+      expect({ form, caught: graphLiterals(form).length > 0 }).toEqual({ form, caught: true });
     }
+  });
+
+  it('leaves no edge, arrow, label, corner, background or toolbar literal in the five graph files', () => {
+    expect(Object.keys(SKINNED_SOURCES)).toHaveLength(5);
+    const found = Object.entries(SKINNED_SOURCES).flatMap(([file, source]) => graphLiterals(source).map((line) => `${file}:${line}`));
+    expect(found).toEqual([]);
   });
 });
