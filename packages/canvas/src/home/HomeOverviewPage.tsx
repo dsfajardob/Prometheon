@@ -41,6 +41,7 @@ import {
   PageContainer,
   PageHeader,
   useI18n,
+  useThemeSlot,
 } from '@prometheon/ui';
 import { PictureRequestDialog } from '../session/PictureRequestDialog';
 import type { ActivityCalendarClient } from './ActivityCalendarSection';
@@ -54,6 +55,7 @@ import { WhatHappenedSection } from './WhatHappenedSection';
 import { BuilderStarter } from './BuilderStarter';
 import { ContinueSection } from './ContinueSection';
 import { FlowsSection } from './FlowsSection';
+import { HomeHero } from './HomeHero';
 import { Last30DaysSection } from './Last30DaysSection';
 import { NewProjectFormPanel, ProjectRootPicker, useProjectEditor } from './NewProjectForm';
 import { ProjectsSection } from './ProjectsSection';
@@ -191,10 +193,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
   const home = useHomeOverview({ sessions, agents, projects, flows, templates, identityClient, definitionUpdatesClient });
   const projectEditor = useProjectEditor({ projectErrorMessage, projectFieldErrors, onCreateProject, onDeleteProject, onClearProjectErrors });
+  const homeLayout = useThemeSlot('home.layout');
 
   return (
     <div
       data-testid="home-overview-page"
+      data-home-layout={homeLayout}
       className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer>
@@ -229,6 +233,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             </>
           }
         />
+
+        {homeLayout === 'hero' ? <HomeHero sessions={sessions} /> : null}
 
         {projectEditor.errorMessage !== null ? (
           <ErrorBanner
