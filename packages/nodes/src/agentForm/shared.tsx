@@ -9,6 +9,7 @@ import type {
   HarnessId,
   OutputKind,
   PlanQuotaWindow,
+  PluginOverride,
   ProjectId,
   ToolPermissions,
   Value,
@@ -37,7 +38,7 @@ export interface AgentFormValues {
   readonly archived: boolean;
   readonly iconGlyph: string;
   readonly iconColor: string;
-  readonly brainWrite: boolean;
+  readonly plugins: Readonly<Record<string, PluginOverride>> | undefined;
   readonly stopOnRepeat: boolean;
   readonly fallbackModels: readonly string[];
   readonly fallbackWhenJudging: boolean;

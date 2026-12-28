@@ -2,8 +2,9 @@ import { useContext, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AppSettings, ConfirmableAction, DateStyle, HourCycle, SettingsSectionProps, StartPage } from '@prometheon/contracts';
 import { shouldConfirm, useAppSettingsStore, withConfirmation } from '@prometheon/domain';
-import { FIELD_CLASS, LanguagePicker, SectionHeading, SettingRow, formatDate, part, setLocale, useI18n } from '@prometheon/ui';
+import { FIELD_CLASS, SectionHeading, SettingRow, formatDate, part, setLocale, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, SettingRowControlProps } from '@prometheon/ui';
+import { LanguageControl, LanguagePacksPanel } from './LanguagePacksPanel';
 import { SettingsClientsContext } from './SettingsPage';
 
 const DISPLAY_NAME_MAX = 80;
@@ -49,10 +50,10 @@ function ChoiceSelect<T extends string>(props: {
   );
 }
 
-/** Personal: how the app names you, writes times and dates, and which screen it opens on. */
+/** Personal: how the app names you, writes times and dates, the language it speaks, and which screen it opens on. */
 export default function PersonalSection(props: SettingsSectionProps): ReactElement {
   const { focusedEntryId } = props;
-  const { workerClient } = useContext(SettingsClientsContext);
+  const { workerClient, onBrowseDirectory } = useContext(SettingsClientsContext);
   const settings = useAppSettingsStore((s) => s.settings);
   const fieldErrors = useAppSettingsStore((s) => s.fieldErrors);
   const { locale, t } = useI18n();
@@ -123,7 +124,7 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
         source={language !== null ? 'user' : 'app_default'} testId="settings-language" focused={focusedEntryId === 'language'}
         onReset={(): void => { save({ locale: { language: null } }); setLocale(null); }}
       >
-        {(control) => <LanguagePicker {...control} testId="settings-language-select" disabled={disabled} onChange={(next): void => { save({ locale: { language: next } }); }} />}
+        {(control) => <LanguageControl control={control} saved={language} disabled={disabled} onSave={(next): void => { save({ locale: { language: next } }); }} />}
       </SettingRow>
       <SettingRow
         label={t('settings.personal.startScreen')} description={t('settings.personal.startScreenHint')}
@@ -140,6 +141,7 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
       <p className="py-3 text-xs text-muted-foreground" data-testid="settings-git-identity-note">
         {t('settings.personal.gitNote')}
       </p>
+      <LanguagePacksPanel onBrowseDirectory={onBrowseDirectory} />
       <SectionHeading title={t('settings.personal.askBefore')} hint={t('settings.personal.askBeforeHint')} className="mt-4" />
       {ASK_BEFORE_ACTIONS.map((action) => {
         const row = { action, label: t(`settings.personal.ask.${action}`), hint: t(`settings.personal.ask.${action}.hint`) };

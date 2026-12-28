@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent, ReactElement } from 'react';
-import { assetFolderProblem, effectiveAssetPaths, outputPathProblem } from '@prometheon/contracts';
+import {
+  activePluginSwitches, assetFolderProblem, clearPluginSwitch, effectiveAssetPaths,
+  getPluginSwitchValue, outputPathProblem, setPluginSwitch,
+} from '@prometheon/contracts';
 import type {
   AgentId, AgentOverride, AgentProfile, AssetFolder, ContextMode, EffortId, FieldProvenance,
   HarnessId, HarnessOverview, LibraryItemId, LibraryScannedItem, LinkedFolder, OverrideLayer,
-  PluginListEntry, ProjectAgentOverrideRow, ProjectFlowView, ProjectId, ResolvedAgentSettings,
+  PluginId, PluginOverride, PluginSwitchOption, ProjectAgentOverrideRow, ProjectFlowView,
+  ProjectId, ResolvedAgentSettings,
 } from '@prometheon/contracts';
 import {
   OverridesConflictError, createOverridesApiClient, createSpec002ApiClient, useLibraryStore, useOverridesStore,
@@ -29,27 +33,6 @@ export interface ProjectAgentsOverridesViewProps {
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly showLibraryPanel?: boolean | undefined;
   readonly className?: string | undefined;
-}
-
-export interface ActivePluginGrants {
-  readonly brainWrite: boolean;
-  readonly knowledgeEnabled: boolean;
-}
-
-function pluginUsesGrant(entry: PluginListEntry, grant: string): boolean {
-  if (entry.state !== 'on') return false;
-  return (
-    entry.trust_review.uses_grants.includes(grant) ||
-    entry.manifest.permissions?.uses_grants?.includes(grant) === true
-  );
-}
-
-/** Whether any currently enabled plugin declares each host grant. */
-export function deriveActivePluginGrants(installed: readonly PluginListEntry[]): ActivePluginGrants {
-  return {
-    brainWrite: installed.some((entry) => pluginUsesGrant(entry, 'brain_write')),
-    knowledgeEnabled: installed.some((entry) => pluginUsesGrant(entry, 'knowledge_enabled')),
-  };
 }
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -268,16 +251,10 @@ interface SharedFieldControlsProps {
   readonly onAttachLibraryItem: (itemId: LibraryItemId) => void;
   readonly onDetachLibraryItem: (itemId: LibraryItemId) => void;
   readonly onRestoreLibraryItem?: ((itemId: LibraryItemId) => void) | undefined;
-  readonly showBrainWriteGrant: boolean;
-  readonly showKnowledgeGrant: boolean;
-  readonly brainWrite: boolean;
-  readonly brainWriteProvenance: FieldProvenance;
-  readonly onChangeBrainWrite: (next: boolean) => void;
-  readonly onResetBrainWrite: () => void;
-  readonly knowledgeEnabled: boolean;
-  readonly knowledgeProvenance: FieldProvenance;
-  readonly onChangeKnowledgeEnabled: (next: boolean) => void;
-  readonly onResetKnowledgeEnabled: () => void;
+  readonly pluginSwitches: readonly PluginSwitchOption[];
+  readonly getSwitchState: (opt: PluginSwitchOption) => { readonly checked: boolean; readonly layer: OverrideLayer };
+  readonly onChangePluginSwitch: (pluginId: PluginId, switchId: string, next: boolean) => void;
+  readonly onResetPluginSwitch: (pluginId: PluginId, switchId: string) => void;
 }
 
 function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
@@ -285,9 +262,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
     targetKey, boundLayer, contextMode, contextProvenance, envNames, envProvenance,
     attachedItems, removedItems, pickedItem, onChangeContextMode, onResetContextMode,
     onChangeEnvNames, onResetEnvNames, onAttachLibraryItem, onDetachLibraryItem, onRestoreLibraryItem,
-    showBrainWriteGrant, showKnowledgeGrant, brainWrite, brainWriteProvenance,
-    onChangeBrainWrite, onResetBrainWrite, knowledgeEnabled, knowledgeProvenance,
-    onChangeKnowledgeEnabled, onResetKnowledgeEnabled,
+    pluginSwitches, getSwitchState, onChangePluginSwitch, onResetPluginSwitch,
   } = props;
   const [envDraft, setEnvDraft] = useState<string>('');
   const [envError, setEnvError] = useState<string | null>(null);
@@ -365,41 +340,28 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
         ) : null}
       </div>
 
-      {showBrainWriteGrant ? (
-        <div {...part('well')} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
-          <label htmlFor={`override-brain-write-${targetKey}`} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-            <input
-              {...part('checkbox')}
-              id={`override-brain-write-${targetKey}`} type="checkbox" data-testid={`override-brain-write-toggle-${targetKey}`}
-              checked={brainWrite} onChange={(e): void => { onChangeBrainWrite(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+      {pluginSwitches.map((opt) => {
+        const { checked, layer } = getSwitchState(opt);
+        const slug = `${opt.pluginId}-${opt.switchDef.id}`;
+        const inputId = `override-switch-${slug}-${targetKey}`;
+        return (
+          <div {...part('well')} key={slug} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+            <label htmlFor={inputId} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+              <input
+                {...part('checkbox')}
+                id={inputId} type="checkbox" data-testid={`override-switch-toggle-${slug}-${targetKey}`}
+                checked={checked} onChange={(e): void => { onChangePluginSwitch(opt.pluginId, opt.switchDef.id, e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+              />
+              <span className="font-medium">{opt.switchDef.label}</span>
+            </label>
+            <ProvenanceMeta
+              layer={layer} boundLayer={boundLayer}
+              badgeTestId={`override-switch-provenance-${slug}-${targetKey}`} resetTestId={`override-switch-reset-${slug}-${targetKey}`}
+              onReset={(): void => { onResetPluginSwitch(opt.pluginId, opt.switchDef.id); }}
             />
-            <span className="font-medium">{t('agentForm.brainWrite')}</span>
-          </label>
-          <ProvenanceMeta
-            layer={brainWriteProvenance.layer} boundLayer={boundLayer}
-            badgeTestId={`override-brain-write-provenance-${targetKey}`} resetTestId={`override-brain-write-reset-${targetKey}`}
-            onReset={onResetBrainWrite}
-          />
-        </div>
-      ) : null}
-
-      {showKnowledgeGrant ? (
-        <div {...part('well')} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
-          <label htmlFor={`override-knowledge-enabled-${targetKey}`} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-            <input
-              {...part('checkbox')}
-              id={`override-knowledge-enabled-${targetKey}`} type="checkbox" data-testid={`override-knowledge-enabled-toggle-${targetKey}`}
-              checked={knowledgeEnabled} onChange={(e): void => { onChangeKnowledgeEnabled(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
-            />
-            <span className="font-medium">{t('agentForm.knowledge')}</span>
-          </label>
-          <ProvenanceMeta
-            layer={knowledgeProvenance.layer} boundLayer={boundLayer}
-            badgeTestId={`override-knowledge-enabled-provenance-${targetKey}`} resetTestId={`override-knowledge-enabled-reset-${targetKey}`}
-            onReset={onResetKnowledgeEnabled}
-          />
-        </div>
-      ) : null}
+          </div>
+        );
+      })}
 
       <div className="flex flex-wrap items-center gap-1.5 md:col-span-2" data-testid={`override-library-row-${targetKey}`}>
         {attachedItems.map(({ item, layer }) => (
@@ -455,7 +417,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
   const pickedItemId = useLibraryStore((s) => s.pickedItemId);
   const setPickedItemId = useLibraryStore((s) => s.setPickedItemId);
   const installedPlugins = usePluginsStore((s) => s.installed);
-  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
+  const activeSwitches = useMemo(() => activePluginSwitches(installedPlugins), [installedPlugins]);
   const [showOtherAgents, setShowOtherAgents] = useState<boolean>(false);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
 
@@ -513,13 +475,12 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
   const resetRow = (agentId: AgentId | null): Promise<unknown> =>
     useOverridesStore.getState().resetAgentOverride(resolvedClient, projectId, agentId);
 
-  async function resetFields(agentId: AgentId | null, row: ProjectAgentOverrideRow | null | undefined, keys: readonly (keyof AgentOverride)[]): Promise<void> {
-    const stripped = stripPatchKeys(row?.override_patch ?? EMPTY_PATCH, keys);
-    if (!hasActivePatch(stripped)) { await resetRow(agentId); return; }
+  async function replacePatch(agentId: AgentId | null, row: ProjectAgentOverrideRow | null | undefined, nextPatch: AgentOverride): Promise<void> {
+    if (!hasActivePatch(nextPatch)) { await resetRow(agentId); return; }
     useOverridesStore.setState({ loading: true, error: null, conflictMessage: null });
     try {
       const res = await resolvedClient.upsertProjectAgentOverrides(projectId, {
-        updates: [{ agent_id: agentId, override_patch: stripped, ...(row != null ? { expected_revision: row.revision } : {}), replace: true }],
+        updates: [{ agent_id: agentId, override_patch: nextPatch, ...(row != null ? { expected_revision: row.revision } : {}), replace: true }],
       });
       useOverridesStore.setState((s) => ({ byProjectId: { ...s.byProjectId, [projectId]: res }, loading: false }));
     } catch (err: unknown) {
@@ -529,6 +490,23 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
           : { loading: false, error: err instanceof Error ? err.message : translate(getLocale(), 'projectOverrides.resetFailed') },
       );
     }
+  }
+
+  function resetFields(agentId: AgentId | null, row: ProjectAgentOverrideRow | null | undefined, keys: readonly (keyof AgentOverride)[]): Promise<void> {
+    return replacePatch(agentId, row, stripPatchKeys(row?.override_patch ?? EMPTY_PATCH, keys));
+  }
+
+  function savePluginSwitch(agentId: AgentId | null, currentPlugins: Readonly<Record<string, PluginOverride>> | null | undefined, pluginId: PluginId, switchId: string, next: boolean): void {
+    void savePatch(agentId, { plugins: setPluginSwitch(currentPlugins, pluginId, switchId, next) });
+  }
+
+  function resetPluginSwitch(agentId: AgentId | null, row: ProjectAgentOverrideRow | null | undefined, pluginId: PluginId, switchId: string): void {
+    const basePatch = row?.override_patch ?? EMPTY_PATCH;
+    const nextPlugins = clearPluginSwitch(basePatch.plugins, pluginId, switchId);
+    const nextPatch: AgentOverride = { ...basePatch };
+    if (nextPlugins === undefined) delete nextPatch.plugins;
+    else nextPatch.plugins = nextPlugins;
+    void replacePatch(agentId, row, nextPatch);
   }
 
   function handleAttachAll(itemId: LibraryItemId): void {
@@ -583,13 +561,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
     const contextProv = getProvenance(resolved, 'context_mode', patch.context_mode, allAgentsPatch.context_mode);
     const envProv = getProvenance(resolved, 'env_names', patch.env_names, allAgentsPatch.env_names, true);
     const enabledProv = getProvenance(resolved, 'enabled', patch.enabled, allAgentsPatch.enabled);
-    const brainWriteProv = getProvenance(resolved, 'brain_write', patch.brain_write, allAgentsPatch.brain_write);
-    const knowledgeProv = getProvenance(resolved, 'knowledge_enabled', patch.knowledge_enabled, allAgentsPatch.knowledge_enabled);
     const effectiveEnabled = resolved?.enabled ?? patch.enabled ?? allAgentsPatch.enabled ?? true;
-    const effectiveBrainWrite =
-      patch.brain_write ?? allAgentsPatch.brain_write ?? (brainWriteProv.layer !== 'agent' ? resolved?.brain_write : undefined) ?? agent.ui_meta?.brain_write ?? false;
-    const effectiveKnowledgeEnabled =
-      patch.knowledge_enabled ?? allAgentsPatch.knowledge_enabled ?? (knowledgeProv.layer !== 'agent' ? resolved?.knowledge_enabled : undefined) ?? true;
     const { attached, removed, inheritedSet } = resolveLibraryChips(base.libraryIds, allAgentsPatch, patch, resolved, libraryMap);
     const unsupported = Object.entries(resolved?.provenance ?? {}).filter(([, p]) => !p.supported && p.unsupported_reason != null);
 
@@ -666,13 +638,16 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
           onAttachLibraryItem={(id): void => { handleAttachAgent(agent.id, id); }}
           onDetachLibraryItem={(id): void => { handleDetachAgent(agent.id, id, inheritedSet); }}
           onRestoreLibraryItem={(id): void => { void savePatch(agent.id, { items_removed: (patch.items_removed ?? []).filter((x) => x !== id) }); }}
-          showBrainWriteGrant={activeGrants.brainWrite} showKnowledgeGrant={activeGrants.knowledgeEnabled}
-          brainWrite={effectiveBrainWrite} brainWriteProvenance={brainWriteProv}
-          onChangeBrainWrite={(next): void => { void savePatch(agent.id, { brain_write: next }); }}
-          onResetBrainWrite={(): void => { void resetFields(agent.id, row, ['brain_write']); }}
-          knowledgeEnabled={effectiveKnowledgeEnabled} knowledgeProvenance={knowledgeProv}
-          onChangeKnowledgeEnabled={(next): void => { void savePatch(agent.id, { knowledge_enabled: next }); }}
-          onResetKnowledgeEnabled={(): void => { void resetFields(agent.id, row, ['knowledge_enabled']); }}
+          pluginSwitches={activeSwitches}
+          getSwitchState={(opt) => {
+            const own = getPluginSwitchValue(patch.plugins, opt.pluginId, opt.switchDef.id);
+            const all = getPluginSwitchValue(allAgentsPatch.plugins, opt.pluginId, opt.switchDef.id);
+            const baseVal = getPluginSwitchValue(agent.ui_meta?.plugins, opt.pluginId, opt.switchDef.id);
+            const layer: OverrideLayer = own !== undefined ? 'project' : all !== undefined ? 'project_all_agents' : 'agent';
+            return { checked: own ?? all ?? baseVal ?? (opt.switchDef.default_on === true), layer };
+          }}
+          onChangePluginSwitch={(pluginId, switchId, next): void => { savePluginSwitch(agent.id, patch.plugins, pluginId, switchId, next); }}
+          onResetPluginSwitch={(pluginId, switchId): void => { resetPluginSwitch(agent.id, row, pluginId, switchId); }}
         />
 
         <AssetOutputPathOverride
@@ -750,15 +725,13 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 onResetEnvNames={(): void => { void resetFields(null, allAgentsRow, ['env_names']); }}
                 onAttachLibraryItem={handleAttachAll}
                 onDetachLibraryItem={(id): void => { void savePatch(null, { items_added: (allAgentsPatch.items_added ?? []).filter((x) => x !== id) }); }}
-                showBrainWriteGrant={activeGrants.brainWrite} showKnowledgeGrant={activeGrants.knowledgeEnabled}
-                brainWrite={allAgentsPatch.brain_write ?? false}
-                brainWriteProvenance={{ layer: allAgentsPatch.brain_write != null ? 'project_all_agents' : 'agent', supported: true }}
-                onChangeBrainWrite={(next): void => { void savePatch(null, { brain_write: next }); }}
-                onResetBrainWrite={(): void => { void resetFields(null, allAgentsRow, ['brain_write']); }}
-                knowledgeEnabled={allAgentsPatch.knowledge_enabled ?? true}
-                knowledgeProvenance={{ layer: allAgentsPatch.knowledge_enabled != null ? 'project_all_agents' : 'agent', supported: true }}
-                onChangeKnowledgeEnabled={(next): void => { void savePatch(null, { knowledge_enabled: next }); }}
-                onResetKnowledgeEnabled={(): void => { void resetFields(null, allAgentsRow, ['knowledge_enabled']); }}
+                pluginSwitches={activeSwitches}
+                getSwitchState={(opt) => {
+                  const all = getPluginSwitchValue(allAgentsPatch.plugins, opt.pluginId, opt.switchDef.id);
+                  return { checked: all ?? (opt.switchDef.default_on === true), layer: all !== undefined ? 'project_all_agents' : 'agent' };
+                }}
+                onChangePluginSwitch={(pluginId, switchId, next): void => { savePluginSwitch(null, allAgentsPatch.plugins, pluginId, switchId, next); }}
+                onResetPluginSwitch={(pluginId, switchId): void => { resetPluginSwitch(null, allAgentsRow, pluginId, switchId); }}
               />
             </article>
 

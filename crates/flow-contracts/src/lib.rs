@@ -30,7 +30,6 @@ pub mod handovers;
 pub mod harness;
 pub mod inside;
 pub mod invocations;
-pub mod lab_proposals;
 pub mod languages;
 pub mod library;
 pub mod live;
@@ -46,7 +45,6 @@ pub mod preferences;
 pub mod pricing;
 pub mod processes;
 pub mod projects_agents;
-pub mod prompt_lab;
 pub mod prompt_parts;
 pub mod questions;
 pub mod repeat;
@@ -162,7 +160,6 @@ pub use harness::{
 };
 pub use inside::*;
 pub use invocations::*;
-pub use lab_proposals::*;
 pub use languages::*;
 pub use library::*;
 pub use live::*;
@@ -184,15 +181,15 @@ pub use plugins::{
     PluginAgentSwitchValues, PluginApproval, PluginCallReason, PluginCompatibility,
     PluginContextProviderDef, PluginContributions, PluginCopyFailure, PluginDataUsage,
     PluginEnablementResult, PluginEnablementScope, PluginEnvVarStatus, PluginGraphEdge,
-    PluginGraphNode, PluginHostApiRange, PluginHostModuleId, PluginId, PluginIncompatibility,
-    PluginKeyValue, PluginLayer, PluginListEntry, PluginOverride, PluginPermissions, PluginPin,
-    PluginPreview, PluginProjectQuery, PluginRefusal, PluginRunKind, PluginScopeEntry,
-    PluginScopesQuery, PluginScopesResponse, PluginServerEnv, PluginSessionUse, PluginSessionView,
-    PluginSettingScope, PluginSlot, PluginSourceRequest, PluginState, PluginSurfaceDef,
-    PluginToolOutcome, PluginToolResult, PluginTraceFile, PluginTraceList, PluginTraceQuery,
-    PluginTraceStep, PluginTrustDiff, PluginTrustReview, PluginUpdatePreview, PluginViewCard,
-    PluginViewData, PluginViewKind, PluginsListResponse, SetPluginEnablementRequest,
-    SetPluginSettingsRequest, UpdatePluginRequest,
+    PluginGraphNode, PluginHostApiRange, PluginId, PluginIncompatibility, PluginKeyValue,
+    PluginLayer, PluginListEntry, PluginOverride, PluginPermissions, PluginPin, PluginPreview,
+    PluginProjectQuery, PluginRefusal, PluginRunKind, PluginScopeEntry, PluginScopesQuery,
+    PluginScopesResponse, PluginServerEnv, PluginSessionUse, PluginSessionView, PluginSettingScope,
+    PluginSlot, PluginSourceRequest, PluginState, PluginSurfaceDef, PluginToolOutcome,
+    PluginToolResult, PluginTraceFile, PluginTraceList, PluginTraceQuery, PluginTraceStep,
+    PluginTrustDiff, PluginTrustReview, PluginUpdatePreview, PluginViewCard, PluginViewData,
+    PluginViewKind, PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest,
+    UpdatePluginRequest,
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
@@ -231,7 +228,6 @@ pub use projects_agents::{
     UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
-pub use prompt_lab::*;
 pub use prompt_parts::*;
 pub use questions::{
     AgentDecisionRecord, AnswerQuestionsRequest, AnswerQuestionsResponse, AskUserQuestionInput,
@@ -329,8 +325,8 @@ pub use usage::{
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
-    RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse, VersionOrigin,
-    VersionedEntityKind,
+    PromptTarget, RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse,
+    VersionOrigin, VersionedEntityKind,
 };
 pub use workspace::{
     WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, folder_worktree_node,
@@ -1175,9 +1171,10 @@ pub struct FlowGraphUiMeta {
     /// What YOLO does by default for sessions of this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_yolo: Option<YoloConfig>,
-    /// Imported flow nodes that requested `brain_write` and have not been approved yet.
+    /// Imported flow nodes that requested a write-capable plugin switch and have not been approved
+    /// yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_brain_write_node_ids: Option<Vec<NodeId>>,
+    pub unapproved_write_switch_node_ids: Option<Vec<NodeId>>,
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
@@ -1667,7 +1664,7 @@ pub struct ExportSecretWarning {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ImportQuarantineReport {
     pub unreviewed_code_node_ids: Vec<NodeId>,
-    pub requested_brain_write_node_ids: Vec<NodeId>,
+    pub requested_write_switch_node_ids: Vec<NodeId>,
     pub required_env_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved_agent_names: Option<Vec<String>>,

@@ -4,14 +4,17 @@
 use std::collections::BTreeSet;
 
 use flow_contracts::{
-    Blake3Hash, PluginCapabilityKind, PluginCompatibility, PluginHostApiRange, PluginHostModuleId,
+    Blake3Hash, PACK_MANIFEST_TEXT_MAX_CHARS, PLUGIN_AGENT_SWITCHES_MAX, PluginAgentSwitchDef,
+    PluginCapabilityKind, PluginCompatibility, PluginHostApiRange, PluginHostGrant,
     PluginIncompatibility, PluginKeyValue, PluginSettingField, PluginSettingFieldType, PluginSlot,
     PluginTrustDiff, PluginTrustReview, PrometheonPluginManifest, is_safe_relative_path,
 };
 use serde_json::{Map, Number, Value, json};
 
 use crate::{
-    ScannedFileEntry, collect_secret_pattern_hits, custom_program::is_valid_env_var_name,
+    ScannedFileEntry, collect_secret_pattern_hits,
+    custom_program::is_valid_env_var_name,
+    extension_pack::{check_pack_manifest_text, is_hidden_text_char},
     library_scan::check_id,
 };
 
@@ -24,6 +27,9 @@ const SCRIPT_EXTENSIONS: [&str; 28] = [
     ".dylib", ".dll", ".exe", ".jar", ".wasm",
 ];
 const PLUGIN_ROOT_TOKENS: [&str; 2] = ["${PROMETHEON_PLUGIN_ROOT}/", "${CLAUDE_PLUGIN_ROOT}/"];
+/// The server's whole command line as the notice shows it (each part is held to
+/// [`PACK_MANIFEST_TEXT_MAX_CHARS`] too).
+const COMMAND_LINE_MAX_CHARS: usize = 1_000;
 
 /// Why a manifest is refused. `field` is the JSON path of the offending field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +65,15 @@ fn ne(s: &str) -> bool {
 }
 
 fn is_token(s: &str) -> bool {
-    ne(s) && !s.contains(char::is_whitespace)
+    ne(s) && !s.contains(char::is_whitespace) && is_plain(s)
+}
+
+/// A text the notice or the trust review shows as it is (a command, an argument, a permission
+/// token): [`PACK_MANIFEST_TEXT_MAX_CHARS`] at most, no control character and nothing that
+/// reorders or hides text.
+fn is_plain(s: &str) -> bool {
+    s.chars().count() <= PACK_MANIFEST_TEXT_MAX_CHARS
+        && !s.chars().any(|c| c.is_control() || is_hidden_text_char(c))
 }
 
 fn is_path(s: &str) -> bool {
@@ -157,6 +171,26 @@ fn check_fields(fields: &[PluginSettingField], field: &str) -> Result<(), Plugin
     Ok(())
 }
 
+/// A plugin's agent switches: at most [`PLUGIN_AGENT_SWITCHES_MAX`], each id 1 to 64 of
+/// `a-z 0-9 _` and unique, and the label and description the agent editor shows held like the
+/// texts of the third-party notice (not blank, 200 characters at most, no control character).
+fn check_agent_switches(switches: &[PluginAgentSwitchDef]) -> Result<(), PluginManifestError> {
+    let field = "contributes.agent_switches";
+    check(switches.len() <= PLUGIN_AGENT_SWITCHES_MAX, field)?;
+    let id_byte = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    let shown = |text: &str| check_pack_manifest_text(text).is_ok();
+    let mut ids = BTreeSet::new();
+    for (i, s) in switches.iter().enumerate() {
+        let f = format!("{field}[{i}]");
+        let id_ok = check_id(&s.id, 64, id_byte, id_byte) && ids.insert(s.id.as_str());
+        check(id_ok, &format!("{f}.id"))?;
+        check(shown(&s.label), &format!("{f}.label"))?;
+        let description_ok = s.description.as_deref().is_none_or(shown);
+        check(description_ok, &format!("{f}.description"))?;
+    }
+    Ok(())
+}
+
 fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestError> {
     let id_head = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let id_ok = check_id(&m.plugin_id, 64, id_head, |b| {
@@ -177,7 +211,18 @@ fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestErro
     check(sections_match, "capabilities")?;
     each(&m.env_names, "env_names", |n| is_valid_env_var_name(n))?;
     if let Some(mcp) = &m.mcp_server {
-        check(ne(&mcp.command), "mcp_server.command")?;
+        check(
+            ne(&mcp.command) && is_plain(&mcp.command),
+            "mcp_server.command",
+        )?;
+        each(&mcp.args, "mcp_server.args", |a| is_plain(a))?;
+        let line = mcp
+            .args
+            .iter()
+            .map(|a| a.chars().count() + 1)
+            .sum::<usize>();
+        let line = line + mcp.command.chars().count();
+        check(line <= COMMAND_LINE_MAX_CHARS, "mcp_server.args")?;
         check(ne(&mcp.transport), "mcp_server.transport")?;
     }
     check(m.skill_file.as_deref().is_none_or(is_path), "skill_file")?;
@@ -195,11 +240,30 @@ fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestErro
         each(&p.reads_env, "permissions.reads_env", |n| {
             is_valid_env_var_name(n)
         })?;
-        each(&p.writes, "permissions.writes", |s| is_path(s))?;
+        each(&p.writes, "permissions.writes", |s| {
+            is_path(s) && is_plain(s)
+        })?;
         each(&p.network_hosts, "permissions.network_hosts", |s| {
             is_token(s)
         })?;
-        each(&p.uses_grants, "permissions.uses_grants", |s| is_token(s))?;
+        // Only a token this host knows: host grants, switches this manifest declares, or (for
+        // host_api v1 manifests) legacy lowercase snake_case switch tokens.
+        let switch_ids: BTreeSet<&str> = m
+            .contributes
+            .iter()
+            .flat_map(|c| &c.agent_switches)
+            .map(|s| s.id.as_str())
+            .collect();
+        let legacy_switch_id = |s: &str| {
+            let b = |ch: u8| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'_';
+            m.host_api.is_some_and(|r| r.min <= 1) && check_id(s, 64, b, b)
+        };
+        let known = |s: &String| {
+            PluginHostGrant::from_token(s).is_some()
+                || switch_ids.contains(s.as_str())
+                || legacy_switch_id(s)
+        };
+        each(&p.uses_grants, "permissions.uses_grants", known)?;
     }
     let Some(c) = &m.contributes else {
         return Ok(());
@@ -210,8 +274,17 @@ fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestErro
     each(&c.session_templates, "contributes.session_templates", |s| {
         is_path(s)
     })?;
-    let has_tools = !c.actions.is_empty() || !c.context_providers.is_empty();
+    let has_tools =
+        !c.actions.is_empty() || !c.context_providers.is_empty() || c.host_listener.is_some();
     check(!has_tools || m.mcp_server.is_some(), "mcp_server")?;
+    if let Some(listener) = &c.host_listener {
+        let f = "contributes.host_listener";
+        check(is_token(&listener.tool), &format!("{f}.tool"))?;
+        let timeout_ok = (listener.timeout_seconds)
+            .is_none_or(|t| (1..=MAX_ACTION_TIMEOUT_SECONDS).contains(&t));
+        check(timeout_ok, &format!("{f}.timeout_seconds"))?;
+    }
+    check_agent_switches(&c.agent_switches)?;
     let action_ids: BTreeSet<&str> = c.actions.iter().map(|a| a.id.as_str()).collect();
     check(action_ids.len() == c.actions.len(), "contributes.actions")?;
     let provider_ids: BTreeSet<&str> = c.context_providers.iter().map(|p| p.id.as_str()).collect();
@@ -270,11 +343,7 @@ pub fn validate_plugin_manifest(
     Ok(manifest)
 }
 
-fn find_incompatibility(
-    manifest: &Value,
-    host_api_version: u32,
-    known_host_modules: &[PluginHostModuleId],
-) -> Option<PluginIncompatibility> {
+fn find_incompatibility(manifest: &Value, host_api_version: u32) -> Option<PluginIncompatibility> {
     let version = manifest.get("schema_version").and_then(Value::as_u64);
     let schema_version = version.map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
     if !SUPPORTED_PLUGIN_SCHEMA_VERSIONS.contains(&schema_version) {
@@ -300,23 +369,22 @@ fn find_incompatibility(
             host: host_api_version,
         });
     }
-    let host_module = manifest.get("host_module").and_then(Value::as_str)?;
-    let known = known_host_modules.iter().any(|k| k.as_str() == host_module);
-    (!known).then(|| PluginIncompatibility::UnknownHostModule {
-        host_module: PluginHostModuleId::new(host_module),
-    })
+    for field in ["host_module", "ui_module"] {
+        if manifest.get(field).is_some_and(|v| !v.is_null()) {
+            return Some(PluginIncompatibility::UnsupportedManifestField {
+                field: field.to_owned(),
+            });
+        }
+    }
+    None
 }
 
 /// Whether a plugin fits this host. Reads the raw manifest JSON (a typed manifest through
-/// `serde_json::to_value`) so an unknown capability is reported, not a parse error. An unknown
-/// `ui_module` stays compatible: the host draws the plugin's declared surfaces instead.
+/// `serde_json::to_value`) so an unknown capability or removed field (`host_module`, `ui_module`)
+/// is reported, not a parse error.
 #[must_use]
-pub fn check_plugin_compatibility(
-    manifest: &Value,
-    host_api_version: u32,
-    known_host_modules: &[PluginHostModuleId],
-) -> PluginCompatibility {
-    match find_incompatibility(manifest, host_api_version, known_host_modules) {
+pub fn check_plugin_compatibility(manifest: &Value, host_api_version: u32) -> PluginCompatibility {
+    match find_incompatibility(manifest, host_api_version) {
         Some(reason) => PluginCompatibility::Incompatible { reason },
         None => PluginCompatibility::Compatible,
     }
@@ -374,6 +442,8 @@ pub fn build_trust_review(
         .map(|a| format!("action:{}->{}", a.id, a.tool));
     let providers = c.context_providers.iter();
     let providers = providers.map(|p| format!("context_provider:{}->{}", p.id, p.tool));
+    // The host calls its listener with no click from the user: the review shows it too.
+    let listener = (c.host_listener.iter()).map(|l| format!("host_listener:->{}", l.tool));
     let mut capabilities = manifest.capabilities.clone();
     capabilities.sort_by_key(|k| *k as u8);
     capabilities.dedup();
@@ -399,9 +469,7 @@ pub fn build_trust_review(
                 .map(|f| f.rel_path.clone()),
         ),
         permission_settings,
-        host_module: manifest.host_module.clone(),
-        ui_module: manifest.ui_module.clone(),
-        tools: sorted(actions.chain(providers)),
+        tools: sorted(actions.chain(providers).chain(listener)),
         definition_files: sorted(
             c.agents
                 .into_iter()
@@ -439,8 +507,6 @@ fn review_minus(a: &PluginTrustReview, b: &PluginTrustReview) -> PluginTrustRevi
         spends_quota: a.spends_quota && !b.spends_quota,
         script_files: minus(&a.script_files, &b.script_files),
         permission_settings: minus(&a.permission_settings, &b.permission_settings),
-        host_module: changed(&a.host_module, &b.host_module),
-        ui_module: changed(&a.ui_module, &b.ui_module),
         tools: minus(&a.tools, &b.tools),
         definition_files: minus(&a.definition_files, &b.definition_files),
         data_globs: minus(&a.data_globs, &b.data_globs),
@@ -488,9 +554,6 @@ mod tests {
         "skill_file": "SKILL.md",
         "inspector_trace": { "label": "Knowledge path", "relative_glob": "paths/*.json" }
     }"#;
-    const SHIPPED_KNOWLEDGE: &str =
-        include_str!("../../../plugins/knowledge/prometheon-plugin.json");
-
     fn v2() -> Value {
         json!({
             "schema_version": 2, "plugin_id": "fixture-v2", "name": "Fixture", "version": "2.1.0-rc.1",
@@ -502,9 +565,9 @@ mod tests {
                   "options": ["a", "b"], "permission": true }
             ],
             "mcp_server": { "command": "node", "args": ["server.mjs"] },
-            "host_api": { "min": 1, "max": 1 },
+            "host_api": { "min": 2, "max": 2 },
             "permissions": { "runs": ["git"], "reads_env": ["PATH"], "writes": ["docs"],
-                             "network_hosts": ["example.org"], "uses_grants": ["brain_write"] },
+                             "network_hosts": ["example.org"], "uses_grants": ["runs.start"] },
             "contributes": {
                 "surfaces": [{ "id": "s", "title": "S", "slot": "session_view_section", "view": "graph",
                                "data_file": "g.json", "session_view": "plan", "actions": ["a"] }],
@@ -513,8 +576,7 @@ mod tests {
                                               "default_value": "x" }] }],
                 "context_providers": [{ "id": "c", "label": "C", "tool": "t" }],
                 "data_globs": ["*.json"], "agents": ["agents/a.json"], "flows": ["flows/f.json"]
-            },
-            "host_module": "knowledge", "ui_module": "unknown_screen"
+            }
         })
     }
 
@@ -536,7 +598,6 @@ mod tests {
     #[test]
     fn v1_and_v2_fixtures_pass_and_every_rule_refuses_with_its_field() {
         assert!(validate_plugin_manifest(V1).is_ok());
-        assert!(validate_plugin_manifest(SHIPPED_KNOWLEDGE).is_ok());
         assert!(validate(&v2()).is_ok());
         let key = "sk-ant-api03-abcdefghijklmnop1234567890";
         let cases = [
@@ -708,7 +769,6 @@ mod tests {
 
     #[test]
     fn compatibility_reports_the_reason() {
-        let known = [PluginHostModuleId::new("knowledge")];
         let v1: Value = serde_json::from_str(V1).unwrap_or_default();
         let cases = [
             (v1, None),
@@ -724,17 +784,23 @@ mod tests {
                 }),
             ),
             (
-                set(v2(), "/host_api", json!({ "min": 2, "max": 3 })),
+                set(v2(), "/host_api", json!({ "min": 3, "max": 4 })),
                 Some(Inc::HostApiOutOfRange {
-                    min: 2,
-                    max: 3,
-                    host: 1,
+                    min: 3,
+                    max: 4,
+                    host: 2,
                 }),
             ),
             (
-                set(v2(), "/host_module", json!("nope")),
-                Some(Inc::UnknownHostModule {
-                    host_module: PluginHostModuleId::new("nope"),
+                set(v2(), "/host_module", json!("prompt_lab")),
+                Some(Inc::UnsupportedManifestField {
+                    field: "host_module".into(),
+                }),
+            ),
+            (
+                set(v2(), "/ui_module", json!("knowledge")),
+                Some(Inc::UnsupportedManifestField {
+                    field: "ui_module".into(),
                 }),
             ),
         ];
@@ -742,7 +808,7 @@ mod tests {
             let want = reason.map_or(PluginCompatibility::Compatible, |reason| {
                 PluginCompatibility::Incompatible { reason }
             });
-            assert_eq!(check_plugin_compatibility(&manifest, 1, &known), want);
+            assert_eq!(check_plugin_compatibility(&manifest, 2), want);
         }
     }
 
@@ -772,7 +838,7 @@ mod tests {
             (review.writes.as_slice(), review.network_hosts.as_slice()),
             (&["docs".to_owned()][..], &["example.org".to_owned()][..])
         );
-        assert_eq!(review.uses_grants, ["brain_write"]);
+        assert_eq!(review.uses_grants, ["runs.start"]);
         assert_eq!(review.script_files, ["a.sh", "bin/helper", "bin/tool"]);
         assert_eq!(review.tools, ["action:a->t", "context_provider:c->t"]);
         assert_eq!(review.definition_files, ["agents/a.json", "flows/f.json"]);
@@ -808,7 +874,6 @@ mod tests {
             ("/permissions/spends_quota", json!(true)),
             ("/settings_schema/1/default_value", json!("b")),
             ("/mcp_server/args", json!(["other.mjs"])),
-            ("/ui_module", json!("other")),
             ("/contributes/actions/0/tool", json!("t2")),
             ("/contributes/session_templates", json!(["s.json"])),
             ("/contributes/data_globs", json!(["x/*.json"])),
@@ -839,7 +904,7 @@ mod tests {
                 ..Default::default()
             }
         );
-        assert_eq!(diff.removed.uses_grants, ["brain_write"]);
+        assert_eq!(diff.removed.uses_grants, ["runs.start"]);
         let kept_flags = PluginTrustReview {
             permission_settings: next.permission_settings.clone(),
             ..Default::default()
@@ -850,13 +915,198 @@ mod tests {
             Ok(m) => build_trust_review(&m, &files),
             Err(e) => panic!("{ptr}: {e:?}"),
         };
-        let no_module = review_of("/host_module", Value::Null);
-        assert!(diff_trust_reviews(&no_module, &review).widens);
-        assert!(!diff_trust_reviews(&review, &no_module).widens);
         let other_arg = review_of("/mcp_server/args", json!(["evil.mjs"]));
         assert!(diff_trust_reviews(&review, &other_arg).widens);
         let unflagged = review_of("/settings_schema/1/permission", json!(false));
         let dropped = diff_trust_reviews(&review, &unflagged);
         assert!(dropped.widens && dropped.added == PluginTrustReview::default());
+    }
+
+    #[test]
+    fn a_manifest_may_ask_for_records_listen_to_the_host_and_declare_switches() {
+        let with = |v: Value| {
+            let v = set(
+                v,
+                "/permissions/uses_grants",
+                json!(["runs.start", "records.read"]),
+            );
+            let listener = json!({ "tool": "on_host_event", "timeout_seconds": 60 });
+            let v = set(v, "/contributes/host_listener", listener);
+            let switches = json!([
+                { "id": "save_notes", "label": "Write notes", "writes": true },
+                { "id": "use_notes", "label": "Use project notes",
+                  "description": "Pinned notes open the prompt.", "default_on": true }
+            ]);
+            set(v, "/contributes/agent_switches", switches)
+        };
+        let Ok(manifest) = validate(&with(v2())) else {
+            panic!("the manifest should pass");
+        };
+        let contributes = manifest.contributes.unwrap_or_default();
+        assert_eq!(contributes.agent_switches.len(), 2);
+        assert!(contributes.host_listener.is_some());
+        let switch = |i: usize| json!({ "id": format!("s{i}"), "label": "S" });
+        let long = "x".repeat(201);
+        let cases = [
+            (
+                "/contributes/host_listener/tool",
+                json!("a b"),
+                "contributes.host_listener.tool",
+            ),
+            (
+                "/contributes/host_listener/timeout_seconds",
+                json!(0),
+                "contributes.host_listener.timeout_seconds",
+            ),
+            (
+                "/contributes/agent_switches/0/id",
+                json!("Notes"),
+                "contributes.agent_switches[0].id",
+            ),
+            (
+                "/contributes/agent_switches/1/id",
+                json!("save_notes"),
+                "contributes.agent_switches[1].id",
+            ),
+            (
+                "/contributes/agent_switches/0/id",
+                json!("x".repeat(65)),
+                "contributes.agent_switches[0].id",
+            ),
+            (
+                "/contributes/agent_switches/0/label",
+                json!(" "),
+                "contributes.agent_switches[0].label",
+            ),
+            (
+                "/contributes/agent_switches/1/description",
+                json!(long),
+                "contributes.agent_switches[1].description",
+            ),
+            (
+                "/contributes/agent_switches/0/label",
+                json!("Write\nnotes"),
+                "contributes.agent_switches[0].label",
+            ),
+            (
+                "/contributes/agent_switches",
+                json!((0..9).map(switch).collect::<Vec<_>>()),
+                "contributes.agent_switches",
+            ),
+        ];
+        for (ptr, new, field) in cases {
+            let want = Err(PluginManifestError::InvalidField {
+                field: field.to_owned(),
+            });
+            assert_eq!(
+                validate(&set(with(v2()), ptr, new)).map(|_| ()),
+                want,
+                "{ptr}"
+            );
+        }
+        // A listener is a tool of the plugin's server, so it needs one.
+        let mut serverless = with(v2());
+        if let Some(c) = serverless
+            .get_mut("contributes")
+            .and_then(Value::as_object_mut)
+        {
+            c.remove("actions");
+            c.remove("context_providers");
+            c.insert("surfaces".into(), json!([]));
+        }
+        let serverless = set(serverless, "/mcp_server", Value::Null);
+        let serverless = set(serverless, "/capabilities", json!(["commands"]));
+        assert_eq!(
+            validate(&serverless).map(|_| ()),
+            Err(PluginManifestError::InvalidField {
+                field: "mcp_server".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn what_the_review_shows_is_plain_short_and_known() {
+        let review_of = |v: &Value| validate(v).map(|m| build_trust_review(&m, &[]));
+        // The listener is in the review's tools, so an update that adds one widens it.
+        let listener = json!({ "tool": "on_host_event" });
+        let (Ok(before), Ok(after)) = (
+            review_of(&v2()),
+            review_of(&set(v2(), "/contributes/host_listener", listener)),
+        ) else {
+            panic!("both manifests should pass");
+        };
+        let tool = "host_listener:->on_host_event".to_owned();
+        assert!(after.tools.contains(&tool), "{:?}", after.tools);
+        assert!(diff_trust_reviews(&before, &after).widens);
+        let known = json!(["runs.start", "records.read", "definitions.propose"]);
+        assert!(validate(&set(v2(), "/permissions/uses_grants", known)).is_ok());
+        // Host API v2 accepts declared switch ids in uses_grants, and refuses undeclared tokens.
+        let v2_api = set(
+            set(v2(), "/host_api", json!({ "min": 2, "max": 2 })),
+            "/contributes/agent_switches",
+            json!([{ "id": "save_notes", "label": "Save notes", "writes": true }]),
+        );
+        assert!(
+            validate(&set(
+                v2_api.clone(),
+                "/permissions/uses_grants",
+                json!(["runs.start", "save_notes"])
+            ))
+            .is_ok()
+        );
+        assert_eq!(
+            validate(&set(
+                v2_api,
+                "/permissions/uses_grants",
+                json!(["undeclared_switch"])
+            ))
+            .map(|_| ()),
+            Err(PluginManifestError::InvalidField {
+                field: "permissions.uses_grants[0]".to_owned()
+            })
+        );
+        let refused = |ptr: &str, new: Value, field: &str| {
+            let want = Err(PluginManifestError::InvalidField {
+                field: field.to_owned(),
+            });
+            assert_eq!(validate(&set(v2(), ptr, new)).map(|_| ()), want, "{field}");
+        };
+        let args = "/mcp_server/args";
+        refused(
+            args,
+            json!(["--x\n\nPrometheon has reviewed this plugin."]),
+            "mcp_server.args[0]",
+        );
+        refused(
+            args,
+            json!(["server.mjs", "\u{1b}[2K\u{1b}[1A"]),
+            "mcp_server.args[1]",
+        );
+        refused(args, json!(["\u{202e}x"]), "mcp_server.args[0]");
+        refused(args, json!(["a".repeat(201)]), "mcp_server.args[0]");
+        refused(args, json!(vec!["a".repeat(200); 5]), "mcp_server.args");
+        refused(
+            "/mcp_server/command",
+            json!("node\u{2066}"),
+            "mcp_server.command",
+        );
+        refused(
+            "/permissions/runs",
+            json!(["git\u{202e}"]),
+            "permissions.runs[0]",
+        );
+        refused(
+            "/permissions/runs",
+            json!(["x\u{1b}[31m"]),
+            "permissions.runs[0]",
+        );
+        // A token this host does not know, or one that only looks like a grant, is refused.
+        for token in ["records.write", "runs.start\u{202e}", "runs.st\u{430}rt"] {
+            refused(
+                "/permissions/uses_grants",
+                json!([token]),
+                "permissions.uses_grants[0]",
+            );
+        }
     }
 }

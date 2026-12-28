@@ -13,7 +13,7 @@ use flow_contracts::{
     RoundDeliveryReport, RoundReport, SessionCard, SessionCheckpoint, TurnOutputRecord,
 };
 
-use crate::{collect_secret_pattern_hits, prompt_lab::backtick_fence};
+use crate::{collect_secret_pattern_hits, prompt_history::backtick_fence};
 
 /// What a text of the report becomes when it still looks like a key once the caller's mask ran.
 pub const ROUND_REPORT_WITHHELD: &str = "[withheld: it looked like a secret]";

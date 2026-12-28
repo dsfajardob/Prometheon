@@ -99,7 +99,8 @@ async fn install(
     preview: &Value,
 ) -> TestResult<(StatusCode, Value)> {
     let req = json!({ "source": source, "approved_review_hash": preview["review_hash"],
-                      "expected_pin": preview["pin"] });
+                      "expected_pin": preview["pin"],
+                      "confirmed_notice_hash": preview["notice"]["notice_hash"] });
     call(d, Method::POST, "/api/plugins/install", Some(req)).await
 }
 
@@ -174,10 +175,9 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
     let d = boot(data.path(), Arc::new(NoClis)).await?;
     let before = files_under(data.path());
 
-    // AC1/AC2: bundled plugins are available, not installed; a GET writes nothing.
+    // AC1/AC2: core ships no bundled plugins; a GET writes nothing.
     let listed = list(&d).await?;
-    assert!(listed.installed.is_empty() && !listed.available.is_empty());
-    assert!(listed.available.iter().all(|e| e.record.is_none()));
+    assert!(listed.installed.is_empty() && listed.available.is_empty());
     assert_eq!(files_under(data.path()), before, "a GET writes nothing");
 
     // AC3/AC4 on a local folder: the install must match the previewed hash and pin.
@@ -761,6 +761,13 @@ async fn update_roll_back_and_uninstall_with_data_cleanup() -> TestResult {
     );
     let mut approve = approve;
     approve["expected_pin"] = diff["to_pin"].clone();
+    let (status, body) = update(&d, approve.clone()).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::CONFLICT, "notice_not_confirmed"),
+        "a new version shows its notice again"
+    );
+    approve["confirmed_notice_hash"] = diff["notice"]["notice_hash"].clone();
     let (status, applied) = update(&d, approve).await?;
     assert_eq!(status, StatusCode::OK, "{applied}");
     assert_eq!(
@@ -803,7 +810,8 @@ async fn update_roll_back_and_uninstall_with_data_cleanup() -> TestResult {
         json!({ "added": empty, "removed": empty, "widens": false })
     );
     let approve = json!({ "apply": true, "approved_review_hash": edit["review_hash"],
-                          "expected_pin": edit["to_pin"] });
+                          "expected_pin": edit["to_pin"],
+                          "confirmed_notice_hash": edit["notice"]["notice_hash"] });
     for _ in 0..2 {
         // The second apply changes nothing and keeps the pin to roll back to.
         let (status, again) = update(&d, approve.clone()).await?;

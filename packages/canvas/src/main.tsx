@@ -5,6 +5,7 @@ import {
   createCatalogApiClient,
   createConversationsApiClient,
   createInvocationsApiClient,
+  createLanguagesApiClient,
   createLimitsApiClient,
   createPluginsApiClient,
   createStorageApiClient,
@@ -24,12 +25,14 @@ import { startPluginsSearch } from './settings/builtinSections';
 import { ThemePackProvider } from './settings/ThemePackProvider';
 import './styles.css';
 
-// One worker client and one themes client for the app; preferences and the saved theme copy apply
-// before the first render so every screen reads them without flashing. A failed read leaves defaults.
+// One worker client, one themes client, and one languages client for the app; preferences, the
+// saved theme copy, and installed language packs apply before the first render so every screen
+// reads them without flashing. A failed read leaves defaults in place.
 const apiBaseUrl = resolveApiBaseUrl();
 const workerClient = createWorkerApiClient(apiBaseUrl);
 const themesClient = createThemesApiClient(apiBaseUrl);
-startApplyingSettings(workerClient, themesClient);
+const languagesClient = createLanguagesApiClient(apiBaseUrl);
+startApplyingSettings(workerClient, { themes: themesClient, languages: languagesClient });
 void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
 // The plugin list, so the Settings search finds plugins by name from the start.
 startPluginsSearch(createPluginsApiClient(apiBaseUrl));

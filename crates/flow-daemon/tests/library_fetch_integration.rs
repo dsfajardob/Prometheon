@@ -116,13 +116,14 @@ fn oversized_files_have_none_content_and_builtin_plugins_discover_knowledge() ->
     assert!(skill.content.is_some());
 
     let data_dir = temp.path().join("data");
-    let repo_plugins_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let store = LibraryConfigStore::with_plugins_dir(&data_dir, &repo_plugins_dir);
+    let fixture_plugins_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins");
+    let store = LibraryConfigStore::with_plugins_dir(&data_dir, &fixture_plugins_dir);
     let discovered = store.discover_builtin_plugin_sources();
-    assert!(!discovered.is_empty(), "expected built-in plugins in repo");
+    assert!(!discovered.is_empty(), "expected fixture plugins in dir");
 
     let caps = test_capabilities();
-    let mut found_knowledge = false;
+    let mut found_fixture = false;
     for (record, dir) in &discovered {
         assert_eq!(record.kind, LibrarySourceKind::BuiltinPlugin);
         assert!(record.id.as_str().starts_with("src_builtin_"));
@@ -133,9 +134,9 @@ fn oversized_files_have_none_content_and_builtin_plugins_discover_knowledge() ->
                 && item
                     .plugin_manifest
                     .as_ref()
-                    .is_some_and(|m| m.plugin_id == "knowledge")
+                    .is_some_and(|m| m.plugin_id == "fixture-notes")
         }) {
-            found_knowledge = true;
+            found_fixture = true;
             let mut stored = record.clone();
             stored.enabled_item_ids.push(plugin.id.clone());
             store.upsert_source(stored)?;
@@ -149,8 +150,8 @@ fn oversized_files_have_none_content_and_builtin_plugins_discover_knowledge() ->
         }
     }
     assert!(
-        found_knowledge,
-        "expected plugins/knowledge/prometheon-plugin.json to be discovered as Plugin"
+        found_fixture,
+        "expected tests/fixtures/plugins/fixture-notes/prometheon-plugin.json to be discovered as Plugin"
     );
     Ok(())
 }

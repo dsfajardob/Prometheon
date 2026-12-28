@@ -15,3 +15,5 @@
 - Scratch: use only a folder named after your own task and role (e.g. `scratchpad/rev-PARTS-01/`, `scratchpad/PARTS-01/`); never `rm -rf` or write into a scratch folder you did not create.
 - Keep every `data-testid` the capture driver relies on (list in GAPS.md, KIT-01 fix row); renaming one breaks the screen captures.
 - Privacy, more: galley and faceplate `screens/03-harness-light` also show a local account path. Same rule: never copy proposal pictures.
+- Captures: always run the MAIN checkout's `/Users/davsatu313/Documents/Prometheon/prometheon/scripts/orchestration/capture.sh <your worktree> <out> <driver>` without CAPTURE_PORTS: it takes a port-set lock and picks a free set, so parallel captures never stop each other. Never kill processes on capture ports yourself.
+- Scratch lives only under /private/tmp/claude-501/s/168256980452/scratchpad/<your task>-<role>/, never inside the repo or a worktree (no `scratchpad/` folder in the checkout).

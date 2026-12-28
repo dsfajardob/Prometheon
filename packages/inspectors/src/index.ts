@@ -119,6 +119,10 @@ export type {
 } from './outputs/MediaPinOverlay';
 export { PluginViewBody, PluginViewRenderer } from './pluginViews/PluginViewRenderer';
 export type { PluginViewRendererProps } from './pluginViews/PluginViewRenderer';
+export { RunBatchCard, RunsView } from './pluginViews/RunsView';
+export type { RunBatchCardProps } from './pluginViews/RunsView';
+export { ProposalCard, ProposalsView } from './pluginViews/ProposalsView';
+export type { ProposalCardProps } from './pluginViews/ProposalsView';
 export type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
 
 /** The plugin trace panel, loaded only when a run has a plugin trace to show. */

@@ -50,8 +50,8 @@ import {
   countAgentTurnsInGraph,
   loadPluginTracePanel,
 } from '@prometheon/inspectors';
+import { activePluginSwitches } from '@prometheon/contracts';
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
-import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
 import { Button, DrawerShell, ErrorBoundary, Icon, cn, getLocale, part, toast, translate, trapTab, useFocusReturn, useI18n, useThemeSlot } from '@prometheon/ui';
 
@@ -235,7 +235,7 @@ export function LazyInspectorHost(
   const storeEdges = useFlowGraphStore((state) => state.edges);
   const storeAgents = useAgentRosterStore((state) => state.agents);
   const installedPlugins = usePluginsStore((state) => state.installed);
-  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
+  const activeSwitches = useMemo(() => activePluginSwitches(installedPlugins), [installedPlugins]);
 
   const [mode, setMode] = useState<InspectorHostMode>('inspect');
   const [selectedInspectorId, setSelectedInspectorId] = useState<string | null>(
@@ -642,8 +642,7 @@ export function LazyInspectorHost(
               invocationId: runtime?.invocationId ?? null,
               loadInvocation: invocationsClient?.getInvocation ?? null,
               loadPromptParts: promptPartsClient.invocationParts,
-              showBrainWriteGrant: activeGrants.brainWrite,
-              showKnowledgeGrant: activeGrants.knowledgeEnabled,
+              pluginSwitches: activeSwitches,
               availableFlows,
               loadFlowVersions,
               projectFolders,

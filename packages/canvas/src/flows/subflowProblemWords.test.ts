@@ -33,16 +33,4 @@ describe('subflow and interface problems in words', () => {
     for (const f of nodes) expect(formatSubflowNodeFinding(f)).toBe(subflowNodeFindingText(f));
     for (const f of iface) expect(formatFlowInterfaceFinding(f)).toBe(flowInterfaceFindingText(f));
   });
-
-  it.each([
-    [() => formatSubflowTreeFinding(tree[0]!), 'Un paso no puede ejecutar su propio flujo.'],
-    [() => formatSubflowTreeFinding(tree[1]!), '\'A\' ejecuta \'B\', que vuelve a ejecutar \'A\': un flujo no puede contenerse a sí mismo.'],
-    [() => formatSubflowTreeFinding(tree[4]!), 'Este flujo anida 4 niveles de flujos; se permiten como máximo 3.'],
-    [() => formatSubflowNodeFinding(nodes[1]!), '\'Run\' pasa a su flujo \'{later.text}\': \'later\' se ejecuta en un paso posterior, \'Ship\', así que aún no ha devuelto nada.'],
-    [() => formatSubflowNodeFinding(nodes[2]!), '\'Run\' pasa \'spec\': Nombra un valor.'],
-    [() => formatFlowInterfaceFinding(iface[2]!), 'Este flujo devuelve \'spec\': No hay ningún agente ni nodo de código \'x\' en este flujo, o está desactivado.'],
-  ])('in Spanish (%#)', (say, text) => {
-    setLocale('es');
-    expect(say()).toBe(text);
-  });
 });

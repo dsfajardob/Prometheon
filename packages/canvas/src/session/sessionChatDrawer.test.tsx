@@ -11,7 +11,6 @@ import {
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
 import { makeHarnessOverviewsFromDefinitions, makeSession, makeTurn } from '@prometheon/domain/testing';
-import { setLocale } from '@prometheon/ui';
 import { SessionChatDrawer, SessionChatToggle } from './SessionChatDrawer';
 import type { ChatDrafts } from './SessionChatDrawer';
 import { SessionWorkspace } from './SessionWorkspace';
@@ -660,30 +659,5 @@ describe('Session chat drawer (1440x900)', () => {
     fireEvent.keyDown(composer(), { key: 'Escape' });
     expect(screen.queryByTestId('session-chat-drawer')).toBeNull();
     expect(document.activeElement).toBe(toggle);
-  });
-});
-
-describe('Session chat drawer in Spanish (LANGUAGE-08)', () => {
-  it('words its chrome in Spanish and keeps the messages and names as written', async () => {
-    setLocale('es');
-    try {
-      const stored = [[message('cmg_1', { content: 'Ship the plot first.' }), message('cmg_2', { role: 'agent', agent_node_id: 'agent-dev', content: 'Done: the plot renders.' })]];
-      await renderDrawer(fakeClient(notDispatched, stored));
-      await screen.findByText('Done: the plot renders.');
-      const cases: readonly (readonly [string | null, string])[] = [
-        [screen.getByTestId('chat-new-thread').getAttribute('aria-label'), 'Nuevo chat'],
-        [composer().getAttribute('placeholder'), 'Escribe un mensaje. Empieza con @ para preguntar a un agente.'],
-        [screen.getByTestId('chat-feed').getAttribute('aria-label'), 'Mensajes'],
-        [within(screen.getByTestId('chat-message-cmg_1')).getByText('Tú').textContent, 'Tú'],
-        [within(screen.getByTestId('chat-message-cmg_2')).getByText('Developer').textContent, 'Developer'],
-        [screen.getByText('Ship the plot first.').textContent, 'Ship the plot first.'],
-      ];
-      for (const [written, expected] of cases) expect(written).toBe(expected);
-      type('x'.repeat(41));
-      fireEvent.click(screen.getByTestId('chat-send'));
-      expect(await screen.findByText('Un mensaje admite como máximo 40 caracteres.')).toBeTruthy();
-    } finally {
-      setLocale(null);
-    }
   });
 });

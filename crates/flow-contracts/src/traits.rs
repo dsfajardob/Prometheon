@@ -17,11 +17,10 @@ use crate::{
     FlowValue, GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
     HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
-    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PluginHostModuleId,
-    PluginId, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch,
-    SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview,
-    TakeBackRequest, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, TrackedProcessRecord,
-    UndeliveredBranch, WorkspacePaths,
+    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus,
+    RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent,
+    StreamSource, TakeBackOutcome, TakeBackPreview, TakeBackRequest, TokenUsage, ToolCaller,
+    ToolEndpoint, ToolWiring, TrackedProcessRecord, UndeliveredBranch, WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -775,74 +774,6 @@ pub trait AgentToolTransport: Send + Sync {
     /// Pure. How a run reaches the tool service through this transport. It never sees the
     /// ticket: it names the variable, and the adapter sets the value on the process it spawns.
     fn wiring(&self, endpoint: &ToolEndpoint, tools: &[AgentToolName]) -> ToolWiring;
-}
-
-/// Where a host module acts: the plugin that turned it on and, for a project, that project's
-/// workspace. The module keeps its records only in that plugin's data folder there
-/// (`WorkspacePaths::plugin_data_dir`), never in a store table or in the app's data folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HostModuleScope {
-    pub plugin_id: PluginId,
-    /// `None` for an app-wide call.
-    pub workspace_root: Option<PathBuf>,
-}
-
-/// A tool a host module offers to agents, as the tool service lists it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HostModuleToolSpec {
-    pub name: String,
-    pub description: String,
-    /// JSON schema of the arguments.
-    pub input_schema: serde_json::Value,
-}
-
-/// A first-party feature compiled into the host (D-073): dormant, with no route, tool or hook,
-/// until an installed, approved and compatible plugin that names it (`host_module`) is on.
-#[async_trait]
-pub trait PluginHostModule: Send + Sync {
-    /// The host's router type (this crate names no web framework).
-    type Routes;
-
-    fn module_id(&self) -> PluginHostModuleId;
-
-    /// Mounted under `/api/modules/{module id}`, behind the host's enablement gate.
-    fn router(&self) -> Self::Routes;
-
-    /// Routes that only stop work this module already started, mounted beside [`Self::router`]
-    /// without the enablement gate, so turning the plugin off never leaves that work unstoppable.
-    /// They start nothing and write nothing, and refuse like the gate when there is nothing of
-    /// theirs to stop.
-    fn stop_router(&self) -> Option<Self::Routes> {
-        None
-    }
-
-    /// Offered through the tool service to an agent whose node has the plugin on.
-    fn tool_specs(&self) -> Vec<HostModuleToolSpec> {
-        Vec::new()
-    }
-
-    /// Answers a call of one of [`Self::tool_specs`].
-    ///
-    /// The host bounds the call with a timeout by dropping its future, so it must be safe to
-    /// cancel at any await, must never block the thread, and must not leave detached work
-    /// (`tokio::spawn` / `spawn_blocking`) running after it returns or is dropped.
-    async fn call_tool(
-        &self,
-        _scope: &HostModuleScope,
-        name: &str,
-        _args: serde_json::Value,
-    ) -> ContractResult<serde_json::Value> {
-        Err(ContractError::InvalidInput(format!("no tool '{name}'")))
-    }
-
-    /// Called once after a session's end is committed, when the plugin is on for its project.
-    async fn on_session_ended(
-        &self,
-        _scope: &HostModuleScope,
-        _session_id: &SessionId,
-    ) -> ContractResult<()> {
-        Ok(())
-    }
 }
 
 /// Keeps the computer awake for as long as it lives. The computer may sleep again when every

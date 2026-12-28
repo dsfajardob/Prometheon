@@ -452,7 +452,8 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     let shown: serde_json::Value = serde_json::from_slice(&shown)?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let (install_st, _) =
         send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
     assert_eq!(install_st, StatusCode::CREATED);
@@ -466,25 +467,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     assert_eq!(enable_st, StatusCode::NO_CONTENT);
-    // The Prompt Lab's host module on for the project, so its gated GETs are audited too.
-    let lab_pkg = tmp.path().join("lab_pkg");
-    tokio::fs::create_dir_all(&lab_pkg).await?;
-    let lab = json!({ "schema_version": 2, "plugin_id": "prompt-lab", "name": "Lab", "version": "1.0.0",
-        "description": "Lab", "capabilities": [], "env_names": [], "settings_schema": [], "host_module": "prompt_lab" });
-    std::fs::write(lab_pkg.join("prometheon-plugin.json"), lab.to_string())?;
-    let source = json!({ "kind": "local_folder", "path": lab_pkg });
-    let preview = Some(source.clone());
-    let (_, shown) = send_raw(&daemon, Method::POST, "/api/plugins/preview", preview).await?;
-    let shown: serde_json::Value = serde_json::from_slice(&shown)?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
-    let (lab_st, _) =
-        send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
-    assert_eq!(lab_st, StatusCode::CREATED);
-    let enable =
-        json!({ "scope": { "kind": "project", "workspace": project.root_path }, "enabled": true });
-    let lab_on = "/api/plugins/prompt-lab/enablement";
-    let (lab_st, _) = send_raw(&daemon, Method::PUT, lab_on, Some(enable)).await?;
-    assert_eq!(lab_st, StatusCode::NO_CONTENT);
     let plugin_data = WorkspacePaths::of(&project.root_path)
         .plugin_data_dir("echo-plugin")
         .ok_or("plugin data dir")?;
@@ -1472,6 +1454,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/invocations",
+            format!("/api/projects/{}/invocations", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/invocations/{id}",
             "/api/invocations/inv_missing".to_owned(),
             StatusCode::NOT_FOUND,
@@ -1525,6 +1512,61 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/plugins/{id}/data-usage",
             "/api/plugins/fixture-notes/data-usage".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/grants",
+            format!("/api/plugins/echo-plugin/grants?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/run-batches",
+            format!(
+                "/api/plugins/echo-plugin/run-batches?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugin-run-batches",
+            format!("/api/plugin-run-batches?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing?project_id={}",
+                project.id
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}/output",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing/output?project_id={}&key=a",
+                project.id
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}/ws",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing/ws?project_id={}",
+                project.id
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/plugins/{id}/proposals",
+            format!(
+                "/api/plugins/echo-plugin/proposals?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugin-proposals",
+            format!("/api/plugin-proposals?project_id={}", project.id),
             StatusCode::OK,
         ),
         (
@@ -1726,6 +1768,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/themes/raw_audit/raw/{raw_css_hash}.css"),
             StatusCode::OK,
         ),
+        (
+            "/api/languages",
+            "/api/languages".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/languages/{tag}",
+            "/api/languages/es".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/languages/{tag}/catalog",
+            "/api/languages/es/catalog".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
     ];
 
     let covered: BTreeSet<String> = cases.iter().map(|(p, _, _)| (*p).to_owned()).collect();
@@ -1734,16 +1791,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         discover_source_get_routes()?,
         "every daemon GET route must be listed"
     );
-    // Host module GETs, behind their module's gate (outside the scan of `src/*.rs` above).
-    let module_cases: Vec<(&str, String, StatusCode)> = vec![(
-        "/api/modules/prompt_lab/proposals",
-        format!(
-            "/api/modules/prompt_lab/proposals?project_id={}&session_id={}",
-            project.id, session.id
-        ),
-        StatusCode::OK,
-    )];
-    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
+    for (pattern, uri, expected) in &cases {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "GET {pattern} ({uri})");
     }
@@ -1795,7 +1843,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .collect();
     assert_eq!(after_project, expected_project, "GET touched project_dir");
     let warm_before_project = snapshot_tree(&project_dir)?;
-    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
+    for (pattern, uri, expected) in &cases {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "warm GET {pattern} ({uri})");
     }

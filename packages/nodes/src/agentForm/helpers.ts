@@ -187,7 +187,7 @@ export function createInitialFormValues(
       archived: defaultUi.archived,
       iconGlyph: '*',
       iconColor: 'rose',
-      brainWrite: defaultUi.brain_write,
+      plugins: undefined,
       stopOnRepeat: defaultUi.stop_on_repeat,
       fallbackModels: [...defaultUi.fallback_models],
       fallbackWhenJudging: defaultUi.fallback_when_judging,
@@ -346,7 +346,7 @@ export function createInitialFormValues(
     archived: uiMeta.archived,
     iconGlyph: uiMeta.icon_glyph ?? '*',
     iconColor: uiMeta.icon_color ?? 'rose',
-    brainWrite: uiMeta.brain_write,
+    plugins: uiMeta.plugins != null ? { ...uiMeta.plugins } : undefined,
     stopOnRepeat: uiMeta.stop_on_repeat,
     fallbackModels: [...uiMeta.fallback_models],
     fallbackWhenJudging: uiMeta.fallback_when_judging,
@@ -530,7 +530,6 @@ export function buildSubmissionPayload(
     archived: values.archived,
     icon_glyph: values.iconGlyph.trim().length > 0 ? values.iconGlyph : null,
     icon_color: values.iconColor.trim().length > 0 ? values.iconColor : null,
-    brain_write: values.brainWrite,
     stop_on_repeat: values.stopOnRepeat,
     fallback_models: [...values.fallbackModels],
     fallback_when_judging: values.fallbackWhenJudging,
@@ -553,6 +552,14 @@ export function buildSubmissionPayload(
     ...(values.envNames.length > 0 || existingUiMeta?.env_names !== undefined ? { env_names: [...values.envNames] } : {}),
     ...(existingUiMeta?.sort_index !== undefined ? { sort_index: existingUiMeta.sort_index } : {}),
     ...(values.avatarFile !== null || existingUiMeta?.avatar_file !== undefined ? { avatar_file: values.avatarFile } : {}),
+    ...(values.plugins !== undefined
+      ? { plugins: { ...values.plugins } }
+      : existingUiMeta?.plugins !== undefined
+        ? { plugins: null }
+        : {}),
+    ...(existingUiMeta?.coordinator_commands !== undefined
+      ? { coordinator_commands: existingUiMeta.coordinator_commands }
+      : {}),
   };
 
   const outputContract =

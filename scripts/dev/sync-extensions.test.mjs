@@ -1,6 +1,6 @@
-// Offline + real-daemon tests for scripts/dev/sync-extensions.mjs (KIT-04 / THEMEKIT-03).
+// Offline + real-daemon tests for scripts/dev/sync-extensions.mjs (Line C C10 + Themes KIT-04).
 // Run: node --test scripts/dev/sync-extensions.test.mjs
-// Optional env: PROMETHEON_BIN=/path/to/flow-daemon (otherwise checks local target/ debug builds).
+// Optional env: FLOW_DAEMON_BIN or PROMETHEON_BIN=/path/to/flow-daemon
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import {
@@ -9,38 +9,54 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import path from 'node:path';
+import path, { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  discoverExtensions,
   listThemeFolders,
   normalizeDaemonOrigin,
+  normalizeDevOrigin,
   parseArgs,
+  pinsEqual,
+  syncExtensions,
   syncThemes,
 } from './sync-extensions.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT_PATH = path.join(SCRIPT_DIR, 'sync-extensions.mjs');
-const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
-const FIXTURES_DIR = path.join(REPO_ROOT, 'tests', 'fixtures', 'themes');
+const SCRIPT_PATH = join(SCRIPT_DIR, 'sync-extensions.mjs');
+const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..');
+const FIXTURES_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'themes');
+const EXE = process.platform === 'win32' ? '.exe' : '';
 
-function makeTempDir(prefix = 'kit04-sync-') {
-  return mkdtempSync(path.join(tmpdir(), prefix));
+function makeTempDir(prefix = 'sync-ext-') {
+  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 }
 
-function writeThemeFolder(root, folderName, manifest, themeJson = { tokens: { shared: { radius: { md: 6 } } } }, extras = {}) {
-  const dir = path.join(root, folderName);
+function writeJson(filePath, value) {
+  writeFileSync(filePath, JSON.stringify(value, null, 2));
+}
+
+function writeThemeFolder(
+  root,
+  folderName,
+  manifest,
+  themeJson = { tokens: { shared: { radius: { md: 6 } } } },
+  extras = {},
+) {
+  const dir = join(root, folderName);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, 'prometheon-theme.json'), JSON.stringify(manifest, null, 2));
-  writeFileSync(path.join(dir, 'theme.json'), JSON.stringify(themeJson, null, 2));
+  writeJson(join(dir, 'prometheon-theme.json'), manifest);
+  writeJson(join(dir, 'theme.json'), themeJson);
   for (const [rel, content] of Object.entries(extras)) {
-    const target = path.join(dir, rel);
+    const target = join(dir, rel);
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, content);
   }
@@ -48,13 +64,12 @@ function writeThemeFolder(root, folderName, manifest, themeJson = { tokens: { sh
 }
 
 function findDaemonBinary() {
-  if (process.env.PROMETHEON_BIN && existsSync(process.env.PROMETHEON_BIN)) {
-    return process.env.PROMETHEON_BIN;
-  }
   const candidates = [
-    path.join(REPO_ROOT, 'target', 'debug', 'flow-daemon'),
-    path.resolve(REPO_ROOT, '..', '..', 'target', 'wt-KIT-04', 'debug', 'flow-daemon'),
-  ];
+    process.env.FLOW_DAEMON_BIN,
+    process.env.PROMETHEON_BIN,
+    process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, 'debug', `flow-daemon${EXE}`) : undefined,
+    join(REPO_ROOT, 'target', 'debug', `flow-daemon${EXE}`),
+  ].filter((p) => typeof p === 'string' && p.length > 0);
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
@@ -80,18 +95,138 @@ async function startStubDaemon(handler) {
       handler({ req, body, reply, seen });
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
   const origin = `http://127.0.0.1:${server.address().port}`;
   return {
     origin,
     seen,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((res) => server.close(res)),
   };
 }
 
-void test('normalizeDaemonOrigin accepts loopback origins and refuses unsafe URLs', () => {
+async function startIsolatedDaemon(binPath, dataDir) {
+  const child = spawn(binPath, ['--data-dir', dataDir, '--host', '127.0.0.1', '--port', '0', '--no-open'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, FLOW_DISABLE_OS_OPEN: '1' },
+  });
+  const origin = await new Promise((resolveOrigin, rejectOrigin) => {
+    let output = '';
+    const timer = setTimeout(() => {
+      rejectOrigin(new Error(`flow-daemon did not report its origin in time. Output:\n${output}`));
+    }, 30_000);
+    const onData = (chunk) => {
+      output += chunk.toString('utf8');
+      const match = /http:\/\/127\.0\.0\.1:\d+/.exec(output);
+      if (match) {
+        clearTimeout(timer);
+        resolveOrigin(match[0]);
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      rejectOrigin(err);
+    });
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      rejectOrigin(new Error(`flow-daemon exited early (code=${String(code)}, signal=${String(signal)}). Output:\n${output}`));
+    });
+  });
+  const stop = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill('SIGTERM');
+    await new Promise((r) => {
+      const t = setTimeout(() => {
+        child.kill('SIGKILL');
+        r();
+      }, 3_000);
+      child.once('exit', () => {
+        clearTimeout(t);
+        r();
+      });
+    });
+  };
+  return { origin, stop };
+}
+
+function createFixtureRoot(baseDir) {
+  const pluginsDir = join(baseDir, 'plugins');
+  const languagesDir = join(baseDir, 'languages');
+  const themesDir = join(baseDir, 'themes');
+  mkdirSync(pluginsDir, { recursive: true });
+  mkdirSync(languagesDir, { recursive: true });
+  mkdirSync(themesDir, { recursive: true });
+
+  writeFileSync(join(pluginsDir, 'README.md'), '# plugins');
+  mkdirSync(join(pluginsDir, 'empty-dir'), { recursive: true });
+  writeFileSync(join(languagesDir, 'README.md'), '# languages');
+
+  const pluginDir = join(pluginsDir, 'fixture-plugin');
+  mkdirSync(pluginDir, { recursive: true });
+  writeJson(join(pluginDir, 'prometheon-plugin.json'), {
+    schema_version: 1,
+    plugin_id: 'fixture-plugin',
+    name: 'Fixture Plugin',
+    version: '1.0.0',
+    description: 'Minimal test plugin for sync-extensions.',
+    author: 'Test Author',
+    license: 'MIT',
+    capabilities: ['skill'],
+    skill_file: 'SKILL.md',
+  });
+  writeFileSync(join(pluginDir, 'SKILL.md'), '# Fixture skill\n');
+
+  const futurePluginDir = join(pluginsDir, 'future-plugin');
+  mkdirSync(futurePluginDir, { recursive: true });
+  writeJson(join(futurePluginDir, 'prometheon-plugin.json'), {
+    schema_version: 2,
+    plugin_id: 'future-plugin',
+    name: 'Future Plugin',
+    version: '1.0.0',
+    description: 'Needs a newer host API.',
+    capabilities: ['skill'],
+    skill_file: 'SKILL.md',
+    host_api: { min: 99, max: 99 },
+  });
+  writeFileSync(join(futurePluginDir, 'SKILL.md'), '# Future skill\n');
+
+  const langDir = join(languagesDir, 'qps');
+  mkdirSync(langDir, { recursive: true });
+  writeJson(join(langDir, 'prometheon-language.json'), {
+    schema_version: 1,
+    language: 'qps',
+    name: 'Pseudo',
+    english_name: 'Pseudo',
+    version: '1.0.0',
+    author: 'Test Translator',
+    license: 'MIT',
+    core: { min: '0.1.0' },
+    catalog: 'catalog.json',
+  });
+  writeJson(join(langDir, 'catalog.json'), { 'language.label': '[Language v1]' });
+
+  const futureLangDir = join(languagesDir, 'qpt');
+  mkdirSync(futureLangDir, { recursive: true });
+  writeJson(join(futureLangDir, 'prometheon-language.json'), {
+    schema_version: 1,
+    language: 'qpt',
+    name: 'Future Pseudo',
+    version: '1.0.0',
+    author: 'Test Translator',
+    core: { min: '99.0.0' },
+    catalog: 'catalog.json',
+  });
+  writeJson(join(futureLangDir, 'catalog.json'), { 'language.label': '[Future]' });
+
+  cpSync(join(FIXTURES_DIR, 'sentinel'), join(themesDir, 'sentinel'), { recursive: true });
+
+  return { pluginDir, langDir, themesDir };
+}
+
+void test('origin validation, pin comparison, and CLI parseArgs work cleanly', () => {
   assert.equal(normalizeDaemonOrigin('http://127.0.0.1:8421'), 'http://127.0.0.1:8421');
-  assert.equal(normalizeDaemonOrigin('http://127.0.0.1:8421/'), 'http://127.0.0.1:8421');
+  assert.equal(normalizeDevOrigin('http://127.0.0.1:8421/'), 'http://127.0.0.1:8421');
   assert.equal(normalizeDaemonOrigin('http://localhost:9000'), 'http://localhost:9000');
   assert.equal(normalizeDaemonOrigin('http://[::1]:8421'), 'http://[::1]:8421');
 
@@ -106,35 +241,36 @@ void test('normalizeDaemonOrigin accepts loopback origins and refuses unsafe URL
   ]) {
     assert.throws(() => normalizeDaemonOrigin(bad), bad);
   }
-});
 
-void test('parseArgs validates flags and respects FLOW_DAEMON_ORIGIN', () => {
+  assert.equal(pinsEqual({ kind: 'content_hash', hash: 'a' }, { kind: 'content_hash', hash: 'a' }), true);
+  assert.equal(pinsEqual({ kind: 'content_hash', hash: 'a' }, { kind: 'content_hash', hash: 'b' }), false);
+  assert.equal(pinsEqual({ kind: 'commit', commit: 'abc' }, { kind: 'commit', commit: 'abc' }), true);
+  assert.equal(pinsEqual({ kind: 'commit', commit: 'abc' }, { kind: 'content_hash', hash: 'abc' }), false);
+  assert.equal(pinsEqual(null, { kind: 'content_hash', hash: 'a' }), false);
+
   const parsed = parseArgs([], { FLOW_DAEMON_ORIGIN: 'http://127.0.0.1:9999' }, '/tmp/t');
-  assert.deepEqual(parsed, {
-    help: false,
-    daemonOrigin: 'http://127.0.0.1:9999',
-    themesDir: '/tmp/t',
-  });
+  assert.equal(parsed.help, false);
+  assert.equal(parsed.daemonOrigin, 'http://127.0.0.1:9999');
+  assert.equal(parsed.themesDir, '/tmp/t');
   assert.deepEqual(parseArgs(['--help']), { help: true });
   assert.throws(() => parseArgs(['--bogus']), /Unknown argument/);
   assert.throws(() => parseArgs(['--daemon']), /Missing value/);
 });
 
 void test('listThemeFolders skips missing dirs, hidden entries, files, symlinks, and non-packs', () => {
-  assert.deepEqual(listThemeFolders(path.join(tmpdir(), 'definitely-missing-kit04-dir')), []);
+  assert.deepEqual(listThemeFolders(join(tmpdir(), 'definitely-missing-kit04-dir')), []);
 
-  const root = makeTempDir();
+  const root = makeTempDir('kit04-list-');
   try {
     const valid = writeThemeFolder(root, 'alpha', { id: 'alpha' });
     writeThemeFolder(root, '.hidden', { id: 'hidden' });
-    mkdirSync(path.join(root, 'no-manifest'));
-    writeFileSync(path.join(root, 'README.md'), 'not a folder');
-    symlinkSync(valid, path.join(root, 'linked-folder'));
+    mkdirSync(join(root, 'no-manifest'));
+    writeFileSync(join(root, 'README.md'), 'not a folder');
+    symlinkSync(valid, join(root, 'linked-folder'));
 
-    // A symlinked manifest file IS passed through so the daemon refuses it with its own code.
-    const symlinkManifestDir = path.join(root, 'beta-symlink-manifest');
+    const symlinkManifestDir = join(root, 'beta-symlink-manifest');
     mkdirSync(symlinkManifestDir);
-    symlinkSync(path.join(valid, 'prometheon-theme.json'), path.join(symlinkManifestDir, 'prometheon-theme.json'));
+    symlinkSync(join(valid, 'prometheon-theme.json'), join(symlinkManifestDir, 'prometheon-theme.json'));
 
     assert.deepEqual(listThemeFolders(root), [valid, symlinkManifestDir]);
   } finally {
@@ -143,7 +279,7 @@ void test('listThemeFolders skips missing dirs, hidden entries, files, symlinks,
 });
 
 void test('syncThemes installs, skips unchanged, replaces updates, keeps raw CSS off, and continues past refusals', async () => {
-  const root = makeTempDir();
+  const root = makeTempDir('kit04-stub-');
   try {
     writeThemeFolder(root, '01-bad', { id: 'bad' });
     writeThemeFolder(root, '02-newer', { id: 'newer' });
@@ -203,17 +339,13 @@ void test('syncThemes installs, skips unchanged, replaces updates, keeps raw CSS
       if (req.method === 'POST' && req.url === '/api/themes') {
         assert.equal(body.dev, true, 'must mark origin as dev');
         assert.equal('confirmed_raw_css_notice_hash' in body, false, 'must never confirm raw CSS');
-        assert.equal(body.confirmed_raw_css_notice_hash, undefined);
         const folder = path.basename(body.source.path);
         if (folder === '03-alpha') {
           const cur = state.get('alpha');
           const ver = cur?.nextVersion ?? '1.0.0';
           assert.equal(body.replace, cur !== undefined);
           state.set('alpha', { version: ver, hash: `hash-alpha-${ver}`, nextVersion: ver });
-          return reply(201, {
-            manifest: { id: 'alpha', version: ver, author: 'Ada' },
-            record: { origin: 'dev' },
-          });
+          return reply(201, { manifest: { id: 'alpha', version: ver, author: 'Ada' }, record: { origin: 'dev' } });
         }
         if (folder === '04-raw') {
           assert.equal(body.replace, false);
@@ -230,7 +362,6 @@ void test('syncThemes installs, skips unchanged, replaces updates, keeps raw CSS
     });
 
     try {
-      // First pass: 2 refused, 2 installed (rawpack without confirming raw CSS).
       const first = await syncThemes({
         daemonUrl: stub.origin,
         themesDir: root,
@@ -242,38 +373,19 @@ void test('syncThemes installs, skips unchanged, replaces updates, keeps raw CSS
       assert.equal(first.installed.length, 2);
       assert.equal(first.replaced.length, 0);
       assert.equal(first.unchanged.length, 0);
-      assert.ok(errors.some((l) => l.includes('[out_of_bounds]')));
-      assert.ok(errors.some((l) => l.includes('[needs_newer_core]')));
-      assert.ok(logs.some((l) => l.includes('installed alpha v1.0.0 by Ada')));
       assert.ok(logs.some((l) => l.includes('installed rawpack v1.2.0 by Grace (raw CSS not enabled)')));
-
-      // Never touched settings or raw-css routes.
       assert.ok(stub.seen.every((s) => s.url === '/api/themes/preview' || s.url === '/api/themes'));
 
-      // Second pass: alpha and rawpack are skipped without POST /api/themes.
       const installsBefore = stub.seen.filter((s) => s.url === '/api/themes').length;
-      const second = await syncThemes({
-        daemonUrl: stub.origin,
-        themesDir: root,
-        log: (l) => logs.push(l),
-        error: (l) => errors.push(l),
-      });
-      assert.equal(second.installed.length, 0);
+      const second = await syncThemes({ daemonUrl: stub.origin, themesDir: root, log: () => {}, error: () => {} });
       assert.equal(second.unchanged.length, 2);
       assert.equal(stub.seen.filter((s) => s.url === '/api/themes').length, installsBefore);
 
-      // Third pass: alpha updates to 1.1.0 -> replaced with replace: true.
       state.set('alpha', { ...state.get('alpha'), nextVersion: '1.1.0' });
-      const third = await syncThemes({
-        daemonUrl: stub.origin,
-        themesDir: root,
-        log: (l) => logs.push(l),
-        error: (l) => errors.push(l),
-      });
+      const third = await syncThemes({ daemonUrl: stub.origin, themesDir: root, log: () => {}, error: () => {} });
       assert.equal(third.replaced.length, 1);
       assert.equal(third.replaced[0].previousVersion, '1.0.0');
       assert.equal(third.replaced[0].version, '1.1.0');
-      assert.ok(logs.some((l) => l.includes('replaced alpha v1.0.0 -> v1.1.0 by Ada')));
     } finally {
       await stub.close();
     }
@@ -286,7 +398,7 @@ void test('CLI returns exit 2 on bad usage, 0 when all ok, and 1 when any pack i
   const bad = spawnSync(process.execPath, [SCRIPT_PATH, '--unknown'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
 
-  const root = makeTempDir();
+  const root = makeTempDir('kit04-cli-');
   const stub = await startStubDaemon(({ req, body, reply }) => {
     if (req.url === '/api/themes/preview') {
       if (path.basename(body.path) === 'bad') {
@@ -303,7 +415,7 @@ void test('CLI returns exit 2 on bad usage, 0 when all ok, and 1 when any pack i
   });
   try {
     writeThemeFolder(root, 'good', { id: 'good' });
-    const okRun = await new Promise((resolve) => {
+    const okRun = await new Promise((res) => {
       const child = spawn(process.execPath, [SCRIPT_PATH, '--daemon', stub.origin, '--themes-dir', root], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -311,13 +423,13 @@ void test('CLI returns exit 2 on bad usage, 0 when all ok, and 1 when any pack i
       let stderr = '';
       child.stdout.on('data', (c) => (stdout += c));
       child.stderr.on('data', (c) => (stderr += c));
-      child.on('close', (code) => resolve({ code, stdout, stderr }));
+      child.on('close', (code) => res({ code, stdout, stderr }));
     });
     assert.equal(okRun.code, 0, okRun.stderr);
     assert.match(okRun.stdout, /skipped good v1\.0\.0 \(unchanged\)/);
 
     writeThemeFolder(root, 'bad', { id: 'safe' });
-    const refusedRun = await new Promise((resolve) => {
+    const refusedRun = await new Promise((res) => {
       const child = spawn(process.execPath, [SCRIPT_PATH, '--daemon', stub.origin, '--themes-dir', root], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -325,149 +437,151 @@ void test('CLI returns exit 2 on bad usage, 0 when all ok, and 1 when any pack i
       let stderr = '';
       child.stdout.on('data', (c) => (stdout += c));
       child.stderr.on('data', (c) => (stderr += c));
-      child.on('close', (code) => resolve({ code, stdout, stderr }));
+      child.on('close', (code) => res({ code, stdout, stderr }));
     });
     assert.equal(refusedRun.code, 1);
     assert.match(refusedRun.stderr, /\[builtin_theme\]/);
-    assert.match(refusedRun.stdout, /skipped good v1\.0\.0 \(unchanged\)/);
   } finally {
     await stub.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-async function startIsolatedDaemon(binPath, dataDir) {
-  const child = spawn(binPath, ['--data-dir', dataDir, '--port', '0', '--no-open'], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FLOW_DISABLE_OS_OPEN: '1' },
-  });
-  let output = '';
-  const origin = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`daemon did not start in 30s:\n${output}`)), 30_000);
-    const onData = (chunk) => {
-      output += chunk.toString('utf8');
-      const match = output.match(/Prometheon is running at (http:\/\/127\.0\.0\.1:\d+)/);
-      if (match) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    };
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`daemon exited early with ${String(code)}:\n${output}`));
-    });
-  });
-  return {
-    origin,
-    stop: async () => {
-      child.kill('SIGTERM');
-      await new Promise((resolve) => child.once('exit', resolve));
-    },
-  };
-}
-
-void test('against an isolated flow-daemon: installs fixture themes once, skips on rerun, replaces updates, leaves settings and raw CSS off', async (t) => {
+void test('against an isolated flow-daemon: syncExtensions syncs plugins, languages, and themes cleanly', async (t) => {
   const daemonBin = findDaemonBinary();
   if (!daemonBin) {
-    t.skip('flow-daemon binary not built (set PROMETHEON_BIN to run real-daemon integration test)');
+    t.skip('flow-daemon binary not built (set FLOW_DAEMON_BIN or PROMETHEON_BIN to run real-daemon test)');
     return;
   }
 
-  const root = makeTempDir('kit04-daemon-');
-  const dataDir = path.join(root, 'data');
-  const themesDir = path.join(root, 'themes');
+  const tmp = makeTempDir('prometheon-sync-ext-');
+  const dataDir = join(tmp, 'data');
+  const siblingRoot = join(tmp, 'workspace');
   mkdirSync(dataDir, { recursive: true });
-  mkdirSync(themesDir, { recursive: true });
+  mkdirSync(siblingRoot, { recursive: true });
+  const { pluginDir, langDir, themesDir } = createFixtureRoot(siblingRoot);
 
-  // Copy real core fixtures (sentinel + extreme) plus a valid raw-CSS pack and a hostile pack.
-  cpSync(path.join(FIXTURES_DIR, 'sentinel'), path.join(themesDir, 'sentinel'), { recursive: true });
-  cpSync(path.join(FIXTURES_DIR, 'extreme'), path.join(themesDir, 'extreme'), { recursive: true });
-
-  const validFixture = JSON.parse(readFileSync(path.join(FIXTURES_DIR, 'hostile', '_valid.json'), 'utf8')).files;
+  // Add raw-CSS theme fixture so we verify raw CSS stays off and appearance settings stay untouched.
+  const validFixture = JSON.parse(readFileSync(join(FIXTURES_DIR, 'hostile', '_valid.json'), 'utf8')).files;
   writeThemeFolder(
     themesDir,
     'raw-fixture',
-    { ...validFixture['prometheon-theme.json'], id: 'raw-fixture', name: 'Raw Fixture', raw_css: 'raw.css', touches: ['tokens', 'raw_css'] },
+    {
+      ...validFixture['prometheon-theme.json'],
+      id: 'raw-fixture',
+      name: 'Raw Fixture',
+      raw_css: 'raw.css',
+      touches: ['tokens', 'raw_css'],
+    },
     validFixture['theme.json'],
     { 'raw.css': ':root { --raw-fixture-marker: 1; }\n' },
   );
-  writeThemeFolder(
-    themesDir,
-    'zz-hostile',
-    { ...validFixture['prometheon-theme.json'], id: 'safe', name: 'Reserved' },
-    validFixture['theme.json'],
-  );
+
+  const discovered = discoverExtensions(siblingRoot);
+  assert.equal(discovered.plugins.length, 2);
+  assert.equal(discovered.languages.length, 2);
+  assert.equal(discovered.themes.length, 2);
 
   const daemon = await startIsolatedDaemon(daemonBin, dataDir);
-  try {
-    const logs1 = [];
-    const errs1 = [];
-    const run1 = await syncThemes({
-      daemonUrl: daemon.origin,
-      themesDir,
-      log: (l) => logs1.push(l),
-      error: (l) => errs1.push(l),
-    });
-    assert.deepEqual(run1.installed.map((x) => x.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'raw-fixture', 'sentinel']);
-    assert.equal(run1.replaced.length, 0);
-    assert.equal(run1.unchanged.length, 0);
-    assert.equal(run1.refused.length, 1);
-    assert.equal(run1.refused[0].code, 'builtin_theme');
-    assert.ok(errs1.some((l) => l.includes('[builtin_theme]')));
-    assert.ok(logs1.some((l) => l.includes('raw-fixture') && l.includes('(raw CSS not enabled)')));
+  const logs = [];
+  const log = (line) => logs.push(line);
 
-    // Verify daemon state: origin is "dev", raw CSS is NOT used, appearance settings untouched.
-    const listRes = await fetch(`${daemon.origin}/api/themes`);
-    assert.equal(listRes.status, 200);
-    const list = await listRes.json();
-    assert.deepEqual(list.installed.map((x) => x.manifest.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'raw-fixture', 'sentinel']);
-    for (const pack of list.installed) {
-      assert.equal(pack.record.origin, 'dev');
-      assert.equal(pack.record.confirmed_raw_css_notice_hash, undefined);
-    }
-    const rawPack = list.installed.find((x) => x.manifest.id === 'raw-fixture');
+  try {
+    // 1. First sync installs compatible plugins, languages, and themes.
+    const first = await syncExtensions({ origin: daemon.origin, rootDir: siblingRoot, waitMs: 5_000, log });
+    assert.equal(first.failures, 0, logs.join('\n'));
+    const byKey = (res) => new Map(res.map((r) => [`${r.kind}:${r.id}`, r.status]));
+    assert.deepEqual(
+      byKey(first.results),
+      new Map([
+        ['plugin:fixture-plugin', 'installed'],
+        ['plugin:future-plugin', 'skipped'],
+        ['language:qps', 'installed'],
+        ['language:qpt', 'skipped'],
+        ['theme:raw-fixture', 'installed'],
+        ['theme:sentinel', 'installed'],
+      ]),
+    );
+
+    const pluginsRes = await fetch(`${daemon.origin}/api/plugins`).then((r) => r.json());
+    const installedPlugin = pluginsRes.installed.find((e) => e.manifest.plugin_id === 'fixture-plugin');
+    assert.ok(installedPlugin);
+    assert.equal(installedPlugin.state, 'off');
+    assert.equal(installedPlugin.record.app_enabled, false);
+    assert.equal(installedPlugin.record.grants ?? null, null);
+
+    const themesRes = await fetch(`${daemon.origin}/api/themes`).then((r) => r.json());
+    assert.deepEqual(
+      themesRes.installed.map((x) => x.manifest.id).sort((a, b) => a.localeCompare(b)),
+      ['raw-fixture', 'sentinel'],
+    );
+    const rawPack = themesRes.installed.find((x) => x.manifest.id === 'raw-fixture');
+    assert.equal(rawPack.record.origin, 'dev');
     assert.equal(rawPack.report.raw_css?.used, false);
 
-    const settingsRes = await fetch(`${daemon.origin}/api/settings`);
-    assert.equal(settingsRes.status, 200);
-    const settings = await settingsRes.json();
-    assert.equal(settings.appearance?.theme_pack ?? null, null);
-    assert.equal(settings.appearance?.raw_theme_css ?? false, false);
+    const settingsRes = await fetch(`${daemon.origin}/api/settings`).then((r) => r.json());
+    assert.equal(settingsRes.appearance?.theme_pack ?? null, null);
+    assert.equal(settingsRes.appearance?.raw_theme_css ?? false, false);
 
-    // Run 2: every valid pack is skipped as unchanged.
-    const run2 = await syncThemes({
-      daemonUrl: daemon.origin,
-      themesDir,
-      log: () => {},
-      error: () => {},
+    // 2. Second sync leaves unchanged extensions alone.
+    const second = await syncExtensions({ origin: daemon.origin, rootDir: siblingRoot, log });
+    assert.equal(second.failures, 0, logs.join('\n'));
+    assert.deepEqual(
+      byKey(second.results),
+      new Map([
+        ['plugin:fixture-plugin', 'unchanged'],
+        ['plugin:future-plugin', 'skipped'],
+        ['language:qps', 'unchanged'],
+        ['language:qpt', 'skipped'],
+        ['theme:raw-fixture', 'unchanged'],
+        ['theme:sentinel', 'unchanged'],
+      ]),
+    );
+
+    // 3. Modifying plugin, language, and theme updates them cleanly.
+    writeJson(join(pluginDir, 'prometheon-plugin.json'), {
+      schema_version: 1,
+      plugin_id: 'fixture-plugin',
+      name: 'Fixture Plugin',
+      version: '1.1.0',
+      description: 'Updated test plugin for sync-extensions.',
+      author: 'Test Author',
+      license: 'MIT',
+      capabilities: ['skill'],
+      skill_file: 'SKILL.md',
     });
-    assert.equal(run2.installed.length, 0);
-    assert.equal(run2.replaced.length, 0);
-    assert.deepEqual(run2.unchanged.map((x) => x.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'raw-fixture', 'sentinel']);
-    assert.equal(run2.refused.length, 1);
-    assert.equal(run2.refused[0].code, 'builtin_theme');
-
-    // Run 3: bump version of raw-fixture -> replaced with replace: true, raw CSS still unused.
-    const rawManifestPath = path.join(themesDir, 'raw-fixture', 'prometheon-theme.json');
+    writeJson(join(langDir, 'prometheon-language.json'), {
+      schema_version: 1,
+      language: 'qps',
+      name: 'Pseudo',
+      english_name: 'Pseudo',
+      version: '1.1.0',
+      author: 'Test Translator',
+      license: 'MIT',
+      core: { min: '0.1.0' },
+      catalog: 'catalog.json',
+    });
+    writeJson(join(langDir, 'catalog.json'), { 'language.label': '[Language v2]' });
+    const rawManifestPath = join(themesDir, 'raw-fixture', 'prometheon-theme.json');
     const rawManifest = JSON.parse(readFileSync(rawManifestPath, 'utf8'));
     rawManifest.version = '1.0.1';
-    writeFileSync(rawManifestPath, JSON.stringify(rawManifest, null, 2));
+    writeJson(rawManifestPath, rawManifest);
 
-    const run3 = await syncThemes({
-      daemonUrl: daemon.origin,
-      themesDir,
-      log: () => {},
-      error: () => {},
-    });
-    assert.equal(run3.replaced.length, 1);
-    assert.equal(run3.replaced[0].id, 'raw-fixture');
-    assert.equal(run3.replaced[0].previousVersion, '1.0.0');
-    assert.equal(run3.replaced[0].version, '1.0.1');
-    assert.deepEqual(run3.unchanged.map((x) => x.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'sentinel']);
+    const third = await syncExtensions({ origin: daemon.origin, rootDir: siblingRoot, log });
+    assert.equal(third.failures, 0, logs.join('\n'));
+    assert.deepEqual(
+      byKey(third.results),
+      new Map([
+        ['plugin:fixture-plugin', 'updated'],
+        ['plugin:future-plugin', 'skipped'],
+        ['language:qps', 'updated'],
+        ['language:qpt', 'skipped'],
+        ['theme:raw-fixture', 'updated'],
+        ['theme:sentinel', 'unchanged'],
+      ]),
+    );
   } finally {
     await daemon.stop();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -14,7 +14,7 @@ use std::{
 use flow_contracts::{
     AgentOverride, AgentRuntimeConfig, AgentUiMetadata, BillingMode, EffortId, FallbackEntry,
     FieldValidationError, FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessId,
-    HarnessRegistry, ModelPrice, NodeKind, catalog::LoginProbeStatus,
+    HarnessRegistry, LanguageCatalog, ModelPrice, NodeKind, catalog::LoginProbeStatus,
 };
 use flow_engine::{
     asset_paths::output_path_problem,
@@ -290,6 +290,29 @@ pub fn load_bundled_default_theme_id() -> Option<flow_contracts::ThemePackId> {
     let default_id = doc.get("default")?.as_str()?.trim();
     crate::themes_routes::is_safe_theme_id(default_id)
         .then(|| flow_contracts::ThemePackId::new(default_id))
+}
+
+/// This core's English catalog, `definitions/languages/en.json` (written from
+/// `packages/ui/src/i18n/en.ts` by `scripts/export-english-catalog.mjs`): what every language
+/// pack is checked against. Read once, like the other shipped definitions: from
+/// `FLOW_DEFINITIONS_DIR` (or the repository's `definitions/`), else the copy built into the
+/// binary, which is also what a copy on disk that does not read falls back to.
+pub fn english_catalog() -> &'static LanguageCatalog {
+    static ENGLISH: std::sync::OnceLock<LanguageCatalog> = std::sync::OnceLock::new();
+    ENGLISH.get_or_init(|| {
+        let english = |name: &str, body: &str| {
+            (name == "en.json").then(|| serde_json::from_str(body).ok())?
+        };
+        let on_disk = load_definition_entries_from(None, "languages", embedded_fallback::LANGUAGES);
+        (on_disk.iter().find_map(|(name, body)| english(name, body)))
+            .or_else(|| (embedded_fallback::LANGUAGES.iter()).find_map(|(n, b)| english(n, b)))
+            .unwrap_or_else(|| {
+                tracing::error!(
+                    "the English catalog does not read: every language pack is refused"
+                );
+                LanguageCatalog::default()
+            })
+    })
 }
 
 /// Atomically writes `bytes` to `path` via a sibling `.tmp` file synced to disk, removing the
@@ -1336,6 +1359,7 @@ mod tests {
             ("harnesses", embedded_fallback::HARNESSES),
             ("sessions", embedded_fallback::SESSIONS),
             ("asset-templates", embedded_fallback::ASSET_TEMPLATES),
+            ("languages", embedded_fallback::LANGUAGES),
         ] {
             let disk_entries = read_json_dir_sync(&defs_root.join(subdir));
             assert!(
@@ -1368,6 +1392,14 @@ mod tests {
                 "build-time embedded fallback for '{rel}' must match definitions/{rel}"
             );
         }
+    }
+
+    #[test]
+    fn the_english_catalog_is_the_exported_one() {
+        let exported = include_str!("../../../definitions/languages/en.json");
+        let english: LanguageCatalog = serde_json::from_str(exported).unwrap_or_default();
+        assert!(english.0.len() > 1_000);
+        assert_eq!(english_catalog(), &english);
     }
 
     #[test]

@@ -566,8 +566,6 @@ async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestRe
             workspace_root: fx.workspace.clone(),
             brief: "Try it.".to_owned(),
             agent: None,
-            lab: None,
-            review: None,
         })
         .await
         .map_err(|err| format!("trial: {err:?}"))?;
@@ -585,10 +583,10 @@ async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestRe
     Ok(())
 }
 
-/// FTR-FILES: the project's pinned files open a session worker's prompt by default; an agent
-/// whose file turns knowledge off, a node the session turns off, and a trial get none.
+/// FTR-FILES: the project's pinned files open a session worker's prompt by default; a trial gets
+/// none.
 #[tokio::test]
-async fn pinned_context_files_reach_default_agents_only() -> TestResult {
+async fn pinned_context_files_reach_session_workers_not_trials() -> TestResult {
     let fx = fixture().await?;
     let daemon = &fx.daemon;
     let on = create_agent(
@@ -599,49 +597,6 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
         Vec::new(),
     )
     .await?;
-    let off = {
-        let request = CreateAgentProfileRequest {
-            project_id: None,
-            name: "No knowledge".to_owned(),
-            role: "Worker".to_owned(),
-            avatar_cas_hash: None,
-            runtime: AgentRuntimeConfig::CliHarness {
-                provider: HarnessId::from("ClaudeCode"),
-                model: "claude-sonnet-4-6".to_owned(),
-                effort: None,
-                system_prompt: "You build things.".to_owned(),
-                main_prompt: "Do the task.".to_owned(),
-                tools: ToolPermissions {
-                    read: true,
-                    edit: true,
-                    shell: false,
-                    web: false,
-                    library_item_ids: Vec::new(),
-                },
-                asset_worker: None,
-            },
-            output_contract: OutputContract::Any,
-            budgets: InvocationBudgets {
-                timeout_secs: NonZeroU32::MIN.saturating_add(29),
-                max_turns: None,
-                max_consults: Some(3),
-            },
-            ui_meta: Some(flow_contracts::AgentUiMetadata {
-                knowledge_enabled: Some(false),
-                ..flow_contracts::AgentUiMetadata::default()
-            }),
-            loop_guard: None,
-        };
-        let body = Some(serde_json::to_value(request)?);
-        let (status, agent): (StatusCode, AgentProfile) =
-            send_json(daemon, Method::POST, "/api/agents", body).await?;
-        assert_eq!(status, StatusCode::CREATED);
-        assert_eq!(
-            agent.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
-            Some(false)
-        );
-        agent.id
-    };
     let store = daemon.state().workspaces.open(&fx.workspace).await?;
     sqlx::query(
         "INSERT INTO context_files (id, filename, file_type, source_json, blake3, size_bytes,
@@ -651,11 +606,7 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
     )
     .execute(store.db().pool())
     .await?;
-    let flow = flow_of(&[("on_node", &on), ("off_node", &off), ("muted_node", &on)]);
-    let muted = flow_contracts::AgentOverride {
-        knowledge_enabled: Some(false),
-        ..flow_contracts::AgentOverride::default()
-    };
+    let flow = flow_of(&[("on_node", &on)]);
     let session = SessionRunContext {
         session_id: SessionId::new("ses_files"),
         turn_id: TurnId::new("trn_files"),
@@ -666,7 +617,7 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
         no_send_back: std::collections::BTreeSet::new(),
         resume: None,
         breakpoints: None,
-        node_overrides: std::collections::BTreeMap::from([(NodeId::new("muted_node"), muted)]),
+        node_overrides: std::collections::BTreeMap::new(),
         owner_routes: Vec::new(),
         appetite: None,
         no_appetite: std::collections::BTreeSet::new(),
@@ -695,11 +646,7 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
         let stdin = std::fs::read_to_string(fx.rec_dir.join(format!("{id}.rec.stdin")));
         Ok(format!("{args}{}", stdin.unwrap_or_default()))
     };
-    for (node, gets) in [
-        ("on_node", true),
-        ("off_node", false),
-        ("muted_node", false),
-    ] {
+    for (node, gets) in [("on_node", true)] {
         let parts = main_parts(daemon, &started.run_id, node).await?;
         let first = parts
             .first()
@@ -727,8 +674,6 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
             workspace_root: fx.workspace.clone(),
             brief: "Try it.".to_owned(),
             agent: None,
-            lab: None,
-            review: None,
         })
         .await
         .map_err(|err| format!("trial: {err:?}"))?;
@@ -749,7 +694,7 @@ async fn install_skill_plugin(fx: &Fixture, id: &str, skill: &str) -> TestResult
     let manifest = serde_json::json!({
         "schema_version": 2, "plugin_id": id, "name": "Notes kit", "version": "1.0.0",
         "description": "A skill.", "capabilities": ["skill"], "env_names": [],
-        "settings_schema": [], "skill_file": "SKILL.md", "host_api": { "min": 1, "max": 1 }
+        "settings_schema": [], "skill_file": "SKILL.md", "host_api": { "min": 2, "max": 2 }
     });
     std::fs::write(dir.join("prometheon-plugin.json"), manifest.to_string())?;
     std::fs::write(dir.join("SKILL.md"), format!("{skill}\n"))?;
@@ -764,6 +709,7 @@ async fn install_skill_plugin(fx: &Fixture, id: &str, skill: &str) -> TestResult
     assert_eq!(status, StatusCode::OK, "{shown}");
     let install = serde_json::json!({
         "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"],
     });
     let (status, body): (StatusCode, serde_json::Value) = send_json(
         &fx.daemon,

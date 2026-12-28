@@ -252,6 +252,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         {/* 1. Needs you, then what happened */}
         <NeedsYouSection
           sessions={sessions}
+          projects={projects}
           onOpenSession={onOpenSession}
           onOpenProject={onOpenProject}
           onResolveAttention={onResolveAttention}

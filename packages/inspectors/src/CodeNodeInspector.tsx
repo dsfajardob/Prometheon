@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+import { clearPluginSwitch, getPluginSwitchValue, setPluginSwitch } from '@prometheon/contracts';
 import type {
   AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, DataFieldDef, FlowGraph,
-  FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
+  FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PluginId, PortId, Value,
 } from '@prometheon/contracts';
 import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Icon, Panel, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
@@ -84,7 +85,7 @@ function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
 export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const {
     node, apiBaseUrl, onClose, onUpdateNode, graph, onTestRunCodeNode,
-    onMarkCodeNodeReviewed, workspaceRoot, showBrainWriteGrant = false, showKnowledgeGrant = false,
+    onMarkCodeNodeReviewed, workspaceRoot, pluginSwitches = [],
   } = props;
   const { t } = useI18n();
   const [envDraft, setEnvDraft] = useState<string>('');
@@ -112,10 +113,6 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const timeoutSecs = code.timeout_secs ?? 300;
   const writesCode = code.writes_code ?? false;
   const overridePatch = node.ui_meta?.override_patch ?? null;
-  const brainWriteOverridden = overridePatch?.brain_write !== undefined && overridePatch?.brain_write !== null;
-  const brainWrite = brainWriteOverridden ? overridePatch.brain_write === true : false;
-  const knowledgeOverridden = overridePatch?.knowledge_enabled !== undefined && overridePatch?.knowledge_enabled !== null;
-  const knowledgeEnabled = knowledgeOverridden ? overridePatch.knowledge_enabled === true : true;
   const dataFields: readonly DataFieldDef[] = code.data_fields ?? [];
   const liveDataErrors: Record<string, string> =
     code.output_kind === 'Data' && dataFields.length > 0 ? dataFieldErrors(dataFields) : {};
@@ -124,16 +121,13 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
     if (nextCode.data_fields === null || nextCode.data_fields === undefined) delete nextCode.data_fields;
     onUpdateNode?.({ ...node, kind: { Code: nextCode } });
   };
-  const updateGrantOverride = (patch: Partial<Pick<AgentOverride, 'brain_write' | 'knowledge_enabled'>>): void => {
+  const updateSwitchOverride = (pluginId: PluginId, switchId: string, value: boolean | null): void => {
     const nextPatch: AgentOverride = { ...(node.ui_meta?.override_patch ?? {}) };
-    if ('brain_write' in patch) {
-      if (patch.brain_write === undefined || patch.brain_write === null) delete nextPatch.brain_write;
-      else nextPatch.brain_write = patch.brain_write;
-    }
-    if ('knowledge_enabled' in patch) {
-      if (patch.knowledge_enabled === undefined || patch.knowledge_enabled === null) delete nextPatch.knowledge_enabled;
-      else nextPatch.knowledge_enabled = patch.knowledge_enabled;
-    }
+    const nextPlugins = value === null
+      ? clearPluginSwitch(nextPatch.plugins, pluginId, switchId)
+      : setPluginSwitch(nextPatch.plugins, pluginId, switchId, value);
+    if (nextPlugins === undefined) delete nextPatch.plugins;
+    else nextPatch.plugins = nextPlugins;
     const hasKeys = Object.values(nextPatch).some((v) => v !== undefined && v !== null);
     const nextUiMeta: FlowNodeUiMeta = { ...(node.ui_meta ?? {}), override_patch: hasKeys ? nextPatch : null };
     onUpdateNode?.({ ...node, ui_meta: nextUiMeta });
@@ -247,42 +241,34 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
           </div>
         </Panel>
 
-        {showBrainWriteGrant || showKnowledgeGrant ? (
-          <Panel title={t('codeInspector.pluginPermissions')} testId="code-node-grants-panel">
+        {pluginSwitches.length > 0 ? (
+          <Panel title={t('codeInspector.pluginPermissions')} testId="code-node-switches-panel">
             <div className="space-y-2 text-xs">
-              {[
-                ...(showBrainWriteGrant ? [{
-                  id: `code-node-brain-write-${node.id}`, testId: 'code-node-brain-write-toggle', label: t('codeInspector.brainWrite'),
-                  checked: brainWrite, overridden: brainWriteOverridden, provTestId: 'code-node-brain-write-provenance',
-                  resetTestId: 'code-node-brain-write-reset',
-                  onChange: (v: boolean): void => { updateGrantOverride({ brain_write: v }); },
-                  onReset: (): void => { updateGrantOverride({ brain_write: null }); },
-                }] : []),
-                ...(showKnowledgeGrant ? [{
-                  id: `code-node-knowledge-enabled-${node.id}`, testId: 'code-node-knowledge-enabled-toggle', label: t('codeInspector.knowledge'),
-                  checked: knowledgeEnabled, overridden: knowledgeOverridden, provTestId: 'code-node-knowledge-enabled-provenance',
-                  resetTestId: 'code-node-knowledge-enabled-reset',
-                  onChange: (v: boolean): void => { updateGrantOverride({ knowledge_enabled: v }); },
-                  onReset: (): void => { updateGrantOverride({ knowledge_enabled: null }); },
-                }] : []),
-              ].map((row) => (
-                <div {...part('well')} key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
-                  <label htmlFor={row.id} className="flex cursor-pointer items-center gap-2 text-foreground">
-                    <input {...part('checkbox')} id={row.id} type="checkbox" data-testid={row.testId} checked={row.checked}
-                      onChange={(e): void => { row.onChange(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
-                    />
-                    <span className="font-medium">{row.label}</span>
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant="outline" testId={row.provTestId}>{row.overridden ? t('codeInspector.flowNode') : t('inspector.default')}</Badge>
-                    {row.overridden ? (
-                      <Button type="button" variant="link" size="xs" testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-2xs">
-                        <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
-                      </Button>
-                    ) : null}
+              {pluginSwitches.map(({ pluginId, switchDef }) => {
+                const explicit = getPluginSwitchValue(overridePatch?.plugins, pluginId, switchDef.id);
+                const checked = explicit ?? (switchDef.default_on === true);
+                const overridden = explicit !== undefined;
+                const slug = `${pluginId}-${switchDef.id}`;
+                const inputId = `code-node-switch-${slug}-${node.id}`;
+                return (
+                  <div {...part('well')} key={slug} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                    <label htmlFor={inputId} className="flex cursor-pointer items-center gap-2 text-foreground">
+                      <input {...part('checkbox')} id={inputId} type="checkbox" data-testid={`code-node-switch-toggle-${slug}`} checked={checked}
+                        onChange={(e): void => { updateSwitchOverride(pluginId, switchDef.id, e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+                      />
+                      <span className="font-medium">{switchDef.label}</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="outline" testId={`code-node-switch-provenance-${slug}`}>{overridden ? t('codeInspector.flowNode') : t('inspector.default')}</Badge>
+                      {overridden ? (
+                        <Button type="button" variant="link" size="xs" testId={`code-node-switch-reset-${slug}`} onClick={(): void => { updateSwitchOverride(pluginId, switchDef.id, null); }} className="h-auto px-0 py-0 text-2xs">
+                          <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Panel>
         ) : null}

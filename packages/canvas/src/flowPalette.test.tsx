@@ -63,7 +63,6 @@ function makeAgent(id: string, name: string, category: 'Cli' | 'Writer'): AgentP
       category,
       archived: false,
       icon_color: 'indigo',
-      brain_write: false,
       stop_on_repeat: false,
       fallback_models: [],
       fallback_when_judging: false,

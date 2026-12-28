@@ -78,7 +78,7 @@ describe('workerApiClient settings & avatar routes', () => {
     };
     const baseUiMeta = {
       category: 'Research', archived: false, icon_glyph: null, icon_color: 'blue',
-      brain_write: false, stop_on_repeat: true, fallback_models: [], fallback_when_judging: false, quota_windows: [],
+      stop_on_repeat: true, fallback_models: [], fallback_when_judging: false, quota_windows: [],
     };
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(JSON.stringify([
       {

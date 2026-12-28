@@ -1289,7 +1289,7 @@ Each run stores one row per prompt part in its workspace's `store.db` (`prompt_p
 
 | Method | Path | Response |
 |---|---|---|
-| `GET` | `/api/invocations/{id}/prompt-parts` | `InvocationPromptPartsResponse`: the parts in prompt order, the shares by source (largest first, percent of all tokens, 0 when there are none) and the tokenizer that counted. A run from before the counts answers `recorded: false`; an unknown id is `404`. |
+| `GET` | `/api/invocations/{id}/prompt-parts` | `InvocationPromptPartsResponse`: the parts in prompt order, the shares by source (largest first, percent of all tokens, 0 when there are none) and the tokenizer that counted. The parts are kept when the invocation starts, so a live one answers them. A run from before the counts, or a live one whose parts were not kept, answers `recorded: false`; an unknown id is `404`. |
 | `GET` | `/api/runs/{id}/prompt-parts?node_id=` | One `InvocationPromptPartsResponse` per counted invocation of the run, in the order they ran, optionally for one node. A run no store knows is `404`. |
 | `GET` | `/api/prompt-parts/summary?agent_id=&session_id=&project_id=&days=` | `PromptSourceBreakdownResponse`: the shares over every counted run the filters keep, demo runs left out; `project_id` reads only that project's store, `days` the last N days. Each store sums its own rows. Without `agent_id` or `session_id` the summary covers the last 30 days unless `days` is given, and never more than 366. |
 

@@ -54,7 +54,7 @@ describe('a new agent starts from the default CLI (1440x900)', () => {
       output_contract: { kind: 'any' },
       budgets: { timeout_secs: 300, max_turns: 10, max_consults: 2 },
       ui_meta: {
-        category: 'Research', archived: false, icon_glyph: null, icon_color: 'blue', brain_write: false, stop_on_repeat: true,
+        category: 'Research', archived: false, icon_glyph: null, icon_color: 'blue', stop_on_repeat: true,
         fallback_models: [], fallback_when_judging: false, quota_windows: [], context_mode: 'fresh', env_names: [], avatar_file: null,
       },
       created_at_utc_ms: 1700000000000,

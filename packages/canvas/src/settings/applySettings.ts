@@ -4,28 +4,41 @@ import type {
   DensityPreference,
   EffectsPreference,
   HourCycle,
+  InstalledLanguagePack,
+  LanguagesListResponse,
   MotionPreference,
   StartPage,
   ThemePackId,
   ThemePreference,
 } from '@prometheon/contracts';
-import { getLocalStorage, useAppSettingsStore, useNavigationStore, useThemePackStore } from '@prometheon/domain';
-import type { ThemesApiClient, WorkerApiClient } from '@prometheon/domain';
+import {
+  getLocalStorage,
+  isUsableLanguagePack,
+  useAppSettingsStore,
+  useLanguagesStore,
+  useNavigationStore,
+  useThemePackStore,
+} from '@prometheon/domain';
+import type { LanguagesApiClient, ThemesApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   clearActiveThemePack,
   ensureEffectsLevel,
+  getLanguagePack,
   getStoredEffectsProbe,
+  getStoredLocale,
   getStoredThemePreference,
-  localeForSavedLanguage,
+  pickBrowserLanguage,
   resolveEffectsLevel,
   setActiveThemePack,
   setEffectsLevel,
+  setLanguagePack,
   setLocale,
   setThemeAssetResolver,
   setThemePreference,
   subscribeTheme,
   syncThemeFromStorage,
 } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import { setDateTimeFormat } from '../session/sessionFormatters';
 import type { DateTimeFormat } from '../session/sessionFormatters';
 import {
@@ -161,14 +174,86 @@ function fileTheme(file: AppSettings): ThemePreference | undefined {
   return file.appearance?.theme ?? undefined;
 }
 
+/** The installed pack to show: the saved tag's, else the one the browser's languages pick among the usable packs; `null` shows English. */
+export function wantedLanguagePack(list: LanguagesListResponse, saved: Locale | null, preferred?: readonly string[]): InstalledLanguagePack | null {
+  const usable = list.installed.filter(isUsableLanguagePack);
+  const tag = saved ?? pickBrowserLanguage(usable.map((p) => p.manifest.language), preferred);
+  return usable.find((p) => p.manifest.language === tag) ?? null;
+}
+
 /**
- * Applies the first-paint copies at once, then follows the settings and theme pack stores: every
- * load or change of the settings file is applied and rewrites its copies. A theme the user picks
- * anywhere is saved with one PATCH; a theme that came from the file sends none. On window focus,
- * asks the daemon for the active pack's hash so an outside reinstall or removal takes effect.
- * Returns the stop function.
+ * Keeps the words on screen in step with the installed packs: on start, on every new list, when
+ * the saved tag changes (`apply`) and when the window gets the focus again. It fetches the wanted
+ * pack's served words when the copy held is not theirs, and lets go of them when no usable pack
+ * is wanted, so English shows and the saved tag is kept. Until the daemon answers, the
+ * first-paint copy stays.
  */
-export function startApplyingSettings(client: SettingsClient, themesClient?: ThemesApiClient): () => void {
+function startApplyingLanguage(client: LanguagesApiClient): { readonly apply: () => void; readonly stop: () => void } {
+  let request = 0;
+  const apply = (): void => {
+    const { list } = useLanguagesStore.getState();
+    if (list === null) return;
+    request += 1;
+    const mine = request;
+    const pack = wantedLanguagePack(list, getStoredLocale());
+    if (pack === null) {
+      setLanguagePack(null);
+      return;
+    }
+    const tag = pack.manifest.language;
+    void client.catalog(tag).then((catalog) => {
+      const held = getLanguagePack();
+      if (mine === request && (held?.language !== tag || held.messages_hash !== catalog.messages_hash)) setLanguagePack(catalog);
+    }, () => undefined);
+  };
+  const refresh = (): void => {
+    void useLanguagesStore.getState().refresh(client);
+  };
+  const stopList = useLanguagesStore.subscribe((state, prev) => {
+    if (state.list !== prev.list) apply();
+  });
+  window.addEventListener('focus', refresh);
+  window.addEventListener('languagechange', apply);
+  refresh();
+  return {
+    apply,
+    stop: (): void => {
+      stopList();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('languagechange', apply);
+    },
+  };
+}
+
+/** Optional extension clients passed into [`startApplyingSettings`]. */
+export interface ApplySettingsClients {
+  readonly themes?: ThemesApiClient | undefined;
+  readonly languages?: LanguagesApiClient | undefined;
+}
+
+function resolveClients(
+  arg?: ThemesApiClient | LanguagesApiClient | ApplySettingsClients,
+): ApplySettingsClients {
+  if (arg === undefined) return {};
+  if ('catalog' in arg) return { languages: arg };
+  if ('address' in arg) return { themes: arg };
+  return arg;
+}
+
+/**
+ * Applies the first-paint copies at once, then follows the settings, theme pack, and language pack
+ * stores: every load or change of the settings file is applied and rewrites its copies. A theme the
+ * user picks anywhere is saved with one PATCH; a theme that came from the file sends none. On
+ * window focus, asks the daemon for the active pack's hash so an outside reinstall or removal takes
+ * effect. Returns the stop function.
+ */
+export function startApplyingSettings(
+  client: SettingsClient,
+  clients?: ThemesApiClient | LanguagesApiClient | ApplySettingsClients,
+): () => void {
+  const { themes: themesClient, languages } = resolveClients(clients);
+  const language = languages === undefined ? null : startApplyingLanguage(languages);
+  let lastSaved: Locale | null | undefined;
   useSafeThemeStore.getState().syncFromLocation();
   setThemeAssetResolver(themesClient?.address ?? null);
   syncThemeFromStorage();
@@ -282,8 +367,14 @@ export function startApplyingSettings(client: SettingsClient, themesClient?: The
     writePrefsCopy(copy);
     applyPrefsCopy(copy);
     syncPackForSettings(file, state.effective);
-    // The saved language wins as the theme does; none saved follows the browser (D-068).
-    setLocale(localeForSavedLanguage(file.locale?.language ?? state.effective?.settings.locale?.language));
+    // The saved language wins as the theme does; none saved follows the browser (D-068). A tag
+    // with no usable pack shows English and stays saved.
+    const saved = file.locale?.language ?? state.effective?.settings.locale?.language ?? null;
+    setLocale(saved);
+    if (saved !== lastSaved) {
+      lastSaved = saved;
+      language?.apply();
+    }
     if (startScreenPending && copy.start_page !== undefined) {
       useNavigationStore.getState().setActivePage(copy.start_page);
     }
@@ -341,6 +432,7 @@ export function startApplyingSettings(client: SettingsClient, themesClient?: The
     stopThemePack();
     stopSettings();
     stopSafeTheme();
+    language?.stop();
     if (typeof window !== 'undefined') {
       window.removeEventListener('focus', onWindowFocus);
     }

@@ -19,8 +19,8 @@ use axum::{
 use flow_contracts::{
     AgentConfigFile, AgentDefinitionSnapshot, AgentId, ArtifactFilter, Blake3Hash, CardId,
     ComposedPromptBundle, InvocationDetailResponse, InvocationPromptPartsResponse,
-    LiveRunningInvocation, PromptPartRecord, PromptSourceBreakdownResponse, RunId, SessionId,
-    TurnId,
+    LiveRunningInvocation, ProjectId, PromptPartRecord, PromptSourceBreakdownResponse, RunId,
+    SessionId, TurnId,
     session_runtime::{InspectableBlobRef, InvocationKind},
 };
 use flow_engine::{
@@ -33,6 +33,7 @@ use crate::{WorkspaceDb, error::DaemonError, routes::AppState, workspace_stores:
 
 pub fn invocations_router() -> Router<AppState> {
     Router::new()
+        .route("/projects/{id}/invocations", get(list_project_invocations))
         .route("/runs/{id}/invocations", get(list_run_invocations))
         .route("/sessions/{id}/invocations", get(list_session_invocations))
         .route(
@@ -61,8 +62,9 @@ fn prompt_parts_response(stored: StoredPromptParts) -> InvocationPromptPartsResp
     }
 }
 
-/// `GET /api/invocations/{id}/prompt-parts`: its parts by source with their tokens. An
-/// invocation from before they were counted answers `recorded: false`; an unknown one 404.
+/// `GET /api/invocations/{id}/prompt-parts`: its parts by source with their tokens, kept when
+/// it starts. An invocation from before they were counted, or a live one whose parts were not
+/// kept, answers `recorded: false`; an unknown one 404.
 async fn get_invocation_prompt_parts(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -80,7 +82,7 @@ async fn get_invocation_prompt_parts(
             .bind(&id)
             .fetch_optional(store.db().pool())
             .await?;
-        if known.is_some() {
+        if known.is_some() || store.db().event_store().is_running(&id) {
             return Ok(Json(InvocationPromptPartsResponse {
                 invocation_id: id,
                 recorded: false,
@@ -200,19 +202,10 @@ fn parse_json<T: serde::de::DeserializeOwned + Default>(raw: Option<String>) -> 
         .unwrap_or_default()
 }
 
-/// Invocation records of one workspace store, each with its tokens per model.
-pub(crate) async fn read_invocations(
-    db: &crate::WorkspaceDb,
-    scope: InvocationScope,
-    key: &str,
-) -> Result<Vec<flow_contracts::InvocationRecord>, DaemonError> {
-    use sqlx::Row;
-    let mode = match scope {
-        InvocationScope::One => 0_i64,
-        InvocationScope::Run => 1,
-        InvocationScope::Session => 2,
-    };
-    let sql = "SELECT i.id, i.run_id, i.node_id, i.agent_id, i.iteration, i.is_demo, i.succeeded,
+macro_rules! invocation_select_sql {
+    ($tail:literal) => {
+        concat!(
+            "SELECT i.id, i.run_id, i.node_id, i.agent_id, i.iteration, i.is_demo, i.succeeded,
             i.started_at_utc_ms, i.duration_ms, i.input_tokens, i.output_tokens, i.cost_usd,
             i.incomplete_metrics, i.reasoning_text, i.reported_tool_calls_json, i.custom_kpis_json,
             i.prompt_parts_json, i.output_validation_json, i.error_class, i.error_message,
@@ -220,15 +213,40 @@ pub(crate) async fn read_invocations(
             i.kind, i.session_id, i.turn_id, i.card_id, i.sub_agent_count,
             u.invocation_id AS usage_id, u.input_tokens AS reported_input,
             u.output_tokens AS reported_output, u.cached_tokens AS reported_cached
-         FROM invocations AS i LEFT JOIN usage_records AS u ON u.invocation_id = i.id
-         WHERE (?2 = 0 AND i.id = ?1) OR (?2 = 1 AND i.run_id = ?1)
+         FROM invocations AS i LEFT JOIN usage_records AS u ON u.invocation_id = i.id ",
+            $tail
+        )
+    };
+}
+
+/// Invocation records of one workspace store, each with its tokens per model.
+pub(crate) async fn read_invocations(
+    db: &crate::WorkspaceDb,
+    scope: InvocationScope,
+    key: &str,
+) -> Result<Vec<flow_contracts::InvocationRecord>, DaemonError> {
+    let mode = match scope {
+        InvocationScope::One => 0_i64,
+        InvocationScope::Run => 1,
+        InvocationScope::Session => 2,
+    };
+    let rows = sqlx::query(invocation_select_sql!(
+        "WHERE (?2 = 0 AND i.id = ?1) OR (?2 = 1 AND i.run_id = ?1)
             OR (?2 = 2 AND i.session_id = ?1)
-         ORDER BY i.started_at_utc_ms, i.id";
-    let rows = sqlx::query(sql)
-        .bind(key)
-        .bind(mode)
-        .fetch_all(db.pool())
-        .await?;
+         ORDER BY i.started_at_utc_ms, i.id"
+    ))
+    .bind(key)
+    .bind(mode)
+    .fetch_all(db.pool())
+    .await?;
+    hydrate_invocations(db, rows).await
+}
+
+async fn hydrate_invocations(
+    db: &crate::WorkspaceDb,
+    rows: Vec<sqlx::sqlite::SqliteRow>,
+) -> Result<Vec<flow_contracts::InvocationRecord>, DaemonError> {
+    use sqlx::Row;
     let unsigned = |v: i64| u64::try_from(v).unwrap_or(0);
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -618,6 +636,47 @@ async fn get_invocation(
     Err(DaemonError::NotFound(format!(
         "invocation '{id}' not found"
     )))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ProjectInvocationsQuery {
+    agent_id: Option<String>,
+    limit: Option<u32>,
+}
+
+const PROJECT_INVOCATIONS_DEFAULT_LIMIT: u32 = 50;
+const PROJECT_INVOCATIONS_MAX_LIMIT: u32 = 200;
+
+/// `GET /api/projects/{id}/invocations[?agent_id=&limit=]`: non-demo recorded invocations of
+/// one project, newest first, read-only. Used by the host's `invocation` form picker.
+async fn list_project_invocations(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<ProjectInvocationsQuery>,
+) -> Result<Json<Vec<flow_contracts::InvocationRecord>>, DaemonError> {
+    let project_id = ProjectId::new(&id);
+    let ws = (state.db.get_workspace(&project_id).await)
+        .map_err(|err| DaemonError::Database(err.to_string()))?
+        .ok_or_else(|| DaemonError::NotFound(format!("project '{id}' not found")))?;
+    let WorkspaceLookup::Open(store) = state.workspaces.lookup(&ws.root_path).await? else {
+        return Ok(Json(Vec::new()));
+    };
+    let agent_id = q.agent_id.as_deref().filter(|s| !s.is_empty());
+    let limit = i64::from(
+        q.limit
+            .unwrap_or(PROJECT_INVOCATIONS_DEFAULT_LIMIT)
+            .clamp(1, PROJECT_INVOCATIONS_MAX_LIMIT),
+    );
+    let rows = sqlx::query(invocation_select_sql!(
+        "WHERE i.is_demo = 0 AND (?1 IS NULL OR i.agent_id = ?1)
+         ORDER BY i.started_at_utc_ms DESC, i.id DESC
+         LIMIT ?2"
+    ))
+    .bind(agent_id)
+    .bind(limit)
+    .fetch_all(store.db().pool())
+    .await?;
+    Ok(Json(hydrate_invocations(store.db(), rows).await?))
 }
 
 async fn list_run_invocations(

@@ -71,16 +71,12 @@ pub struct CustomProgramStdinPayload {
     /// address only: the program gets no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_model_server_url: Option<String>,
-    pub brain_write: bool,
 }
 
 impl CustomProgramStdinPayload {
-    /// Enforces protocol invariants (`brain_write` is always `false` on `Consult` runs).
+    /// Enforces protocol invariants on the stdin payload before launch.
     #[must_use]
-    pub fn normalized(mut self) -> Self {
-        if self.kind == CustomInvocationKind::Consult {
-            self.brain_write = false;
-        }
+    pub fn normalized(self) -> Self {
         self
     }
 }

@@ -166,14 +166,41 @@
             }
           }
         }
+        // The language on the first paint: the kept copy of the active pack's words (its served
+        // messages under their messages_hash), when the chosen tag is its language or, with none
+        // chosen, when the browser asks for it (pickBrowserLanguage in @prometheon/ui). The i18n
+        // module reads the same copy before the first render; English otherwise.
         try {
-          var lang = localStorage.getItem('prometheon.locale.v1');
-          if (lang !== 'en' && lang !== 'es') {
-            lang = /^es/i.test(navigator.language || '') ? 'es' : 'en';
+          var lang = 'en';
+          var shape = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$/;
+          var copy = JSON.parse(localStorage.getItem('prometheon.locale.pack.v1') || 'null');
+          var chosen = localStorage.getItem('prometheon.locale.v1');
+          if (chosen !== null && !shape.test(chosen)) chosen = null;
+          if (
+            copy !== null && typeof copy === 'object' && typeof copy.language === 'string' &&
+            shape.test(copy.language) && copy.language !== 'en' && typeof copy.messages_hash === 'string' &&
+            copy.messages !== null && typeof copy.messages === 'object' && !Array.isArray(copy.messages)
+          ) {
+            var tag = copy.language;
+            if (chosen !== null) {
+              if (chosen === tag) lang = tag;
+            } else {
+              var wanted = navigator.languages && navigator.languages.length > 0 ? navigator.languages : [navigator.language || ''];
+              var own = tag.toLowerCase();
+              for (var i = 0; i < wanted.length; i++) {
+                var w = String(wanted[i]).toLowerCase();
+                var base = w.split('-')[0];
+                if (own === w || (base !== 'en' && (own === base || own.split('-')[0] === base))) {
+                  lang = tag;
+                  break;
+                }
+                if (base === 'en') break;
+              }
+            }
           }
           root.lang = lang;
         } catch (_err) {
-          root.lang = /^es/i.test(navigator.language || '') ? 'es' : 'en';
+          root.lang = 'en';
         }
       })();
     </script>

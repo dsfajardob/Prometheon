@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   EntityVersionDetail,
   EntityVersionSummary,
+  PromptTarget,
   VersionDiffResponse,
   VersionedEntityKind,
 } from '@prometheon/contracts';
@@ -23,6 +24,8 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
+import { PromptHistoryPanel } from '../workspace/PromptHistoryPanel';
+import type { PromptHistoryClient } from '../workspace/PromptHistoryPanel';
 
 const EMPTY_VERSIONS: readonly EntityVersionSummary[] = [];
 
@@ -87,6 +90,49 @@ export function VersionHistoryDrawer(
   const [diffError, setDiffError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [promptHistoryReloadKey, setPromptHistoryReloadKey] =
+    useState<number>(0);
+
+  const promptTargets = useMemo<readonly PromptTarget[]>(
+    () =>
+      kind === 'agent'
+        ? [
+            { kind: 'agent_system_prompt', agent_id: entityId },
+            { kind: 'agent_main_prompt', agent_id: entityId },
+          ]
+        : [],
+    [entityId, kind],
+  );
+
+  const promptHistoryClient = useMemo<PromptHistoryClient | null>(() => {
+    if (kind !== 'agent' || client.listPromptHistory === undefined) {
+      return null;
+    }
+    return {
+      promptHistory: (target: PromptTarget) =>
+        client.listPromptHistory !== undefined
+          ? client.listPromptHistory(target)
+          : Promise.resolve([]),
+      restoreVersion: async (_target, revision, ifMatch): Promise<void> => {
+        const detail = await client.restoreVersion(
+          kind,
+          entityId,
+          revision,
+          ifMatch,
+        );
+        const refreshed = await client.listVersions(kind, entityId);
+        setVersionsState({ key: targetKey, items: refreshed });
+        const newLatest = refreshed[0];
+        const previous = refreshed[1];
+        if (newLatest !== undefined) {
+          setSelectedRevision(newLatest.revision);
+          setFromRevision(previous?.revision ?? newLatest.revision);
+          setToRevision(newLatest.revision);
+        }
+        await onRestored?.(detail);
+      },
+    };
+  }, [client, entityId, kind, onRestored, targetKey]);
 
   const versions =
     versionsState !== null && versionsState.key === targetKey
@@ -251,6 +297,7 @@ export function VersionHistoryDrawer(
         setFromRevision(previous?.revision ?? newLatest.revision);
         setToRevision(newLatest.revision);
       }
+      setPromptHistoryReloadKey((prev) => prev + 1);
       await onRestored?.(detail);
     } catch (err: unknown) {
       setErrorMessage(
@@ -517,6 +564,23 @@ export function VersionHistoryDrawer(
             </section>
           </>
         )}
+
+        {promptHistoryClient !== null ? (
+          <section
+            aria-label={t('versionHistory.promptChanges')}
+            data-testid="version-history-prompt-section"
+            className="flex flex-col gap-2 border-t border-border pt-3"
+          >
+            <h3 className="text-xs font-medium text-foreground">
+              {t('versionHistory.promptChanges')}
+            </h3>
+            <PromptHistoryPanel
+              client={promptHistoryClient}
+              targets={promptTargets}
+              reloadKey={promptHistoryReloadKey}
+            />
+          </section>
+        ) : null}
       </div>
     </DrawerShell>
   );

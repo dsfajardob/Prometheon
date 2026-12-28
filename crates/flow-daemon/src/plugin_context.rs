@@ -33,17 +33,17 @@ use std::{
 
 use flow_contracts::{
     AgentId, EffectivePlugin, InstalledPluginRecord, LibrarySourceId, LibrarySourceKind,
-    LibrarySourcesConfigFile, NodeId, PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PluginCallReason,
-    PluginContextProviderDef, PluginId, PluginListEntry, PluginRunKind, PluginServerEnv,
-    PluginState, PluginToolOutcome, ProjectSettingsFile, PrometheonPluginManifest, RunId,
-    SessionId, TurnId, WorkspacePaths,
+    LibrarySourcesConfigFile, NodeId, PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PluginAgentSwitchDef,
+    PluginCallReason, PluginContextProviderDef, PluginId, PluginListEntry, PluginRunKind,
+    PluginServerEnv, PluginState, PluginToolOutcome, ProjectSettingsFile, PrometheonPluginManifest,
+    RunId, SessionId, TurnId, UnknownKeys, WorkspacePaths,
 };
 use flow_engine::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides,
     library_inject::{
         PLUGIN_ACTION_INVOCATION_KIND, PluginEnvContext, plugin_invocation_kind, plugin_server_env,
     },
-    plugin_enablement::{ResolvedHostGrants, filter_grants_for_manifest},
+    plugin_enablement::{has_non_switch_plugin_changes, migrate_legacy_switches},
     prompt_composer::cut_plugin_context,
     resolve_effective_plugins,
 };
@@ -147,26 +147,27 @@ impl Drop for PluginRemoval {
     }
 }
 
-type NodeGrantKey = (RunId, NodeId, PluginRunKind);
-type NodeGrantEntry = (u64, PluginRunKind, ResolvedHostGrants);
+type NodeSwitchKey = (RunId, NodeId, PluginRunKind);
+type NodeSwitchMap = BTreeMap<PluginId, BTreeMap<String, bool>>;
+type NodeSwitchEntry = (u64, PluginRunKind, NodeSwitchMap);
 
-static NEXT_GRANT_GEN: AtomicU64 = AtomicU64::new(1);
-static SAVED_NODE_GRANTS: LazyLock<Mutex<HashMap<NodeGrantKey, NodeGrantEntry>>> =
+static NEXT_SWITCH_GEN: AtomicU64 = AtomicU64::new(1);
+static SAVED_NODE_SWITCHES: LazyLock<Mutex<HashMap<NodeSwitchKey, NodeSwitchEntry>>> =
     LazyLock::new(Default::default);
 
-/// Removes one saved node grant entry when its `SavedPluginLayers` drops.
+/// Removes one saved node switch entry when its `SavedPluginLayers` drops.
 #[derive(Debug)]
-pub struct SavedNodeGrants(NodeGrantKey, u64);
+pub struct SavedNodeSwitches(NodeSwitchKey, u64);
 
-impl PartialEq for SavedNodeGrants {
+impl PartialEq for SavedNodeSwitches {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0 && self.1 == other.1
     }
 }
 
-impl Drop for SavedNodeGrants {
+impl Drop for SavedNodeSwitches {
     fn drop(&mut self) {
-        let mut map = SAVED_NODE_GRANTS
+        let mut map = SAVED_NODE_SWITCHES
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if map.get(&self.0).is_some_and(|(g, _, _)| *g == self.1) {
@@ -175,16 +176,77 @@ impl Drop for SavedNodeGrants {
     }
 }
 
-fn lookup_saved_grants(
+fn lookup_saved_switches(
     run_id: &RunId,
     node_id: &NodeId,
     kind: PluginRunKind,
-) -> Option<(PluginRunKind, ResolvedHostGrants)> {
-    SAVED_NODE_GRANTS
+    plugin_id: &PluginId,
+) -> Option<(PluginRunKind, BTreeMap<String, bool>)> {
+    SAVED_NODE_SWITCHES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(&(run_id.clone(), node_id.clone(), kind))
-        .map(|(_, effective_kind, grants)| (*effective_kind, *grants))
+        .map(|(_, effective_kind, by_plugin)| {
+            (
+                *effective_kind,
+                by_plugin.get(plugin_id).cloned().unwrap_or_default(),
+            )
+        })
+}
+
+/// All installed plugins declaring `contributes.agent_switches`, as `(plugin_id, switches)`.
+pub(crate) fn installed_plugin_switches(
+    data_dir: &Path,
+) -> Vec<(PluginId, Vec<PluginAgentSwitchDef>)> {
+    let Ok(cfg) = LibraryConfigStore::new(data_dir).load() else {
+        return Vec::new();
+    };
+    cfg.installed_plugins
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let switches = r.manifest?.contributes?.agent_switches;
+            (!switches.is_empty()).then_some((r.plugin_id, switches))
+        })
+        .collect()
+}
+
+/// Deterministic sorted `(plugin_id, switch_id)` signature of installed plugins' declared
+/// `agent_switches`. Mixed into disk definition index hashes so legacy files indexed before a
+/// switch-declaring plugin was installed re-index and migrate automatically after install.
+pub(crate) fn installed_plugin_switches_signature(data_dir: &Path) -> String {
+    let mut pairs: Vec<(String, String)> = installed_plugin_switches(data_dir)
+        .into_iter()
+        .flat_map(|(pid, defs)| {
+            defs.into_iter()
+                .map(move |d| (pid.as_str().to_owned(), d.id))
+        })
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs
+        .into_iter()
+        .map(|(p, s)| format!("{p}:{s}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Migrates any legacy top-level boolean keys in `legacy` that match an installed plugin's
+/// declared `agent_switches` into `overrides[plugin_id].switches[id]`.
+pub(crate) fn migrate_legacy_for_installed(
+    data_dir: &Path,
+    legacy: &mut UnknownKeys,
+    overrides: &mut Option<PluginOverrides>,
+) -> bool {
+    if legacy.is_empty() {
+        return false;
+    }
+    let declared = installed_plugin_switches(data_dir);
+    let refs: Vec<(&PluginId, &[PluginAgentSwitchDef])> = declared
+        .iter()
+        .map(|(id, defs)| (id, defs.as_slice()))
+        .collect();
+    migrate_legacy_switches(legacy, overrides, &refs)
 }
 
 /// What a run saved at its start about one node's plugins: the agent whose project layer is read
@@ -196,25 +258,25 @@ pub struct SavedPluginLayers {
     pub agent_file: Option<PluginOverrides>,
     pub flow_node: Option<PluginOverrides>,
     pub effective_kind: Option<PluginRunKind>,
-    pub grants_guard: Option<Arc<SavedNodeGrants>>,
+    pub switches_guard: Option<Arc<SavedNodeSwitches>>,
 }
 
 impl SavedPluginLayers {
     #[must_use]
-    pub fn with_host_grants(
+    pub fn with_plugin_switches(
         mut self,
         key: (&RunId, &NodeId, PluginRunKind),
         effective_kind: PluginRunKind,
-        grants: ResolvedHostGrants,
+        switches: NodeSwitchMap,
     ) -> Self {
         let k = (key.0.clone(), key.1.clone(), key.2);
-        let generation = NEXT_GRANT_GEN.fetch_add(1, Ordering::Relaxed);
-        SAVED_NODE_GRANTS
+        let generation = NEXT_SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
+        SAVED_NODE_SWITCHES
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(k.clone(), (generation, effective_kind, grants));
+            .insert(k.clone(), (generation, effective_kind, switches));
         self.effective_kind = Some(effective_kind);
-        self.grants_guard = Some(Arc::new(SavedNodeGrants(k, generation)));
+        self.switches_guard = Some(Arc::new(SavedNodeSwitches(k, generation)));
         self
     }
 }
@@ -289,7 +351,7 @@ pub async fn plugin_still_allowed(
         session: None,
     };
     let approved =
-        agent_file.is_none_or(BTreeMap::is_empty) && flow_node.is_none_or(BTreeMap::is_empty);
+        !has_non_switch_plugin_changes(agent_file) && !has_non_switch_plugin_changes(flow_node);
     let kind = saved.effective_kind.unwrap_or(kind);
     let plugin = {
         let Some(record) = entry.record.as_ref() else {
@@ -668,32 +730,23 @@ pub(crate) fn server_env(
     let baseline: Vec<String> = flow_harnesses::os_baseline_env_names()
         .map(str::to_owned)
         .collect();
+    let pid = PluginId::new(manifest.plugin_id.as_str());
     let saved = who
         .run_id
         .zip(who.node_id)
-        .and_then(|(r, n)| lookup_saved_grants(r, n, who.kind));
+        .and_then(|(r, n)| lookup_saved_switches(r, n, who.kind, &pid));
     let invocation_kind = match saved {
         Some((k, _)) if invocation_kind != PLUGIN_ACTION_INVOCATION_KIND => {
             plugin_invocation_kind(k)
         }
         Some(_) | None => invocation_kind,
     };
-    let host_grants = (invocation_kind != PLUGIN_ACTION_INVOCATION_KIND).then(|| {
-        saved.map_or(
-            ResolvedHostGrants {
-                knowledge_enabled: false,
-                knowledge_enabled_layer: None,
-                brain_write: false,
-                brain_write_layer: None,
-            },
-            |(_, g)| g,
-        )
+    let resolved_switches = (invocation_kind != PLUGIN_ACTION_INVOCATION_KIND).then(|| {
+        saved
+            .map(|(_, s)| s)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| plugin.switches.clone())
     });
-    let uses = manifest
-        .permissions
-        .as_ref()
-        .map_or(&[][..], |p| p.uses_grants.as_slice());
-    let filtered_grants = host_grants.map(|g| filter_grants_for_manifest(&g, uses));
     plugin_server_env(
         manifest,
         &PluginEnvContext {
@@ -702,7 +755,7 @@ pub(crate) fn server_env(
             data_root,
             run_id: who.run_id,
             settings: &plugin.settings,
-            grants: filtered_grants.as_ref(),
+            switches: resolved_switches.as_ref(),
             node_id: who.node_id,
             agent_id: who.agent_id,
             session_id: who.session.map(|(s, _)| s),

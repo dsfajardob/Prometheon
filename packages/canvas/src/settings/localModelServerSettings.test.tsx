@@ -26,7 +26,7 @@ const program: AgentProfile = {
   id: 'agt_prog', project_id: null, name: 'Program', role: 'Runs', avatar_cas_hash: null,
   runtime: { runtime_kind: 'custom_program', source_path: '/tmp/p.py', approved_hash: null, recognized_framework: 'Python', enabled: false },
   output_contract: { kind: 'any' }, budgets: { timeout_secs: 60, max_turns: null, max_consults: null },
-  ui_meta: { category: 'Dev', archived: false, brain_write: false, stop_on_repeat: true, fallback_models: [], fallback_when_judging: true, quota_windows: [] },
+  ui_meta: { category: 'Dev', archived: false, stop_on_repeat: true, fallback_models: [], fallback_when_judging: true, quota_windows: [] },
   created_at_utc_ms: 1, updated_at_utc_ms: 1,
 };
 const optionTexts = (selectId: string): string[] =>

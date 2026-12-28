@@ -904,7 +904,7 @@ async fn start_cards_step(
         plugin_context: &[],
         pinned_files: &[],
         is_orchestrator: false,
-        knowledge_enabled: true,
+        include_pinned_context: true,
         is_trial_run: false,
         main_prompt: &resolved.main_prompt,
         vars: &HashMap::new(),

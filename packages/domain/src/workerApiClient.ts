@@ -131,6 +131,8 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
     ...opt(rec, 'keep_awake_while_running', field, orNull(expectBoolean)),
     ...opt(rec, 'profile', field, sub((r, p) => ({ ...opt(r, 'display_name', p, str) }))),
     ...opt(rec, 'locale', field, sub((r, p) => ({
+      // A language tag; the daemon checks its shape and keeps a tag whose pack is not installed.
+      ...opt(r, 'language', p, str),
       ...opt(r, 'hour_cycle', p, orNull(parseHourCycle)),
       ...opt(r, 'date_style', p, orNull(parseDateStyle)),
     }))),

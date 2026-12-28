@@ -217,7 +217,7 @@ mod tests {
             "flows": [flow], "secret_warnings": [warning] }))?;
         let remap = json!({ "from_flow_id": "flw_art", "to_flow_id": "flw_01J", "from_name": "Art",
             "to_name": "Art 2" });
-        let quarantine = json!({ "unreviewed_code_node_ids": [], "requested_brain_write_node_ids": [],
+        let quarantine = json!({ "unreviewed_code_node_ids": [], "requested_write_switch_node_ids": [],
             "required_env_names": [] });
         same_wire::<BundledFlowImportEntry>(
             &json!({ "flow_id": "flw_01J", "name": "Art 2", "remap": remap, "quarantine": quarantine }),

@@ -130,3 +130,91 @@ The shapes are sound and the trust model has no hole on the wire. What blocks is
   - PACK-01: data URLs in the preview; the body cap; a lenient inline body.
   - PACK-02: check `appearance.theme_pack` at write.
   - RAW-01: strip `raw_theme_css` from an import; `used` by equal hash.
+
+## Fix check (a17095e0)
+
+Checked 2026-12-27. The delta is `git diff a07d3532 a17095e0`: one commit, 7 files, +475 −112. Same method as above: nothing edited in the worktree or in the main checkout, cargo on the task tree with `CARGO_TARGET_DIR=target/wt-CONTRACT-02` at a five-minute load between 5.8 and 7.5, the tree clean before and after, every probe in `rev-CONTRACT-02/`. Contract v1.1 is on `epic/EPC-025-themes` now, so the fix was probed on an in-memory merge of `a17095e0` with the epic tip (`git merge-tree`): no conflict. Line numbers below are those of `a17095e0`.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| CONTRACT-02 | `a17095e0` | **PASS**. The four findings and the five small ones are fixed, the four extra calls hold, and both open points are ruled below. Six leftovers, none blocking |
+
+### The four findings
+
+1. **`ThemeTouch` exported twice: fixed.** The Rust side is `ThemePackTouch` (`themes.rs:127`, `bindings.ts:14611`), with the same ten values. The old name is gone from `crates/` and `packages/contracts/src`.
+   - `tsc -p packages/contracts` on the merged tree: exit 0. Control: the same tree with the bindings of `a07d3532` stops at `index.ts(23,1)` with TS2308 again.
+   - On the merged tree the two lists are one type. A probe file in which `ThemePackTouch` and the generated `ThemeTouch` must each take the other compiles, and stops compiling when one side gains a member.
+   - Not done, and not possible on this branch, which still has contract v1: a committed test that ties the two lists (leftover 1).
+2. **A preview's assets: fixed.** `ThemeCompiledAsset.path` names its two forms (`themes.rs:545-553`): a path on the daemon that starts with `/`, which the app puts the daemon's address before, or in a preview a whole `data:` URL, which it never does. The preview says that its assets are `data:` URLs and that it may weigh a third more than the pack (`:637-640`). `preview_path` says it is the first form (`:725-726`).
+3. **`too_large` has a unit: fixed.** `unit: ThemeSizeUnit` on the variant (`:433-438`), one of `bytes`, `entries`, `pixels` and `seconds` (`:351-361`). It is required: a `too_large` without it does not read, which is right while nothing writes the code yet. The comment says which code a list answers (`:430-432`), and it is the one wave 1 already sends (`flow-engine/src/theme_values.rs:53`).
+4. **The pack id grammar: fixed.** It is on the type (`:94-100`) and in three constants (`:84-88`: the pattern, 2 and 40), with the reserved ids, the device names of Windows and the code each answers. A test builds the pattern from the two lengths (`:982`). The device list is wider than mine by `com0` and `lpt0`. As far as I know Microsoft's list of names to avoid has both; I did not look it up here, and refusing two more ids costs nothing either way.
+
+### The five small ones
+
+5. **Closed causes: fixed.** `ThemeBadAssetCause` (`:366`, six members) on `bad_asset` (`:456-459`) and `ThemeRawCssCause` (`:384`, two) on `raw_css_invalid` (`:477-480`). A cause outside the list does not read. Raw CSS over its cap answers `too_large` in bytes (`:427-428`). The constructs under `takes_address` are those of spec §4.6 (`LINE-C-THEMES.md:384`), word for word. `ThemePackRefusal` says which two `reason` fields stay text and why (`:394-396`).
+6. **The two rulings in words: fixed, and one of them is now enforced.** `dev` "is a label and grants nothing" (`:664-667`). `raw_theme_css` is turned on "never by a file" (`preferences.rs:154-156`), and the import now does that (extra call 3).
+7. **`Fonts`: fixed** (`:130-131`). The enum also says that the contract decides what each name counts (`:121-122`).
+8. **Advisories: fixed.** `advisories` on the report (`:337-341`), a serde default, skipped when empty. A report without the key reads and writes back unchanged. Its comment is narrower than the contract (leftover 2).
+9. **The body cap: fixed.** `THEME_PACK_BODY_MAX_BYTES` is 24 MiB (`:77-82`) and the two routes name it (`:41`). The new test reads `pack_bytes` and `raw_css_bytes` from the contract and holds the constant above what they need (`:982`): 16 MiB as base64 is 21.3 MiB, 256 KiB of raw CSS with every byte as a six-character escape is 1.5 MiB, together 22.8 MiB. The JSON parts travel as JSON values (`ThemePackFile`, `:241-255`), so they do not grow. Both limits are the same numbers in v1.1.
+
+Also taken from the short takes and the notes: the consent hash (`:679-680`, `:706-708`), the manifest a newer core wrote (`:180-183`), `compiled_hash` (`:598-599`), no path in Diagnostics (`diagnostics.rs:129-131`, `:136-137`), the built-in look's name (`:743`), `default_pack` (`:756-760`, optional; a list without it reads and writes back unchanged) and `art` (`:230`, leftover 5). Short takes 7, 8 and 9 were left as they are, which is fine.
+
+### The four extra calls
+
+1. **`pixels` and `seconds`: right.** Both caps are contract data (`assets.kinds.image.max_side_px` 4096, `assets.kinds.sound.max_seconds` 5). As `bad_asset` they would lose the two numbers the sentence needs. "Rounded up to a whole second" keeps `size` above `max` for anything over the cap: 5.2 seconds is 6 against 5.
+2. **`items` on `out_of_bounds`: right.** It keeps wave 1's mapping instead of moving a list's count to `too_large`, and it can say too few, which the contract needs (`min_items` in nine places). It is skipped when false, so a plain `out_of_bounds` has the shape it had: `"items": false` reads and is written without the key.
+   - The comment's rule of thumb is a little off (`:430-431`). Of its three examples only a dash is bounded with `min_items` and `max_items`; a shadow has `max_layers` and an icon `max_paths`. The examples settle it. Where the contract gives only a most, ENGINE-02 sends the real fewest as `min`.
+3. **The import leaves out only `true`, and only while the switch is off: right** (`flow-daemon/src/settings_portable.rs:122-134`, `:230-254`).
+   - Proved by the new integration test (`tests/settings_portable_integration.rs:221`). Off, and the file says `true`: the key is left out, `refused` names `appearance.raw_theme_css` with the code `not_imported`, and the rest of the group is applied. On, and the file says `true`: nothing is refused and nothing changes. The file says `false`: applied, and named under `changed`.
+   - Letting a file turn the switch off is the safe direction. Off drops raw CSS from every pack, the preview names the change before the person applies it, and consent stays per pack in the install records, which no settings file carries. Refusing the key both ways would make a file exported with the switch on show a refusal on the very computer it came from, for no gain.
+   - Read, not run: the current value is read under the settings write lock and the write happens under the same lock (`:230`, `:322`); what is written is the value the key was taken out of, never the file's own; any value but the boolean `true` goes on to the typed check, and only the boolean `true` reads as on there; a dry run builds the same preview (`:314`). The other writers of the settings are `PATCH` and `PUT /api/settings`, the routes Settings itself uses.
+   - It is behaviour in a file outside the row, and it belongs here. This diff is what made the key a setting, so without the change the epic would hold commits where an import turns the switch on.
+4. **The doc-only lines: fine, as promises that three later tasks keep.** No type can hold them, so each goes into a brief with a test.
+   - `compiled_hash` never covers the raw CSS (`:598-599`): RAW-02 reads `report.raw_css.used`.
+   - Consent without a hash, or with another hash than the pack's, answers `notice_not_confirmed` (`:679-680`), and raw CSS is used only while the recorded hash equals the pack's raw notice hash as it is now and the switch is on (`:706-708`): RAW-01.
+   - `schema_version` and `core.min` are read from the plain JSON before the typed manifest (`:180-183`): ENGINE-02.
+
+### The two open points, ruled
+
+- **`origin` stays required and has no default. PACK-01 writes it on every install** (`:705`).
+  - No theme record exists before this epic, so nothing old has to read. A default would turn a record that lost the key into a `user` pack without a word, and the dev sync would no longer know that pack as one of its own to refresh (`:664-665`).
+  - For PACK-01: the store it shares with the language packs writes the caller's record whole (generic over the record, or the theme code writes `install.json` itself). It writes `user`, `bundled` or `dev` on its three paths and never reads `origin` from a request.
+  - A folder whose `install.json` does not read as `ThemePackInstallRecord` is not an installed pack: not listed (`record` is required on `InstalledThemePack`, `:720`), not worn, and an install of that id goes through as a new one. One test for that.
+- **`pack_bytes` is the sum of the pack's files.** That is every file of the pack at its own size, as it lies in a folder: the manifest, `theme.json`, `icons.json`, `vectors.json`, the raw CSS and each listed asset. It is never the weight of the single-file form.
+  - One pack must get one answer whichever way it travels, and the 24 MiB body cap and its test are sized on this reading.
+  - For the contract, wording only, in its next edit: a line at `assets.limits` (`theme-contract.json:1738` on the epic) that says so and that the base64 of the single-file form is not counted. The same line should say how a JSON part that arrives inline is measured, as the bytes the host writes, because `theme_bytes`, `icons_bytes` and `vectors_bytes` raise the same question.
+
+### Left over, none blocking
+
+1. **No test ties `ThemePackTouch` to `touches.names`.** They are equal today because two people typed the same ten names. After the merge one test does it: in `themes.rs`, beside the new test that already reads the contract (`:982`), compare the ten variants as written with the keys of `touches.names`. At the merge, or in ENGINE-02.
+2. **The comment on `advisories` says less than the contract** (`:337-338`: "the terminal's ANSI colors on its background"). On the epic `contrast_advisories` (`theme-contract.json:2384`) has 26 pairs: 16 ANSI colors on `term-background`, and 10 on `canvas` (six status colors, four edge colors). It also takes every edge paint at its opacity. ENGINE-06 follows the contract. Drop the words in the brackets when the file is next touched.
+3. **`wrong_format` says "first bytes"** (`:367`). A picture or a sound with the right first bytes that cannot be measured (cut short, no size or length to read) has no cause of its own, and the engine has to measure both. `wrong_format` is the nearest: ENGINE-02 uses it and widens the line by a few words.
+4. **`not_imported` is shown in the daemon's English.** The import list words three codes from the catalog and prints `message` for any other (`packages/canvas/src/settings/DataStorageSection.tsx:50`). The UI task that puts the raw CSS switch into Settings adds the code to `REASONS` with a catalog line.
+5. **`art` is this diff's name** (`:230`). It is the name the runtime object already had, and the wire fixes no key, so nothing breaks. The contract on the epic still has no line for it: `sprites`, `graph`, `terminal`, `annotations` and the tokens each have a `json` line, and the art slots and the sound slot (`assets.slots`, `theme-contract.json:1749`) have none. The log has no ruling either. Rule the two names and put them into the contract before the engine task that reads them.
+6. **The constants do not reach TypeScript.** `THEME_PACK_ID_PATTERN` and the body cap are Rust constants, and the bindings carry types only. PACK-04's hint under the id field would type the pattern again. `naming.pack_id` in the contract ("Contract data" above) gives it to both sides through the generated file.
+
+### Runs
+
+- `export-types` to a scratch file, then `cmp` with the committed `bindings.ts` of `a17095e0`: equal.
+- `cargo test -p flow-contracts --lib`: 189 pass, six of them in `themes`.
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0.
+- `cargo test -p flow-daemon --test settings_portable_integration`: 3 pass, the new one among them. `cargo test -p flow-daemon --lib settings`: 11 pass.
+- A second probe crate on the task's `flow-contracts`: 15 JSON cases.
+- `git merge-tree` of `a17095e0` with the epic tip, twice, because KIT-01 was merged into the epic meanwhile (seven files, none under `crates/` or `packages/contracts`): clean at `23d975fe` and at `4520f971`. `tsc -p packages/contracts --noEmit` passes on both merged trees. The control and the type probe ran on the first.
+- Not run: the gate, the TypeScript build of the workspace, the UI tests and the rest of `cargo test`. The new test of `themes.rs` was not run against contract v1.1; the two limits it reads are the same numbers there.
+
+### For the orchestrator
+
+- **Merge.** Clean on the epic tip, and `tsc` passes on the result. Add the test of leftover 1 at the merge or hand it to ENGINE-02.
+- **Size.** This round is +475 −112. Against `4029a671` the task is now 11 files, +1965 −20: `themes.rs` is 1,019 lines and `bindings.ts` accounts for 713 changed lines. The row still has no `[size-ok]`.
+- **Scope.** `settings_portable.rs` (+40) and its integration test (+56) are outside the row and are no longer compile-only. Accepted, for the reason under extra call 3. RAW-01 has nothing left to strip; it keeps the test.
+- **Next contract edit**, wording and data only: `naming.pack_id` (the pattern of `themes.rs:84`), what `pack_bytes` counts, and a `json` line for the art slots and for the sound slot. It can ride with the two path rules logged for KIT-05.
+- **Spec.** §6.2 (`LINE-C-THEMES.md:656`) still gives the id grammar without `_`.
+- **Briefs**, in place of the list above:
+  - ENGINE-02: the id check from the constants, with the device names and the reserved ids; the code and the unit of each cap (`too_large` in `bytes`, `entries`, `pixels` or `seconds`; a list that is a value answers `out_of_bounds` with `items`); `schema_version` and `core.min` before the typed manifest; `wrong_format` for a file it cannot measure.
+  - ENGINE-06: a pair of `contrast_advisories` under its floor goes to `advisories`, never to `contrast`.
+  - PACK-01: `data:` URLs in the preview; the body limit of the two POST routes raised to `THEME_PACK_BODY_MAX_BYTES` (axum's default is 2 MiB); a lenient inline body; `origin` written on every install, and a record that does not read means not installed.
+  - PACK-02: check `appearance.theme_pack` at write; `default_pack` in the list; no path in a refusal that goes into Diagnostics.
+  - PACK-04: two sentences for `out_of_bounds`, one per unit for `too_large`, one per cause for `bad_asset` and `raw_css_invalid`; never put an address before a `data:` URL.
+  - RAW-01: keep `import_never_turns_raw_theme_css_on` green; raw CSS used only by equal hash; `notice_not_confirmed` without one.
+  - RAW-02: watch `report.raw_css.used`, since `compiled_hash` does not move with it.

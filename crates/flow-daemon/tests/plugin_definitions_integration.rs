@@ -80,7 +80,7 @@ fn agent(id: &str) -> TestResult<Value> {
     let mut a = shipped("agents/agt_starter_writer.json")?;
     a["agent_id"] = json!(id);
     a["name"] = json!(format!("Plugin {id}"));
-    a["brain_write"] = json!(true);
+    a["plugins"] = json!({ "notes_plugin": { "switches": { "save_notes": true } } });
     Ok(a)
 }
 
@@ -123,7 +123,8 @@ async fn install(d: &RunningDaemon, source: &Value) -> TestResult<(StatusCode, V
         return Ok((status, preview));
     }
     let req = json!({ "source": source, "approved_review_hash": preview["review_hash"],
-                      "expected_pin": preview["pin"] });
+                      "expected_pin": preview["pin"],
+                      "confirmed_notice_hash": preview["notice"]["notice_hash"] });
     call(d, Method::POST, "/api/plugins/install", Some(req)).await
 }
 
@@ -196,7 +197,7 @@ async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() 
     assert_eq!(
         (
             a["ui_meta"]["source_plugin_id"].as_str(),
-            a["ui_meta"]["brain_write"].as_bool()
+            a["ui_meta"]["plugins"]["notes_plugin"]["switches"]["save_notes"].as_bool()
         ),
         (Some("plug"), Some(false))
     );

@@ -6,6 +6,22 @@ use serde_json::{Map, Value};
 
 use crate::version_diff::diff_definitions;
 
+/// Returns a backtick fence strictly longer than any consecutive backtick run in `text`
+/// (minimum length 3), so embedded outputs cannot break out of their fenced block.
+pub(crate) fn backtick_fence(text: &str) -> String {
+    let mut max_run = 0_usize;
+    let mut cur = 0_usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            cur += 1;
+            max_run = max_run.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    "`".repeat(max_run.max(2) + 1)
+}
+
 /// The text of `target` in one saved definition: an agent's prompt, or the task a flow node asks
 /// of its agent (`agents[].overrides.main_prompt`). `None` when the definition has none.
 #[must_use]

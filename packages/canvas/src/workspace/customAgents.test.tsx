@@ -35,7 +35,6 @@ function makeCustomAgent(overrides?: Partial<AgentProfile>): AgentProfile {
     ui_meta: {
       category: 'Dev',
       archived: false,
-      brain_write: false,
       stop_on_repeat: true,
       fallback_models: [],
       fallback_when_judging: true,

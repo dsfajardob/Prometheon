@@ -951,6 +951,9 @@ impl InvocationRunner {
         let events: &dyn EventStore = store.db().event_store().as_ref();
         let (started_at, mut clock) = (now_utc_ms(), Instant::now());
         let mut tried_at = started_at;
+        // The prompt is known before anything names the invocation: its parts are kept now, so
+        // a live invocation answers them; the end counts them again for the model it ended on.
+        record_prompt_parts(store, self.harnesses.as_ref(), &req.plan).await;
         let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(&req.plan);
         // An asset worker's files are looked at after each attempt: read before its CLI starts.
@@ -1617,15 +1620,13 @@ impl InvocationRunner {
         };
         let env_audit = Box::pin(self.process_env(store, agent)).await?;
         run.command_line.env.inherit_only = Some(env_audit.passed.clone());
-        // A ticket only when the run has a tool it could call with it: a granted one, a host
-        // module's offered to this node for this kind of invocation, or a plugin's. A chat
-        // reply has the coordinator's ticket or none.
-        let kind = crate::plugin_modules::run_kind(plan.kind);
-        let offered = (self.tools.host_modules).has_offers(&plan.run_id, &plan.node_id, kind);
+        // A ticket only when the run has a tool it could call with it: a granted one, or a
+        // plugin's through the helper. A chat reply has the coordinator's ticket or none.
+        let kind = crate::tool_service::run_kind(plan.kind);
         // A CLI without MCP reaches the plugins on for it through the helper, with this ticket.
         let plugins = !b.harness_capabilities().mcp
             && (self.tools.plugin_offers).has_offers(&plan.run_id, &plan.node_id, kind);
-        let has_tools = !run.grants.tools.is_empty() || offered || plugins;
+        let has_tools = !run.grants.tools.is_empty() || plugins;
         let worker = has_tools && req.coordinator.is_none();
         let ticket = chat_ticket.or_else(|| worker.then(|| self.tools.issue(ctx, ttl)));
         let logs = store.paths().run_logs_dir(&plan.run_id);

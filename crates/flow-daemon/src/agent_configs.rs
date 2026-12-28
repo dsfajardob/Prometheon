@@ -171,8 +171,6 @@ pub fn export_agent_config_file(
         context_mode: ui_meta.and_then(|meta| meta.context_mode),
         env_names: ui_meta.and_then(|meta| meta.env_names.clone()),
         sort_index: ui_meta.and_then(|meta| meta.sort_index),
-        brain_write: ui_meta.and_then(|meta| meta.brain_write.then_some(true)),
-        knowledge_enabled: ui_meta.and_then(|meta| meta.knowledge_enabled),
         runtime_kind: None,
         source_path: None,
         approved_hash: None,
@@ -251,8 +249,6 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
             .and_then(|m| m.env_names.clone())
             .or_else(|| declared_env_names.clone()),
         sort_index: ui.and_then(|m| m.sort_index),
-        brain_write: ui.and_then(|m| m.brain_write.then_some(true)),
-        knowledge_enabled: ui.and_then(|m| m.knowledge_enabled),
         runtime_kind: Some("custom_program".to_owned()),
         source_path: Some(source_path.to_string_lossy().into_owned()),
         approved_hash: approved_hash.clone(),
@@ -355,8 +351,6 @@ pub fn agent_profile_from_config_file(
                 category: cfg.category,
                 icon_glyph: cfg.icon_glyph.clone(),
                 icon_color: cfg.icon_color.clone(),
-                brain_write: cfg.brain_write.unwrap_or(false),
-                knowledge_enabled: cfg.knowledge_enabled,
                 stop_on_repeat: true,
                 backing_kind: Some(AgentBackingKind::ConfigFile),
                 harness_class: Some("CustomProgram".to_owned()),
@@ -368,6 +362,12 @@ pub fn agent_profile_from_config_file(
                     .or_else(|| cfg.declared_env_names.clone()),
                 sort_index: cfg.sort_index,
                 plugins: cfg.plugins.clone(),
+                legacy_fields: cfg
+                    .extra
+                    .iter()
+                    .filter(|(_, v)| v.is_boolean())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
                 ..AgentUiMetadata::default()
             }),
             created_at_utc_ms: ts_ms,
@@ -459,8 +459,6 @@ pub fn agent_profile_from_config_file(
             archived: false,
             icon_glyph: cfg.icon_glyph.clone(),
             icon_color: cfg.icon_color.clone(),
-            brain_write: cfg.brain_write.unwrap_or(false),
-            knowledge_enabled: cfg.knowledge_enabled,
             stop_on_repeat: backing_kind == AgentBackingKind::ConfigFile,
             fallback_models: cfg.fallback_models.clone(),
             fallback_when_judging: cfg.fallback_when_judging,
@@ -477,6 +475,12 @@ pub fn agent_profile_from_config_file(
             plugins: cfg.plugins.clone(),
             source_plugin_id: None,
             coordinator_commands: cfg.coordinator_commands.clone(),
+            legacy_fields: cfg
+                .extra
+                .iter()
+                .filter(|(_, v)| v.is_boolean())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -513,18 +517,54 @@ fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String>
 
 /// The text to write for the validated agent `config` over the stored agent file (`stored`: its
 /// text, when there is one): a newer file is refused and the keys this writer does not own are
-/// kept (see [`definition_file_body`]).
+/// kept (see [`definition_file_body`]). Any top-level legacy switch key that `config.plugins`
+/// now carries under `switches` is stripped from `stored` so it is written back only in the new
+/// form.
 pub(crate) fn agent_file_body(
     config: &AgentConfigFile,
     stored: Option<&str>,
 ) -> Result<String, DaemonError> {
     render_agent_config_json(config)?;
+    let migrated_keys: std::collections::BTreeSet<&str> = config
+        .plugins
+        .iter()
+        .flatten()
+        .filter_map(|(_, ov)| ov.switches.as_ref())
+        .flat_map(|s| s.0.keys().map(String::as_str))
+        .collect();
+    let cleaned_stored = stored.and_then(|raw| {
+        if migrated_keys.is_empty() {
+            return None;
+        }
+        let mut val: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let obj = val.as_object_mut()?;
+        let mut changed = false;
+        for key in &migrated_keys {
+            if obj.get(*key).is_some_and(serde_json::Value::is_boolean) {
+                obj.remove(*key);
+                changed = true;
+            }
+        }
+        changed.then(|| val.to_string())
+    });
     definition_file_body(
         config,
-        stored,
+        cleaned_stored.as_deref().or(stored),
         &format!("agent '{}'", config.agent_id),
         AGENT_FILE_SCHEMA_VERSION,
     )
+}
+
+/// The hash stored in the SQLite agent index for `body`. Mixes in the installed plugins' declared
+/// `agent_switches` signature when non-empty so legacy agent files indexed before a switch plugin
+/// was installed are automatically re-indexed and migrated once the plugin is installed.
+pub(crate) fn agent_index_hash(data_dir: &Path, body: &str) -> String {
+    let sig = crate::plugin_context::installed_plugin_switches_signature(data_dir);
+    if sig.is_empty() {
+        content_hash(body)
+    } else {
+        content_hash(&format!("{body}\n#switches:{sig}"))
+    }
 }
 
 /// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config` over the stored
@@ -533,10 +573,16 @@ pub(crate) async fn write_agent_config_struct(
     data_dir: &Path,
     config: &AgentConfigFile,
 ) -> Result<(PathBuf, String), DaemonError> {
-    let path = agent_config_path(data_dir, &config.agent_id);
+    let mut normalized = config.clone();
+    let _ = crate::plugin_context::migrate_legacy_for_installed(
+        data_dir,
+        &mut normalized.extra,
+        &mut normalized.plugins,
+    );
+    let path = agent_config_path(data_dir, &normalized.agent_id);
     let stored = tokio::fs::read_to_string(&path).await.ok();
-    let body = agent_file_body(config, stored.as_deref())?;
-    let hash = content_hash(&body);
+    let body = agent_file_body(&normalized, stored.as_deref())?;
+    let hash = agent_index_hash(data_dir, &body);
     atomic_write_file(&path, &body).await?;
     Ok((path, hash))
 }
@@ -927,13 +973,11 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
 }
 
 /// Pure merge preserving app-owned state (`avatar_cas_hash`, `avatar_file`, `archived`,
-/// `quota_windows`, and `brain_write` when the definition file does not state it) from `existing`
-/// when rebuilding a row from an updated definition file.
+/// `quota_windows`) from `existing` when rebuilding a row from an updated definition file.
 #[must_use]
 pub fn preserve_agent_app_state(
     existing: &AgentProfile,
     mut rebuilt: AgentProfile,
-    file_brain_write: Option<bool>,
 ) -> AgentProfile {
     rebuilt
         .avatar_cas_hash
@@ -941,7 +985,6 @@ pub fn preserve_agent_app_state(
     rebuilt.created_at_utc_ms = existing.created_at_utc_ms;
     if let (Some(prev_meta), Some(next_meta)) = (&existing.ui_meta, &mut rebuilt.ui_meta) {
         next_meta.archived = prev_meta.archived;
-        next_meta.brain_write = file_brain_write.unwrap_or(prev_meta.brain_write);
         next_meta.quota_windows.clone_from(&prev_meta.quota_windows);
         next_meta.avatar_file.clone_from(&prev_meta.avatar_file);
     }
@@ -1073,6 +1116,7 @@ pub async fn seed_preconfigured_agents_from_dir(
     };
     let mut sources: Vec<_> = sources.into_iter().collect();
     sources.sort_by_key(|(_, s)| from_plugin(s));
+    let switch_sig = crate::plugin_context::installed_plugin_switches_signature(data_dir);
     for (stem, source_opt) in sources {
         if skip_rebuild.contains(&stem) || (!can_prune && existing.contains_key(&stem)) {
             continue;
@@ -1080,12 +1124,16 @@ pub async fn seed_preconfigured_agents_from_dir(
         let Some((label, raw_json)) = source_opt else {
             continue;
         };
-        let hash = content_hash(&raw_json);
+        let hash = if switch_sig.is_empty() {
+            content_hash(&raw_json)
+        } else {
+            content_hash(&format!("{raw_json}\n#switches:{switch_sig}"))
+        };
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
         }
         let source = (stem.as_str(), label.as_str(), raw_json.as_str());
-        let _ = index_agent_source(db, &existing, source, &hash, registry, ts_ms).await?;
+        let _ = index_agent_source(db, data_dir, &existing, source, &hash, registry, ts_ms).await?;
     }
 
     Ok(())
@@ -1097,6 +1145,7 @@ pub async fn seed_preconfigured_agents_from_dir(
 /// of [`seed_preconfigured_agents_from_dir`]; installing a shipped agent indexes it the same way.
 pub(crate) async fn index_agent_source(
     db: &DaemonDb,
+    data_dir: &Path,
     existing: &BTreeMap<String, Option<String>>,
     (stem, label, raw_json): (&str, &str, &str),
     hash: &str,
@@ -1104,21 +1153,24 @@ pub(crate) async fn index_agent_source(
     ts_ms: i64,
 ) -> Result<bool, DaemonError> {
     let db_err = |err: ProjectsDbError| DaemonError::Database(err.to_string());
-    let Some((mut profile, file_brain_write)) = validate_definition_source(
+    let Some(mut profile) = validate_definition_source(
         stem,
         label,
         raw_json,
         |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
-        |cfg| {
-            let file_brain_write = cfg.brain_write;
+        |mut cfg| {
+            let _ = crate::plugin_context::migrate_legacy_for_installed(
+                data_dir,
+                &mut cfg.extra,
+                &mut cfg.plugins,
+            );
             agent_profile_from_config_file(&cfg, registry, ts_ms)
-                .map(|profile| (profile, file_brain_write))
         },
     ) else {
         return Ok(false);
     };
     if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
-        profile = preserve_agent_app_state(&prev, profile, file_brain_write);
+        profile = preserve_agent_app_state(&prev, profile);
     }
     let plugin = plugin_definitions::source_plugin_id(label);
     if let Some(meta) = profile.ui_meta.as_mut() {
@@ -1320,7 +1372,7 @@ async fn import_agent_config(
 ) -> Result<(StatusCode, Json<AgentProfile>), Spec002ApiError> {
     ensure_no_secret(&raw_value)?;
 
-    let cfg: AgentConfigFile = serde_json::from_value(raw_value).map_err(|err| {
+    let mut cfg: AgentConfigFile = serde_json::from_value(raw_value).map_err(|err| {
         let message = format!("Invalid AgentConfigFile schema: {err}");
         Spec002ApiError::unprocessable(
             message.clone(),
@@ -1331,6 +1383,11 @@ async fn import_agent_config(
             }],
         )
     })?;
+    let _ = crate::plugin_context::migrate_legacy_for_installed(
+        &state.data_dir,
+        &mut cfg.extra,
+        &mut cfg.plugins,
+    );
     refuse_bad_data_fields(&cfg)?;
 
     if let Some(err) = custom_program_asset_worker_error(&cfg) {
@@ -1940,7 +1997,15 @@ mod tests {
         meta.context_mode = Some(flow_contracts::ContextMode::Resume);
         meta.env_names = Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()]);
         meta.sort_index = Some(7);
-        meta.brain_write = true;
+        meta.plugins = Some(std::collections::BTreeMap::from([(
+            flow_contracts::PluginId::new("notes"),
+            flow_contracts::PluginOverride {
+                switches: Some(flow_contracts::PluginAgentSwitchValues(
+                    std::collections::BTreeMap::from([("save_notes".to_owned(), true)]),
+                )),
+                ..flow_contracts::PluginOverride::default()
+            },
+        )]));
         meta.avatar_file = Some("agt_starter_frontend.avatar.png".to_owned());
         let commands = Some(vec![
             flow_contracts::CoordinatorCommandKind::PauseSession,
@@ -1960,7 +2025,15 @@ mod tests {
             Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()])
         );
         assert_eq!(exported.sort_index, Some(7));
-        assert_eq!(exported.brain_write, Some(true));
+        assert_eq!(
+            exported
+                .plugins
+                .as_ref()
+                .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes")),
+            Some(&true)
+        );
         assert_eq!(exported.coordinator_commands, commands);
 
         let parsed: AgentConfigFile = serde_json::from_str(&serde_json::to_string(&exported)?)?;
@@ -1976,7 +2049,15 @@ mod tests {
             Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()])
         );
         assert_eq!(rebuilt_meta.sort_index, Some(7));
-        assert!(rebuilt_meta.brain_write);
+        assert_eq!(
+            rebuilt_meta
+                .plugins
+                .as_ref()
+                .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes")),
+            Some(&true)
+        );
         assert_eq!(rebuilt_meta.coordinator_commands, commands);
         assert_eq!(rebuilt_meta.avatar_file, None);
         // A custom program cannot declare commands: refused on file load and on write.
@@ -1988,7 +2069,7 @@ mod tests {
         assert!(loaded.is_err_and(names_field));
         assert!(agent_file_body(&custom, None).is_err_and(|err| names_field(err.to_string())));
 
-        let merged = preserve_agent_app_state(&profile, rebuilt.clone(), parsed.brain_write);
+        let merged = preserve_agent_app_state(&profile, rebuilt.clone());
         assert_eq!(
             merged
                 .ui_meta
@@ -1997,37 +2078,16 @@ mod tests {
             Some("agt_starter_frontend.avatar.png")
         );
 
-        // Table: explicit file brain_write wins over row; None keeps row's brain_write.
-        for (row_bw, file_bw, expected) in [
-            (false, Some(true), true),
-            (true, Some(false), false),
-            (true, None, true),
-            (false, None, false),
-        ] {
-            let mut row = profile.clone();
-            if let Some(m) = row.ui_meta.as_mut() {
-                m.brain_write = row_bw;
-            }
-            let mut cfg_case = parsed.clone();
-            cfg_case.brain_write = file_bw;
-            let rebuilt_case = agent_profile_from_config_file(&cfg_case, registry.as_ref(), 42)
-                .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
-            let out = preserve_agent_app_state(&row, rebuilt_case, cfg_case.brain_write);
-            assert_eq!(
-                out.ui_meta.as_ref().is_some_and(|m| m.brain_write),
-                expected,
-                "row={row_bw} file={file_bw:?}"
-            );
-        }
-
-        let mut off_cfg = parsed;
-        off_cfg.brain_write = Some(false);
-        let off_profile = agent_profile_from_config_file(&off_cfg, registry.as_ref(), 42)
-            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
-        assert!(!off_profile.ui_meta.as_ref().is_some_and(|m| m.brain_write));
-        let off_exported = export_agent_config_file(&off_profile, registry.as_ref())
-            .ok_or("export_agent_config_file returned None")?;
-        assert_eq!(off_exported.brain_write, None);
+        // Legacy top-level boolean key is stripped when writing back in plugins[*].switches form.
+        let mut legacy_json = serde_json::to_value(&parsed)?;
+        legacy_json["save_notes"] = serde_json::json!(true);
+        let written = agent_file_body(&parsed, Some(&legacy_json.to_string()))?;
+        let written_val: serde_json::Value = serde_json::from_str(&written)?;
+        assert!(written_val.get("save_notes").is_none());
+        assert_eq!(
+            written_val["plugins"]["notes"]["switches"]["save_notes"],
+            serde_json::json!(true)
+        );
         Ok(())
     }
 

@@ -9,6 +9,8 @@ export function pluginErrorSentence(err: unknown): string {
   const refusal = err instanceof PluginsApiError ? err.refusal : null;
   if (refusal?.code === 'run_in_progress') return translate(locale, 'pluginError.runInProgress');
   if (refusal?.code === 'plugin_uninstalling') return translate(locale, 'pluginError.uninstalling');
+  if (refusal?.code === 'notice_not_confirmed') return translate(locale, 'pluginError.noticeNotConfirmed');
+  if (refusal?.code === 'grant_not_requested') return translate(locale, 'pluginError.grantNotRequested', { grant: refusal.grant });
   if (refusal?.code === 'in_use') {
     const templates = (refusal.session_templates ?? []).map((name) => translate(locale, 'pluginError.sessionTemplate', { name }));
     const users = [

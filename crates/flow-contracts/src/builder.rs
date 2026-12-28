@@ -181,7 +181,7 @@ pub enum BuilderPermissionKind {
     Shell,
     Edit,
     Web,
-    BrainWrite,
+    PluginWriteSwitch,
     CodeNode,
     CustomProgram,
 }

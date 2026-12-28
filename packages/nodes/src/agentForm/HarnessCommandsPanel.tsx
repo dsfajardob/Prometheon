@@ -67,7 +67,6 @@ function buildPreviewProfileSnapshot(
     archived: values.archived,
     icon_glyph: values.iconGlyph.trim().length > 0 ? values.iconGlyph : null,
     icon_color: values.iconColor.trim().length > 0 ? values.iconColor : null,
-    brain_write: values.brainWrite,
     stop_on_repeat: values.stopOnRepeat,
     fallback_models: [...values.fallbackModels],
     fallback_when_judging: values.fallbackWhenJudging,

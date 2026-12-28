@@ -103,7 +103,6 @@ use crate::projects_agents::{
     DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
     SubmittedOutput,
 };
-use crate::prompt_lab::*;
 use crate::{DefinitionUpdate, DefinitionUpdates};
 
 #[must_use]
@@ -752,7 +751,6 @@ pub fn collect_types() -> Types {
         .register::<PluginToolOutcome>()
         .register::<PluginToolResult>()
         .register::<PluginId>()
-        .register::<PluginHostModuleId>()
         .register::<PluginRunKind>()
         .register::<PluginCallReason>()
         .register::<PluginActionLogEntry>()
@@ -827,47 +825,7 @@ pub fn collect_types() -> Types {
         .register::<crate::disclaimer::DisclaimerStatus>()
         .register::<crate::disclaimer::DisclaimerView>()
         .register::<crate::disclaimer::AcceptDisclaimerRequest>()
-        // LAB-01: Prompt Lab experiment contracts
-        .register::<LabExperimentId>()
-        .register::<LabVariantId>()
-        .register::<LabCaseId>()
-        .register::<PromptTarget>()
-        .register::<PromptVariant>()
-        .register::<LabCase>()
-        .register::<LabCaseInput>()
-        .register::<LabScoring>()
-        .register::<LabLimits>()
-        .register::<LabExperiment>()
-        .register::<LabArm>()
-        .register::<LabRunRef>()
-        .register::<LabPlannedRun>()
-        .register::<LabRunsPerPlan>()
-        .register::<LabLimitKind>()
-        .register::<LabPreflight>()
-        .register::<LabStopReason>()
-        .register::<LabCellStatus>()
-        .register::<LabCell>()
-        .register::<LabMarkKind>()
-        .register::<LabMark>()
-        .register::<LabCriterionScore>()
-        .register::<LabArmScores>()
-        .register::<JudgeOutcome>()
-        .register::<JudgeVerdict>()
-        .register::<LabRunEvent>()
-        // LAB-04: Prompt Lab route bodies
-        .register::<LabExperimentSummary>()
-        .register::<LabExperimentView>()
-        .register::<LabStartRequest>()
-        .register::<LabJudgeRequest>()
-        .register::<LabStartResponse>()
-        .register::<LabCancelResponse>()
-        // RUBRIC-01: rubrics and scores
-        .register::<LabRubricCriterion>()
-        .register::<LabRubric>()
-        .register::<LabCriterionMean>()
-        .register::<LabScoreCaution>()
-        .register::<VariantScore>()
-        .register::<LabAdoptResponse>()
+        .register::<crate::PromptTarget>()
         // ASSET-01: asset workers, templates, tries and picture requests. Each line also
         // registers every type it is made of.
         .register::<crate::AssetWorkerConfig>()
@@ -899,25 +857,6 @@ pub fn collect_types() -> Types {
         .register::<crate::SelectCandidateResponse>()
         .register::<crate::AssetUsedBy>()
         .register::<crate::SessionReportAssetManifest>()
-        // COACH-01: improvement proposal contracts
-        .register::<crate::lab_proposals::LabReviewId>()
-        .register::<crate::lab_proposals::CoachTrigger>()
-        .register::<crate::lab_proposals::LabCoachSettings>()
-        .register::<crate::lab_proposals::ProposalLimit>()
-        .register::<crate::lab_proposals::ProposalTarget>()
-        .register::<crate::lab_proposals::LabReviewSource>()
-        .register::<crate::lab_proposals::ProposalEvidence>()
-        .register::<crate::lab_proposals::ProposalStatus>()
-        .register::<crate::lab_proposals::Proposal>()
-        .register::<crate::lab_proposals::ImpactRecord>()
-        .register::<crate::lab_proposals::ProposalImpact>()
-        .register::<crate::lab_proposals::LabReviewStatus>()
-        .register::<crate::lab_proposals::LabReview>()
-        .register::<crate::lab_proposals::LabReviewRequest>()
-        .register::<crate::lab_proposals::LabReviewPreflight>()
-        .register::<crate::lab_proposals::ProposalAcceptRequest>()
-        .register::<crate::lab_proposals::ProposalView>()
-        .register::<crate::lab_proposals::LabProposalsResponse>()
         // ENVIRONMENT-01: environment catalog, project policy, invocation audit and route bodies
         .register::<EnvCatalogFile>()
         .register::<EnvNameRules>()

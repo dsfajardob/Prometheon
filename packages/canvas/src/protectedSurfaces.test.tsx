@@ -78,7 +78,25 @@ function rootOf(container: HTMLElement): HTMLElement {
 const EMPTY_REVIEW: TrustReview = { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: false, script_files: [] };
 const REVIEW: TrustReview = { ...EMPTY_REVIEW, runs: ['node server.js'], network_hosts: ['embed.test'] };
 const manifest = (id: string): PrometheonPluginManifest => ({ schema_version: 2, plugin_id: id, name: `Plugin ${id}`, version: '1.0.0', description: 't', capabilities: [], env_names: [], settings_schema: [] });
-const PREVIEW: PluginPreview = { manifest: manifest('n'), compatibility: { status: 'compatible' }, trust_review: REVIEW, review_hash: 'rh', pin: { kind: 'content_hash', hash: 'c1' } };
+const PREVIEW: PluginPreview = {
+  manifest: manifest('n'),
+  compatibility: { status: 'compatible' },
+  trust_review: REVIEW,
+  review_hash: 'rh',
+  pin: { kind: 'content_hash', hash: 'c1' },
+  notice: {
+    plugin_id: 'n',
+    name: 'Plugin n',
+    version: '1.0.0',
+    author: 'Pat',
+    runs_programs: ['node server.js'],
+    requested_grants: [],
+    spends_quota: false,
+    reads_records: false,
+    reviewed_by_prometheon: false,
+    notice_hash: 'nh1',
+  },
+};
 const ENTRY: PluginListEntry = {
   manifest: manifest('a'), state: 'on', compatibility: { status: 'compatible' }, trust_review: EMPTY_REVIEW, review_hash: 'h', env: [],
   record: { plugin_id: 'a', source_id: 's', version: '1.0.0', pin: { kind: 'commit', commit: 'a' }, approval: { status: 'pending' }, app_enabled: true },
@@ -94,7 +112,8 @@ function fakePlugins(overrides: Partial<PluginsApiClient> = {}): PluginsApiClien
     list: vi.fn(() => Promise.resolve({ installed: [ENTRY], available: [] })), preview: vi.fn(() => Promise.resolve(PREVIEW)), install: vi.fn(() => Promise.resolve()),
     uninstall: vi.fn(() => Promise.resolve()), previewUpdate: vi.fn(() => Promise.resolve(UPDATE)), applyUpdate: vi.fn(() => Promise.resolve(ENTRY)),
     rollback: vi.fn(() => Promise.resolve(ENTRY)), dataUsage: vi.fn(() => Promise.resolve([])), setEnablement: vi.fn(() => Promise.resolve({})),
-    setSettings: vi.fn(() => Promise.resolve()), scopes: vi.fn(), traces: vi.fn(), setAgentPlugin: vi.fn(),
+    setSettings: vi.fn(() => Promise.resolve()), getGrants: vi.fn(() => Promise.resolve({ requested: [], app: [], effective: [] })),
+    setGrants: vi.fn(() => Promise.resolve({ requested: [], app: [], effective: [] })), scopes: vi.fn(), traces: vi.fn(), setAgentPlugin: vi.fn(),
     ...overrides,
   };
 }

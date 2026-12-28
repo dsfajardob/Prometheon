@@ -104,13 +104,16 @@ import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes }
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DeliveryTimingSelect, TargetBranchPicker, branchReadError, deliveryTimingLabel, folderHasGit } from '../workspace/TargetBranchPicker';
-import { AssetOutputPathOverride, deriveActivePluginGrants, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
+import { activePluginSwitches, clearPluginSwitch, getPluginSwitchValue, setPluginSwitch } from '@prometheon/contracts';
+import type { PluginId } from '@prometheon/contracts';
+import { AssetOutputPathOverride, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
 import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 
-function setSessionNodeGrant(
+function setSessionNodeSwitch(
   req: CreateSessionRequest,
   nodeId: NodeId,
-  key: 'brain_write' | 'knowledge_enabled',
+  pluginId: PluginId,
+  switchId: string,
   value: boolean | null,
 ): CreateSessionRequest {
   const others: SessionNodeOverride[] = [];
@@ -120,8 +123,11 @@ function setSessionNodeGrant(
     else others.push(ov);
   }
   const next = { ...changes };
-  if (value === null) delete next[key];
-  else next[key] = value;
+  const nextPlugins = value === null
+    ? clearPluginSwitch(next.plugins, pluginId, switchId)
+    : setPluginSwitch(next.plugins, pluginId, switchId, value);
+  if (nextPlugins === undefined) delete next.plugins;
+  else next.plugins = nextPlugins;
   return {
     ...req,
     node_overrides: Object.keys(next).length > 0 ? [...others, { node_id: nodeId, changes: next }] : others,
@@ -338,7 +344,7 @@ function NewSessionModalBody(
   );
   // A session template of a plugin the list shows as not on is hidden, as in the gallery.
   const installedPlugins = usePluginsStore((state) => state.installed);
-  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
+  const activeSwitches = useMemo(() => activePluginSwitches(installedPlugins), [installedPlugins]);
   const templates = useMemo<readonly SessionTemplateDocument[]>(
     () =>
       rawTemplates
@@ -1254,35 +1260,36 @@ function NewSessionModalBody(
                       const matchedAgent = 'Agent' in node.kind && node.kind.Agent.agent_id != null
                         ? agents.find((a) => a.id === ('Agent' in node.kind ? node.kind.Agent.agent_id : null))
                         : undefined;
-                      const bwLayer: OverrideLayer = sessionOv?.brain_write != null ? 'session' : flowOv?.brain_write != null ? 'flow_node' : 'agent';
-                      const bwVal = sessionOv?.brain_write ?? flowOv?.brain_write ?? matchedAgent?.ui_meta?.brain_write ?? false;
-                      const knLayer: OverrideLayer = sessionOv?.knowledge_enabled != null ? 'session' : flowOv?.knowledge_enabled != null ? 'flow_node' : 'agent';
-                      const knVal = sessionOv?.knowledge_enabled ?? flowOv?.knowledge_enabled ?? true;
                       return (
                         <div key={node.id} className="space-y-1.5">
                           <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
                             <input {...part('checkbox', { state: { checked: !isNodeOff(node) } })} type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on, isFlowNodeDisabled(node))); }} className="size-3.5 accent-primary" />
                             {node.label}
                           </label>
-                          {[
-                            ...(activeGrants.brainWrite ? [{ key: 'brain_write' as const, slug: 'brain-write', label: tr('agentForm.brainWrite'), val: bwVal, layer: bwLayer }] : []),
-                            ...(activeGrants.knowledgeEnabled ? [{ key: 'knowledge_enabled' as const, slug: 'knowledge', label: tr('agentForm.knowledge'), val: knVal, layer: knLayer }] : []),
-                          ].map((g) => (
-                            <div key={g.key} className="flex items-center justify-between gap-2 pl-5 text-xs">
-                              <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                                <input {...part('checkbox', { state: { checked: g.val } })} type="checkbox" data-testid={`new-session-node-${g.slug}-${node.id}`} checked={g.val} onChange={(e) => { const on = e.currentTarget.checked; setChoices((c) => setSessionNodeGrant(c, node.id, g.key, on)); }} className="size-3.5 accent-primary" />
-                                <span>{g.label}</span>
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                <Badge variant="outline" testId={`new-session-node-${g.slug}-provenance-${node.id}`}>{formatOverrideLayerLabel(g.layer)}</Badge>
-                                {g.layer === 'session' ? (
-                                  <Button type="button" variant="link" size="xs" testId={`new-session-node-${g.slug}-reset-${node.id}`} onClick={(): void => { setChoices((c) => setSessionNodeGrant(c, node.id, g.key, null)); }} className="h-auto px-0 py-0 text-2xs">
-                                    <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('ui.setting.reset')}</span>
-                                  </Button>
-                                ) : null}
+                          {activeSwitches.map(({ pluginId, switchDef }) => {
+                            const sVal = getPluginSwitchValue(sessionOv?.plugins, pluginId, switchDef.id);
+                            const fVal = getPluginSwitchValue(flowOv?.plugins, pluginId, switchDef.id);
+                            const aVal = getPluginSwitchValue(matchedAgent?.ui_meta?.plugins, pluginId, switchDef.id);
+                            const layer: OverrideLayer = sVal !== undefined ? 'session' : fVal !== undefined ? 'flow_node' : 'agent';
+                            const val = sVal ?? fVal ?? aVal ?? (switchDef.default_on === true);
+                            const slug = `${pluginId}-${switchDef.id}`;
+                            return (
+                              <div key={slug} className="flex items-center justify-between gap-2 pl-5 text-xs">
+                                <label className="flex cursor-pointer items-center gap-2 text-foreground">
+                                  <input {...part('checkbox', { state: { checked: val } })} type="checkbox" data-testid={`new-session-node-switch-${slug}-${node.id}`} checked={val} onChange={(e) => { const on = e.currentTarget.checked; setChoices((c) => setSessionNodeSwitch(c, node.id, pluginId, switchDef.id, on)); }} className="size-3.5 accent-primary" />
+                                  <span>{switchDef.label}</span>
+                                </label>
+                                <div className="flex items-center gap-1.5">
+                                  <Badge variant="outline" testId={`new-session-node-switch-${slug}-provenance-${node.id}`}>{formatOverrideLayerLabel(layer)}</Badge>
+                                  {layer === 'session' ? (
+                                    <Button type="button" variant="link" size="xs" testId={`new-session-node-switch-${slug}-reset-${node.id}`} onClick={(): void => { setChoices((c) => setSessionNodeSwitch(c, node.id, pluginId, switchDef.id, null)); }} className="h-auto px-0 py-0 text-2xs">
+                                      <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('ui.setting.reset')}</span>
+                                    </Button>
+                                  ) : null}
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                           <AssetOutputPathOverride
                             id={`new-session-node-output-path-${node.id}`} className="pl-5" boundLayer="session" agent={matchedAgent}
                             flowNode={flowOv} projectId={chosenProject?.id} session={sessionOv} folderClient={spec002Client}

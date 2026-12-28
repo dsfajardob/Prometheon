@@ -27,6 +27,7 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::*;
+use flow_engine::plugin_host_rules::HostTicketCall;
 use flow_engine::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides, collect_secret_pattern_hits,
     invalid_plugin_settings, library_inject::PLUGIN_ACTION_INVOCATION_KIND,
@@ -112,9 +113,6 @@ async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effectiv
 
 /// Where a plugin's effectiveness is asked outside a run.
 pub(crate) enum PluginScope<'a> {
-    /// The app: the plugin as listed against the known projects (a Git copy there must still be
-    /// the approved one), with the app layer only.
-    App { known: &'a [PathBuf] },
     /// One project: the plugin as that project's list shows it (a missing Git copy is not
     /// fetched yet), with the app layer, the project's settings file and the project's change to
     /// every agent (`__all__`), the layers that apply to everything in the project. Agent, flow
@@ -130,26 +128,21 @@ pub(crate) struct OnHere {
 }
 
 /// The one effectiveness wrapper over `resolve_effective_plugins` outside a run (the plugin
-/// routes, the host modules' gate and session hook): the plugin as listed for `scope` (Off or On
-/// only, which also keeps a plugin whose manifest names another id, or a host module another
-/// plugin took, out), then the resolver with the scope's layers. `None` unless it is on.
+/// routes and the host API): the plugin as listed for `scope` (Off or On only, which also keeps
+/// a plugin whose manifest names another id out), then the resolver with the scope's layers.
+/// `None` unless it is on.
 pub(crate) async fn effective_for(
     app_data_dir: &std::path::Path,
     scope: PluginScope<'_>,
     id: &str,
 ) -> Option<OnHere> {
-    let (roots, missing_is_drift, project) = match scope {
-        PluginScope::App { known } => (known.to_vec(), false, None),
-        PluginScope::Project(root) => (vec![root.to_path_buf()], true, Some(root)),
-    };
+    let PluginScope::Project(root) = scope;
+    let roots = vec![root.to_path_buf()];
     // An unreadable settings file means no plugin, as in a run (fail closed).
-    let ps = match project {
-        None => ProjectSettingsFile::default(),
-        Some(root) => read_settings(root).await?,
-    };
+    let ps = read_settings(root).await?;
     let cfg = LibraryConfigStore::new(app_data_dir).load().ok()?;
     let (c, i) = (cfg.clone(), id.to_owned());
-    let listed = tokio::task::spawn_blocking(move || listed_in(&c, &roots, missing_is_drift, &i));
+    let listed = tokio::task::spawn_blocking(move || listed_in(&c, &roots, true, &i));
     let entry = listed.await.ok()??;
     // The files must still name this plugin (the manifest-id check), whatever the scope.
     if entry.manifest.plugin_id != id {
@@ -207,7 +200,7 @@ fn resolve_outside_run(
         flow_node: None,
         session: None,
     };
-    let approved = agent_file.is_none_or(PluginOverrides::is_empty);
+    let approved = !flow_engine::plugin_enablement::has_non_switch_plugin_changes(agent_file);
     let resolved = resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, approved);
     resolved.into_iter().next()
 }
@@ -755,11 +748,22 @@ async fn post_action(
             PluginRefusal::UnknownAction,
         ));
     };
+    // An action with open arguments takes any object (a declared form's values, a row's or a
+    // cell's): its size and the secret scan are checked here, the arguments it declares against
+    // their fields, and the tool checks the rest.
+    let open = action.open_arguments == Some(true);
+    if open {
+        check_open_arguments(&req.arguments)?;
+    }
     // Arguments have no scope: only key, type and range are checked.
     let schema: Vec<PluginSettingField> = (action.arguments.iter().cloned())
         .map(|f| PluginSettingField { scopes: None, ..f })
         .collect();
-    let bad = invalid_plugin_settings(&schema, PluginSettingScope::Project, &req.arguments);
+    let declared: BTreeMap<String, Value> = (req.arguments.iter())
+        .filter(|(k, _)| !open || schema.iter().any(|f| &f.key == *k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let bad = invalid_plugin_settings(&schema, PluginSettingScope::Project, &declared);
     if let Some(first) = bad.first() {
         let fields: Vec<FieldValidationError> = (bad.iter())
             .map(|key| FieldValidationError {
@@ -801,21 +805,47 @@ async fn post_action(
         );
         Spec002ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, detail, vec![])
     })?;
+    // Where the click happened reaches the server as its `PROMETHEON_*_ID` variables, each
+    // checked to be of this project first.
+    let scope = req.scope.unwrap_or_default();
+    check_scope(&st, &req.project_id, &e.root, &scope).await?;
     let who = PluginCaller {
-        run_id: None,
-        node_id: None,
-        agent_id: None,
-        session: None,
+        run_id: scope.run_id.as_ref(),
+        node_id: scope.node_id.as_ref(),
+        agent_id: scope.agent_id.as_ref(),
+        session: scope.session_id.as_ref().zip(scope.turn_id.as_ref()),
         kind: PluginRunKind::Work,
     };
     let roots = (e.plugin_root.as_path(), e.root.as_path(), e.root.as_path());
-    let env = server_env(
+    let mut env = server_env(
         &e.manifest,
         &e.plugin,
         roots,
         who,
         PLUGIN_ACTION_INVOCATION_KIND,
     );
+    if let (Some(session), None) = (&scope.session_id, &scope.turn_id) {
+        set_env(
+            &mut env,
+            "PROMETHEON_SESSION_ID",
+            session.as_str().to_owned(),
+        );
+    }
+    // A plugin that asks for a host grant gets a ticket for this one call (§7.3); it ends with
+    // the call.
+    let ticket = (!flow_engine::requested_host_grants(&e.manifest).is_empty()).then(|| {
+        let ctx = crate::plugin_host_api::HostCtx {
+            plugin_id: PluginId::new(id.as_str()),
+            project_id: req.project_id.clone(),
+            root: e.root.clone(),
+        };
+        let secs = action.timeout_seconds.unwrap_or(30).saturating_add(5);
+        let lifetime = std::time::Duration::from_secs(u64::from(secs));
+        let (raw, guard) = st.plugin_host.mint(ctx, HostTicketCall::Action, lifetime);
+        set_env(&mut env, PLUGIN_HOST_URL_VAR, host_url(&st));
+        set_env(&mut env, PLUGIN_HOST_TICKET_VAR, raw);
+        guard
+    });
     let spec = PluginServerSpec {
         plugin_id: PluginId::new(id.as_str()),
         server,
@@ -824,6 +854,7 @@ async fn post_action(
     };
     let task = tokio::spawn(async move {
         let _hold = hold;
+        let _ticket = ticket;
         let at_utc_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
@@ -849,6 +880,199 @@ async fn post_action(
     Ok(Json(task.await.map_err(internal)??))
 }
 
+/// The most an open action's arguments may weigh, as JSON.
+const OPEN_ARGUMENTS_MAX_BYTES: usize = 256 * 1024;
+
+/// 422 `invalid_arguments` naming `field`, with one sentence.
+fn invalid_argument(field: String, code: &str, message: String) -> Spec002ApiError {
+    let fields = vec![FieldValidationError {
+        field: field.clone(),
+        code: code.to_owned(),
+        message: message.clone(),
+    }];
+    let mut err = Spec002ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message, fields);
+    err.0.plugin_refusal = Some(Box::new(PluginRefusal::InvalidArguments { field }));
+    err
+}
+
+/// An open action's arguments: 256 KiB at most as JSON, and nothing that looks like a credential
+/// (the field is named, never the value).
+fn check_open_arguments(arguments: &BTreeMap<String, Value>) -> Res<()> {
+    let size = serde_json::to_vec(arguments).map_or(usize::MAX, |b| b.len());
+    if size > OPEN_ARGUMENTS_MAX_BYTES {
+        let msg = "The arguments are larger than 256 KiB.".to_owned();
+        return Err(invalid_argument("arguments".to_owned(), "too_large", msg));
+    }
+    let value = Value::Object(arguments.clone().into_iter().collect());
+    if let Some((field, pattern)) = crate::plugin_host_api::first_secret("arguments", &value) {
+        let msg =
+            format!("'{field}' looks like a credential ({pattern}); none is sent to a plugin.");
+        return Err(invalid_argument(field, "forbidden_secret", msg));
+    }
+    Ok(())
+}
+
+/// Where a click happened, held to this project: a run and its node, a session and its turn, an
+/// agent the project sees. A node needs its run, a turn its session.
+async fn check_scope(
+    st: &AppState,
+    project: &ProjectId,
+    root: &Path,
+    scope: &PluginActionScope,
+) -> Res<()> {
+    let bad = |key: &str, why: &str| {
+        invalid_argument(format!("scope.{key}"), "invalid_scope", why.to_owned())
+    };
+    let store = match st.workspaces.lookup(root).await? {
+        WorkspaceLookup::Open(store) => Some(store),
+        WorkspaceLookup::Uninitialized(_)
+        | WorkspaceLookup::Outdated(_)
+        | WorkspaceLookup::Unavailable(_) => None,
+    };
+    let pool = store.as_ref().map(|s| s.db().pool().clone());
+    if let Some(run) = &scope.run_id {
+        let found = match &pool {
+            Some(pool) => sqlx::query("SELECT 1 FROM runs WHERE id = ?1")
+                .bind(run.as_str())
+                .fetch_optional(pool)
+                .await
+                .map_err(DaemonError::from)?
+                .is_some(),
+            None => false,
+        };
+        if !found {
+            return Err(bad("run_id", "No run of this project has this id."));
+        }
+    }
+    if let Some(node) = &scope.node_id {
+        let Some(run) = &scope.run_id else {
+            return Err(bad("node_id", "A node is named with its run."));
+        };
+        let found = match &pool {
+            Some(pool) => sqlx::query("SELECT 1 FROM node_runs WHERE run_id = ?1 AND node_id = ?2")
+                .bind(run.as_str())
+                .bind(node.as_str())
+                .fetch_optional(pool)
+                .await
+                .map_err(DaemonError::from)?
+                .is_some(),
+            None => false,
+        };
+        if !found {
+            return Err(bad("node_id", "The run has no node with this id."));
+        }
+    }
+    if let Some(sid) = &scope.session_id {
+        let session = match &store {
+            Some(store) => store.db().get_session(sid, None).await.map_err(internal)?,
+            None => None,
+        };
+        let Some(session) = session else {
+            return Err(bad("session_id", "No session of this project has this id."));
+        };
+        if let Some(turn) = &scope.turn_id
+            && !session.turns.iter().any(|t| &t.id == turn)
+        {
+            return Err(bad("turn_id", "The session has no turn with this id."));
+        }
+    } else if scope.turn_id.is_some() {
+        return Err(bad("turn_id", "A turn is named with its session."));
+    }
+    if let Some(agent) = &scope.agent_id
+        && scope_agent(st, project, root, agent).await.is_err()
+    {
+        return Err(bad("agent_id", "No agent of this project has this id."));
+    }
+    Ok(())
+}
+
+/// Sets one host variable of a plugin's environment (and takes it off the names left unset).
+fn set_env(env: &mut PluginServerEnv, key: &str, value: String) {
+    env.unset.retain(|k| k != key);
+    env.set.insert(key.to_owned(), value);
+}
+
+/// The loopback URL of `POST /api/plugin-host` on this daemon.
+pub(crate) fn host_url(st: &AppState) -> String {
+    let addr = st.listen_addr;
+    let ip = if addr.ip().is_unspecified() {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+    } else {
+        addr.ip()
+    };
+    let at = std::net::SocketAddr::new(ip, addr.port());
+    format!("http://{at}{}", crate::plugin_host_api::PLUGIN_HOST_PATH)
+}
+
+/// Calls the plugin's host listener (§7.5) with `event`, bounded like an action, with a ticket
+/// that allows what `call` allows and ends with the call. `Ok(false)` when the plugin declares
+/// no listener. The plugin is held for the call.
+pub(crate) async fn call_host_listener(
+    st: &AppState,
+    ctx: &crate::plugin_host_api::HostCtx,
+    call: HostTicketCall,
+    event: &PluginHostEvent,
+) -> Result<bool, String> {
+    let e = effective_at(&st.data_dir, ctx.root.clone(), ctx.plugin_id.as_str())
+        .await
+        .map_err(|err| err.0.detail)?;
+    let listener = (e.manifest.contributes.as_ref()).and_then(|c| c.host_listener.clone());
+    let Some(listener) = listener else {
+        return Ok(false);
+    };
+    let server = (e.manifest.mcp_server.clone()).ok_or("the plugin has no server")?;
+    let hold = (st.tool_service.plugin_inflight)
+        .hold(&ctx.plugin_id)
+        .ok_or("the plugin is being uninstalled")?;
+    let who = PluginCaller {
+        run_id: None,
+        node_id: None,
+        agent_id: None,
+        session: None,
+        kind: PluginRunKind::Work,
+    };
+    let roots = (e.plugin_root.as_path(), e.root.as_path(), e.root.as_path());
+    let mut env = server_env(
+        &e.manifest,
+        &e.plugin,
+        roots,
+        who,
+        PLUGIN_HOST_EVENT_INVOCATION_KIND,
+    );
+    let secs = listener.timeout_seconds.unwrap_or(30).saturating_add(5);
+    let lifetime = std::time::Duration::from_secs(u64::from(secs));
+    let (raw, guard) = st.plugin_host.mint(ctx.clone(), call, lifetime);
+    set_env(&mut env, PLUGIN_HOST_URL_VAR, host_url(st));
+    set_env(&mut env, PLUGIN_HOST_TICKET_VAR, raw);
+    let spec = PluginServerSpec {
+        plugin_id: ctx.plugin_id.clone(),
+        server,
+        plugin_root: e.plugin_root,
+        env,
+    };
+    let args = serde_json::to_value(event).map_err(|err| err.to_string())?;
+    let limits = PluginCallLimits::from_seconds(listener.timeout_seconds, CancellationToken::new());
+    let result = run_plugin_tool(
+        &spec,
+        &listener.tool,
+        args,
+        PluginCallReason::HostEvent,
+        &limits,
+    )
+    .await;
+    drop((guard, hold));
+    match result.outcome {
+        PluginToolOutcome::Ok {
+            is_error: false, ..
+        } => Ok(true),
+        PluginToolOutcome::Ok { is_error: true, .. } => Err("it answered with an error".to_owned()),
+        PluginToolOutcome::Failed { message } => Err(message),
+        PluginToolOutcome::TimedOut => Err("it timed out".to_owned()),
+        PluginToolOutcome::Cancelled => Err("it was cancelled".to_owned()),
+        PluginToolOutcome::OutputTooLarge => Err("its output was too large".to_owned()),
+    }
+}
+
 /// 409 `project_unavailable`: the project's store or settings file cannot be read.
 fn project_unavailable(root: &Path) -> Spec002ApiError {
     let detail = format!(
@@ -864,7 +1088,7 @@ fn project_unavailable(root: &Path) -> Spec002ApiError {
 }
 
 /// A global agent, else one of this project's own, read from its store opened read-only.
-async fn scope_agent(
+pub(crate) async fn scope_agent(
     st: &AppState,
     project: &ProjectId,
     root: &Path,
@@ -948,6 +1172,8 @@ async fn get_scopes(
                 settings: BTreeMap::new(),
                 defaulted_keys: vec![],
                 forced_safe_keys: vec![],
+                switches: BTreeMap::new(),
+                forced_safe_switches: vec![],
             };
             let effective = (entry.as_ref())
                 .and_then(|e| resolve_outside_run(&cfg, e, &ps, agent))
@@ -958,6 +1184,7 @@ async fn get_scopes(
                 enabled: record.app_enabled.then_some(true),
                 settings: app_settings,
                 context_providers: None,
+                switches: None,
             };
             PluginScopeEntry {
                 plugin_id: id.clone(),

@@ -4,6 +4,7 @@ import type { BrowseDirectoryResponse, PluginCopyFailure, PluginPreview, PluginS
 import { pluginErrorSentence } from './pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import { Button, DialogFooter, FolderPickerModal, Input, Protected, useArmedConfirm, useI18n } from '@prometheon/ui';
+import { PluginNoticeSummary } from './PackNotice';
 import { PluginTrustReview, incompatibleSentence } from './PluginTrustReview';
 
 export interface PluginInstallBodyProps {
@@ -66,18 +67,26 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
     }
   }, [looking]);
   const compat = preview?.result.compatibility;
-  // Install only what the shown review is for: its source is the location in the field.
+  const notice = preview?.result.notice ?? null;
+  // Install only what the shown notice and review are for: its source is the location in the field.
   const current = preview !== null && JSON.stringify(preview.source) === JSON.stringify(typed());
-  const ok = current && compat?.status === 'compatible' && preview.result.pin != null;
+  const ok = current && compat?.status === 'compatible' && preview.result.pin != null && notice !== null;
   // Install counts its wait from when it shows, for the review it confirms. The guard is applied in
   // the handler, not during render, because `install` touches refs.
   const { guard } = useArmedConfirm(ok && preview !== null ? preview.result.review_hash : null);
   const install = async (): Promise<void> => {
-    if (preview === null || !ok) return;
+    if (preview === null || !ok || notice === null) return;
     const { source, result } = preview;
     const sent = async (): Promise<readonly PluginCopyFailure[]> => {
-      // A refused install (the plugin changed, a duplicate) goes back to "Look at it".
-      try { await client.install({ source, approved_review_hash: result.review_hash, expected_pin: result.pin ?? null }); } catch (err: unknown) { forget(); throw err; }
+      // A refused install (the plugin changed, a duplicate, notice not confirmed) goes back to "Look at it".
+      try {
+        await client.install({
+          source,
+          approved_review_hash: result.review_hash,
+          expected_pin: result.pin ?? null,
+          confirmed_notice_hash: notice.notice_hash,
+        });
+      } catch (err: unknown) { forget(); throw err; }
       return [];
     };
     if (await act(result.manifest.name, sent)) onDone();
@@ -92,11 +101,16 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
             ? <Button variant="secondary" size="sm" testId="plugin-install-choose-folder" disabled={looking} onClick={(): void => { setPicking(true); }}>{t('pluginInstall.chooseFolder')}</Button> : null}
         </div>
         {preview !== null ? (
-          <div className="space-y-2" data-testid="plugin-install-preview">
+          <div className="space-y-3" data-testid="plugin-install-preview">
             <p className="text-sm text-foreground">{preview.result.manifest.name} <span className="text-xs text-muted-foreground tabular-nums">{preview.result.manifest.version}</span></p>
             {compat?.status === 'incompatible'
               ? <p className="text-xs text-muted-foreground" data-testid="plugin-install-incompatible">{incompatibleSentence(compat.reason, locale)}</p>
-              : <PluginTrustReview review={preview.result.trust_review} />}
+              : (
+                <>
+                  {notice !== null ? <PluginNoticeSummary notice={notice} testId="plugin-install-notice" /> : null}
+                  <PluginTrustReview review={preview.result.trust_review} />
+                </>
+              )}
           </div>
         ) : null}
       </div>

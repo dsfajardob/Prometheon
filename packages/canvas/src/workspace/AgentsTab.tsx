@@ -101,8 +101,8 @@ import {
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { newAgentFallbackNoteIn } from '../settings/defaultCliWords';
+import { activePluginSwitches } from '@prometheon/contracts';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
-import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
 import { extractSubmissionError } from './shared';
 import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
@@ -487,7 +487,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const setPickedLibraryItemId = useLibraryStore((s) => s.setPickedItemId);
   const storeProjects = useProjectStore((s) => s.projects);
   const installedPlugins = usePluginsStore((s) => s.installed);
-  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
+  const activeSwitches = useMemo(() => activePluginSwitches(installedPlugins), [installedPlugins]);
   const defaultWorkspaceRoot = projectRootPath ?? (projectId !== null ? storeProjects.find((p) => p.id === projectId)?.root_path : undefined) ?? null;
   const workspaceOptions = useMemo(() => storeProjects.filter((p) => p.archived_at_utc_ms == null || p.id === projectId).map((p) => ({ path: p.root_path, label: `${p.name} (${p.root_path})` })), [storeProjects, projectId]);
   const resolveAvatarUrl = (id: AgentId, updatedAtUtcMs: number): string =>
@@ -1185,7 +1185,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
-    const parsed = parseAndValidateAgentConfigJson(importJsonText);
+    const parsed = parseAndValidateAgentConfigJson(importJsonText, Date.now(), installedPlugins);
     if (!parsed.ok) {
       setImportErrors(parsed.errors);
       return;
@@ -1860,8 +1860,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             catalog={savedCatalog}
             librarySkills={librarySkillNamedItems}
             mcpServers={mcpServerNamedItems}
-            showBrainWriteGrant={activeGrants.brainWrite}
-            showKnowledgeGrant={activeGrants.knowledgeEnabled}
+            pluginSwitches={activeSwitches}
             pluginSection={editorState.mode === 'edit' && isProjectContext && projectId !== null
               ? <AgentPluginsSection projectId={projectId} agentId={editorState.agent.id} />
               : undefined}
