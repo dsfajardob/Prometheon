@@ -98,7 +98,6 @@ function makeAgent(overrides: Partial<AgentProfile> = {}): AgentProfile {
       archived: false,
       icon_glyph: null,
       icon_color: 'blue',
-      brain_write: false,
       stop_on_repeat: true,
       fallback_models: [],
       fallback_when_judging: false,

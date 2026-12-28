@@ -366,8 +366,6 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         archived: false,
         icon_glyph: Some("terminal".to_owned()),
         icon_color: Some("#38bdf8".to_owned()),
-        brain_write: true,
-        knowledge_enabled: None,
         stop_on_repeat: true,
         fallback_models: vec!["claude-haiku-5-5".to_owned()],
         fallback_when_judging: false,
@@ -388,6 +386,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         plugins: None,
         source_plugin_id: None,
         coordinator_commands: None,
+        legacy_fields: Default::default(),
     };
 
     let create_req = CreateAgentProfileRequest {
@@ -446,8 +445,6 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         archived: true,
         icon_glyph: Some("shield-check".to_owned()),
         icon_color: Some("#f59e0b".to_owned()),
-        brain_write: false,
-        knowledge_enabled: None,
         stop_on_repeat: true,
         fallback_models: vec!["claude-opus-4-6".to_owned()],
         fallback_when_judging: true,
@@ -464,6 +461,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         plugins: None,
         source_plugin_id: None,
         coordinator_commands: None,
+        legacy_fields: Default::default(),
     };
 
     let update_req = UpdateAgentProfileRequest {

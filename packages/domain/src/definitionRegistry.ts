@@ -18,6 +18,7 @@ import type {
   LoopGuardConfig,
   SizeEstimateDefault,
   OutputContract,
+  PluginListEntry,
   PluginOverride,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -27,7 +28,15 @@ import type {
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
-import { isSafeRelativePath, MAX_CHILD_DEPTH, validateAssetWorker, validateDataFields } from '@prometheon/contracts';
+import {
+  KNOWN_AGENT_CONFIG_KEYS,
+  MAX_CHILD_DEPTH,
+  extractLegacySwitchBooleans,
+  isSafeRelativePath,
+  migrateLegacySwitchBooleans,
+  validateAssetWorker,
+  validateDataFields,
+} from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -237,6 +246,9 @@ function clonePluginOverride(override: PluginOverride): PluginOverride {
     ...(override.context_providers != null
       ? { context_providers: [...override.context_providers] }
       : {}),
+    ...(override.switches != null
+      ? { switches: { ...override.switches } }
+      : {}),
   };
 }
 
@@ -262,9 +274,19 @@ function cloneLoopGuard(loopGuard: LoopGuardConfig): LoopGuardConfig {
 export function agentConfigFileToProfile(
   config: AgentConfigFile,
   tsMs: number = Date.now(),
+  installedPlugins?: readonly PluginListEntry[],
 ): AgentProfile {
   const backingKind: AgentBackingKind = config.backing_kind ?? 'ConfigFile';
   const isRawCli = backingKind === 'CliHarnessClass';
+  const legacySwitches =
+    installedPlugins !== undefined && installedPlugins.length > 0
+      ? extractLegacySwitchBooleans(config, KNOWN_AGENT_CONFIG_KEYS)
+      : {};
+  const basePlugins = config.plugins != null ? clonePluginOverrides(config.plugins) : undefined;
+  const resolvedPlugins =
+    installedPlugins !== undefined && Object.keys(legacySwitches).length > 0
+      ? migrateLegacySwitchBooleans(legacySwitches, basePlugins, installedPlugins)
+      : basePlugins;
 
   return {
     id: config.agent_id,
@@ -301,9 +323,6 @@ export function agentConfigFileToProfile(
       archived: false,
       icon_glyph: config.icon_glyph ?? deriveIconGlyph(config.name),
       icon_color: config.icon_color ?? null,
-      // As the daemon reads a file (`agent_profile_from_config_file`): its own value, false when missing.
-      brain_write: config.brain_write ?? false,
-      ...(config.knowledge_enabled != null ? { knowledge_enabled: config.knowledge_enabled } : {}),
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
@@ -318,7 +337,7 @@ export function agentConfigFileToProfile(
       ...(config.context_mode != null ? { context_mode: config.context_mode } : {}),
       ...(config.env_names != null ? { env_names: [...config.env_names] } : {}),
       ...(config.sort_index != null ? { sort_index: config.sort_index } : {}),
-      ...(config.plugins != null ? { plugins: clonePluginOverrides(config.plugins) } : {}),
+      ...(resolvedPlugins != null ? { plugins: resolvedPlugins } : {}),
       ...(config.coordinator_commands != null ? { coordinator_commands: [...config.coordinator_commands] } : {}),
     },
     ...(config.loop_guard != null ? { loop_guard: cloneLoopGuard(config.loop_guard) } : {}),
@@ -330,6 +349,7 @@ export function agentConfigFileToProfile(
 export function parseAndValidateAgentConfigJson(
   rawJson: string,
   tsMs: number = Date.now(),
+  installedPlugins?: readonly PluginListEntry[],
 ): ParseAgentConfigResult {
   const secretHits = scanDefinitionSecrets(rawJson);
   if (secretHits.length > 0) {
@@ -437,7 +457,7 @@ export function parseAndValidateAgentConfigJson(
   return {
     ok: true,
     config,
-    profile: agentConfigFileToProfile(config, tsMs),
+    profile: agentConfigFileToProfile(config, tsMs, installedPlugins),
   };
 }
 
@@ -1668,13 +1688,10 @@ function buildExportableAgentConfigFile(
     ...(agent.ui_meta?.icon_color !== undefined
       ? { icon_color: agent.ui_meta.icon_color }
       : {}),
-    // As the daemon's export writes them: each only when set, `brain_write` only when true,
-    // `env_names` as variable names only.
+    // As the daemon's export writes them: each only when set, `env_names` as variable names only.
     ...(agent.ui_meta?.context_mode != null ? { context_mode: agent.ui_meta.context_mode } : {}),
     ...(agent.ui_meta?.env_names != null ? { env_names: [...agent.ui_meta.env_names] } : {}),
     ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
-    ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
-    ...(agent.ui_meta?.knowledge_enabled != null ? { knowledge_enabled: agent.ui_meta.knowledge_enabled } : {}),
     ...(agent.loop_guard != null ? { loop_guard: cloneLoopGuard(agent.loop_guard) } : {}),
     ...(agent.runtime.asset_worker != null
       ? { asset_worker: { ...agent.runtime.asset_worker, ways: [...agent.runtime.asset_worker.ways] } }

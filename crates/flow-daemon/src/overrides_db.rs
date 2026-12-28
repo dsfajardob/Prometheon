@@ -8,8 +8,8 @@
 use std::{collections::BTreeMap, path::Path};
 
 use flow_contracts::{
-    AgentId, AgentOverride, PluginId, PluginOverride, ProjectAgentOverride,
-    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectSettingsFile,
+    AgentId, AgentOverride, PluginAgentSwitchValues, PluginId, PluginOverride,
+    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectSettingsFile,
 };
 use sqlx::{Executor, Row, Sqlite, sqlite::SqliteRow};
 
@@ -63,6 +63,8 @@ pub fn merge_agent_override(base: &AgentOverride, patch: &AgentOverride) -> Agen
             patch.$f.clone().or_else(|| base.$f.clone())
         };
     }
+    let mut legacy_fields = base.legacy_fields.clone();
+    legacy_fields.extend(patch.legacy_fields.clone());
     AgentOverride {
         provider: pick!(provider),
         model: pick!(model),
@@ -74,8 +76,6 @@ pub fn merge_agent_override(base: &AgentOverride, patch: &AgentOverride) -> Agen
         sub_agents: patch.sub_agents.or(base.sub_agents),
         items_added: pick!(items_added),
         items_removed: pick!(items_removed),
-        knowledge_enabled: patch.knowledge_enabled.or(base.knowledge_enabled),
-        brain_write: patch.brain_write.or(base.brain_write),
         budgets: pick!(budgets),
         fallback_models: pick!(fallback_models),
         fallbacks: pick!(fallbacks),
@@ -85,11 +85,12 @@ pub fn merge_agent_override(base: &AgentOverride, patch: &AgentOverride) -> Agen
         enabled: patch.enabled.or(base.enabled),
         plugins: merge_plugin_overrides(base.plugins.as_ref(), patch.plugins.as_ref()),
         asset_output_path: pick!(asset_output_path),
+        legacy_fields,
     }
 }
 
 /// Merges plugin changes per plugin id: `enabled` and `context_providers` from the patch, else
-/// from the base; settings key by key.
+/// from the base; settings and switches key by key.
 pub(crate) fn merge_plugin_overrides(
     base: Option<&BTreeMap<PluginId, PluginOverride>>,
     patch: Option<&BTreeMap<PluginId, PluginOverride>>,
@@ -109,13 +110,19 @@ pub(crate) fn merge_plugin_overrides(
         if p.context_providers.is_some() {
             b.context_providers.clone_from(&p.context_providers);
         }
+        if let Some(switches) = &p.switches {
+            b.switches
+                .get_or_insert_with(PluginAgentSwitchValues::default)
+                .0
+                .extend(switches.0.clone());
+        }
     }
     Some(out)
 }
 
 /// Returns `true` when every field on `ov` is `None`.
 #[must_use]
-pub const fn is_empty_override(ov: &AgentOverride) -> bool {
+pub fn is_empty_override(ov: &AgentOverride) -> bool {
     let AgentOverride {
         provider,
         model,
@@ -127,8 +134,6 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         sub_agents,
         items_added,
         items_removed,
-        knowledge_enabled,
-        brain_write,
         budgets,
         fallback_models,
         fallbacks,
@@ -138,6 +143,7 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         enabled,
         plugins,
         asset_output_path,
+        legacy_fields,
     } = ov;
     provider.is_none()
         && model.is_none()
@@ -149,8 +155,6 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         && sub_agents.is_none()
         && items_added.is_none()
         && items_removed.is_none()
-        && knowledge_enabled.is_none()
-        && brain_write.is_none()
         && budgets.is_none()
         && fallback_models.is_none()
         && fallbacks.is_none()
@@ -160,6 +164,7 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         && enabled.is_none()
         && plugins.is_none()
         && asset_output_path.is_none()
+        && legacy_fields.is_empty()
 }
 
 fn row_to_override(row: &SqliteRow) -> Result<ProjectAgentOverrideRow, DaemonError> {

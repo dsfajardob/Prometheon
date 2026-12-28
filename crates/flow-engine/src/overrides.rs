@@ -11,9 +11,9 @@ use flow_contracts::{
 use crate::asset_paths::resolve_output_path;
 
 #[rustfmt::skip]
-const KEYS: [&str; 17] = [
+const KEYS: [&str; 15] = [
     "provider", "model", "effort", "temperature", "system_prompt", "main_prompt", "tools",
-    "sub_agents", "library_item_ids", "knowledge_enabled", "brain_write", "budgets",
+    "sub_agents", "library_item_ids", "budgets",
     "fallback_models", "context_mode", "env_names", "enabled", "asset_output_path",
 ];
 
@@ -179,8 +179,6 @@ fn base_settings(profile: &AgentProfile) -> (ResolvedAgentSettings, bool) {
         },
         sub_agents: false,
         library_item_ids: Vec::new(),
-        knowledge_enabled: false,
-        brain_write: ui.is_some_and(|m| m.brain_write),
         budgets: profile.budgets.clone(),
         fallback_models: ui.map(|m| m.fallback_models.clone()).unwrap_or_default(),
         context_mode: ui.and_then(|m| m.context_mode).unwrap_or_default(),
@@ -349,12 +347,6 @@ pub fn resolve_agent_settings(
             set_layer(&mut s.provenance, "library_item_ids", layer);
         }
         ov_set!(ov.sub_agents, s.sub_agents, "sub_agents");
-        ov_set!(
-            ov.knowledge_enabled,
-            s.knowledge_enabled,
-            "knowledge_enabled"
-        );
-        ov_set!(ov.brain_write, s.brain_write, "brain_write");
         ov_clone!(ov.budgets, s.budgets, "budgets");
         ov_clone!(ov.fallback_models, s.fallback_models, "fallback_models");
         ov_set!(ov.context_mode, s.context_mode, "context_mode");
@@ -435,7 +427,6 @@ mod tests {
                 max_consults: None,
             },
             ui_meta: Some(AgentUiMetadata {
-                brain_write: false,
                 fallback_models: vec!["claude-sonnet-4-6".to_owned()],
                 ..AgentUiMetadata::default()
             }),
@@ -546,12 +537,10 @@ mod tests {
         };
         let all_agents_ov = AgentOverride {
             env_names: Some(vec!["RUST_LOG".to_owned()]),
-            knowledge_enabled: Some(true),
             ..AgentOverride::default()
         };
         let project_ov = AgentOverride {
             temperature: Some(0.3),
-            brain_write: Some(true),
             items_removed: Some(vec![LibraryItemId::from("skill-a")]),
             ..AgentOverride::default()
         };
@@ -577,8 +566,6 @@ mod tests {
         assert_eq!(resolved.temperature, Some(0.3));
         assert_eq!(resolved.effort, Some(EffortId::new("low")));
         assert!(resolved.sub_agents);
-        assert!(resolved.knowledge_enabled);
-        assert!(resolved.brain_write);
         assert_eq!(resolved.env_names, vec!["RUST_LOG".to_owned()]);
         assert_eq!(
             resolved.library_item_ids,

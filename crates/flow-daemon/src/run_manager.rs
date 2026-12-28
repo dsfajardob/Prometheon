@@ -1793,7 +1793,7 @@ impl RunManager {
         base: Option<String>,
         external_talk: ExternalTalk,
     ) -> BoxFuture<'_, Result<(StartRunResponse, Vec<NodeId>), StartRunError>> {
-        Box::pin(self.start_run_picking_up(launch, from, base, external_talk))
+        Box::pin(self.start_launch(launch, from, base, external_talk, None))
     }
 
     /// [`Self::start_run_from`], picking up as `from` says, with the nodes a retry after a plain
@@ -1805,7 +1805,8 @@ impl RunManager {
         base: Option<String>,
         external_talk: ExternalTalk,
     ) -> Result<(StartRunResponse, Vec<NodeId>), StartRunError> {
-        Box::pin(self.start_launch(launch, from, base, external_talk, None)).await
+        self.start_run_picking_up_boxed(launch, from, base, external_talk)
+            .await
     }
 
     /// Starts one run of a plugin's batch (D-093): a trial run of `launch` (a
@@ -2375,12 +2376,11 @@ impl RunManager {
             plugin_holds,
             mcp,
             one_at_a_time,
-            knowledge_off,
             prepends,
         ) = if is_trial {
             Default::default()
         } else {
-            Box::pin(apply_workspace_library_injection(
+            apply_workspace_library_injection_boxed(
                 &mut flow,
                 &workspace,
                 data_dir,
@@ -2403,7 +2403,7 @@ impl RunManager {
                     is_git_workspace,
                     folders: (&run_folders, &inside_folders),
                 },
-            ))
+            )
             .await
         };
         drop(question_parts);
@@ -2638,9 +2638,7 @@ impl RunManager {
             };
             if !files.is_empty() {
                 for node in &flow.nodes {
-                    if matches!(node.kind, NodeKind::Harness { .. })
-                        && !knowledge_off.contains(&node.id)
-                    {
+                    if matches!(node.kind, NodeKind::Harness { .. }) {
                         pinned
                             .entry(node.id.clone())
                             .or_default()
@@ -3834,8 +3832,6 @@ type InjectionOutput = (
     BTreeMap<NodeId, Vec<McpServerSpec>>,
     // The local tools with "one at a time" on that each node's agent has (after its overrides).
     BTreeMap<NodeId, Vec<LibraryItemId>>,
-    // The nodes whose layers turn `knowledge_enabled` off: no pinned context files (FTR-FILES).
-    BTreeSet<NodeId>,
     // The library text put in front of each node's prompt template, for a CLI whose class takes
     // no system prompt (`HarnessCapabilities::system_prompt`): recorded once, as system parts.
     BTreeMap<NodeId, String>,
@@ -4062,6 +4058,35 @@ async fn run_folders(
 }
 
 /// Library and plugin injection for every agent node. Plugins come only from the enablement
+/// [`apply_workspace_library_injection`], built and boxed in its own frame so [`start_launch`]
+/// (on the take-back/requeue stack path) does not hold the injection future on its own stack.
+#[allow(clippy::too_many_arguments)]
+fn apply_workspace_library_injection_boxed<'a>(
+    flow: &'a mut FlowGraph,
+    workspace: &'a WorkspacePaths,
+    data_dir: Option<&'a Path>,
+    run_id: &'a RunId,
+    agents: &'a BTreeMap<AgentId, AgentProfile>,
+    node_overrides: &'a BTreeMap<NodeId, AgentOverride>,
+    project: Option<&'a Project>,
+    harness_registry: &'a dyn HarnessRegistry,
+    tools: NodeToolWiring<'a>,
+    scope: PluginRunScope<'a>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = InjectionOutput> + Send + 'a>> {
+    Box::pin(apply_workspace_library_injection(
+        flow,
+        workspace,
+        data_dir,
+        run_id,
+        agents,
+        node_overrides,
+        project,
+        harness_registry,
+        tools,
+        scope,
+    ))
+}
+
 /// resolver: a plugin listed in any state other than Off or On, or that no layer turns on, adds
 /// nothing. Returns the composed prompts and the run's activity notes by node.
 #[allow(clippy::too_many_arguments)]
@@ -4087,12 +4112,6 @@ async fn apply_workspace_library_injection(
             (ProjectSettingsFile::default(), None)
         }
         Err(e) => (ProjectSettingsFile::default(), Some(e.to_string())),
-    };
-    let res_agent = |p: &AgentProfile, nid: &NodeId| {
-        resolve_agent(
-            p,
-            &(scope.changes).layers(nid, Some(&p.id), node_overrides.get(nid)),
-        )
     };
     let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
     let cfg = data_dir
@@ -4141,6 +4160,49 @@ async fn apply_workspace_library_injection(
         let read = move || plugins_routes::installed_entries_of(&c, &root, &ids);
         tokio::task::spawn_blocking(read).await.unwrap_or_default()
     };
+    finish_workspace_library_injection(
+        flow,
+        workspace,
+        &store,
+        &cfg,
+        &ps,
+        listed,
+        holds,
+        notes,
+        run_id,
+        agents,
+        node_overrides,
+        project,
+        harness_registry,
+        tools,
+        scope,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_workspace_library_injection(
+    flow: &mut FlowGraph,
+    workspace: &WorkspacePaths,
+    store: &LibraryConfigStore,
+    cfg: &flow_contracts::LibrarySourcesConfigFile,
+    ps: &ProjectSettingsFile,
+    listed: Vec<flow_contracts::PluginListEntry>,
+    holds: Vec<(PluginId, PluginHold)>,
+    mut notes: Vec<(NodeId, String)>,
+    run_id: &RunId,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    node_overrides: &BTreeMap<NodeId, AgentOverride>,
+    project: Option<&Project>,
+    harness_registry: &dyn HarnessRegistry,
+    tools: NodeToolWiring<'_>,
+    scope: PluginRunScope<'_>,
+) -> InjectionOutput {
+    let res_agent = |p: &AgentProfile, nid: &NodeId| {
+        resolve_agent(
+            p,
+            &(scope.changes).layers(nid, Some(&p.id), node_overrides.get(nid)),
+        )
+    };
     let installed: Vec<InstalledPluginInput<'_>> = (listed.iter())
         .filter_map(|e| {
             Some(InstalledPluginInput {
@@ -4176,10 +4238,10 @@ async fn apply_workspace_library_injection(
         }
     };
     // Per node: the plugins of its work invocations and, a subset, of the consults it answers.
-    let unapproved_brain_write_ids = flow
+    let unapproved_write_switch_ids = flow
         .ui_meta
         .as_ref()
-        .and_then(|m| m.requested_brain_write_node_ids.as_deref())
+        .and_then(|m| m.unapproved_write_switch_node_ids.as_deref())
         .unwrap_or(&[]);
     let merged_node_ov = |node: &flow_contracts::FlowNode| match (
         node_overrides.get(&node.id),
@@ -4191,49 +4253,73 @@ async fn apply_workspace_library_injection(
         (Some(ov), None) | (None, Some(ov)) => Some(ov.clone()),
         (None, None) => None,
     };
+    let resolve_switches_for = |switch_layers: &[(OverrideLayer, &AgentOverride)],
+                                kind: PluginRunKind,
+                                unapproved: bool|
+     -> BTreeMap<PluginId, BTreeMap<String, bool>> {
+        let mut by_plugin = BTreeMap::new();
+        for p in &installed {
+            let declared = p
+                .manifest
+                .contributes
+                .as_ref()
+                .map_or(&[][..], |c| c.agent_switches.as_slice());
+            if declared.is_empty() {
+                continue;
+            }
+            let resolved = flow_engine::plugin_enablement::resolve_plugin_switches(
+                &p.record.plugin_id,
+                declared,
+                switch_layers,
+                kind,
+                unapproved,
+            );
+            by_plugin.insert(p.record.plugin_id.clone(), resolved.values);
+        }
+        by_plugin
+    };
     let mut run_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
     let mut consult_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
-    let mut node_work_grants: BTreeMap<NodeId, flow_engine::plugin_enablement::ResolvedHostGrants> =
+    let mut node_work_switches: BTreeMap<NodeId, BTreeMap<PluginId, BTreeMap<String, bool>>> =
         BTreeMap::new();
-    let mut node_consult_grants: BTreeMap<
-        NodeId,
-        flow_engine::plugin_enablement::ResolvedHostGrants,
-    > = BTreeMap::new();
+    let mut node_consult_switches: BTreeMap<NodeId, BTreeMap<PluginId, BTreeMap<String, bool>>> =
+        BTreeMap::new();
     let mut code_plugins: Vec<Vec<RunPlugin>> = Vec::new();
     for node in &flow.nodes {
+        let session_plugins = scope
+            .changes
+            .session
+            .and_then(|by_node| by_node.get(&node.id))
+            .and_then(|o| o.plugins.as_ref());
         // A Code node reaches the plugins on for its own work (no agent layers) through the helper.
         if matches!(node.kind, NodeKind::Code { .. }) && !installed.is_empty() {
             let node_ov = merged_node_ov(node);
             let flow_node = node_ov.as_ref().and_then(|o| o.plugins.as_ref());
             let layers = PluginLayerInputs {
                 app_settings: &cfg.plugin_settings,
-                project: &ps,
+                project: ps,
                 agent_file: None,
                 agent: None,
                 flow_node,
-                session: None,
+                session: session_plugins,
             };
-            let approved = flow_node.is_none_or(BTreeMap::is_empty);
+            let approved =
+                !flow_engine::plugin_enablement::has_non_switch_plugin_changes(flow_node);
             note_unfetched(&node.id, &layers, approved);
             let work = run_plugins_for(&installed, &layers, PluginRunKind::Work, approved);
-            let grant_layers = (scope.changes).layers(&node.id, None, node_ov.as_ref());
-            let unapproved = unapproved_brain_write_ids.contains(&node.id);
-            let grants = flow_engine::plugin_enablement::resolve_host_grants(
-                &grant_layers,
-                PluginRunKind::Work,
-                false,
-                unapproved,
-            );
+            let switch_layers = (scope.changes).layers(&node.id, None, node_ov.as_ref());
+            let unapproved = unapproved_write_switch_ids.contains(&node.id);
+            let switches = resolve_switches_for(&switch_layers, PluginRunKind::Work, unapproved);
             let saved = SavedPluginLayers {
                 agent_id: None,
                 agent_file: None,
                 flow_node: flow_node.cloned(),
                 ..SavedPluginLayers::default()
             }
-            .with_host_grants(
+            .with_plugin_switches(
                 (run_id, &node.id, PluginRunKind::Work),
                 PluginRunKind::Work,
-                grants,
+                switches,
             );
             (tools.plugins).offer((run_id, &node.id, PluginRunKind::Work), &work, saved);
             code_plugins.push(work);
@@ -4249,46 +4335,41 @@ async fn apply_workspace_library_injection(
             continue;
         };
         let node_ov = merged_node_ov(node);
-        let agent = project_agent_plugins(&profile.id, &ps);
+        let agent = project_agent_plugins(&profile.id, ps);
         let agent_file = profile.ui_meta.as_ref().and_then(|m| m.plugins.as_ref());
         let flow_node = node_ov.as_ref().and_then(|o| o.plugins.as_ref());
         let layers = PluginLayerInputs {
             app_settings: &cfg.plugin_settings,
-            project: &ps,
+            project: ps,
             agent_file,
             agent: agent.as_ref(),
             flow_node,
-            session: None,
+            session: session_plugins,
         };
-        // Approved only while neither definition file speaks about plugins: until definitions
-        // can be approved, an agent file or flow node can turn plugins off but never on.
-        let approved =
-            agent_file.is_none_or(BTreeMap::is_empty) && flow_node.is_none_or(BTreeMap::is_empty);
+        // Approved only while neither definition file changes plugin enablement/settings/providers:
+        // switches alone on an agent or flow step do not turn a plugin on.
+        let approved = !flow_engine::plugin_enablement::has_non_switch_plugin_changes(agent_file)
+            && !flow_engine::plugin_enablement::has_non_switch_plugin_changes(flow_node);
         note_unfetched(&node.id, &layers, approved);
         let resolve = |kind| run_plugins_for(&installed, &layers, kind, approved);
         let work = resolve(PluginRunKind::Work);
         let consult = resolve(PluginRunKind::Consult);
         let agent_base = AgentOverride {
-            brain_write: Some(profile.ui_meta.as_ref().is_some_and(|m| m.brain_write)),
-            knowledge_enabled: profile.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
+            plugins: agent_file.cloned(),
+            legacy_fields: profile
+                .ui_meta
+                .as_ref()
+                .map(|m| m.legacy_fields.clone())
+                .unwrap_or_default(),
             ..AgentOverride::default()
         };
-        let mut grant_layers = vec![(OverrideLayer::Agent, &agent_base)];
-        grant_layers.extend((scope.changes).layers(&node.id, Some(&profile.id), node_ov.as_ref()));
-        // Only persisted quarantine entries force `brain_write = false` over higher layers.
-        let unapproved = unapproved_brain_write_ids.contains(&node.id);
-        let work_grants = flow_engine::plugin_enablement::resolve_host_grants(
-            &grant_layers,
-            PluginRunKind::Work,
-            false,
-            unapproved,
-        );
-        let consult_grants = flow_engine::plugin_enablement::resolve_host_grants(
-            &grant_layers,
-            PluginRunKind::Consult,
-            false,
-            unapproved,
-        );
+        let mut switch_layers = vec![(OverrideLayer::Agent, &agent_base)];
+        switch_layers.extend((scope.changes).layers(&node.id, Some(&profile.id), node_ov.as_ref()));
+        // Only persisted quarantine entries force write switches off over higher layers.
+        let unapproved = unapproved_write_switch_ids.contains(&node.id);
+        let work_switches = resolve_switches_for(&switch_layers, PluginRunKind::Work, unapproved);
+        let consult_switches =
+            resolve_switches_for(&switch_layers, PluginRunKind::Consult, unapproved);
         let id = &node.id;
         let saved = SavedPluginLayers {
             agent_id: Some(profile.id.clone()),
@@ -4299,24 +4380,24 @@ async fn apply_workspace_library_injection(
         (tools.plugins).offer(
             (run_id, id, PluginRunKind::Work),
             &work,
-            saved.clone().with_host_grants(
+            saved.clone().with_plugin_switches(
                 (run_id, id, PluginRunKind::Work),
                 PluginRunKind::Work,
-                work_grants,
+                work_switches.clone(),
             ),
         );
         (tools.plugins).offer(
             (run_id, id, PluginRunKind::Consult),
             &consult,
-            saved.with_host_grants(
+            saved.with_plugin_switches(
                 (run_id, id, PluginRunKind::Consult),
                 PluginRunKind::Consult,
-                consult_grants,
+                consult_switches.clone(),
             ),
         );
         if !work.is_empty() {
-            node_work_grants.insert(node.id.clone(), work_grants);
-            node_consult_grants.insert(node.id.clone(), consult_grants);
+            node_work_switches.insert(node.id.clone(), work_switches);
+            node_consult_switches.insert(node.id.clone(), consult_switches);
             consult_plugins.insert(node.id.clone(), consult);
             run_plugins.insert(node.id.clone(), work);
         }
@@ -4357,34 +4438,6 @@ async fn apply_workspace_library_injection(
         .filter(|(id, _)| used.contains(id))
         .map(|(_, hold)| hold)
         .collect();
-    // Every agent node, with a plugin or not: the agent's own `knowledge_enabled`, then the
-    // flow node's, the project's and the session's changes (FTR-FILES, FILES review 2).
-    let knowledge_off: BTreeSet<NodeId> = (flow.nodes.iter())
-        .filter_map(|node| {
-            let NodeKind::Harness {
-                agent_id: Some(aid),
-                ..
-            } = &node.kind
-            else {
-                return None;
-            };
-            let profile = agents.get(aid)?;
-            let node_ov = merged_node_ov(node);
-            let base = AgentOverride {
-                knowledge_enabled: profile.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
-                ..AgentOverride::default()
-            };
-            let mut layers = vec![(OverrideLayer::Agent, &base)];
-            layers.extend((scope.changes).layers(&node.id, Some(&profile.id), node_ov.as_ref()));
-            let grants = flow_engine::plugin_enablement::resolve_host_grants(
-                &layers,
-                PluginRunKind::Work,
-                false,
-                false,
-            );
-            (!grants.knowledge_enabled).then(|| node.id.clone())
-        })
-        .collect();
     if !has_refs
         && run_plugins.is_empty()
         && project.is_none()
@@ -4399,13 +4452,12 @@ async fn apply_workspace_library_injection(
             holds,
             BTreeMap::new(),
             one_at_a_time,
-            knowledge_off,
             BTreeMap::new(),
         );
     }
 
     let mut catalog = Vec::new();
-    let installed_sources = InstalledPluginExclusions::of(&cfg);
+    let installed_sources = InstalledPluginExclusions::of(cfg);
     if has_refs || !run_plugins.is_empty() {
         catalog.extend(
             store
@@ -4505,7 +4557,7 @@ async fn apply_workspace_library_injection(
             .collect();
 
         let caps = harness.harness_capabilities();
-        let assemble = |kind, plugins: &[RunPlugin], host_grants| {
+        let assemble = |kind, plugins: &[RunPlugin], plugin_switches| {
             let ctx = PluginRunContext {
                 node_id: &node.id,
                 agent_id: Some(aid),
@@ -4515,15 +4567,15 @@ async fn apply_workspace_library_injection(
                 plugins,
                 baseline_env_names: if plugins.is_empty() { &[] } else { &baseline },
             };
-            match host_grants {
-                Some(g) => flow_engine::library_inject::assemble_library_injection_with_grants(
+            match plugin_switches {
+                Some(s) => flow_engine::library_inject::assemble_library_injection_with_switches(
                     &resolved.tools,
                     &attached,
                     &caps,
                     workspace,
                     run_id,
                     &ctx,
-                    Some(g),
+                    Some(s),
                 ),
                 None => assemble_library_injection(
                     &resolved.tools,
@@ -4535,7 +4587,11 @@ async fn apply_workspace_library_injection(
                 ),
             }
         };
-        let mut asm = assemble(PluginRunKind::Work, plugins, node_work_grants.get(&node.id));
+        let mut asm = assemble(
+            PluginRunKind::Work,
+            plugins,
+            node_work_switches.get(&node.id),
+        );
         notes.extend(asm.withheld_plugin_servers.iter().map(|id| {
             let note = format!(
                 "Plugin {id}'s server was not started for this step: one plugin server runs per step."
@@ -4586,7 +4642,7 @@ async fn apply_workspace_library_injection(
             let consult_asm = assemble(
                 PluginRunKind::Consult,
                 consult,
-                node_consult_grants.get(&node.id),
+                node_consult_switches.get(&node.id),
             );
             let skills = node_skills_and_rules(&attached, &consult_asm.plugin_skills);
             let mut parts = compose(&skills, consult_runtime)
@@ -4743,7 +4799,6 @@ async fn apply_workspace_library_injection(
         holds,
         node_servers,
         one_at_a_time,
-        knowledge_off,
         prepends,
     )
 }
@@ -5032,7 +5087,7 @@ mod tests {
         let endpoint = ToolEndpoint {
             base_url: String::new(),
         };
-        let (work, consult, notes, _, _, _, _, _, _) = apply_workspace_library_injection(
+        let (work, consult, notes, _, _, _, _, _) = apply_workspace_library_injection(
             &mut flow,
             &WorkspacePaths::of(&ws),
             Some(&data),

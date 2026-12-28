@@ -101,12 +101,40 @@ async fn load_overrides_readonly(
 > {
     match state.workspaces.lookup(root_path).await? {
         WorkspaceLookup::Open(store) => {
-            let (all, rows) = store.db().list_project_agent_overrides().await?;
+            let (mut all, mut rows) = store.db().list_project_agent_overrides().await?;
+            if let Some(row) = all.as_mut() {
+                let _ = crate::plugin_context::migrate_legacy_for_installed(
+                    &state.data_dir,
+                    &mut row.override_patch.legacy_fields,
+                    &mut row.override_patch.plugins,
+                );
+            }
+            for row in &mut rows {
+                let _ = crate::plugin_context::migrate_legacy_for_installed(
+                    &state.data_dir,
+                    &mut row.override_patch.legacy_fields,
+                    &mut row.override_patch.plugins,
+                );
+            }
             let project_agents = store.db().list_project_agents(project_id).await?;
             Ok((all, rows, project_agents))
         }
         WorkspaceLookup::Uninitialized(paths) => {
-            let (all, rows) = read_settings_file_overrides(&paths.settings_file).await?;
+            let (mut all, mut rows) = read_settings_file_overrides(&paths.settings_file).await?;
+            if let Some(row) = all.as_mut() {
+                let _ = crate::plugin_context::migrate_legacy_for_installed(
+                    &state.data_dir,
+                    &mut row.override_patch.legacy_fields,
+                    &mut row.override_patch.plugins,
+                );
+            }
+            for row in &mut rows {
+                let _ = crate::plugin_context::migrate_legacy_for_installed(
+                    &state.data_dir,
+                    &mut row.override_patch.legacy_fields,
+                    &mut row.override_patch.plugins,
+                );
+            }
             Ok((all, rows, Vec::new()))
         }
         WorkspaceLookup::Outdated(paths) => {
@@ -257,7 +285,7 @@ async fn get_project_agent_overrides(
 async fn put_project_agent_overrides(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-    Json(req): Json<UpsertProjectAgentOverridesRequest>,
+    Json(mut req): Json<UpsertProjectAgentOverridesRequest>,
 ) -> Result<Response, Spec002ApiError> {
     let project_id = ProjectId::new(id);
     let entry =
@@ -265,6 +293,13 @@ async fn put_project_agent_overrides(
             Spec002ApiError::not_found(format!("Project '{project_id}' not found"))
         })?;
 
+    for upd in &mut req.updates {
+        let _ = crate::plugin_context::migrate_legacy_for_installed(
+            &state.data_dir,
+            &mut upd.override_patch.legacy_fields,
+            &mut upd.override_patch.plugins,
+        );
+    }
     for (idx, upd) in req.updates.iter().enumerate() {
         validate_override_update(idx, upd)?;
     }

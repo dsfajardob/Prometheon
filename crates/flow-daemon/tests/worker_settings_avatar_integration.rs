@@ -473,7 +473,15 @@ async fn v2_agent_config_sync_and_env_names_validation() -> TestResult {
         context_mode: Some(ContextMode::Resume),
         env_names: Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()]),
         sort_index: Some(5),
-        brain_write: true,
+        plugins: Some(std::collections::BTreeMap::from([(
+            flow_contracts::PluginId::new("notes"),
+            flow_contracts::PluginOverride {
+                switches: Some(flow_contracts::PluginAgentSwitchValues(
+                    std::collections::BTreeMap::from([("save_notes".to_owned(), true)]),
+                )),
+                ..flow_contracts::PluginOverride::default()
+            },
+        )])),
         ..AgentUiMetadata::default()
     };
     let (st, created): (_, AgentProfile) = send_json(
@@ -497,7 +505,15 @@ async fn v2_agent_config_sync_and_env_names_validation() -> TestResult {
         Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()])
     );
     assert_eq!(disk_cfg.sort_index, Some(5));
-    assert_eq!(disk_cfg.brain_write, Some(true));
+    assert_eq!(
+        disk_cfg
+            .plugins
+            .as_ref()
+            .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+            .and_then(|p| p.switches.as_ref())
+            .and_then(|s| s.0.get("save_notes")),
+        Some(&true)
+    );
 
     // Reject invalid env_names on update with 422.
     let bad_update = UpdateAgentProfileRequest {
@@ -727,18 +743,21 @@ async fn delete_agent_succeeds_when_avatar_removal_fails() -> TestResult {
 }
 
 #[tokio::test]
-async fn rebuild_honors_explicit_brain_write_in_definition_file() -> TestResult {
+async fn rebuild_honors_explicit_plugin_switches_in_definition_file() -> TestResult {
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
     let daemon = boot_daemon(&data_dir).await?;
-    let agent = create_global_agent(&daemon, "Brain Write Rebuild").await?;
+    let agent = create_global_agent(&daemon, "Plugin Switch Rebuild").await?;
     daemon.shutdown().await;
 
     let cfg_path = agent_config_path(&data_dir, &agent.id);
     for expected in [true, false] {
         let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path)?)?;
         if let Some(obj) = cfg.as_object_mut() {
-            obj.insert("brain_write".to_owned(), json!(expected));
+            obj.insert(
+                "plugins".to_owned(),
+                json!({ "notes": { "switches": { "save_notes": expected } } }),
+            );
         }
         std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg)?)?;
         let daemon = boot_daemon(&data_dir).await?;
@@ -746,8 +765,15 @@ async fn rebuild_honors_explicit_brain_write_in_definition_file() -> TestResult 
         let (st, reloaded): (_, AgentProfile) = send_json(&daemon, Method::GET, &uri, None).await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(
-            reloaded.ui_meta.as_ref().is_some_and(|m| m.brain_write),
-            expected
+            reloaded
+                .ui_meta
+                .as_ref()
+                .and_then(|m| m.plugins.as_ref())
+                .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes"))
+                .copied(),
+            Some(expected)
         );
         daemon.shutdown().await;
     }

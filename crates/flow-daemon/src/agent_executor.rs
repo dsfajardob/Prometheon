@@ -1128,7 +1128,7 @@ pub fn apply_session_context_with_media(
             plugin_context: &plugin_context,
             pinned_files: &pinned_files,
             is_orchestrator: false,
-            knowledge_enabled: true,
+            include_pinned_context: true,
             is_trial_run: false,
             main_prompt: prompt_template,
             vars: &HashMap::new(),

@@ -91,7 +91,7 @@ describe('the output path override and the folder asset rules, both ways', () =>
   it('reads the resolved output path, and nothing when the daemon sends none', async () => {
     const settings = {
       agent_id: 'agt_a', provider: 'codex', system_prompt: '', main_prompt: '', sub_agents: false, library_item_ids: [],
-      tools: { read: true, edit: true, shell: false, web: false, library_item_ids: [] }, knowledge_enabled: false, brain_write: false,
+      tools: { read: true, edit: true, shell: false, web: false, library_item_ids: [] },
       budgets: { timeout_secs: 60, max_turns: 2, max_consults: 0 }, fallback_models: [], context_mode: 'fresh', env_names: [], enabled: true, runnable: true, provenance: {},
     };
     stub({ ...settings, asset_output_path: 'assets/{way}' });

@@ -300,7 +300,6 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
                     agent_id: None,
                     override_patch: AgentOverride {
                         env_names: Some(vec!["RUST_LOG".to_owned()]),
-                        knowledge_enabled: Some(true),
                         ..AgentOverride::default()
                     },
                     expected_revision: Some(0),
@@ -325,7 +324,7 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
     assert_eq!(put_resp.agent_overrides.len(), 1);
     assert_eq!(put_resp.agent_overrides[0].revision, 1);
 
-    // Sparse update on per-agent keeps temperature and adds brain_write, incrementing revision to 2
+    // Sparse update on per-agent keeps temperature and adds context_mode, incrementing revision to 2
     let (put_st2, put_resp2): (_, ProjectAgentOverridesResponse) = send_json(
         &daemon,
         Method::PUT,
@@ -334,7 +333,7 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
             updates: vec![ProjectAgentOverrideUpdate {
                 agent_id: Some(target_agent.id.clone()),
                 override_patch: AgentOverride {
-                    brain_write: Some(true),
+                    sub_agents: Some(true),
                     ..AgentOverride::default()
                 },
                 expected_revision: Some(1),
@@ -350,7 +349,7 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
         Some(0.25)
     );
     assert_eq!(
-        put_resp2.agent_overrides[0].override_patch.brain_write,
+        put_resp2.agent_overrides[0].override_patch.sub_agents,
         Some(true)
     );
 
@@ -484,8 +483,6 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
     assert_eq!(res_st, StatusCode::OK);
     assert_eq!(resolved.main_prompt, "Flow node task prompt");
     assert_eq!(resolved.temperature, Some(0.25));
-    assert!(resolved.knowledge_enabled);
-    assert!(resolved.brain_write);
     assert_eq!(resolved.env_names, vec!["RUST_LOG".to_owned()]);
     assert_eq!(
         resolved.provenance.get("model").map(|p| p.layer),
@@ -504,7 +501,7 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
         Some(OverrideLayer::Project)
     );
     assert_eq!(
-        resolved.provenance.get("brain_write").map(|p| p.layer),
+        resolved.provenance.get("sub_agents").map(|p| p.layer),
         Some(OverrideLayer::Project)
     );
 

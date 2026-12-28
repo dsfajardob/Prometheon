@@ -6,11 +6,14 @@
 )]
 #![cfg(unix)]
 
-//! Host Brain grants resolution and `PROMETHEON_PLUGIN_GRANTS_JSON` propagation (STATE-03).
+//! Declared plugin agent switches (`contributes.agent_switches`), `PROMETHEON_AGENT_SWITCHES_JSON`
+//! propagation across layers, write-switch safety enforcement, and legacy top-level boolean
+//! migration (C11).
 
 mod support;
 
 use std::{
+    collections::BTreeMap,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -23,8 +26,9 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, AgentToolName, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, ImportFlowResponse,
-    NodeId, NodeKind, NodePosition, OutputContract, PluginId, PluginRunBatchId, PluginRunRef,
-    PortId, RunId, ToolGrantSet, default_ports_for_kind, ports, session_runtime::InvocationKind,
+    NodeId, NodeKind, NodePosition, OutputContract, PLUGIN_AGENT_SWITCHES_VAR,
+    PluginAgentSwitchValues, PluginId, PluginOverride, PluginRunBatchId, PluginRunRef, PortId,
+    RunId, ToolGrantSet, default_ports_for_kind, ports, session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, ToolContext, run_manager::RunLaunch, start_daemon_with_detector,
@@ -62,7 +66,7 @@ async fn call(
     ))
 }
 
-fn write_echo_plugin(dir: &Path, id: &str, uses_grants: Option<&[&str]>) -> TestResult {
+fn write_echo_plugin(dir: &Path, id: &str, switches: Option<Value>) -> TestResult {
     let src =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/echo-plugin");
     std::fs::create_dir_all(dir)?;
@@ -70,8 +74,11 @@ fn write_echo_plugin(dir: &Path, id: &str, uses_grants: Option<&[&str]>) -> Test
         src.join("prometheon-plugin.json"),
     )?)?;
     m["plugin_id"] = json!(id);
-    if let Some(grants) = uses_grants {
-        m["permissions"] = json!({ "uses_grants": grants });
+    if let Some(sw) = switches {
+        if !m["contributes"].is_object() {
+            m["contributes"] = json!({});
+        }
+        m["contributes"]["agent_switches"] = sw;
     }
     std::fs::write(dir.join("prometheon-plugin.json"), m.to_string())?;
     std::fs::copy(src.join("server.mjs"), dir.join("server.mjs"))?;
@@ -91,7 +98,8 @@ async fn install_plugin(d: &RunningDaemon, dir: &Path) -> TestResult {
     let req = json!({
         "source": source,
         "approved_review_hash": shown["review_hash"],
-        "expected_pin": shown["pin"], "confirmed_notice_hash": shown["notice"]["notice_hash"],
+        "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"],
     });
     let (st, body) = call(d, Method::POST, "/api/plugins/install", Some(req), None).await?;
     assert_eq!(st, StatusCode::CREATED, "{body}");
@@ -110,8 +118,15 @@ fn env_answer(v: &Value) -> Option<Value> {
     }
 }
 
+fn sample_switches() -> Value {
+    json!([
+        { "id": "save_notes", "label": "Save notes", "writes": true },
+        { "id": "use_notes", "label": "Use project notes", "default_on": true }
+    ])
+}
+
 #[tokio::test]
-async fn get_plugins_reports_uses_grants_for_installed_and_bundled_plugins() -> TestResult {
+async fn get_plugins_reports_declared_agent_switches() -> TestResult {
     let tmp = TempDir::new()?;
     let d = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
@@ -121,49 +136,37 @@ async fn get_plugins_reports_uses_grants_for_installed_and_bundled_plugins() -> 
     }))
     .await?;
     let (with_dir, plain_dir) = (tmp.path().join("with"), tmp.path().join("plain"));
-    write_echo_plugin(
-        &with_dir,
-        "echo-grants",
-        Some(&["knowledge_enabled", "brain_write"]),
-    )?;
+    write_echo_plugin(&with_dir, "echo-switches", Some(sample_switches()))?;
     write_echo_plugin(&plain_dir, "echo-plain", None)?;
     install_plugin(&d, &with_dir).await?;
     install_plugin(&d, &plain_dir).await?;
 
     let (st, listed) = call(&d, Method::GET, "/api/plugins", None, None).await?;
     assert_eq!(st, StatusCode::OK, "{listed}");
-    let find = |arr: &str, id: &str| {
-        listed[arr]
+    let find = |id: &str| {
+        listed["installed"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|e| e["manifest"]["plugin_id"] == json!(id))
             .cloned()
     };
-    let with_entry = find("installed", "echo-grants").ok_or("missing echo-grants")?;
+    let with_entry = find("echo-switches").ok_or("missing echo-switches")?;
     assert_eq!(
-        with_entry["trust_review"]["uses_grants"],
-        json!(["brain_write", "knowledge_enabled"])
+        with_entry["manifest"]["contributes"]["agent_switches"],
+        sample_switches()
     );
-    assert_eq!(
-        with_entry["manifest"]["permissions"]["uses_grants"],
-        json!(["knowledge_enabled", "brain_write"]),
+    let plain_entry = find("echo-plain").ok_or("missing echo-plain")?;
+    assert!(
+        plain_entry["manifest"]["contributes"]["agent_switches"].is_null()
+            || plain_entry["manifest"]["contributes"]["agent_switches"] == json!([])
     );
-    let plain_entry = find("installed", "echo-plain").ok_or("missing echo-plain")?;
-    assert_eq!(plain_entry["trust_review"]["uses_grants"], json!([]));
-    if let Some(knowledge) = find("available", "knowledge") {
-        assert_eq!(
-            knowledge["trust_review"]["uses_grants"],
-            json!(["brain_write", "knowledge_enabled"])
-        );
-    }
     d.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_grants_filter()
--> TestResult {
+async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation() -> TestResult {
     let tmp = TempDir::new()?;
     let (bin, rec_base) = (tmp.path().join("bin"), tmp.path().join("rec"));
     std::fs::create_dir_all(&bin)?;
@@ -186,9 +189,10 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     )?;
     std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))?;
     let det = HostCliProviderDetector::with_options(Some(vec![bin]), Duration::from_secs(2));
+    let data_dir = tmp.path().join("data");
     let d = start_daemon_with_detector(
         support::accepted(DaemonConfig {
-            data_dir: tmp.path().join("data"),
+            data_dir: data_dir.clone(),
             port: 0,
             git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
@@ -197,17 +201,13 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     )
     .await?;
 
-    let (grants_dir, plain_dir) = (
-        tmp.path().join("echo-grants"),
+    let (switches_dir, plain_dir) = (
+        tmp.path().join("echo-switches"),
         tmp.path().join("echo-plain"),
     );
-    write_echo_plugin(
-        &grants_dir,
-        "echo-grants",
-        Some(&["brain_write", "knowledge_enabled"]),
-    )?;
+    write_echo_plugin(&switches_dir, "echo-switches", Some(sample_switches()))?;
     write_echo_plugin(&plain_dir, "echo-plain", None)?;
-    install_plugin(&d, &grants_dir).await?;
+    install_plugin(&d, &switches_dir).await?;
     install_plugin(&d, &plain_dir).await?;
 
     let ws = tmp.path().join("ws");
@@ -224,12 +224,13 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     assert_eq!(st, StatusCode::CREATED, "{proj}");
     let project_id = proj["id"].as_str().ok_or("project id")?.to_owned();
 
+    // Agent declares its switch via ui_meta.plugins["echo-switches"].switches.
     let (st, agt) = call(
         &d,
         Method::POST,
         "/api/agents",
         Some(json!({
-            "name": "GrantWriter",
+            "name": "SwitchWriter",
             "role": "Writer",
             "runtime": {
                 "runtime_kind": "cli_harness",
@@ -241,7 +242,17 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
             },
             "output_contract": { "kind": "any" },
             "budgets": { "timeout_secs": 30 },
-            "ui_meta": { "category": "Writer", "archived": false, "brain_write": true, "stop_on_repeat": false, "fallback_models": [], "fallback_when_judging": false, "quota_windows": [] }
+            "ui_meta": {
+                "category": "Writer",
+                "archived": false,
+                "stop_on_repeat": false,
+                "fallback_models": [],
+                "fallback_when_judging": false,
+                "quota_windows": [],
+                "plugins": {
+                    "echo-switches": { "switches": { "save_notes": true } }
+                }
+            }
         })),
         None,
     )
@@ -249,18 +260,30 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     assert_eq!(st, StatusCode::CREATED, "{agt}");
     let agent_id = agt["id"].as_str().ok_or("agent id")?.to_owned();
 
-    // Project override: knowledge_enabled = false, brain_write = true.
+    // Legacy top-level boolean in project override migrates to plugins["echo-switches"].switches
+    // and is written back in the new form without the legacy top-level keys.
     let (st, ov_body) = call(
         &d,
         Method::PUT,
         &format!("/api/projects/{project_id}/agent-overrides"),
         Some(json!({
-            "updates": [{ "agent_id": agent_id, "override_patch": { "knowledge_enabled": false, "brain_write": true }, "replace": false }]
+            "updates": [{
+                "agent_id": agent_id,
+                "override_patch": { "use_notes": false, "save_notes": true },
+                "replace": false
+            }]
         })),
         None,
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{ov_body}");
+    let patch_out = &ov_body["agent_overrides"][0]["override_patch"];
+    assert!(patch_out.get("use_notes").is_none());
+    assert!(patch_out.get("save_notes").is_none());
+    assert_eq!(
+        patch_out["plugins"]["echo-switches"]["switches"],
+        json!({ "save_notes": true, "use_notes": false })
+    );
 
     let set_plugin = async |id: &str, enabled: bool| -> TestResult {
         let body = json!({ "scope": { "kind": "project", "workspace": ws }, "enabled": enabled });
@@ -275,7 +298,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
         Ok(())
     };
-    set_plugin("echo-grants", true).await?;
+    set_plugin("echo-switches", true).await?;
 
     let wait_run = async |run_id: &RunId| -> TestResult {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -290,7 +313,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
             return Ok(());
         }
     };
-    let read_wired_grants =
+    let read_wired_switches =
         |node: &str, plugin_id: &str| -> TestResult<(Option<Value>, Option<String>)> {
             let mcp_path = PathBuf::from(format!("{}.{node}.mcp", rec_base.display()));
             let env_path = PathBuf::from(format!("{}.{node}.env", rec_base.display()));
@@ -304,19 +327,19 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
                 std::fs::remove_file(&mcp_path),
                 std::fs::remove_file(&env_path),
             );
-            let cli_map: std::collections::BTreeMap<&str, &str> =
+            let cli_map: BTreeMap<&str, &str> =
                 env_raw.lines().filter_map(|l| l.split_once('=')).collect();
-            let grants = mcp
+            let switches = mcp
                 .as_ref()
                 .and_then(|m| m["mcpServers"][plugin_id]["env"].as_object())
-                .filter(|names| names.contains_key("PROMETHEON_PLUGIN_GRANTS_JSON"))
-                .and_then(|_| cli_map.get("PROMETHEON_PLUGIN_GRANTS_JSON").copied())
+                .filter(|names| names.contains_key(PLUGIN_AGENT_SWITCHES_VAR))
+                .and_then(|_| cli_map.get(PLUGIN_AGENT_SWITCHES_VAR).copied())
                 .map(serde_json::from_str::<Value>)
                 .transpose()?;
             let kind = cli_map
                 .get("PROMETHEON_INVOCATION_KIND")
                 .map(|s| (*s).to_owned());
-            Ok((grants, kind))
+            Ok((switches, kind))
         };
     let call_echo_env = async |run_id: &RunId,
                                node: &str,
@@ -396,7 +419,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         }
     };
 
-    // 1 & 2. Work vs Consult on the same node: Work has brain_write=true, Consult forces brain_write=false.
+    // 1 & 2. Work vs Consult on the same node: Work has save_notes=true, Consult forces save_notes=false.
     let (hold, started, go) = (
         PathBuf::from(format!("{}.work_node.hold", rec_base.display())),
         PathBuf::from(format!("{}.work_node.started", rec_base.display())),
@@ -420,13 +443,18 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     }
     assert!(started.exists(), "work_node did not start");
 
-    let work_helper =
-        call_echo_env(&work_run, "work_node", InvocationKind::Work, "echo-grants").await?;
+    let work_helper = call_echo_env(
+        &work_run,
+        "work_node",
+        InvocationKind::Work,
+        "echo-switches",
+    )
+    .await?;
     let consult_helper = call_echo_env(
         &work_run,
         "work_node",
         InvocationKind::Consult,
-        "echo-grants",
+        "echo-switches",
     )
     .await?;
     std::fs::write(&go, "")?;
@@ -437,19 +465,19 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         std::fs::remove_file(&go),
     );
 
-    let (wired_work, wired_work_kind) = read_wired_grants("work_node", "echo-grants")?;
+    let (wired_work, wired_work_kind) = read_wired_switches("work_node", "echo-switches")?;
     assert_eq!(wired_work_kind.as_deref(), Some("work"));
     assert_eq!(
         wired_work,
-        Some(json!({ "brain_write": true, "knowledge_enabled": false }))
+        Some(json!({ "save_notes": true, "use_notes": false }))
     );
     assert_eq!(
         serde_json::from_str::<Value>(
-            work_helper["PROMETHEON_PLUGIN_GRANTS_JSON"]
+            work_helper[PLUGIN_AGENT_SWITCHES_VAR]
                 .as_str()
                 .unwrap_or("{}")
         )?,
-        json!({ "brain_write": true, "knowledge_enabled": false }),
+        json!({ "save_notes": true, "use_notes": false }),
     );
     assert_eq!(
         consult_helper["PROMETHEON_INVOCATION_KIND"],
@@ -457,14 +485,15 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     );
     assert_eq!(
         serde_json::from_str::<Value>(
-            consult_helper["PROMETHEON_PLUGIN_GRANTS_JSON"]
+            consult_helper[PLUGIN_AGENT_SWITCHES_VAR]
                 .as_str()
                 .unwrap_or("{}")
         )?,
-        json!({ "brain_write": false, "knowledge_enabled": false }),
+        json!({ "save_notes": false, "use_notes": false }),
     );
 
-    // 3. Trial (`POST /api/agents/{id}/test`) and Prompt Lab (`RunLaunch::Trial` with `lab`): brain_write=false.
+    // 3. Trial (`POST /api/agents/{id}/test`) and plugin-started trial (`start_plugin_trial`):
+    //    never wire write switches.
     let set_app_plugin = async |id: &str, enabled: bool| -> TestResult {
         let body = json!({ "scope": { "kind": "app" }, "enabled": enabled });
         let (s, b) = call(
@@ -478,7 +507,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
         Ok(())
     };
-    set_app_plugin("echo-grants", true).await?;
+    set_app_plugin("echo-switches", true).await?;
     let (st, trial_resp) = call(
         &d,
         Method::POST,
@@ -490,9 +519,9 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     assert_eq!(st, StatusCode::ACCEPTED, "{trial_resp}");
     let trial_run = RunId::new(trial_resp["run_id"].as_str().ok_or("trial run_id")?);
     wait_run(&trial_run).await?;
-    let (wired_trial, wired_trial_kind) = read_wired_grants("trial_agent", "echo-grants")?;
+    let (wired_trial, wired_trial_kind) = read_wired_switches("trial_agent", "echo-switches")?;
     assert_eq!(wired_trial_kind, None, "trials skip plugin injection");
-    assert_eq!(wired_trial, None, "trials wire no plugin grants");
+    assert_eq!(wired_trial, None, "trials wire no plugin switches");
 
     let plugin_run = d
         .state()
@@ -501,83 +530,36 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
             RunLaunch::Trial {
                 agent_id: AgentId::new(agent_id.clone()),
                 workspace_root: ws.clone(),
-                brief: "Plugin cell".into(),
+                brief: "Plugin batch run".into(),
                 agent: None,
             },
             PluginRunRef {
-                plugin_id: PluginId::new("echo-grants"),
-                batch_id: PluginRunBatchId::new("prb_1"),
-                key: "case_1/base".into(),
+                plugin_id: PluginId::new("echo-switches"),
+                batch_id: PluginRunBatchId::new("pbt_1"),
+                key: "r1".into(),
             },
         )
         .await
         .map_err(|e| format!("{e:?}"))?
         .run_id;
     wait_run(&plugin_run).await?;
-    let (wired_plug, wired_plug_kind) = read_wired_grants("trial_agent", "echo-grants")?;
-    assert_eq!(wired_plug_kind, None, "Plugin trials skip plugin injection");
-    assert_eq!(wired_plug, None, "Plugin trials wire no plugin grants");
+    let (wired_plugin_trial, wired_plugin_trial_kind) =
+        read_wired_switches("trial_agent", "echo-switches")?;
+    assert_eq!(
+        wired_plugin_trial_kind, None,
+        "plugin-started runs skip plugin injection"
+    );
+    assert_eq!(wired_plugin_trial, None);
 
-    // Verify pure resolver + env builder force brain_write=false for Trial and Prompt Lab.
-    let all_on = flow_contracts::AgentOverride {
-        brain_write: Some(true),
-        knowledge_enabled: Some(true),
-        ..Default::default()
-    };
-    let echo_dir = tmp.path().join("echo-grants");
-    let echo_manifest: flow_contracts::PrometheonPluginManifest = serde_json::from_str(
-        &std::fs::read_to_string(echo_dir.join("prometheon-plugin.json"))?,
-    )?;
-    for (run_kind, is_lab) in [
-        (flow_contracts::PluginRunKind::Trial, false),
-        (flow_contracts::PluginRunKind::Work, true),
-    ] {
-        let grants = flow_engine::plugin_enablement::resolve_host_grants(
-            &[(flow_contracts::OverrideLayer::Project, &all_on)],
-            run_kind,
-            is_lab,
-            false,
-        );
-        let filtered = flow_engine::plugin_enablement::filter_grants_for_manifest(
-            &grants,
-            echo_manifest
-                .permissions
-                .as_ref()
-                .map_or(&[][..], |p| p.uses_grants.as_slice()),
-        );
-        let env = flow_engine::library_inject::plugin_server_env(
-            &echo_manifest,
-            &flow_engine::library_inject::PluginEnvContext {
-                plugin_root: Some(&echo_dir),
-                workspace_root: &ws,
-                data_root: &ws,
-                run_id: Some(&plugin_run),
-                settings: &std::collections::BTreeMap::new(),
-                grants: Some(&filtered),
-                node_id: None,
-                agent_id: None,
-                session_id: None,
-                turn_id: None,
-                invocation_kind: flow_engine::library_inject::plugin_invocation_kind(run_kind),
-                baseline_env_names: &[],
-            },
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(
-                env.set
-                    .get("PROMETHEON_PLUGIN_GRANTS_JSON")
-                    .map_or("{}", String::as_str)
-            )?,
-            json!({ "brain_write": false, "knowledge_enabled": true }),
-        );
-    }
-
-    // 4. Unapproved imported flow (`requested_brain_write_node_ids`): brain_write=false despite Agent + Project layers.
+    // 4. Unapproved imported flow with BOTH a read-only (`use_notes: true`) and a write
+    //    (`save_notes: true`) legacy top-level boolean in overrides: both migrate to
+    //    `plugins["echo-switches"].switches`, only `save_notes` is quarantined & forced false,
+    //    while read-only `use_notes` stays true on the imported flow.
     let import_json = json!({
         "schema_version": 1,
         "flow_id": "flw_unapproved_import",
         "name": "Imported Flow",
-        "description": "Requests brain_write",
+        "description": "Requests save_notes and use_notes via legacy fields",
         "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
@@ -587,11 +569,11 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         "inputs": [],
         "agents": [{
             "node_id": "imp_node",
-            "label": "GrantWriter",
+            "label": "SwitchWriter",
             "agent_id": agent_id,
             "turn_id": "step_1",
             "position": { "x": 200.0, "y": 0.0 },
-            "overrides": { "brain_write": true }
+            "overrides": { "save_notes": true, "use_notes": true }
         }],
         "loops": [],
         "connections": [{
@@ -615,8 +597,81 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     assert_eq!(st, StatusCode::CREATED, "{imp_val}");
     let imported: ImportFlowResponse = serde_json::from_value(imp_val)?;
     assert_eq!(
-        imported.quarantine.requested_brain_write_node_ids,
+        imported.quarantine.requested_write_switch_node_ids,
         vec![NodeId::from("imp_node")]
+    );
+    // Persisted imported flow uses the new plugins[*].switches form (no legacy top-level keys);
+    // write switch `save_notes` is quarantined to false while read-only `use_notes` stays true.
+    let saved_flow_raw =
+        std::fs::read_to_string(data_dir.join("flows/flw_unapproved_import.json"))?;
+    let saved_flow_val: Value = serde_json::from_str(&saved_flow_raw)?;
+    assert!(
+        saved_flow_val["agents"][0]["overrides"]
+            .get("save_notes")
+            .is_none()
+    );
+    assert!(
+        saved_flow_val["agents"][0]["overrides"]
+            .get("use_notes")
+            .is_none()
+    );
+    assert_eq!(
+        saved_flow_val["agents"][0]["overrides"]["plugins"]["echo-switches"]["switches"]["save_notes"],
+        json!(false)
+    );
+    assert_eq!(
+        saved_flow_val["agents"][0]["overrides"]["plugins"]["echo-switches"]["switches"]["use_notes"],
+        json!(true)
+    );
+
+    // 4a. Importing a flow with ONLY a read-only (`writes: false`) switch stays unquarantined.
+    let ro_import_json = json!({
+        "schema_version": 1,
+        "flow_id": "flw_readonly_import",
+        "name": "Read-Only Switch Flow",
+        "description": "Only sets use_notes (writes: false)",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+        "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 400.0, "y": 0.0 } },
+        "rounds": [],
+        "turns": [{ "id": "step_1", "order_index": 1, "title": "Step 1", "description": "Run" }],
+        "inputs": [],
+        "agents": [{
+            "node_id": "ro_node",
+            "label": "SwitchReader",
+            "agent_id": agent_id,
+            "turn_id": "step_1",
+            "position": { "x": 200.0, "y": 0.0 },
+            "overrides": { "plugins": { "echo-switches": { "switches": { "use_notes": true } } } }
+        }],
+        "loops": [],
+        "connections": [{
+            "id": "e_ro",
+            "from_node": "node-start",
+            "from_port": "out",
+            "to_node": "ro_node",
+            "to_port": "prompt",
+            "kind": "Forward",
+            "interaction": "OutputHandoff"
+        }]
+    });
+    let (st, ro_val) = call(
+        &d,
+        Method::POST,
+        "/api/flows/import?include_quarantine=true",
+        Some(ro_import_json),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED, "{ro_val}");
+    let ro_imported: ImportFlowResponse = serde_json::from_value(ro_val)?;
+    assert!(
+        ro_imported
+            .quarantine
+            .requested_write_switch_node_ids
+            .is_empty(),
+        "read-only switch must not trigger write-switch quarantine"
     );
 
     let imp_run = d
@@ -631,13 +686,13 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         .map_err(|e| format!("{e:?}"))?
         .run_id;
     wait_run(&imp_run).await?;
-    let (wired_imp, _) = read_wired_grants("imp_node", "echo-grants")?;
+    let (wired_imp, _) = read_wired_switches("imp_node", "echo-switches")?;
     assert_eq!(
         wired_imp,
-        Some(json!({ "brain_write": false, "knowledge_enabled": false }))
+        Some(json!({ "save_notes": false, "use_notes": false }))
     );
 
-    // 4b. On a non-imported flow, FlowNode(brain_write: false) loses to Project(brain_write: true).
+    // 4b. On a non-imported flow, FlowNode(save_notes: false) loses to Project(save_notes: true).
     let mut normal_flow = mk_single_flow("flw_normal_prec", "prec_node", &agent_id);
     if let Some(n) = normal_flow
         .nodes
@@ -646,7 +701,16 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     {
         n.ui_meta = Some(flow_contracts::FlowNodeUiMeta {
             override_patch: Some(flow_contracts::AgentOverride {
-                brain_write: Some(false),
+                plugins: Some(BTreeMap::from([(
+                    PluginId::new("echo-switches"),
+                    PluginOverride {
+                        switches: Some(PluginAgentSwitchValues(BTreeMap::from([(
+                            "save_notes".to_owned(),
+                            false,
+                        )]))),
+                        ..PluginOverride::default()
+                    },
+                )])),
                 ..Default::default()
             }),
             ..Default::default()
@@ -664,10 +728,10 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         .map_err(|e| format!("{e:?}"))?
         .run_id;
     wait_run(&prec_run).await?;
-    let (wired_prec, _) = read_wired_grants("prec_node", "echo-grants")?;
+    let (wired_prec, _) = read_wired_switches("prec_node", "echo-switches")?;
     assert_eq!(
         wired_prec,
-        Some(json!({ "brain_write": true, "knowledge_enabled": false }))
+        Some(json!({ "save_notes": true, "use_notes": false }))
     );
 
     // 4c. SessionRunContext.node_overrides (`OverrideLayer::Session`) beats Project layers.
@@ -685,18 +749,26 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         appetite: None,
         no_appetite: std::collections::BTreeSet::new(),
         given: None,
-        node_kinds: std::collections::BTreeMap::new(),
+        node_kinds: BTreeMap::new(),
         key_scope: None,
         handed_in: Default::default(),
         round_report: None,
         session_flow: None,
         folder_bases: Default::default(),
         art_direction: None,
-        node_overrides: std::collections::BTreeMap::from([(
+        node_overrides: BTreeMap::from([(
             NodeId::from("sess_node"),
             flow_contracts::AgentOverride {
-                brain_write: Some(false),
-                knowledge_enabled: Some(true),
+                plugins: Some(BTreeMap::from([(
+                    PluginId::new("echo-switches"),
+                    PluginOverride {
+                        switches: Some(PluginAgentSwitchValues(BTreeMap::from([
+                            ("save_notes".to_owned(), false),
+                            ("use_notes".to_owned(), true),
+                        ]))),
+                        ..PluginOverride::default()
+                    },
+                )])),
                 ..Default::default()
             },
         )]),
@@ -713,14 +785,14 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         .map_err(|e| format!("{e:?}"))?
         .run_id;
     wait_run(&sess_run).await?;
-    let (wired_sess, _) = read_wired_grants("sess_node", "echo-grants")?;
+    let (wired_sess, _) = read_wired_switches("sess_node", "echo-switches")?;
     assert_eq!(
         wired_sess,
-        Some(json!({ "brain_write": false, "knowledge_enabled": true }))
+        Some(json!({ "save_notes": false, "use_notes": true }))
     );
 
-    // 5. Plugin NOT listing `uses_grants` never receives `PROMETHEON_PLUGIN_GRANTS_JSON`.
-    set_plugin("echo-grants", false).await?;
+    // 5. Plugin declaring no `agent_switches` never receives `PROMETHEON_AGENT_SWITCHES_JSON`.
+    set_plugin("echo-switches", false).await?;
     set_plugin("echo-plain", true).await?;
     let plain_run = d
         .state()
@@ -734,8 +806,219 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         .map_err(|e| format!("{e:?}"))?
         .run_id;
     wait_run(&plain_run).await?;
-    let (wired_plain, _) = read_wired_grants("plain_node", "echo-plain")?;
+    let (wired_plain, _) = read_wired_switches("plain_node", "echo-plain")?;
     assert_eq!(wired_plain, None);
+
+    // 6. Legacy agent file on disk with top-level boolean switch keys is read as
+    //    `plugins["echo-switches"].switches` and written back in the new form on update.
+    let legacy_agent_path = data_dir.join("agents/agt_legacy_switch.json");
+    std::fs::create_dir_all(data_dir.join("agents"))?;
+    std::fs::write(
+        &legacy_agent_path,
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "agent_id": "agt_legacy_switch",
+            "name": "Legacy Switch Agent",
+            "role": "Migrated",
+            "category": "Dev",
+            "harness_class": "ClaudeCodeHarness",
+            "provider": "ClaudeCode",
+            "model": "claude-sonnet-4-6",
+            "system_prompt": "Sys",
+            "main_prompt": "Main",
+            "output_contract": { "kind": "text", "expected_files": [] },
+            "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+            "fallback_models": [],
+            "fallback_when_judging": false,
+            "capabilities": [],
+            "budgets": { "timeout_secs": 300, "max_turns": null, "max_consults": null },
+            "save_notes": true,
+            "use_notes": false
+        }))?,
+    )?;
+    flow_daemon::agent_configs::seed_preconfigured_agents(
+        &d.state().db,
+        &data_dir,
+        d.state().harness_registry.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    let loaded_legacy = d
+        .state()
+        .db
+        .get_agent(&AgentId::new("agt_legacy_switch"))
+        .await?
+        .ok_or("legacy agent missing from index")?;
+    let legacy_switches = loaded_legacy
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.plugins.as_ref())
+        .and_then(|p| p.get(&PluginId::new("echo-switches")))
+        .and_then(|ov| ov.switches.as_ref())
+        .ok_or("migrated switches missing from indexed legacy agent")?;
+    assert_eq!(legacy_switches.0.get("save_notes"), Some(&true));
+    assert_eq!(legacy_switches.0.get("use_notes"), Some(&false));
+    let _ = flow_daemon::agent_configs::persist_global_agent_profile_file_first(
+        &d.state().db,
+        &data_dir,
+        &loaded_legacy,
+        d.state().harness_registry.as_ref(),
+        true,
+        None,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    let rewritten_legacy: Value =
+        serde_json::from_str(&std::fs::read_to_string(&legacy_agent_path)?)?;
+    assert!(rewritten_legacy.get("save_notes").is_none());
+    assert!(rewritten_legacy.get("use_notes").is_none());
+    assert_eq!(
+        rewritten_legacy["plugins"]["echo-switches"]["switches"]["save_notes"],
+        json!(true)
+    );
+    assert_eq!(
+        rewritten_legacy["plugins"]["echo-switches"]["switches"]["use_notes"],
+        json!(false)
+    );
+
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_agent_and_flow_files_indexed_before_plugin_install_migrate_after_install()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let plugins_dir = tmp.path().join("plugins");
+    std::fs::create_dir_all(data_dir.join("agents"))?;
+    std::fs::create_dir_all(data_dir.join("flows"))?;
+
+    // Write legacy agent + flow files on disk BEFORE any switch plugin is installed.
+    std::fs::write(
+        data_dir.join("agents/agt_pre_install.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "agent_id": "agt_pre_install",
+            "name": "Pre-Install Legacy Agent",
+            "role": "Worker",
+            "category": "Dev",
+            "harness_class": "ClaudeCodeHarness",
+            "provider": "ClaudeCode",
+            "model": "claude-sonnet-4-6",
+            "system_prompt": "Sys",
+            "main_prompt": "Main",
+            "output_contract": { "kind": "text", "expected_files": [] },
+            "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+            "fallback_models": [],
+            "fallback_when_judging": false,
+            "capabilities": [],
+            "budgets": { "timeout_secs": 300, "max_turns": null, "max_consults": null },
+            "save_notes": true,
+            "use_notes": false
+        }))?,
+    )?;
+    std::fs::write(
+        data_dir.join("flows/flw_pre_install.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "flow_id": "flw_pre_install",
+            "name": "Pre-Install Legacy Flow",
+            "description": "Has legacy switch on node override",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 400.0, "y": 0.0 } },
+            "rounds": [],
+            "turns": [{ "id": "step_1", "order_index": 1, "title": "Step 1", "description": "Run" }],
+            "inputs": [],
+            "agents": [{
+                "node_id": "pre_node",
+                "label": "PreNode",
+                "agent_id": "agt_pre_install",
+                "turn_id": "step_1",
+                "position": { "x": 200.0, "y": 0.0 },
+                "overrides": { "save_notes": true, "use_notes": false }
+            }],
+            "loops": [],
+            "connections": [{
+                "id": "e_pre",
+                "from_node": "node-start",
+                "from_port": "out",
+                "to_node": "pre_node",
+                "to_port": "prompt",
+                "kind": "Forward",
+                "interaction": "OutputHandoff"
+            }]
+        }))?,
+    )?;
+
+    // Boot daemon before installing the plugin: both files are indexed without switches yet.
+    let d = support::start_daemon_without_clis(support::accepted(DaemonConfig {
+        data_dir: data_dir.clone(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    }))
+    .await?;
+    let pre_agent = d
+        .state()
+        .db
+        .get_agent(&AgentId::new("agt_pre_install"))
+        .await?
+        .ok_or("pre-install agent missing")?;
+    assert!(
+        pre_agent
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.plugins.as_ref())
+            .is_none()
+    );
+
+    // Install the switch-declaring plugin: reindex must re-hash and migrate BOTH agent and flow
+    // rows in SQLite from their legacy disk files!
+    let pkg_dir = plugins_dir.join("echo-switches");
+    write_echo_plugin(&pkg_dir, "echo-switches", Some(sample_switches()))?;
+    install_plugin(&d, &pkg_dir).await?;
+
+    let post_agent = d
+        .state()
+        .db
+        .get_agent(&AgentId::new("agt_pre_install"))
+        .await?
+        .ok_or("post-install agent missing")?;
+    let agent_sw = post_agent
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.plugins.as_ref())
+        .and_then(|p| p.get(&PluginId::new("echo-switches")))
+        .and_then(|ov| ov.switches.as_ref())
+        .ok_or("agent legacy switches did not migrate after plugin install")?;
+    assert_eq!(agent_sw.0.get("save_notes"), Some(&true));
+    assert_eq!(agent_sw.0.get("use_notes"), Some(&false));
+
+    let post_flow = d
+        .state()
+        .db
+        .get_flow(&FlowId::new("flw_pre_install"))
+        .await?
+        .ok_or("post-install flow missing")?;
+    let pre_node = post_flow
+        .nodes
+        .iter()
+        .find(|n| n.id.as_str() == "pre_node")
+        .ok_or("pre_node missing")?;
+    let NodeKind::Agent { overrides, .. } = &pre_node.kind else {
+        return Err(format!("expected Agent node, got {:?}", pre_node.kind).into());
+    };
+    let flow_sw = overrides
+        .as_ref()
+        .and_then(|o| o.plugins.as_ref())
+        .and_then(|p| p.get(&PluginId::new("echo-switches")))
+        .and_then(|ov| ov.switches.as_ref())
+        .ok_or("flow legacy switches did not migrate after plugin install")?;
+    assert_eq!(flow_sw.0.get("save_notes"), Some(&true));
+    assert_eq!(flow_sw.0.get("use_notes"), Some(&false));
 
     d.shutdown().await;
     Ok(())

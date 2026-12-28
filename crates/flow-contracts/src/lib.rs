@@ -1167,9 +1167,10 @@ pub struct FlowGraphUiMeta {
     /// What YOLO does by default for sessions of this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_yolo: Option<YoloConfig>,
-    /// Imported flow nodes that requested `brain_write` and have not been approved yet.
+    /// Imported flow nodes that requested a write-capable plugin switch and have not been approved
+    /// yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_brain_write_node_ids: Option<Vec<NodeId>>,
+    pub unapproved_write_switch_node_ids: Option<Vec<NodeId>>,
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
@@ -1659,7 +1660,7 @@ pub struct ExportSecretWarning {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ImportQuarantineReport {
     pub unreviewed_code_node_ids: Vec<NodeId>,
-    pub requested_brain_write_node_ids: Vec<NodeId>,
+    pub requested_write_switch_node_ids: Vec<NodeId>,
     pub required_env_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved_agent_names: Option<Vec<String>>,

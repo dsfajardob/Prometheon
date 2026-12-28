@@ -3724,7 +3724,7 @@ mod tests {
             plugin_context: &[("docs/index", "Schema v2 is active.")],
             pinned_files: &[],
             is_orchestrator: false,
-            knowledge_enabled: true,
+            include_pinned_context: true,
             is_trial_run: false,
             main_prompt: "Complete the task for {{project.name}}.",
             vars: &vars,

@@ -50,8 +50,8 @@ pub struct InvocationPromptInput<'a> {
     pub pinned_files: &'a [(&'a str, &'a str)],
     /// Leaves the pinned files out of the orchestrator's own prompts.
     pub is_orchestrator: bool,
-    /// The agent's `knowledge_enabled`; off leaves the pinned files out.
-    pub knowledge_enabled: bool,
+    /// Whether to include pinned project context files for this worker (true by default).
+    pub include_pinned_context: bool,
     pub is_trial_run: bool,
     pub main_prompt: &'a str,
     /// Template values other than `brief` and `card.*`, which the composer fills itself.
@@ -119,7 +119,7 @@ pub fn compose_invocation_prompt(input: &InvocationPromptInput<'_>) -> ComposedP
 
     let rendered = render_agent_main_prompt(input.main_prompt, &vars);
     // Pinned files first, for workers only: never in a trial or the orchestrator's prompts.
-    let pinned = !input.is_trial_run && !input.is_orchestrator && input.knowledge_enabled;
+    let pinned = !input.is_trial_run && !input.is_orchestrator && input.include_pinned_context;
     let mut main_parts: Vec<ComposedPromptPart> = (input.pinned_files.iter())
         .filter(|(_, text)| pinned && !text.trim().is_empty())
         .filter_map(|&(name, text)| {
@@ -522,7 +522,7 @@ mod tests {
             plugin_context,
             pinned_files: &[],
             is_orchestrator: false,
-            knowledge_enabled: true,
+            include_pinned_context: true,
             is_trial_run,
             main_prompt,
             vars: &vars,
@@ -670,7 +670,7 @@ mod tests {
             plugin_context: &[("brain/notes", "A note.")],
             pinned_files: &[("style.md", " Use tabs. "), ("empty.txt", "  ")],
             is_orchestrator: false,
-            knowledge_enabled: true,
+            include_pinned_context: true,
             is_trial_run: false,
             main_prompt: "Work.",
             vars: &vars,
@@ -712,7 +712,7 @@ mod tests {
                 ..worker
             },
             InvocationPromptInput {
-                knowledge_enabled: false,
+                include_pinned_context: false,
                 ..worker
             },
         ] {
@@ -897,7 +897,7 @@ mod tests {
             plugin_context: &[],
             pinned_files: &[],
             is_orchestrator: false,
-            knowledge_enabled: true,
+            include_pinned_context: true,
             is_trial_run: false,
             main_prompt: "Work.",
             vars: &HashMap::new(),

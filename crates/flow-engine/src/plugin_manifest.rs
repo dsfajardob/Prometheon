@@ -30,9 +30,6 @@ const PLUGIN_ROOT_TOKENS: [&str; 2] = ["${PROMETHEON_PLUGIN_ROOT}/", "${CLAUDE_P
 /// The server's whole command line as the notice shows it (each part is held to
 /// [`PACK_MANIFEST_TEXT_MAX_CHARS`] too).
 const COMMAND_LINE_MAX_CHARS: usize = 1_000;
-/// The agent switches `permissions.uses_grants` may still name beside the host grants
-/// (docs/PLUGINS.md §6.13), until they become each plugin's own.
-const SWITCH_TOKENS: [&str; 2] = ["brain_write", "knowledge_enabled"];
 
 /// Why a manifest is refused. `field` is the JSON path of the offending field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,9 +246,22 @@ fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestErro
         each(&p.network_hosts, "permissions.network_hosts", |s| {
             is_token(s)
         })?;
-        // Only a token this host knows: the review never shows a grant that is not one.
+        // Only a token this host knows: host grants, switches this manifest declares, or (for
+        // host_api v1 manifests) legacy lowercase snake_case switch tokens.
+        let switch_ids: BTreeSet<&str> = m
+            .contributes
+            .iter()
+            .flat_map(|c| &c.agent_switches)
+            .map(|s| s.id.as_str())
+            .collect();
+        let legacy_switch_id = |s: &str| {
+            let b = |ch: u8| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'_';
+            m.host_api.is_some_and(|r| r.min <= 1) && check_id(s, 64, b, b)
+        };
         let known = |s: &String| {
-            PluginHostGrant::from_token(s).is_some() || SWITCH_TOKENS.contains(&s.as_str())
+            PluginHostGrant::from_token(s).is_some()
+                || switch_ids.contains(s.as_str())
+                || legacy_switch_id(s)
         };
         each(&p.uses_grants, "permissions.uses_grants", known)?;
     }
@@ -557,7 +567,7 @@ mod tests {
             "mcp_server": { "command": "node", "args": ["server.mjs"] },
             "host_api": { "min": 2, "max": 2 },
             "permissions": { "runs": ["git"], "reads_env": ["PATH"], "writes": ["docs"],
-                             "network_hosts": ["example.org"], "uses_grants": ["brain_write"] },
+                             "network_hosts": ["example.org"], "uses_grants": ["runs.start"] },
             "contributes": {
                 "surfaces": [{ "id": "s", "title": "S", "slot": "session_view_section", "view": "graph",
                                "data_file": "g.json", "session_view": "plan", "actions": ["a"] }],
@@ -828,7 +838,7 @@ mod tests {
             (review.writes.as_slice(), review.network_hosts.as_slice()),
             (&["docs".to_owned()][..], &["example.org".to_owned()][..])
         );
-        assert_eq!(review.uses_grants, ["brain_write"]);
+        assert_eq!(review.uses_grants, ["runs.start"]);
         assert_eq!(review.script_files, ["a.sh", "bin/helper", "bin/tool"]);
         assert_eq!(review.tools, ["action:a->t", "context_provider:c->t"]);
         assert_eq!(review.definition_files, ["agents/a.json", "flows/f.json"]);
@@ -894,7 +904,7 @@ mod tests {
                 ..Default::default()
             }
         );
-        assert_eq!(diff.removed.uses_grants, ["brain_write"]);
+        assert_eq!(diff.removed.uses_grants, ["runs.start"]);
         let kept_flags = PluginTrustReview {
             permission_settings: next.permission_settings.clone(),
             ..Default::default()
@@ -923,8 +933,8 @@ mod tests {
             let listener = json!({ "tool": "on_host_event", "timeout_seconds": 60 });
             let v = set(v, "/contributes/host_listener", listener);
             let switches = json!([
-                { "id": "brain_write", "label": "Write notes", "writes": true },
-                { "id": "knowledge_enabled", "label": "Use the project's knowledge",
+                { "id": "save_notes", "label": "Write notes", "writes": true },
+                { "id": "use_notes", "label": "Use project notes",
                   "description": "Pinned notes open the prompt.", "default_on": true }
             ]);
             set(v, "/contributes/agent_switches", switches)
@@ -950,12 +960,12 @@ mod tests {
             ),
             (
                 "/contributes/agent_switches/0/id",
-                json!("Brain"),
+                json!("Notes"),
                 "contributes.agent_switches[0].id",
             ),
             (
                 "/contributes/agent_switches/1/id",
-                json!("brain_write"),
+                json!("save_notes"),
                 "contributes.agent_switches[1].id",
             ),
             (
@@ -1028,14 +1038,33 @@ mod tests {
         let tool = "host_listener:->on_host_event".to_owned();
         assert!(after.tools.contains(&tool), "{:?}", after.tools);
         assert!(diff_trust_reviews(&before, &after).widens);
-        let known = json!([
-            "runs.start",
-            "records.read",
-            "definitions.propose",
-            "brain_write",
-            "knowledge_enabled"
-        ]);
+        let known = json!(["runs.start", "records.read", "definitions.propose"]);
         assert!(validate(&set(v2(), "/permissions/uses_grants", known)).is_ok());
+        // Host API v2 accepts declared switch ids in uses_grants, and refuses undeclared tokens.
+        let v2_api = set(
+            set(v2(), "/host_api", json!({ "min": 2, "max": 2 })),
+            "/contributes/agent_switches",
+            json!([{ "id": "save_notes", "label": "Save notes", "writes": true }]),
+        );
+        assert!(
+            validate(&set(
+                v2_api.clone(),
+                "/permissions/uses_grants",
+                json!(["runs.start", "save_notes"])
+            ))
+            .is_ok()
+        );
+        assert_eq!(
+            validate(&set(
+                v2_api,
+                "/permissions/uses_grants",
+                json!(["undeclared_switch"])
+            ))
+            .map(|_| ()),
+            Err(PluginManifestError::InvalidField {
+                field: "permissions.uses_grants[0]".to_owned()
+            })
+        );
         let refused = |ptr: &str, new: Value, field: &str| {
             let want = Err(PluginManifestError::InvalidField {
                 field: field.to_owned(),

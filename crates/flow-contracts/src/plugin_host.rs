@@ -127,8 +127,8 @@ impl PluginHostGrant {
         }
     }
 
-    /// The grant a manifest token names; `None` for any other token (an agent switch such as
-    /// `brain_write`, or one this host does not know).
+    /// The grant a manifest token names; `None` for any other token (an agent switch or one this
+    /// host does not know).
     #[must_use]
     pub fn from_token(token: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|grant| grant.token() == token)
@@ -1168,7 +1168,7 @@ mod tests {
             assert_eq!(serde_json::to_value(grant).ok(), Some(json!(grant.token())));
             assert_eq!(PluginHostGrant::from_token(grant.token()), Some(grant));
         }
-        assert_eq!(PluginHostGrant::from_token("brain_write"), None);
+        assert_eq!(PluginHostGrant::from_token("save_notes"), None);
         let app = json!({ "scope": { "kind": "app" },
                           "grants": [{ "grant": "runs.start", "allowed": true }] });
         // A project is named by its id, as docs/PLUGINS.md §7.2 writes it.

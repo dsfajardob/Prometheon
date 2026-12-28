@@ -351,6 +351,8 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
             settings: Default::default(),
             defaulted_keys: Vec::new(),
             forced_safe_keys: Vec::new(),
+            switches: Default::default(),
+            forced_safe_switches: Vec::new(),
         },
         source_id: LibrarySourceId::new(source_id),
     };

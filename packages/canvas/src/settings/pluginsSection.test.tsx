@@ -91,7 +91,7 @@ describe('Settings → Plugins (1440x900)', () => {
     };
     const preview = vi.fn(() => Promise.resolve({
       manifest: manifest('n'), compatibility: { status: 'compatible' } as const, review_hash: 'rh', pin: { kind: 'commit', commit: 'abc' } as const,
-      trust_review: { ...REVIEW, reads_env: ['EMBED_URL'], network_hosts: ['example.test'], uses_grants: ['brain_write', 'runs.start'] },
+      trust_review: { ...REVIEW, reads_env: ['EMBED_URL'], network_hosts: ['example.test'], uses_grants: ['save_notes', 'runs.start'] },
       notice,
     }));
     const client = fakeClient([], [], { preview });
@@ -104,7 +104,7 @@ describe('Settings → Plugins (1440x900)', () => {
     expect(noticeEl.compareDocumentPosition(asks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(asks.textContent).toContain('EMBED_URL');
     expect(asks.textContent).toContain('example.test');
-    expect(asks.textContent).toContain('brain_write');
+    expect(asks.textContent).toContain('save_notes');
     expect(client.install).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     await waitFor(() => {

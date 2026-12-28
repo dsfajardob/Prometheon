@@ -1085,11 +1085,11 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const overrides: Required<AgentOverride> = {
       provider: 'codex', model: 'gpt-5', effort: 'high', temperature: 0.2, system_prompt: 'Be brief.', main_prompt: 'Review it.',
       tools: { read: true, edit: false, shell: true, web: false, library_item_ids: ['lib_a'] }, sub_agents: true,
-      items_added: ['lib_b'], items_removed: ['lib_c'], knowledge_enabled: true, brain_write: false,
+      items_added: ['lib_b'], items_removed: ['lib_c'],
       budgets: { timeout_secs: 600, max_turns: 4, max_consults: 2 }, fallback_models: ['gpt-5-mini'],
       fallbacks: [{ harness_id: 'claude', model: 'sonnet', effort: 'low' }], fallback_when_judging: true, context_mode: 'fresh',
       env_names: ['HOME'], enabled: true,
-      plugins: { plg_notes: { enabled: true, settings: { depth: 2, tags: ['a'] }, context_providers: ['recent'] } },
+      plugins: { plg_notes: { enabled: true, settings: { depth: 2, tags: ['a'] }, context_providers: ['recent'], switches: { save_notes: true } } },
       asset_output_path: 'assets/{agent}',
     };
     const agent: Required<FlowAgentBindingDef> = {
@@ -1186,7 +1186,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
 
   // Every nested value Required too, so a key the agent parser drops fails the deep equality.
   const fallback: Required<FallbackEntry> = { harness_id: 'Codex', model: 'gpt-5', effort: 'low' };
-  const plugin: Required<PluginOverride> = { enabled: true, settings: { depth: 2 }, context_providers: ['recent'] };
+  const plugin: Required<PluginOverride> = { enabled: true, settings: { depth: 2 }, context_providers: ['recent'], switches: { save_notes: true } };
   const contractInput: Required<CustomAgentContractInput> = { name: 'topic', field_type: 'String', required: true, description: 'What to write' };
   const contractOutput: Required<CustomAgentContractOutput> = { name: 'draft', field_type: 'String', description: 'The draft' };
   const loopGuard: Required<LoopGuardConfig> = { enabled: true, repeat_threshold: 3 };
@@ -1199,7 +1199,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     main_prompt: 'Write it.', output_contract: { kind: 'text', expected_files: ['docs/a.md'] },
     tools: { read: true, edit: true, shell: false, web: false, library_item_ids: ['lib_a'] }, fallback_models: ['sonnet'],
     fallback_when_judging: true, fallbacks: [fallback], capabilities: ['mcp'], budgets, icon_glyph: 'WR', icon_color: 'amber',
-    context_mode: 'resume', env_names: ['HOME'], sort_index: 4, brain_write: true, knowledge_enabled: false, runtime_kind: 'custom_program',
+    context_mode: 'resume', env_names: ['HOME'], sort_index: 4, runtime_kind: 'custom_program',
     source_path: 'agents/writer', approved_hash: 'abc123', recognized_framework: 'plain', custom_program_enabled: false,
     library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
     model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
@@ -1212,7 +1212,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(fullAgent).sort());
     expect(parsed).toEqual(fullAgent);
     for (const [key, bad] of [
-      ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'], ['knowledge_enabled', 'no'],
+      ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'],
       ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
       ['asset_worker', { ways: ['paint'], output_path: 'art' }],
       ['coordinator_commands', ['approve']],
@@ -1221,16 +1221,12 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     }
   });
 
-  it("agentConfigFileToProfile carries the file's brain_write, context_mode, env_names and sort_index, and the export writes them back", () => {
+  it("agentConfigFileToProfile carries the file's plugins, context_mode, env_names and sort_index, and the export writes them back", () => {
     const profile = agentConfigFileToProfile(fullAgent, 1);
-    expect(profile.ui_meta).toMatchObject({ brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4 });
+    expect(profile.ui_meta).toMatchObject({ plugins: { plg_notes: plugin }, context_mode: 'resume', env_names: ['HOME'], sort_index: 4 });
     expect(JSON.parse(exportAgentProfileJson(profile) ?? 'null') as unknown).toMatchObject({
-      brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4,
+      plugins: { plg_notes: plugin }, context_mode: 'resume', env_names: ['HOME'], sort_index: 4,
     });
-    // A file's false wins over any category, and a file without one reads false, as in the daemon.
-    expect(agentConfigFileToProfile({ ...fullAgent, category: 'Dev', brain_write: false }, 1).ui_meta?.brain_write).toBe(false);
-    const { brain_write: _omitted, ...noBrainWrite } = fullAgent;
-    expect(agentConfigFileToProfile({ ...noBrainWrite, category: 'Dev' }, 1).ui_meta?.brain_write).toBe(false);
   });
 
   it('one parsePluginOverrides reads an agent file and a node override alike', () => {
@@ -1313,7 +1309,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     });
     await createHarnessConfigApiClient('http://daemon.test').importAgentConfig?.(imported.config);
     expect(posted).toMatchObject({
-      env_names: ['HOME'], fallbacks: [fallback], plugins: { plg_notes: plugin }, loop_guard: loopGuard, context_mode: 'resume', brain_write: true,
+      env_names: ['HOME'], fallbacks: [fallback], plugins: { plg_notes: plugin }, loop_guard: loopGuard, context_mode: 'resume',
     });
 
     const leaked = { ...fullAgent, plugins: { plg_notes: { ...plugin, settings: { token: 'sk-ant-a1a1a1a1a1a1a1a1a1a1' } } } };

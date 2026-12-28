@@ -1696,6 +1696,8 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
                 settings: Default::default(),
                 defaulted_keys: Vec::new(),
                 forced_safe_keys: Vec::new(),
+                switches: Default::default(),
+                forced_safe_switches: Vec::new(),
             },
             source_id: LibrarySourceId::new(echo_source_id),
         }],

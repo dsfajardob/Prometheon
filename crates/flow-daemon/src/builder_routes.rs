@@ -660,10 +660,19 @@ async fn with_ctx<R, F: FnOnce(&BuilderPreviewContext<'_>) -> R>(
         installed_harnesses: &inst,
         disabled_nodes: &dis,
     };
+    let declared_switches = crate::plugin_context::installed_plugin_switches(&st.data_dir);
+    let declared_refs: Vec<(
+        &flow_contracts::PluginId,
+        &[flow_contracts::PluginAgentSwitchDef],
+    )> = declared_switches
+        .iter()
+        .map(|(id, defs)| (id, defs.as_slice()))
+        .collect();
     Ok(f(&BuilderPreviewContext {
         validation: val,
         existing_agent_configs: &a_m,
         existing_flow_configs: &f_m,
+        declared_plugin_switches: &declared_refs,
     }))
 }
 

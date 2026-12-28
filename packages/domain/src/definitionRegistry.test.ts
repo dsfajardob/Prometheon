@@ -480,7 +480,7 @@ type CliProfileAgentFile = Required<
 
 describe('definitionRegistry agent config import/export round-trip', () => {
   const fallback = { harness_id: 'Codex', model: 'gpt-5.4', effort: 'low' } satisfies Required<FallbackEntry>;
-  const pluginOverride = { enabled: false, settings: { depth: 2, label: 'notes' }, context_providers: ['recent'] } satisfies Required<PluginOverride>;
+  const pluginOverride = { enabled: false, settings: { depth: 2, label: 'notes' }, context_providers: ['recent'], switches: { save_notes: true } } satisfies Required<PluginOverride>;
   const loopGuardOff = { enabled: false, repeat_threshold: 4 } satisfies Required<LoopGuardConfig>;
   const budgets = { timeout_secs: 300, max_turns: 12, max_consults: 3 } satisfies Required<InvocationBudgets>;
   const tools = { read: true, edit: true, shell: false, web: true, library_item_ids: ['lib_a'] } satisfies Required<ToolPermissions>;
@@ -511,15 +511,13 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     context_mode: 'resume',
     env_names: ['HOME', 'OPENAI_API_KEY'],
     sort_index: 4,
-    brain_write: true,
-    knowledge_enabled: false,
     loop_guard: loopGuardOff,
     asset_worker: assetWorker,
     plugins: { plg_notes: pluginOverride },
     coordinator_commands: ['session_state', 'create_card'],
   } satisfies CliProfileAgentFile;
 
-  it('round-trips every CLI-harness field of AgentConfigFile through import and export, including fallbacks, plugins, loop_guard, brain_write, context_mode, env_names and sort_index', () => {
+  it('round-trips every CLI-harness field of AgentConfigFile through import and export, including fallbacks, plugins, loop_guard, context_mode, env_names and sort_index', () => {
     const imported = parseAndValidateAgentConfigJson(JSON.stringify(fullCliAgent), 1);
     expect(imported.ok).toBe(true);
     if (!imported.ok) return;
@@ -530,7 +528,6 @@ describe('definitionRegistry agent config import/export round-trip', () => {
       fallbacks: [fallback],
       plugins: { plg_notes: pluginOverride },
       coordinator_commands: ['session_state', 'create_card'],
-      brain_write: true,
       context_mode: 'resume',
       env_names: ['HOME', 'OPENAI_API_KEY'],
       sort_index: 4,
@@ -566,17 +563,16 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     }
   });
 
-  it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
+  it('omits optional agent fields on export when absent or null, matching the daemon', () => {
     const {
       fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,
-      env_names: _en, sort_index: _si, brain_write: _bw, asset_worker: _aw, coordinator_commands: _cc, ...minimal
+      env_names: _en, sort_index: _si, asset_worker: _aw, coordinator_commands: _cc, ...minimal
     } = fullCliAgent;
-    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write', 'asset_worker', 'coordinator_commands'] as const;
+    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'asset_worker', 'coordinator_commands'] as const;
     const nulls = Object.fromEntries(omittedKeys.map((k) => [k, null]));
 
     for (const [label, input] of [
       ['omitted', minimal],
-      ['brain_write false', { ...minimal, brain_write: false }],
       ['explicit nulls', { ...minimal, ...nulls }],
     ] as const) {
       const imported = parseAndValidateAgentConfigJson(JSON.stringify(input), 1);

@@ -1,3 +1,7 @@
+import {
+  KNOWN_AGENT_OVERRIDE_KEYS,
+  extractLegacySwitchBooleans,
+} from '@prometheon/contracts';
 import type {
   AfterCadence,
   AgentNotRunnableReason,
@@ -662,6 +666,11 @@ function parsePluginOverride(value: unknown, field: string): PluginOverride {
   if (rec.context_providers !== undefined) {
     out.context_providers = rec.context_providers === null ? null : expectStringArray(rec.context_providers, `${field}.context_providers`);
   }
+  if (rec.switches !== undefined) {
+    out.switches = rec.switches === null ? null : Object.fromEntries(
+      Object.entries(expectRecord(rec.switches, `${field}.switches`)).map(([k, v]) => [k, expectBoolean(v, `${field}.switches.${k}`)]),
+    );
+  }
   return out;
 }
 
@@ -675,8 +684,6 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
   if (rec.sub_agents !== undefined) out.sub_agents = expectNullableBoolean(rec.sub_agents, `${field}.sub_agents`);
   if (rec.items_added !== undefined) out.items_added = nullableStrings(rec.items_added, `${field}.items_added`);
   if (rec.items_removed !== undefined) out.items_removed = nullableStrings(rec.items_removed, `${field}.items_removed`);
-  if (rec.knowledge_enabled !== undefined) out.knowledge_enabled = expectNullableBoolean(rec.knowledge_enabled, `${field}.knowledge_enabled`);
-  if (rec.brain_write !== undefined) out.brain_write = expectNullableBoolean(rec.brain_write, `${field}.brain_write`);
   if (rec.fallbacks !== undefined) {
     out.fallbacks = rec.fallbacks === null ? null
       : expectArray(rec.fallbacks, `${field}.fallbacks`).map((item, idx) => parseFallbackEntry(item, `${field}.fallbacks[${String(idx)}]`));
@@ -693,6 +700,10 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
   if (rec.env_names !== undefined) out.env_names = rec.env_names === null ? null : expectStringArray(rec.env_names, `${field}.env_names`);
   if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);
   if (rec.asset_output_path !== undefined) out.asset_output_path = expectNullableString(rec.asset_output_path, `${field}.asset_output_path`);
+  const legacySwitches = extractLegacySwitchBooleans(rec, KNOWN_AGENT_OVERRIDE_KEYS);
+  if (Object.keys(legacySwitches).length > 0) {
+    Object.assign(out, legacySwitches);
+  }
   return out;
 }
 

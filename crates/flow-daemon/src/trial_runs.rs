@@ -261,7 +261,6 @@ async fn start_custom_program_trial(
             },
             model,
             local_model_server_url,
-            brain_write: agent.ui_meta.as_ref().is_some_and(|m| m.brain_write),
         },
     };
     let resp = StartRunResponse {

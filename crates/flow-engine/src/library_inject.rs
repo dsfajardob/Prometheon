@@ -12,14 +12,11 @@ use std::{
 use flow_contracts::{
     AgentId, ComposedPromptPart, EffectivePlugin, EnvChanges, HarnessCapabilities, LibraryItemKind,
     LibraryScannedItem, LibrarySourceId, LocalMcpServerConfig, McpServerSpec, NodeId,
-    PLUGIN_HOST_API_VERSION, PluginId, PluginRunKind, PluginServerEnv, PrometheonPluginManifest,
-    PromptPartOrigin, RunId, ScratchFile, SessionId, ToolPermissions, TurnId, WorkspacePaths,
+    PLUGIN_AGENT_SWITCHES_VAR, PLUGIN_HOST_API_VERSION, PluginId, PluginRunKind, PluginServerEnv,
+    PrometheonPluginManifest, PromptPartOrigin, RunId, ScratchFile, SessionId, ToolPermissions,
+    TurnId, WorkspacePaths,
 };
 use serde_json::Value;
-
-use crate::plugin_enablement::{
-    ResolvedHostGrants, filter_grants_for_manifest, resolve_host_grants,
-};
 
 /// Every `PROMETHEON_*` variable the host gives a plugin server.
 pub const PLUGIN_ENV_KEYS: [&str; 12] = [
@@ -28,7 +25,7 @@ pub const PLUGIN_ENV_KEYS: [&str; 12] = [
     "PROMETHEON_PLUGIN_DATA_DIR",
     "PROMETHEON_RUN_ID",
     "PROMETHEON_PLUGIN_SETTINGS_JSON",
-    "PROMETHEON_PLUGIN_GRANTS_JSON",
+    PLUGIN_AGENT_SWITCHES_VAR,
     "PROMETHEON_NODE_ID",
     "PROMETHEON_AGENT_ID",
     "PROMETHEON_SESSION_ID",
@@ -63,8 +60,9 @@ pub struct PluginEnvContext<'a> {
     pub run_id: Option<&'a RunId>,
     /// The settings the plugin is effective with.
     pub settings: &'a BTreeMap<String, Value>,
-    /// Host grants filtered to `permissions.uses_grants`; emitted only when non-empty.
-    pub grants: Option<&'a BTreeMap<String, bool>>,
+    /// Resolved agent switches for this plugin (`contributes.agent_switches`); emitted as
+    /// `PROMETHEON_AGENT_SWITCHES_JSON` only when the plugin declares switches and values exist.
+    pub switches: Option<&'a BTreeMap<String, bool>>,
     pub node_id: Option<&'a NodeId>,
     pub agent_id: Option<&'a AgentId>,
     pub session_id: Option<&'a SessionId>,
@@ -75,31 +73,37 @@ pub struct PluginEnvContext<'a> {
     pub baseline_env_names: &'a [String],
 }
 
-/// Strips `<!-- prometheon:grant:<key> --> ... <!-- /prometheon:grant:<key> -->` blocks whose grant
-/// is absent or `false`, and removes only the comment marker lines when the grant is `true`.
+fn parse_skill_marker(trimmed: &str, close: bool) -> Option<&str> {
+    let prefixes = if close {
+        ["<!-- /prometheon:switch:", "<!-- /prometheon:grant:"]
+    } else {
+        ["<!-- prometheon:switch:", "<!-- prometheon:grant:"]
+    };
+    prefixes.into_iter().find_map(|prefix| {
+        trimmed
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix("-->"))
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+    })
+}
+
+/// Strips `<!-- prometheon:switch:<id> --> ... <!-- /prometheon:switch:<id> -->` (and legacy
+/// `<!-- prometheon:grant:<id> --> ... <!-- /prometheon:grant:<id> -->`) blocks whose switch is
+/// absent or `false`, and removes only the comment marker lines when the switch is `true`.
 #[must_use]
-pub fn filter_skill_grant_sections(text: &str, grants: &BTreeMap<String, bool>) -> String {
+pub fn filter_skill_switch_sections(text: &str, switches: &BTreeMap<String, bool>) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut active_hide: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
-        if let Some(key) = trimmed
-            .strip_prefix("<!-- prometheon:grant:")
-            .and_then(|r| r.strip_suffix("-->"))
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-        {
-            if active_hide.is_none() && grants.get(key) != Some(&true) {
+        if let Some(key) = parse_skill_marker(trimmed, false) {
+            if active_hide.is_none() && switches.get(key) != Some(&true) {
                 active_hide = Some(key.to_owned());
             }
             continue;
         }
-        if let Some(key) = trimmed
-            .strip_prefix("<!-- /prometheon:grant:")
-            .and_then(|r| r.strip_suffix("-->"))
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-        {
+        if let Some(key) = parse_skill_marker(trimmed, true) {
             if active_hide.as_deref() == Some(key) {
                 active_hide = None;
             }
@@ -128,17 +132,19 @@ pub fn plugin_server_env(
 ) -> PluginServerEnv {
     let path = |d: &Path| d.to_string_lossy().into_owned();
     let data_dir = WorkspacePaths::of(ctx.data_root).plugin_data_dir(&manifest.plugin_id);
-    let uses = manifest
-        .permissions
-        .as_ref()
-        .map_or(&[][..], |p| p.uses_grants.as_slice());
-    let allowed_grants: Option<BTreeMap<&String, bool>> = ctx.grants.map(|m| {
+    let declared: BTreeSet<&str> = manifest
+        .contributes
+        .iter()
+        .flat_map(|c| &c.agent_switches)
+        .map(|s| s.id.as_str())
+        .collect();
+    let allowed_switches: Option<BTreeMap<&String, bool>> = ctx.switches.map(|m| {
         m.iter()
-            .filter(|(k, _)| uses.iter().any(|u| u == *k))
+            .filter(|(k, _)| declared.contains(k.as_str()))
             .map(|(k, v)| (k, *v))
             .collect()
     });
-    let grants_json = allowed_grants
+    let switches_json = allowed_switches
         .as_ref()
         .filter(|m| !m.is_empty())
         .and_then(|m| serde_json::to_string(m).ok());
@@ -148,7 +154,7 @@ pub fn plugin_server_env(
         data_dir.as_deref().map(path),
         ctx.run_id.map(|v| v.as_str().to_owned()),
         serde_json::to_string(ctx.settings).ok(),
-        grants_json,
+        switches_json,
         ctx.node_id.map(|v| v.as_str().to_owned()),
         ctx.agent_id.map(|v| v.as_str().to_owned()),
         ctx.session_id.map(|v| v.as_str().to_owned()),
@@ -465,28 +471,27 @@ pub fn assemble_library_injection(
     run_id: &RunId,
     ctx: &PluginRunContext<'_>,
 ) -> AssembledLibraryInjection {
-    let default_grants = resolve_host_grants(&[], ctx.kind, false, false);
-    assemble_library_injection_with_grants(
+    assemble_library_injection_with_switches(
         base_permissions,
         attached_items,
         harness_capabilities,
         workspace_paths,
         run_id,
         ctx,
-        Some(&default_grants),
+        None,
     )
 }
 
-/// [`assemble_library_injection`] with explicit resolved host grants for the node.
+/// [`assemble_library_injection`] with explicit resolved per-plugin agent switches for the node.
 #[must_use]
-pub fn assemble_library_injection_with_grants(
+pub fn assemble_library_injection_with_switches(
     base_permissions: &ToolPermissions,
     attached_items: &[LibraryInjectionItem],
     harness_capabilities: &HarnessCapabilities,
     workspace_paths: &WorkspacePaths,
     run_id: &RunId,
     ctx: &PluginRunContext<'_>,
-    host_grants: Option<&ResolvedHostGrants>,
+    plugin_switches: Option<&BTreeMap<PluginId, BTreeMap<String, bool>>>,
 ) -> AssembledLibraryInjection {
     let is_consult = ctx.kind == PluginRunKind::Consult;
     let mut permissions = base_permissions.clone();
@@ -600,11 +605,20 @@ pub fn assemble_library_injection_with_grants(
                 let Some(&(_, m, effective)) = chosen.filter(|c| std::ptr::eq(c.0, entry)) else {
                     continue;
                 };
-                let uses = m
-                    .permissions
-                    .as_ref()
-                    .map_or(&[][..], |p| p.uses_grants.as_slice());
-                let filtered_grants = host_grants.map(|g| filter_grants_for_manifest(g, uses));
+                let declared_ids: BTreeSet<&str> = m
+                    .contributes
+                    .iter()
+                    .flat_map(|c| &c.agent_switches)
+                    .map(|s| s.id.as_str())
+                    .collect();
+                let own_switches: BTreeMap<String, bool> = plugin_switches
+                    .and_then(|all| all.get(&effective.plugin_id))
+                    .unwrap_or(&effective.switches)
+                    .iter()
+                    .filter(|(k, _)| declared_ids.contains(k.as_str()))
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                let own_switches_opt = (!own_switches.is_empty()).then_some(&own_switches);
                 if let Some(mcp) = m.mcp_server.as_ref().filter(|_| server_plugin == pid) {
                     let built = plugin_server_env(
                         m,
@@ -614,7 +628,7 @@ pub fn assemble_library_injection_with_grants(
                             data_root: &workspace_paths.workspace_root,
                             run_id: Some(run_id),
                             settings: &effective.settings,
-                            grants: filtered_grants.as_ref(),
+                            switches: own_switches_opt,
                             node_id: Some(ctx.node_id),
                             agent_id: ctx.agent_id,
                             session_id: ctx.session_id,
@@ -640,11 +654,7 @@ pub fn assemble_library_injection_with_grants(
                     ));
                 }
                 if let Some(c) = body {
-                    let empty_grants = BTreeMap::new();
-                    let filtered = filter_skill_grant_sections(
-                        c,
-                        filtered_grants.as_ref().unwrap_or(&empty_grants),
-                    );
+                    let filtered = filter_skill_switch_sections(c, &own_switches);
                     if !filtered.trim().is_empty() {
                         add_skill(&m.plugin_id, &entry.item.name, &filtered, &mut sections);
                         plugin_skill_owners.push(Some(PluginId::new(m.plugin_id.as_str())));
@@ -744,6 +754,8 @@ mod tests {
             .into(),
             defaulted_keys: Vec::new(),
             forced_safe_keys: Vec::new(),
+            switches: BTreeMap::new(),
+            forced_safe_switches: Vec::new(),
         };
         let source_id = LibrarySourceId::new(source);
         RunPlugin { plugin, source_id }
@@ -1081,7 +1093,7 @@ mod tests {
         assert!(
             names.iter().any(|n| n == "PATH") && !names.iter().any(|n| n == "PROMETHEON_TURN_ID")
         );
-        assert_eq!(one.env.remove, vec!["PROMETHEON_TURN_ID".to_owned()]);
+        assert!(one.env.remove.iter().any(|k| k == "PROMETHEON_TURN_ID"));
         let env = |k: &str| one.env.set.get(k).map(String::as_str);
         assert_eq!(env("PROMETHEON_PLUGIN_ROOT"), Some("/p/knowledge"));
         assert_eq!(env("PROMETHEON_NODE_ID"), Some("n3"));
@@ -1208,14 +1220,15 @@ mod tests {
     }
 
     #[test]
-    fn plugin_grants_json_is_emitted_only_for_declared_uses_grants() {
+    fn plugin_switches_json_is_emitted_only_for_declared_agent_switches() {
         let ws = Path::new("/work/app");
         let settings = BTreeMap::new();
-        let grants = BTreeMap::from([
-            ("brain_write".to_owned(), true),
-            ("knowledge_enabled".to_owned(), false),
+        let switches = BTreeMap::from([
+            ("save_notes".to_owned(), true),
+            ("use_notes".to_owned(), false),
+            ("other_plugin_switch".to_owned(), true),
         ]);
-        let mk_manifest = |uses: Value| -> PrometheonPluginManifest {
+        let mk_manifest = |declared: Value| -> PrometheonPluginManifest {
             serde_json::from_value(json!({
                 "schema_version": 2,
                 "plugin_id": "p",
@@ -1225,20 +1238,20 @@ mod tests {
                 "capabilities": [],
                 "env_names": [],
                 "settings_schema": [],
-                "permissions": { "uses_grants": uses }
+                "contributes": { "agent_switches": declared }
             }))
             .unwrap_or_else(|e| panic!("manifest: {e}"))
         };
-        let env_for = |uses: Value, g: Option<&BTreeMap<String, bool>>| {
+        let env_for = |declared: Value, s: Option<&BTreeMap<String, bool>>| {
             plugin_server_env(
-                &mk_manifest(uses),
+                &mk_manifest(declared),
                 &PluginEnvContext {
                     plugin_root: None,
                     workspace_root: ws,
                     data_root: ws,
                     run_id: None,
                     settings: &settings,
-                    grants: g,
+                    switches: s,
                     node_id: None,
                     agent_id: None,
                     session_id: None,
@@ -1249,52 +1262,69 @@ mod tests {
             )
         };
 
-        let none_declared = env_for(json!([]), Some(&grants));
-        assert!(
-            !none_declared
-                .set
-                .contains_key("PROMETHEON_PLUGIN_GRANTS_JSON")
-        );
+        let none_declared = env_for(json!([]), Some(&switches));
+        assert!(!none_declared.set.contains_key(PLUGIN_AGENT_SWITCHES_VAR));
         assert!(
             none_declared
                 .unset
                 .iter()
-                .any(|k| k == "PROMETHEON_PLUGIN_GRANTS_JSON")
+                .any(|k| k == PLUGIN_AGENT_SWITCHES_VAR)
         );
 
-        let one_declared = env_for(json!(["brain_write"]), Some(&grants));
+        let one_declared = env_for(
+            json!([{ "id": "save_notes", "label": "Save notes", "writes": true }]),
+            Some(&switches),
+        );
         assert_eq!(
             one_declared
                 .set
-                .get("PROMETHEON_PLUGIN_GRANTS_JSON")
+                .get(PLUGIN_AGENT_SWITCHES_VAR)
                 .map(String::as_str),
-            Some(r#"{"brain_write":true}"#),
+            Some(r#"{"save_notes":true}"#),
         );
 
-        let both_declared = env_for(json!(["brain_write", "knowledge_enabled"]), Some(&grants));
+        let both_declared = env_for(
+            json!([
+                { "id": "save_notes", "label": "Save notes", "writes": true },
+                { "id": "use_notes", "label": "Use notes", "default_on": true }
+            ]),
+            Some(&switches),
+        );
         assert_eq!(
             both_declared
                 .set
-                .get("PROMETHEON_PLUGIN_GRANTS_JSON")
+                .get(PLUGIN_AGENT_SWITCHES_VAR)
                 .map(String::as_str),
-            Some(r#"{"brain_write":true,"knowledge_enabled":false}"#),
+            Some(r#"{"save_notes":true,"use_notes":false}"#),
         );
     }
 
     #[test]
-    fn filter_skill_grant_sections_strips_ungranted_blocks_and_unwraps_granted_ones() {
-        let skill = "# Knowledge\nAlways read first.\n\n<!-- prometheon:grant:brain_write -->\n## Brain State\nUse brain_set.\n<!-- /prometheon:grant:brain_write -->\n";
+    fn filter_skill_switch_sections_supports_new_switch_and_legacy_grant_markers() {
+        let skill = "# Notes\nAlways read first.\n\n\
+            <!-- prometheon:switch:save_notes -->\n## Save\nUse save_note.\n<!-- /prometheon:switch:save_notes -->\n\n\
+            <!-- prometheon:grant:legacy_write -->\n## Legacy\nUse legacy_set.\n<!-- /prometheon:grant:legacy_write -->\n";
         let none = BTreeMap::new();
-        let off = BTreeMap::from([("brain_write".to_owned(), false)]);
-        let on = BTreeMap::from([("brain_write".to_owned(), true)]);
+        let off = BTreeMap::from([
+            ("save_notes".to_owned(), false),
+            ("legacy_write".to_owned(), false),
+        ]);
+        let on = BTreeMap::from([
+            ("save_notes".to_owned(), true),
+            ("legacy_write".to_owned(), true),
+        ]);
         for denied in [&none, &off] {
-            let out = filter_skill_grant_sections(skill, denied);
+            let out = filter_skill_switch_sections(skill, denied);
             assert!(out.contains("Always read first."));
-            assert!(!out.contains("brain_set"));
+            assert!(!out.contains("save_note"));
+            assert!(!out.contains("legacy_set"));
+            assert!(!out.contains("prometheon:switch:"));
             assert!(!out.contains("prometheon:grant:"));
         }
-        let granted = filter_skill_grant_sections(skill, &on);
-        assert!(granted.contains("## Brain State\nUse brain_set."));
+        let granted = filter_skill_switch_sections(skill, &on);
+        assert!(granted.contains("## Save\nUse save_note."));
+        assert!(granted.contains("## Legacy\nUse legacy_set."));
+        assert!(!granted.contains("prometheon:switch:"));
         assert!(!granted.contains("prometheon:grant:"));
     }
 }

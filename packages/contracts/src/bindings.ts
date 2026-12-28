@@ -252,13 +252,6 @@ export type AgentConfigFile = {
 	env_names?: string[] | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
-	/**  Whether the agent may write notes to the project brain. Defaults to false when omitted. */
-	brain_write?: boolean | null,
-	/**
-	 *  Lets the agent use the project's knowledge: pinned context files open its main prompt
-	 *  (on when missing).
-	 */
-	knowledge_enabled?: boolean | null,
 	runtime_kind?: string | null,
 	source_path?: string | null,
 	approved_hash?: string | null,
@@ -449,8 +442,6 @@ export type AgentOverride = {
 	sub_agents?: boolean | null,
 	items_added?: LibraryItemId[] | null,
 	items_removed?: LibraryItemId[] | null,
-	knowledge_enabled?: boolean | null,
-	brain_write?: boolean | null,
 	budgets?: InvocationBudgets | null,
 	fallback_models?: string[] | null,
 	/**  Typed fallbacks, replacing the layer below's list (at most three). */
@@ -639,12 +630,6 @@ export type AgentUiMetadata = {
 	archived: boolean,
 	icon_glyph?: string | null,
 	icon_color?: string | null,
-	brain_write: boolean,
-	/**
-	 *  The agent file's `knowledge_enabled`: `false` keeps the project's pinned context files out
-	 *  of this agent's prompts. On when missing.
-	 */
-	knowledge_enabled?: boolean | null,
 	stop_on_repeat: boolean,
 	fallback_models: string[],
 	fallback_when_judging: boolean,
@@ -1640,7 +1625,7 @@ export type BuilderMessageId = string;
 
 export type BuilderMessageRole = "user" | "assistant" | "system";
 
-export type BuilderPermissionKind = "shell" | "edit" | "web" | "brain_write" | "code_node" | "custom_program";
+export type BuilderPermissionKind = "shell" | "edit" | "web" | "plugin_write_switch" | "code_node" | "custom_program";
 
 export type BuilderProposedPermission = {
 	id: string,
@@ -3780,6 +3765,13 @@ export type EffectivePlugin = {
 	defaulted_keys: string[],
 	/**  Permission settings forced to their safe value (consult and trial runs). */
 	forced_safe_keys: string[],
+	/**  Resolved values for this plugin's declared `agent_switches`, by switch id. */
+	switches?: { [key in string]: boolean },
+	/**
+	 *  Switch ids with `writes: true` forced to `false` (consult, trial, plugin-started run, or
+	 *  unapproved imported definition).
+	 */
+	forced_safe_switches?: string[],
 };
 
 /**  The preferences in force for the user, or for one project. */
@@ -4399,8 +4391,11 @@ export type FlowGraphUiMeta = {
 	sort_index?: number | null,
 	/**  What YOLO does by default for sessions of this flow. */
 	default_yolo?: YoloConfig | null,
-	/**  Imported flow nodes that requested `brain_write` and have not been approved yet. */
-	requested_brain_write_node_ids?: NodeId[] | null,
+	/**
+	 *  Imported flow nodes that requested a write-capable plugin switch and have not been approved
+	 *  yet.
+	 */
+	unapproved_write_switch_node_ids?: NodeId[] | null,
 	/**  Default round dashboard pins declared by this flow. */
 	default_pins?: FlowDefaultPinDef[] | null,
 	/**
@@ -5780,7 +5775,7 @@ export type ImportProjectSpecRequest = {
 
 export type ImportQuarantineReport = {
 	unreviewed_code_node_ids: NodeId[],
-	requested_brain_write_node_ids: NodeId[],
+	requested_write_switch_node_ids: NodeId[],
 	required_env_names: string[],
 	unresolved_agent_names?: string[] | null,
 	missing_env_names?: string[] | null,
@@ -7724,8 +7719,7 @@ export type PluginActionScope = {
 };
 
 /**
- *  A yes-or-no switch a plugin adds to every agent: what the core's two fixed switches
- *  `brain_write` and `knowledge_enabled` become, so that the core knows no plugin's words.
+ *  A yes-or-no switch a plugin adds to every agent, so that the core knows no plugin's words.
  * 
  *  The host draws the switch in the agent editor while the plugin is on, resolves it through
  *  the same layers as any agent setting (agent, flow step, project, session), hands the result
@@ -7734,10 +7728,9 @@ export type PluginActionScope = {
  *  business; the host only stores and delivers a boolean.
  * 
  *  Where the answers are kept: on each layer's change to the plugin, as
- *  `PluginOverride::switches` (switch id to boolean), added with the task that moves the two
- *  fixed switches. Until then `brain_write` and `knowledge_enabled` keep their own fields on
- *  agents and overrides, and are read as the switches of those ids of the plugin that declares
- *  them.
+ *  `PluginOverride::switches` (switch id to boolean). Older files that wrote top-level boolean
+ *  fields on agents or overrides are read as the switches of those ids of the plugin that
+ *  declares them, and written back in `PluginOverride::switches`.
  */
 export type PluginAgentSwitchDef = {
 	/**
@@ -8436,6 +8429,11 @@ export type PluginOverride = {
 	settings?: { [key in string]: Value } | null,
 	/**  Context providers (by `PluginContextProviderDef::id`) this layer opts in to. */
 	context_providers?: string[] | null,
+	/**
+	 *  This layer's answers to the plugin's declared agent switches (`contributes.agent_switches`),
+	 *  by switch id. A switch left out is inherited from the layer below.
+	 */
+	switches?: PluginAgentSwitchValues | null,
 };
 
 /**  What a plugin declares it does, shown to the user as a trust review before install. */
@@ -8450,9 +8448,8 @@ export type PluginPermissions = {
 	/**
 	 *  Host grants it asks for, by token: `runs.start`, `records.read` and
 	 *  `definitions.propose` ([`PluginHostGrant`]). Asking grants nothing: the user gives each
-	 *  one after install. The two older tokens `brain_write` and `knowledge_enabled` are agent
-	 *  switches, not host grants; a plugin declares its own in `contributes.agent_switches`
-	 *  ([`PluginAgentSwitchDef`]).
+	 *  one after install. Per-agent yes-or-no switches belong in `contributes.agent_switches`
+	 *  ([`PluginAgentSwitchDef`]), not host grants.
 	 */
 	uses_grants?: string[],
 	/**  It starts CLI runs, which spend the user's CLI subscription quota. */
@@ -10345,8 +10342,6 @@ export type ResolvedAgentSettings = {
 	tools: ToolPermissions,
 	sub_agents: boolean,
 	library_item_ids: LibraryItemId[],
-	knowledge_enabled: boolean,
-	brain_write: boolean,
 	budgets: InvocationBudgets,
 	fallback_models: string[],
 	context_mode: ContextMode,

@@ -200,7 +200,7 @@ fn resolve_outside_run(
         flow_node: None,
         session: None,
     };
-    let approved = agent_file.is_none_or(PluginOverrides::is_empty);
+    let approved = !flow_engine::plugin_enablement::has_non_switch_plugin_changes(agent_file);
     let resolved = resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, approved);
     resolved.into_iter().next()
 }
@@ -1172,6 +1172,8 @@ async fn get_scopes(
                 settings: BTreeMap::new(),
                 defaulted_keys: vec![],
                 forced_safe_keys: vec![],
+                switches: BTreeMap::new(),
+                forced_safe_switches: vec![],
             };
             let effective = (entry.as_ref())
                 .and_then(|e| resolve_outside_run(&cfg, e, &ps, agent))
@@ -1182,6 +1184,7 @@ async fn get_scopes(
                 enabled: record.app_enabled.then_some(true),
                 settings: app_settings,
                 context_providers: None,
+                switches: None,
             };
             PluginScopeEntry {
                 plugin_id: id.clone(),

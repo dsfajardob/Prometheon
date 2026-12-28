@@ -468,7 +468,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
         }],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
-            requested_brain_write_node_ids: None,
+            unapproved_write_switch_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
                 segment: None,
@@ -763,7 +763,7 @@ fn build_single_agent_test_flow(
         }],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
-            requested_brain_write_node_ids: None,
+            unapproved_write_switch_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
                 segment: None,

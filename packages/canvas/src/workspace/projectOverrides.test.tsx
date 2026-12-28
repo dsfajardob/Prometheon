@@ -101,8 +101,6 @@ function makeResolved(agentId: string, overrides: Partial<ResolvedAgentSettings>
     tools: { read: true, edit: true, shell: true, web: false, library_item_ids: ['lib_global_skill'] },
     sub_agents: false,
     library_item_ids: ['lib_global_skill'],
-    knowledge_enabled: false,
-    brain_write: false,
     budgets: { timeout_secs: 300, max_turns: 8, max_consults: 2 },
     fallback_models: [],
     context_mode: 'fresh',

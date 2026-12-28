@@ -78,7 +78,7 @@ fn write_plugin(dest: &Path, edit: impl Fn(&mut Value)) -> TestResult<Value> {
         json!(["runs.start", "records.read", "definitions.propose"]);
     manifest["contributes"] = json!({
         "host_listener": { "tool": "on_host_event", "timeout_seconds": 60 },
-        "agent_switches": [{ "id": "brain_write", "label": "Write notes", "writes": true }]
+        "agent_switches": [{ "id": "save_notes", "label": "Write notes", "writes": true }]
     });
     edit(&mut manifest);
     std::fs::write(dest.join("prometheon-plugin.json"), manifest.to_string())?;
