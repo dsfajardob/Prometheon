@@ -529,6 +529,8 @@ async fn start_daemon_inner(
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
     definition_trash::sweep_expired_trash(&config.data_dir, flow_contracts::now_utc_ms()).await?;
+    // A language pack write the last run did not finish is put back before any route answers.
+    languages_routes::recover_language_packs(&config.data_dir).await;
 
     // The one Git configuration of every identity read and commit of the daemon's Git drivers.
     let identity_env = config

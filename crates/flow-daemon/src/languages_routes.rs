@@ -41,12 +41,12 @@ use flow_engine::{
     is_safe_language_tag, language_catalog_hash, language_pack_install_files, language_pack_notice,
     validate_language_manifest,
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     definitions::english_catalog,
     error::Spec002ApiError,
-    pack_store::{self, PackStore, ReadProblem},
+    pack_store::{self, Folder, PackStore, ReadProblem},
     routes::AppState,
 };
 
@@ -147,18 +147,19 @@ fn json_len<T: Serialize>(value: &T) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-/// A file of a source, read under its cap; one over it earns `too_large(bytes, max)`.
-fn read_file(
-    path: &Path,
+/// A file of a source (`what`), read under its cap; one over it earns `too_large(bytes, max)`.
+fn sized(
+    read: Result<Vec<u8>, ReadProblem>,
+    what: &Path,
     max: usize,
     too_large: fn(u32, u32) -> LanguagePackRefusal,
 ) -> Result<Vec<u8>, LanguagePackRefusal> {
-    pack_store::read_source_file(path, max).map_err(|problem| match problem {
+    read.map_err(|problem| match problem {
         ReadProblem::TooLarge { bytes } => {
             too_large(u32::try_from(bytes).unwrap_or(u32::MAX), cap(max))
         }
         ReadProblem::NotAbsolute | ReadProblem::Link | ReadProblem::Unreadable(_) => {
-            unreadable(problem.sentence(&path.display().to_string()))
+            unreadable(problem.sentence(&what.display().to_string()))
         }
     })
 }
@@ -171,48 +172,54 @@ struct Source {
 }
 
 fn read_source(source: &LanguagePackSource) -> Result<Source, LanguagePackRefusal> {
-    // A single-file pack's manifest and catalog are held to their caps by their size alone.
-    let single = |pack: LanguagePackFile| Source {
-        sizes: (json_len(&pack.manifest), json_len(&pack.catalog)),
-        manifest: pack.manifest,
-        catalog: pack.catalog,
-    };
-    match source {
+    let pack = match source {
         LanguagePackSource::Folder { path } => {
-            pack_store::check_source_folder(path)
+            // Opened once: both files are read inside the folder that was checked.
+            let folder = pack_store::open_source_folder(path)
                 .map_err(|p| unreadable(p.sentence(&path.display().to_string())))?;
-            let manifest_bytes = read_file(
-                &path.join(LANGUAGE_MANIFEST_FILE),
+            let read = |name: &str, max: usize, too_large: fn(u32, u32) -> LanguagePackRefusal| {
+                sized(folder.read(name, max), &path.join(name), max, too_large)
+            };
+            let manifest_bytes = read(
+                LANGUAGE_MANIFEST_FILE,
                 PACK_MANIFEST_MAX_BYTES,
                 |bytes, max| LanguagePackRefusal::ManifestTooLarge { bytes, max },
             )?;
             let manifest: LanguagePackManifest = parse(&manifest_bytes, "manifest")?;
             // The catalog's name is checked before anything is read by it.
             validate_language_manifest(&manifest)?;
-            let catalog_bytes = read_file(
-                &path.join(&manifest.catalog),
+            let catalog_bytes = read(
+                &manifest.catalog,
                 LANGUAGE_CATALOG_MAX_BYTES,
                 |bytes, max| LanguagePackRefusal::CatalogTooLarge { bytes, max },
             )?;
             let catalog = parse(&catalog_bytes, "catalog")?;
             let sizes = (manifest_bytes.len(), catalog_bytes.len());
-            Ok(Source {
+            return Ok(Source {
                 manifest,
                 catalog,
                 sizes,
-            })
+            });
         }
+        // A single-file pack is measured in its compact form, whether it comes as a file or
+        // inline; a file is read under the same bound as a request body.
         LanguagePackSource::File { path } => {
-            let bytes = read_file(path, LANGUAGE_PACK_FILE_MAX_BYTES, |bytes, max| {
+            let max = LANGUAGE_PACK_FILE_MAX_BYTES;
+            let read = pack_store::read_source_file(path, max + BODY_SLACK_BYTES);
+            let bytes = sized(read, path, max, |bytes, max| {
                 LanguagePackRefusal::PackFileTooLarge { bytes, max }
             })?;
-            Ok(single(parse(&bytes, "pack file")?))
+            parse::<LanguagePackFile>(&bytes, "pack file")?
         }
-        LanguagePackSource::Inline { pack } => {
-            check_language_pack_file_size(json_len(pack))?;
-            Ok(single((**pack).clone()))
-        }
-    }
+        LanguagePackSource::Inline { pack } => (**pack).clone(),
+    };
+    check_language_pack_file_size(json_len(&pack))?;
+    // Its manifest and catalog are held to their caps by their size alone.
+    Ok(Source {
+        sizes: (json_len(&pack.manifest), json_len(&pack.catalog)),
+        manifest: pack.manifest,
+        catalog: pack.catalog,
+    })
 }
 
 /// A pack that passed every check of an install but its core range.
@@ -267,6 +274,11 @@ fn installed_tags(store: &PackStore) -> Vec<String> {
     ids
 }
 
+/// An installed pack's folder, opened once: all its files are read through it.
+fn installed_folder(store: &PackStore, tag: &str) -> Result<Folder, LanguagePackRefusal> {
+    store.open(tag).map_err(|p| unreadable(p.sentence(tag)))
+}
+
 /// A route's tag, when a pack with it is installed.
 fn installed_tag(store: &PackStore, tag: &str) -> Answer<()> {
     if is_safe_language_tag(tag) && tag != BUILTIN_LANGUAGE_TAG && store.contains(tag) {
@@ -276,34 +288,59 @@ fn installed_tag(store: &PackStore, tag: &str) -> Answer<()> {
     Err(refused(LanguagePackRefusal::NotInstalled { language }))
 }
 
-fn installed_file(
-    store: &PackStore,
-    tag: &str,
-    name: &str,
-) -> Result<Vec<u8>, LanguagePackRefusal> {
-    (store.read(tag, name, INSTALLED_FILE_MAX_BYTES)).map_err(|p| unreadable(p.sentence(name)))
+fn installed_file(folder: &Folder, name: &str) -> Result<Vec<u8>, LanguagePackRefusal> {
+    (folder.read(name, INSTALLED_FILE_MAX_BYTES)).map_err(|p| unreadable(p.sentence(name)))
 }
 
-/// An installed pack's two files, read and checked by themselves.
-fn installed_files(
-    store: &PackStore,
+/// The one field every pack format keeps.
+#[derive(Deserialize)]
+struct SchemaVersion {
+    schema_version: u32,
+}
+
+/// An installed pack's manifest, read and checked by itself. One of another format is
+/// `unsupported_schema_version`, whatever else it holds.
+fn installed_manifest(
+    folder: &Folder,
     tag: &str,
-) -> Result<(LanguagePackManifest, LanguageCatalog), LanguagePackRefusal> {
-    let manifest_bytes = installed_file(store, tag, LANGUAGE_MANIFEST_FILE)?;
-    let manifest: LanguagePackManifest = parse(&manifest_bytes, "manifest")?;
+) -> Result<LanguagePackManifest, LanguagePackRefusal> {
+    let bytes = installed_file(folder, LANGUAGE_MANIFEST_FILE)?;
+    if let Ok(SchemaVersion { schema_version }) = serde_json::from_slice(&bytes)
+        && schema_version != LANGUAGE_PACK_SCHEMA_VERSION
+    {
+        return Err(LanguagePackRefusal::UnsupportedSchemaVersion { schema_version });
+    }
+    let manifest: LanguagePackManifest = parse(&bytes, "manifest")?;
     validate_language_manifest(&manifest)?;
     if manifest.language.as_str() != tag {
         let detail = "The manifest names another language than its folder.";
         return Err(unreadable(detail.to_owned()));
     }
-    let catalog = parse(&installed_file(store, tag, &manifest.catalog)?, "catalog")?;
+    Ok(manifest)
+}
+
+/// An installed pack's two files, read and checked by themselves.
+fn installed_files(
+    folder: &Folder,
+    tag: &str,
+) -> Result<(LanguagePackManifest, LanguageCatalog), LanguagePackRefusal> {
+    let manifest = installed_manifest(folder, tag)?;
+    let catalog = parse(&installed_file(folder, &manifest.catalog)?, "catalog")?;
     Ok((manifest, catalog))
 }
 
-/// What the list shows of a pack whose manifest no longer reads: its folder's tag.
-fn stand_in(tag: &str) -> LanguagePackManifest {
+/// What the list shows of a pack whose manifest no longer passes: its folder's tag, and the
+/// format it is in when this core does not read that format (so it lists as
+/// `unsupported_schema_version`). It is unusable either way: `unusable_reason` says why.
+fn stand_in(tag: &str, refusal: &LanguagePackRefusal) -> LanguagePackManifest {
+    let schema_version =
+        if let LanguagePackRefusal::UnsupportedSchemaVersion { schema_version } = refusal {
+            *schema_version
+        } else {
+            LANGUAGE_PACK_SCHEMA_VERSION
+        };
     LanguagePackManifest {
-        schema_version: LANGUAGE_PACK_SCHEMA_VERSION,
+        schema_version,
         language: LanguageTag::new(tag),
         name: tag.to_owned(),
         english_name: None,
@@ -329,11 +366,12 @@ fn installed_pack(
     InstalledLanguagePack,
     Result<LanguageCatalog, LanguagePackRefusal>,
 ) {
-    let files = installed_files(store, tag);
+    let folder = installed_folder(store, tag);
+    let files = (folder.as_ref().map_err(Clone::clone)).and_then(|f| installed_files(f, tag));
     let manifest = files
         .as_ref()
-        .map_or_else(|_| stand_in(tag), |(m, _)| m.clone());
-    let record = store.record(tag);
+        .map_or_else(|refusal| stand_in(tag, refusal), |(m, _)| m.clone());
+    let record = folder.as_ref().ok().and_then(Folder::record);
     let usable = files.and_then(|(_, catalog)| {
         let report = check_language_catalog(english, &catalog)?;
         match &record {
@@ -368,12 +406,14 @@ fn installed_pack(
     (pack, served)
 }
 
-/// The version of the installed pack with this tag when its manifest reads: an install takes
-/// its place only with `replace`. A folder whose manifest does not read is replaced without.
+/// The version of the installed pack with this tag when its manifest passes its checks: an
+/// install takes its place only with `replace`. One whose manifest does not pass is replaced
+/// without, and its version, which no check passed, is never repeated.
 fn installed_version(store: &PackStore, tag: &str) -> Option<String> {
-    let bytes = installed_file(store, tag, LANGUAGE_MANIFEST_FILE).ok()?;
-    let manifest: LanguagePackManifest = parse(&bytes, "manifest").ok()?;
-    Some(manifest.version)
+    let folder = installed_folder(store, tag).ok()?;
+    installed_manifest(&folder, tag)
+        .ok()
+        .map(|manifest| manifest.version)
 }
 
 /// Whether the installed files are byte for byte what installing `files` writes, and the record
@@ -385,12 +425,22 @@ fn unchanged(
     catalog_name: &str,
     files: &LanguagePackInstallFiles,
 ) -> bool {
+    let Ok(folder) = installed_folder(store, tag) else {
+        return false;
+    };
     let holds = |name: &str, bytes: &[u8]| {
-        installed_file(store, tag, name).is_ok_and(|on_disk| on_disk == bytes)
+        installed_file(&folder, name).is_ok_and(|on_disk| on_disk == bytes)
     };
     holds(LANGUAGE_MANIFEST_FILE, &files.manifest_json)
         && holds(catalog_name, &files.catalog_json)
-        && store.record(tag).is_some()
+        && folder.record().is_some()
+}
+
+/// At start, before any route answers: puts back what a pack write of the last run did not
+/// finish ([`PackStore::writing`]).
+pub async fn recover_language_packs(data_dir: &Path) {
+    let store = PackStore::new(data_dir, LANGUAGE_PACKS_DIR);
+    let _ = tokio::task::spawn_blocking(move || drop(store.writing())).await;
 }
 
 /// Reads a preview or install body, which may carry a whole single-file pack.
@@ -478,7 +528,7 @@ async fn install(
             checked.manifest.language.as_str(),
             &checked.manifest.catalog,
         );
-        let _writes = pack_store::write_lock();
+        let _writes = store.writing();
         let status = if unchanged(&store, tag, catalog_name, &files) {
             StatusCode::OK
         } else {
@@ -552,7 +602,7 @@ async fn remove(
 ) -> Answer<StatusCode> {
     let store = store(&state);
     blocking(move || {
-        let _writes = pack_store::write_lock();
+        let _writes = store.writing();
         installed_tag(&store, &tag)?;
         store.remove(&tag).map_err(internal)?;
         Ok(StatusCode::NO_CONTENT)
@@ -638,7 +688,8 @@ fn report_lines(checked: &Checked) -> Vec<String> {
 #[must_use]
 pub fn language_check(pack: &Path, strict: bool, english: Option<&Path>) -> (String, u8) {
     let read_english = |path: &Path| {
-        let bytes = pack_store::read_capped(path, LANGUAGE_CATALOG_MAX_BYTES)
+        // The developer's reference, not pack content: it may link to a core checkout.
+        let bytes = pack_store::read_reference_file(path, LANGUAGE_CATALOG_MAX_BYTES)
             .map_err(|p| p.sentence(&path.display().to_string()))?;
         parse::<LanguageCatalog>(&bytes, "English catalog").map_err(|r| worded(&r).1)
     };
