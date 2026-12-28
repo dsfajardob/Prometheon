@@ -16,6 +16,7 @@ import {
   Icon,
   Textarea,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -57,8 +58,8 @@ function HistoryThumbStrip(props: { readonly items: readonly HistoryThumbnail[];
   return (
     <div data-testid={props.testId} className="mt-1 flex flex-wrap gap-2">
       {props.items.map((item) => (
-        <div key={item.id} data-testid={`card-review-thumb-${item.id}`} className="flex max-w-xs items-start gap-2 rounded-md border border-border bg-muted/40 p-1.5">
-          <img src={item.src} alt={item.path} loading="lazy" className="h-10 w-10 shrink-0 rounded-sm bg-muted object-cover" />
+        <div {...part('card')} key={item.id} data-testid={`card-review-thumb-${item.id}`} className="flex max-w-xs items-start gap-2 rounded-md border border-border bg-muted/40 p-1.5">
+          <img {...part('well')} src={item.src} alt={item.path} loading="lazy" className="h-10 w-10 shrink-0 rounded-sm bg-muted object-cover" />
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="truncate font-mono text-2xs text-foreground" title={item.path}>{item.path} <span className="tabular-nums text-muted-foreground">v{String(item.version)}</span></p>
             {item.caption !== null ? <p data-testid={`card-review-thumb-caption-${item.id}`} className="line-clamp-2 text-2xs text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
@@ -114,7 +115,7 @@ function formatMergeDialogDescription(dialog: MergeCommentsDialog): string {
   const openNote = dialog.message
     ?? (dialog.open > 0 ? tr('cardReview.stillOpen', { open: tr(dialog.open === 1 ? 'cardReview.open.one' : 'cardReview.open.other', { n: dialog.open }) }) : null);
   const draftNote = dialog.drafts === 0 ? null : tr(dialog.drafts === 1 ? 'cardReview.draftsUnsent.one' : 'cardReview.draftsUnsent.other', { n: dialog.drafts });
-  return [openNote, draftNote].filter((part): part is string => part !== null).join(' ');
+  return [openNote, draftNote].filter((piece): piece is string => piece !== null).join(' ');
 }
 
 /** Review mode of the card diff drawer and full page: Merge/Send back at an open ApproveCard gate, quiet notices, waiting sentence, and history above CardDiffPage. */
@@ -319,7 +320,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const showHistory = historyExpanded ?? reviews.length <= 3;
 
   const topBar = hasBar ? (
-    <section role="region" aria-label={tr('cardReview.region', { code: card.code })} data-testid="card-review-bar" className="space-y-2 rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
+    <section {...part('panel')} role="region" aria-label={tr('cardReview.region', { code: card.code })} data-testid="card-review-bar" className="space-y-2 rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
       {openGate !== null ? (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -386,6 +387,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       {reviews.length > 0 ? (
         <div data-testid="card-review-history" className="border-t border-border pt-2">
           <button
+            {...part('row')}
             type="button"
             data-testid="card-review-history-toggle"
             aria-expanded={showHistory}

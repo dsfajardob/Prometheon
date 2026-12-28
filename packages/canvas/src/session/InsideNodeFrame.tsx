@@ -7,7 +7,7 @@ import {
   subRunTokensTotal, useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
-import { Button, Icon, getLocale, isEditableElementFocused, translate } from '@prometheon/ui';
+import { Button, Icon, getLocale, isEditableElementFocused, part, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useStoreApi } from '@xyflow/react';
 import { formatDurationCompact, formatInsideNotice, formatSubRunStatus, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
@@ -84,7 +84,7 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
   // While it works its tokens are not in yet; once it ended, a missing figure is said in words, never as 0.
   const tokens = active ? null : total === null ? tr('insideRun.tokensNotReported') : tr('ui.tokens.total', { count: formatTokensCompact(total) });
   const meta = [words.state, words.doing, typeof ended === 'number' ? formatDurationCompact(ended - subRun.started_at_utc_ms) : null, tokens]
-    .filter((part): part is string => part !== null);
+    .filter((piece): piece is string => piece !== null);
   const action = node.live?.last_action ?? subRun.task ?? null;
   return (
     <li data-testid={`${testId}-row-${subRun.id}`} className="min-w-0">
@@ -181,6 +181,7 @@ function InsideNodeFrame(props: InsideNodeFrameProps): ReactElement {
   }, [anchor, onClose]);
   return createPortal(
     <div
+      {...part('popover', { state: 'open' })}
       ref={frame}
       role="dialog"
       aria-label={`Sub-agents of ${nodeLabel}`}
@@ -227,6 +228,7 @@ export function InsideNodeMark(props: InsideNodeMarkProps): ReactElement {
   return (
     <>
       <button
+        {...part('button', { variant: 'ghost', size: 'xs' })}
         ref={chevron}
         type="button"
         data-testid={`${testId}-open`}

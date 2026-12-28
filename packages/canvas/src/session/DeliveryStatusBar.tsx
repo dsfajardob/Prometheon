@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { DeliveryWaitInfo, FolderDeliveryStatus, LinkedFolder, Session } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Button, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { folderHasGit } from '../workspace/TargetBranchPicker';
 import { formatDeliveryNotice } from './sessionFormatters';
@@ -82,6 +82,7 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
     return (
       <div key={id}>
         <button
+          {...part('row')}
           type="button"
           data-testid={`delivery-folder-${id}`}
           aria-expanded={open}

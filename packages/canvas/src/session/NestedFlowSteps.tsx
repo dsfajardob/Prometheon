@@ -5,7 +5,7 @@ import type {
 } from '@prometheon/contracts';
 import { computeReplaySnapshot, useSessionStore } from '@prometheon/domain';
 import type { ReplayTurnState, ReplayTurnStatus } from '@prometheon/domain';
-import { Icon, getLocale, translate } from '@prometheon/ui';
+import { Icon, getLocale, part, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatClockTime, formatDurationCompact, formatSessionStatusDotClass } from './sessionFormatters';
 import { PIPELINE_READ_GAP_MS, throttledReads, useLiveNestedPipeline } from './useLiveNestedPipeline';
@@ -106,6 +106,7 @@ function LaneGroup(props: LaneGroupProps): ReactElement {
           <Fragment key={step.nodeId}>
             <div data-testid={`timeline-flow-lane-${props.parentId}-${step.nodeId}`} className={LANE_ROW}>
               <button
+                {...part('row')}
                 type="button"
                 aria-expanded={unfolded}
                 disabled={step.runs.length === 0}
@@ -293,8 +294,9 @@ function ReplayFrame(props: {
   const unfolded = open && step.runs.length > 0;
   const done = step.runs.filter((run) => runStateAt(run, atMs) === 'done').length;
   return (
-    <div data-testid={`replay-flow-frame-${props.parentId}-${step.nodeId}`} className="rounded-md border border-dashed border-border-strong bg-canvas/60 p-1.5 text-3xs">
+    <div {...part('loop-frame')} data-testid={`replay-flow-frame-${props.parentId}-${step.nodeId}`} className="rounded-md border border-dashed border-border-strong bg-canvas/60 p-1.5 text-3xs">
       <button
+        {...part('row')}
         type="button"
         aria-expanded={unfolded}
         disabled={step.runs.length === 0}
@@ -337,7 +339,7 @@ function ReplayChild(props: {
         <p className="text-muted-foreground">{child === null ? tr('nestedSteps.reading') : tr('nestedSteps.unread')}</p>
       ) : (
         turnsAt(child, atMs).map(({ turn, state }) => (
-          <div key={turn.id} data-testid={`replay-child-turn-${turn.id}`} data-state={state} className={`rounded-sm bg-card px-1.5 py-1 transition-opacity ${state === 'pending' ? 'opacity-55' : ''}`}>
+          <div {...part('card')} key={turn.id} data-testid={`replay-child-turn-${turn.id}`} data-state={state} className={`rounded-sm bg-card px-1.5 py-1 transition-opacity ${state === 'pending' ? 'opacity-55' : ''}`}>
             <div className="flex items-center gap-1.5 text-foreground">
               <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${REPLAY_LIGHT[state]}`} />
               <span className="truncate">{turn.title}</span>
@@ -346,6 +348,7 @@ function ReplayChild(props: {
               <div className="mt-1 flex flex-wrap gap-1">
                 {turn.agents.map((exec) => (
                   <span
+                    {...part('chip')}
                     key={exec.agent_name}
                     data-testid={`replay-child-agent-${turn.id}-${exec.agent_name}`}
                     data-state={state}

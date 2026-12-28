@@ -9,7 +9,7 @@ import { createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, r
 import type { AssetCatalogApiClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
-import { Badge, Button, DrawerShell, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { formatCardKindLabel } from './sessionFormatters';
@@ -305,7 +305,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
       {card.qa_not_passed_flag === true ? <Badge tone="danger" testId="card-diff-verdict">{tr('cardReview.qaNotPassed')}</Badge>
         : card.qa_passed === true ? <Badge tone="success" testId="card-diff-verdict">{tr('yolo.qaPassed')}</Badge> : null}
       {folders.length > 1 ? (
-        <select aria-label={tr('cardDiff.folder')} data-testid="card-diff-folder" value={shownFolder ?? ''} onChange={(e) => { switchTo({ folder: e.target.value }); }} className={FIELD_CLASS}>
+        <select {...part('field')} aria-label={tr('cardDiff.folder')} data-testid="card-diff-folder" value={shownFolder ?? ''} onChange={(e) => { switchTo({ folder: e.target.value }); }} className={FIELD_CLASS}>
           {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
         </select>
       ) : null}

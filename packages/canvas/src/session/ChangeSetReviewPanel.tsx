@@ -6,7 +6,7 @@ import type {
 import { createChangeSetsApiClient, singleKeyShortcutsEnabled, useProjectStore } from '@prometheon/domain';
 import type { ChangeSetsApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
-import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 
@@ -193,6 +193,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
             earlier.length > 0 ? (
               <li key={`${first.id}:earlier`} className="pl-4">
                 <button
+                  {...part('button', { variant: 'ghost', size: 'xs' })}
                   type="button"
                   data-testid={`change-set-earlier-${first.id}`}
                   aria-expanded={shown}

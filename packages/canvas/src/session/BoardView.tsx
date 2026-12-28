@@ -55,8 +55,10 @@ import {
   FIELD_CLASS,
   Icon,
   getLocale,
+  part,
   toast,
   translate,
+  useDragLook,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -239,6 +241,7 @@ function ReturnDialog(props: {
           </DialogHeader>
           <div className="space-y-2 px-5 py-4">
             <textarea
+              {...part('field')}
               aria-label={t('board.comment')}
               data-testid="board-return-comment"
               rows={3}
@@ -417,6 +420,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [returning, setReturning] = useState<{ readonly card: SessionCard; readonly initialComment: string } | null>(null);
   const [deleting, setDeleting] = useState<SessionCard | null>(null);
   const [dragging, setDragging] = useState<SessionCard | null>(null);
+  const dragLook = useDragLook<HTMLDivElement>();
   const [chatCardBusyId, setChatCardBusyId] = useState<CardId | null>(null);
   // A refusal shows in the open dialog, else in the banner.
   const bannerMessage = editing !== null ? null : (errorMessage ?? ownerRouteRefusal);
@@ -588,7 +592,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter, takenBackOnly]);
 
   // A person moves a card only back to the Backlog; the run moves it everywhere else.
-  const startDrag = (event: DragEvent<HTMLElement>, card: SessionCard): void => {
+  const startDrag = (event: DragEvent<HTMLDivElement>, card: SessionCard): void => {
     if (card.column === 'Done') {
       event.preventDefault();
       toast.warning('A Done card stays Done', { description: 'Its work is finished; add a new card for anything more.' });
@@ -596,6 +600,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
     }
     event.dataTransfer.setData('text/plain', card.code);
     setDragging(card);
+    dragLook.onDragStart(event);
   };
   const dropOn = (column: BoardColumn): void => {
     const card = dragging;
@@ -619,6 +624,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           <div className="relative">
             <Icon name="search" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
+              {...part('field')}
               type="text"
               value={searchQuery}
               onChange={(e) => {
@@ -630,6 +636,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </div>
 
           <select
+            {...part('field')}
             aria-label={t('board.filterAgent')}
             value={agentFilter}
             onChange={(e) => {
@@ -646,6 +653,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </select>
 
           <select
+            {...part('field')}
             aria-label={t('board.filterTag')}
             value={tagFilter}
             onChange={(e) => {
@@ -662,6 +670,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </select>
 
           <select
+            {...part('field')}
             aria-label={t('board.filterRound')}
             value={roundFilter}
             onChange={(e) => {
@@ -708,6 +717,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
             <span>{bannerMessage}</span>
           </div>
           <button
+            {...part('button', { variant: 'link', size: 'xs' })}
             type="button"
             data-testid="board-error-dismiss"
             onClick={() => {
@@ -782,6 +792,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           const target = dragging !== null && column === 'Backlog';
           return (
             <div
+              {...part('board-column', { state: target ? 'drop-target' : undefined })}
               key={column}
               data-testid={`board-col-${column}`}
               onDragOver={(e) => { if (dragging !== null) e.preventDefault(); }}
@@ -822,7 +833,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const age = entered === null ? null : columnAge(entered, nowMs);
                   const ageSentence = age === null ? null : t('board.columnFor', { column: formatBoardColumnLabel(card.column), age });
                   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
-                  const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
+                  const lineTitle = [ageSentence, tokens].filter((piece) => piece !== null).join(' · ');
                   const kindLabel = formatCardKindLabel(card.kind);
                   const isIntegration = card.kind === 'integration';
                   const cardTestRuns = testRunsByCardId.get(card.id) ?? [];
@@ -831,6 +842,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                     : (card.column !== 'Done' && !isIntegration) || cardHasDiff(card);
                   return (
                     <div
+                      {...part('board-card', { state: dragging?.id === card.id ? dragLook.dragState : undefined })}
                       key={card.id}
                       ref={(el) => { slideIn(el, move, card.column); }}
                       data-testid={`board-card-${card.code}`}
@@ -838,7 +850,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       data-focused={focusedCode === card.code ? 'true' : undefined}
                       draggable={card.column !== 'Backlog' && !isIntegration}
                       onDragStart={(e) => { startDrag(e, card); }}
-                      onDragEnd={() => { setDragging(null); }}
+                      onDragEnd={() => { setDragging(null); dragLook.onDragEnd(); }}
                       onMouseEnter={() => { setHovered(card.code); }}
                       onMouseLeave={() => { setHovered(null); }}
                       onClick={(e) => {
@@ -853,6 +865,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums text-muted-foreground">
                           {selectGate !== null && card.column === 'Backlog' && card.chat_draft !== true ? (
                             <input
+                              {...part('checkbox', { state: { checked: isChosen } })}
                               type="checkbox"
                               aria-label={t('board.choose', { code: card.code })}
                               data-testid={`board-choose-${card.code}`}
@@ -870,7 +883,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
 
                       <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">
                         {openDetail === null ? card.title : (
-                          <button type="button" data-testid={`board-card-open-${card.code}`} onClick={() => { openDetail(card.id); }} className="cursor-pointer text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                          <button {...part('link')} type="button" data-testid={`board-card-open-${card.code}`} onClick={() => { openDetail(card.id); }} className="cursor-pointer text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                             {card.title}
                           </button>
                         )}
@@ -880,14 +893,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       card.acceptance_criteria !== undefined &&
                       card.acceptance_criteria.trim().length > 0 ? (
                         <details className="mt-1.5 text-2xs leading-snug text-muted-foreground">
-                          <summary className="cursor-pointer tabular-nums">{acceptanceCount(card.acceptance_criteria)}</summary>
+                          <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer tabular-nums">{acceptanceCount(card.acceptance_criteria)}</summary>
                           <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
                         </details>
                       ) : null}
                       <CardChildHistory code={card.code} runs={nested.runsByCard.get(card.code)} open={focusedCode === card.code} />
 
                       {showMove ? (
-                        <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-2xs leading-snug">
+                        <div {...part('well')} data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-2xs leading-snug">
                           <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{moveReasonWords(reason)}</p>
                           {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
                           {reason === 'merge_blocked' ? <p className="text-muted-foreground">{t('board.mergeRetried')}</p> : null}
@@ -901,6 +914,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       <div className="mt-2 flex flex-wrap gap-1">
                         {(pendingByCard[card.id] ?? 0) > 0 ? (
                           <button
+                            {...part('chip', { tone: 'warning' })}
                             type="button"
                             data-testid={`board-card-question-${card.code}`}
                             onClick={() => { openQuestions(card); }}
@@ -1006,6 +1020,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           }}
                         >
                           <input
+                            {...part('field')}
                             aria-label={t('board.whatChangesIn', { code: card.code })}
                             data-testid={`board-send-back-note-${card.code}`}
                             value={sendBack.note}

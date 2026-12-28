@@ -17,7 +17,7 @@ import type {
 import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
-import { Button, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
@@ -124,7 +124,7 @@ function TimelineLine(props: { readonly entry: CardTimelineEntry; readonly onIns
   return (
     <li data-testid={`card-timeline-entry-${String(entry.seq)}`} data-kind={entry.kind}>
       {invocationId !== null ? (
-        <button type="button" onClick={() => { onInspect(invocationId); }} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
+        <button {...part('row')} type="button" onClick={() => { onInspect(invocationId); }} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
           {text}
         </button>
       ) : (
@@ -175,7 +175,7 @@ function SubAgentsEntry(props: { readonly invocationId: string; readonly count: 
   const label = formatStartedSubAgents(count) ?? '';
   return (
     <li data-testid={`card-timeline-sub-${invocationId}`}>
-      <button type="button" aria-expanded={open} data-testid={`card-timeline-sub-open-${invocationId}`} onClick={toggle} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
+      <button {...part('row')} type="button" aria-expanded={open} data-testid={`card-timeline-sub-open-${invocationId}`} onClick={toggle} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
         <Icon name="chevron-right" aria-hidden="true" className={`mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
         <span className="min-w-0 flex-1 tabular-nums text-foreground">{agentName !== null ? `${agentName} ${label}` : label}</span>
       </button>
@@ -322,10 +322,10 @@ function InvocationsTab(props: { readonly runs: readonly InvocationRecord[]; rea
   const { runs, onInspect } = props;
   if (runs.length === 0) return <p className="text-xs text-muted-foreground">{tr('cardDetail.noRuns')}</p>;
   return (
-    <ul className="divide-y divide-border rounded-lg border border-border bg-card text-xs">
+    <ul {...part('panel')} className="divide-y divide-border rounded-lg border border-border bg-card text-xs">
       {runs.map((run) => (
         <li key={run.id}>
-          <button type="button" data-testid={`card-detail-invocation-${run.id}`} onClick={() => { onInspect(run.id); }}
+          <button {...part('row')} type="button" data-testid={`card-detail-invocation-${run.id}`} onClick={() => { onInspect(run.id); }}
             className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-muted/50">
             <span aria-hidden="true" className={`size-2 rounded-full ${run.succeeded ? 'bg-status-success' : 'bg-status-error'}`} />
             <span className="min-w-0 truncate text-foreground">{`${run.agent_id} · ${tr('cardDetail.iteration', { n: run.iteration })}`}</span>

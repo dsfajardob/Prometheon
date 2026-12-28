@@ -12,7 +12,7 @@ import type {
 } from '@prometheon/contracts';
 import { childRunsByCard, foldNestedSummary, groupChildFlowRuns, nestedCardBoards, useSessionStore } from '@prometheon/domain';
 import type { ChildFlowRun } from '@prometheon/domain';
-import { Button, SectionHeading, ToggleGroup, ToggleGroupItem, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, SectionHeading, ToggleGroup, ToggleGroupItem, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { HandoverDrawerHost, cardsInside, useSessionHandovers } from './ChildHandoversSection';
 import { openTreeSession } from './SessionTreeBreadcrumb';
@@ -39,7 +39,7 @@ function EarlierAttempts(props: { readonly runs: readonly ChildFlowRun[]; readon
   const { runs, onOpen } = props;
   return (
     <details data-testid={`child-flow-earlier-${props.ownerId}`} className="pl-4 text-2xs text-muted-foreground">
-      <summary className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.earlier.one' : 'handover.earlier.other', { n: runs.length })}</summary>
+      <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.earlier.one' : 'handover.earlier.other', { n: runs.length })}</summary>
       <ul className="mt-1 space-y-1">
         {runs.map(({ row }) => (
           <li key={row.session_id} className="flex items-center gap-2">
@@ -202,10 +202,11 @@ export function AllBoardsView(props: { readonly nested: NestedBoards }): ReactEl
               <Button variant="ghost" size="xs" testId={`board-lane-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id, 'board'); }}>{tr('palette.openSession')}</Button>
             </div>
             {laneCards.length === 0 ? <p className="text-xs text-muted-foreground">{tr('handover.noCards')}</p> : (
-              <ul className="flex gap-2 overflow-x-auto rounded-lg bg-muted/40 p-2">
+              <ul {...part('well')} className="flex gap-2 overflow-x-auto rounded-lg bg-muted/40 p-2">
                 {laneCards.map((card) => (
                   <li key={card.id} className="shrink-0">
                     <button
+                      {...part('card')}
                       type="button"
                       data-testid={`board-lane-card-${row.session_id}-${card.code}`}
                       onClick={() => { openCard(row.session_id, card.code); }}
@@ -235,7 +236,7 @@ export function CardChildHistory(props: { readonly code: string; readonly runs: 
   if (runs === undefined || runs.length === 0) return null;
   return (
     <details data-testid={`board-card-inside-${code}`} open={open} className="mt-1.5 text-2xs leading-snug text-muted-foreground">
-      <summary className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.workedInside.one' : 'handover.workedInside.other', { n: runs.length })}</summary>
+      <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.workedInside.one' : 'handover.workedInside.other', { n: runs.length })}</summary>
       <ul className="mt-1 space-y-1">
         {runs.map(({ session: row, summary }) => (
           <li key={row.session_id} data-testid={`board-card-inside-run-${row.session_id}`} className="flex items-center gap-1.5">

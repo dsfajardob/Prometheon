@@ -125,6 +125,7 @@ function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
                       return (
                         <label key={option.value} className="flex cursor-pointer items-start gap-2 text-foreground">
                           <input
+                            {...part('radio', { state: { checked: draft.pick === option.value, disabled: busy } })}
                             type="radio"
                             name={`${id}-answer`}
                             value={option.value}
@@ -188,7 +189,7 @@ function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
             )}</OfflineGuard>
             {cardId === null ? (
               <label className="ml-auto inline-flex cursor-pointer items-center gap-2 text-muted-foreground">
-                <input type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { onAskMoreChange(event.target.checked); }} className={BOX_CLASS} />
+                <input {...part('checkbox', { state: { checked: askMore, disabled: busy } })} type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { onAskMoreChange(event.target.checked); }} className={BOX_CLASS} />
                 {tr('answer.askMore')}
               </label>
             ) : null}

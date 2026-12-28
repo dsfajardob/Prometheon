@@ -81,6 +81,7 @@ import {
   ToggleGroup,
   ToggleGroupItem,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -980,6 +981,7 @@ function NewSessionModalBody(
       }}
     >
       <div
+        {...part('dialog', { state: 'open' })}
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-session-modal-title"
@@ -1019,6 +1021,7 @@ function NewSessionModalBody(
                 <label className="block">
                   <span className={LABEL_CLASS}>{tr('newSession.project')}</span>
                   <select
+                    {...part('field')}
                     data-testid="new-session-project"
                     value={projectId}
                     onChange={(e) => {
@@ -1058,6 +1061,7 @@ function NewSessionModalBody(
                 <label className="col-span-2 block">
                   <span className={LABEL_CLASS}>{tr('newSession.sessionTitle')}</span>
                   <input
+                    {...part('field')}
                     type="text"
                     required
                     data-testid="new-session-title"
@@ -1074,19 +1078,19 @@ function NewSessionModalBody(
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className={LABEL_CLASS}>{`${tr('newSession.spec')} / `}<TermHint term="brief" /></span>
-                  <div role="group" aria-label={tr('newSession.briefSource')} className="inline-flex rounded-md border border-border bg-muted p-0.5">
-                    <button type="button" data-testid="new-session-brief-mode-typed" aria-pressed={briefSourceMode === 'brief'} onClick={() => setBriefSourceMode('brief')} className={briefSourceMode === 'brief' ? 'rounded-sm bg-card px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground'}>{tr('newSession.typedBrief')}</button>
-                    <button type="button" data-testid="new-session-brief-mode-spec" aria-pressed={briefSourceMode === 'spec'} onClick={() => { setBriefSourceMode('spec'); if (selectedSpecId.length > 0) setSkipSpecTurn(true); }} className={briefSourceMode === 'spec' ? 'rounded-sm bg-card px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground'}>{tr('newSession.linkSpec')}</button>
+                  <div {...part('toggle-group')} role="group" aria-label={tr('newSession.briefSource')} className="inline-flex rounded-md border border-border bg-muted p-0.5">
+                    <button {...part('toggle-item', { state: { pressed: briefSourceMode === 'brief' } })} type="button" data-testid="new-session-brief-mode-typed" aria-pressed={briefSourceMode === 'brief'} onClick={() => setBriefSourceMode('brief')} className={briefSourceMode === 'brief' ? 'rounded-sm bg-card px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground'}>{tr('newSession.typedBrief')}</button>
+                    <button {...part('toggle-item', { state: { pressed: briefSourceMode === 'spec' } })} type="button" data-testid="new-session-brief-mode-spec" aria-pressed={briefSourceMode === 'spec'} onClick={() => { setBriefSourceMode('spec'); if (selectedSpecId.length > 0) setSkipSpecTurn(true); }} className={briefSourceMode === 'spec' ? 'rounded-sm bg-card px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground'}>{tr('newSession.linkSpec')}</button>
                   </div>
                 </div>
                 {briefSourceMode === 'brief' ? (
-                  <textarea rows={2} aria-label={`${tr('newSession.spec')} / ${tr('glossary.brief.label')}`} data-testid="new-session-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={tr('newSession.briefPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
+                  <textarea {...part('field')} rows={2} aria-label={`${tr('newSession.spec')} / ${tr('glossary.brief.label')}`} data-testid="new-session-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={tr('newSession.briefPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
                 ) : (
-                  <div className="space-y-2 rounded-md border border-border bg-card p-3">
+                  <div {...part('panel')} className="space-y-2 rounded-md border border-border bg-card p-3">
                     {availableSpecs.length === 0 ? (
                       <p data-testid="new-session-specs-empty" className="text-xs text-muted-foreground">{tr('newSession.noSpecs')}</p>
                     ) : (
-                      <select aria-label={tr('newSession.projectSpec')} data-testid="new-session-spec-select" value={selectedSpecId} onChange={(e) => { const nextId = e.target.value; setSelectedSpecId(nextId); const matched = availableSpecs.find((s) => s.id === nextId); setSelectedSpecVersion(matched?.current_version ?? null); if (nextId.length > 0) setSkipSpecTurn(true); }} className={`${FIELD_CLASS} w-full`}>
+                      <select {...part('field')} aria-label={tr('newSession.projectSpec')} data-testid="new-session-spec-select" value={selectedSpecId} onChange={(e) => { const nextId = e.target.value; setSelectedSpecId(nextId); const matched = availableSpecs.find((s) => s.id === nextId); setSelectedSpecVersion(matched?.current_version ?? null); if (nextId.length > 0) setSkipSpecTurn(true); }} className={`${FIELD_CLASS} w-full`}>
                         <option value="">{tr('newSession.chooseSpec')}</option>
                         {availableSpecs.map((spec) => <option key={spec.id} value={spec.id}>{`${spec.title} · v${String(spec.current_version)} (${spec.status})`}</option>)}
                       </select>
@@ -1094,7 +1098,7 @@ function NewSessionModalBody(
                     {selectedSpec !== undefined ? (
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                         <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                          <input type="checkbox" data-testid="new-session-skip-spec-turn" checked={skipSpecTurn} onChange={(e) => setSkipSpecTurn(e.target.checked)} className="size-3.5 accent-primary" />
+                          <input {...part('checkbox', { state: { checked: skipSpecTurn } })} type="checkbox" data-testid="new-session-skip-spec-turn" checked={skipSpecTurn} onChange={(e) => setSkipSpecTurn(e.target.checked)} className="size-3.5 accent-primary" />
                           <span>{tr('newSession.skipSpecStep')}</span>
                         </label>
                         <span className="text-2xs tabular-nums text-muted-foreground">{tr('newSession.linkedVersion', { version: selectedSpecVersion ?? selectedSpec.current_version, status: selectedSpec.status })}</span>
@@ -1110,6 +1114,7 @@ function NewSessionModalBody(
                   <Icon name="paperclip" className="size-3" aria-hidden="true" />
                   {tr('newSession.attach')}
                   <input
+                    {...part('field')}
                     type="file"
                     multiple
                     data-testid="new-session-attach"
@@ -1127,9 +1132,9 @@ function NewSessionModalBody(
                   />
                 </label>
                 {attachments.map((a, idx) => (
-                  <span key={`${a.name}-${String(idx)}`} data-testid="new-session-attachment" className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-2 text-2xs text-secondary-foreground">
+                  <span {...part('chip')} key={`${a.name}-${String(idx)}`} data-testid="new-session-attachment" className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-2 text-2xs text-secondary-foreground">
                     {a.name}
-                    <button type="button" aria-label={tr('ui.attachment.remove', { name: a.name })} onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))} className="inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground">
+                    <button {...part('button', { variant: 'ghost', size: 'icon-sm' })} type="button" aria-label={tr('ui.attachment.remove', { name: a.name })} onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))} className="inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground">
                       <Icon name="x" className="size-2.5" aria-hidden="true" />
                     </button>
                   </span>
@@ -1140,6 +1145,7 @@ function NewSessionModalBody(
               <label className="block">
                 <span className={LABEL_CLASS}>{tr('glossary.flow.label')}</span>
                 <select
+                  {...part('field')}
                   data-testid="new-session-flow-select"
                   value={flowLaunch && selectedFlowId !== null ? selectedFlowId : ''}
                   onChange={(e) => {
@@ -1171,6 +1177,7 @@ function NewSessionModalBody(
                   <label key={field.nodeId} className="block">
                     <span className={LABEL_CLASS}>{field.name}</span>
                     <textarea
+                      {...part('field')}
                       rows={2}
                       data-testid={`new-session-input-${field.nodeId}`}
                       value={field.value}
@@ -1186,20 +1193,20 @@ function NewSessionModalBody(
                   <div className="flex flex-wrap gap-4 text-xs text-foreground">
                     {hasSpecStep ? (
                       <label className="inline-flex cursor-pointer items-center gap-2">
-                        <input type="checkbox" data-testid="new-session-input-is-spec" checked={choices.input_is_spec === true} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, input_is_spec: on })); }} className="size-3.5 accent-primary" />
+                        <input {...part('checkbox', { state: { checked: choices.input_is_spec === true } })} type="checkbox" data-testid="new-session-input-is-spec" checked={choices.input_is_spec === true} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, input_is_spec: on })); }} className="size-3.5 accent-primary" />
                         {tr('newSession.briefIsSpec')}
                       </label>
                     ) : null}
                     {hasCardsStep ? (
                       <label className="inline-flex cursor-pointer items-center gap-2">
-                        <input type="checkbox" data-testid="new-session-cards-by-user" checked={choices.cards_by === 'user'} onChange={(e) => { const by: CardsBy = e.target.checked ? 'user' : 'agents'; setChoices((c) => ({ ...c, cards_by: by })); }} className="size-3.5 accent-primary" />
+                        <input {...part('checkbox', { state: { checked: choices.cards_by === 'user' } })} type="checkbox" data-testid="new-session-cards-by-user" checked={choices.cards_by === 'user'} onChange={(e) => { const by: CardsBy = e.target.checked ? 'user' : 'agents'; setChoices((c) => ({ ...c, cards_by: by })); }} className="size-3.5 accent-primary" />
                         {tr('newSession.iWriteCards')}
                       </label>
                     ) : null}
                   </div>
                 ) : null}
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground" title={tr('newSession.reusePausesHint')}>
-                  <input type="checkbox" data-testid="new-session-reuse-breakpoints" checked={choices.carry_over_breakpoints !== false} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, carry_over_breakpoints: on })); }} className="size-3.5 accent-primary" />
+                  <input {...part('checkbox', { state: { checked: choices.carry_over_breakpoints !== false } })} type="checkbox" data-testid="new-session-reuse-breakpoints" checked={choices.carry_over_breakpoints !== false} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, carry_over_breakpoints: on })); }} className="size-3.5 accent-primary" />
                   {tr('newSession.reusePauses')}
                   {carriedPauses > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${String(carriedPauses)}`}</span> : null}
                 </label>
@@ -1254,7 +1261,7 @@ function NewSessionModalBody(
                       return (
                         <div key={node.id} className="space-y-1.5">
                           <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on, isFlowNodeDisabled(node))); }} className="size-3.5 accent-primary" />
+                            <input {...part('checkbox', { state: { checked: !isNodeOff(node) } })} type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on, isFlowNodeDisabled(node))); }} className="size-3.5 accent-primary" />
                             {node.label}
                           </label>
                           {[
@@ -1263,7 +1270,7 @@ function NewSessionModalBody(
                           ].map((g) => (
                             <div key={g.key} className="flex items-center justify-between gap-2 pl-5 text-xs">
                               <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                                <input type="checkbox" data-testid={`new-session-node-${g.slug}-${node.id}`} checked={g.val} onChange={(e) => { const on = e.currentTarget.checked; setChoices((c) => setSessionNodeGrant(c, node.id, g.key, on)); }} className="size-3.5 accent-primary" />
+                                <input {...part('checkbox', { state: { checked: g.val } })} type="checkbox" data-testid={`new-session-node-${g.slug}-${node.id}`} checked={g.val} onChange={(e) => { const on = e.currentTarget.checked; setChoices((c) => setSessionNodeGrant(c, node.id, g.key, on)); }} className="size-3.5 accent-primary" />
                                 <span>{g.label}</span>
                               </label>
                               <div className="flex items-center gap-1.5">
@@ -1316,6 +1323,7 @@ function NewSessionModalBody(
               />
               <div className="flex flex-wrap items-center gap-2">
                 <select
+                  {...part('field')}
                   aria-label={tr('newSession.sessionTemplate')}
                   data-testid="new-session-template-select"
                   value={selectedTemplateId}
@@ -1369,6 +1377,7 @@ function NewSessionModalBody(
               {showImportTemplate ? (
                 <div className="space-y-2 pt-1">
                   <textarea
+                    {...part('field')}
                     rows={4}
                     data-testid="new-session-import-template-input"
                     aria-label={tr('newSession.templateJson')}
@@ -1425,15 +1434,15 @@ function NewSessionModalBody(
                     const checked = checkedFolderIds.has(folder.id);
                     const isGit = folder.is_git_repo !== false && folder.link_status !== 'NonGit';
                     return (
-                      <div key={folder.id} data-testid={`new-session-folder-row-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs">
+                      <div {...part('row')} key={folder.id} data-testid={`new-session-folder-row-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs">
                         <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                          <input type="checkbox" data-testid={`new-session-folder-check-${folder.id}`} checked={checked} className="size-3.5 accent-primary" onChange={(e) => {
+                          <input {...part('checkbox', { state: { checked } })} type="checkbox" data-testid={`new-session-folder-check-${folder.id}`} checked={checked} className="size-3.5 accent-primary" onChange={(e) => {
                             const nextChecked = e.target.checked;
                             setCheckedFolderIds((prev) => { const n = new Set(prev); if (nextChecked) n.add(folder.id); else n.delete(folder.id); return n; });
                           }} />
                           <Icon name="folder" className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="truncate font-medium text-foreground">{folder.label}</span>
-                          <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">{folder.access}</span>
+                          <span {...part('badge', { tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">{folder.access}</span>
                           {folder.link_status && folder.link_status !== 'Ready' ? (
                             <span data-testid={`new-session-folder-status-${folder.id}`} className={folder.link_status === 'NotFound' || folder.link_status === 'NotWritable' ? 'rounded-sm bg-status-error/14 px-1.5 py-0.5 text-3xs text-status-error' : 'rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-3xs text-status-warning'}>
                               {folder.link_status}
@@ -1461,6 +1470,7 @@ function NewSessionModalBody(
             {chosenProject !== undefined && selectedFlowProducesCode ? (
               <section className="space-y-1.5" data-testid="new-session-delivery">
                 <button
+                  {...part('row')}
                   type="button"
                   aria-expanded={workOpen}
                   data-testid="new-session-delivery-toggle"
@@ -1477,7 +1487,7 @@ function NewSessionModalBody(
                   <Icon name="chevron-down" className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${workOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
                 {workOpen ? (
-                  <div className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
+                  <div {...part('panel')} className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
                     <label className="flex items-center justify-between gap-3">
                       <span className="text-muted-foreground"><TermHint term="delivery" /></span>
                       <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={setTimingOverride} />
@@ -1537,6 +1547,7 @@ function NewSessionModalBody(
                   >
                     <div className="grid grid-cols-12 items-center gap-2">
                       <input
+                        {...part('field')}
                         type="text"
                         value={turn.title}
                         aria-label={tr('newSession.turnTitle')}
@@ -1547,6 +1558,7 @@ function NewSessionModalBody(
                         className={`${FIELD_CLASS} col-span-4 font-medium`}
                       />
                       <select
+                        {...part('field')}
                         value={turn.requirement}
                         aria-label={tr('newSession.outputRequirementFor', { turn: turn.title })}
                         onChange={(e) => {
@@ -1567,6 +1579,7 @@ function NewSessionModalBody(
                       </select>
                       {turn.requirement !== 'None' ? (
                         <select
+                          {...part('field')}
                           value={turn.expectedKind}
                           aria-label={tr('newSession.outputKindFor', { turn: turn.title })}
                           onChange={(e) => {
@@ -1592,6 +1605,7 @@ function NewSessionModalBody(
                       )}
                       <label className="col-span-2 flex items-center gap-1.5 text-2xs text-muted-foreground">
                         <input
+                          {...part('checkbox', { state: { checked: turn.humanGate } })}
                           type="checkbox"
                           checked={turn.humanGate}
                           onChange={(e) => {
@@ -1621,6 +1635,7 @@ function NewSessionModalBody(
 
                     <div className="grid grid-cols-12 gap-2">
                       <input
+                        {...part('field')}
                         type="text"
                         value={turn.requires}
                         aria-label={tr('turn.meta.requires')}
@@ -1631,6 +1646,7 @@ function NewSessionModalBody(
                         className={`${FIELD_CLASS} col-span-4`}
                       />
                       <input
+                        {...part('field')}
                         type="text"
                         value={turn.outputDescription}
                         aria-label={tr('newSession.outputNote')}
@@ -1643,6 +1659,7 @@ function NewSessionModalBody(
                         className={`${FIELD_CLASS} col-span-5`}
                       />
                       <input
+                        {...part('field')}
                         type="text"
                         value={turn.loopLabel}
                         aria-label={tr('newSession.loopLabel')}
@@ -1667,6 +1684,7 @@ function NewSessionModalBody(
                           >
                             <span>{agentName}</span>
                             <button
+                              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                               type="button"
                               aria-label={tr('newSession.removeAgent', { agent: agentName, turn: turn.title })}
                               onClick={() => {
@@ -1699,6 +1717,7 @@ function NewSessionModalBody(
                                 );
                                 return (
                                   <button
+                                    {...part('menu-item', { state: { checked: selected } })}
                                     key={agent.id}
                                     type="button"
                                     aria-pressed={selected}

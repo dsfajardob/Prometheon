@@ -15,7 +15,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind, soleAgentWay } from '@prometheon/contracts';
-import { Badge, Icon, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, NativeSelect, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   createArtDirectionApiClient,
@@ -450,6 +450,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                       : null;
                   return (
                     <button
+                      {...part('card')}
                       key={record.id}
                       type="button"
                       data-testid={`collected-asset-${record.id}`}
@@ -468,7 +469,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                         <div className="absolute right-2 top-2 flex items-center gap-1">
                           {/* Solid, so it reads over any picture. */}
                           {referenceHashes.has(record.file.hash) ? (
-                            <span data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">{tr('assets.reference')}</span>
+                            <span {...part('badge', { tone: 'accent' })} data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">{tr('assets.reference')}</span>
                           ) : null}
                           <Badge tone="neutral">{formatAssetKindLabel(record.file.kind)}</Badge>
                         </div>
@@ -528,13 +529,14 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                       : null;
                   return (
                     <div
+                      {...part('card')}
                       key={asset.id}
                       data-testid={`asset-card-${asset.id}`}
                       className="rounded-lg border border-border bg-card p-4 text-xs shadow-card"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
+                          <span {...part('well')} className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
                             {renderKindIcon(asset.kind)}
                           </span>
                           <div>
@@ -547,7 +549,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                             </div>
                           </div>
                         </div>
-                        <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs text-secondary-foreground">
+                        <span {...part('badge', { tone: 'neutral' })} className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs text-secondary-foreground">
                           {formatAssetKindLabel(asset.kind)}
                         </span>
                       </div>
