@@ -690,7 +690,7 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'menu-item': ['surface', 'control', 'text'],
   'menu-label': ['text', 'label'],
   'command': ['surface', 'text'],
-  'command-input': ['surface', 'control', 'text'],
+  'command-input': ['surface', 'text'],
   'dialog': ['surface', 'glass', 'decorable'],
   'dialog-header': ['surface', 'text', 'heading'],
   'drawer': ['surface', 'glass', 'decorable'],

@@ -3,7 +3,7 @@
   "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
   "changes": {
     "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts and the unit of a meter (meter-unit); the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), meter-numeral to 128 px (96). step-title stays at 54 px, the header of a Step. Nothing was renamed or removed.",
-    "1.2": "CONTRACT-04. Added: the art section of theme.json (assets.art) and the json line of sounds (assets.sounds); the keys of theme.json (theme_file); the value type sprite and the id of a sprite; the grammar of a pack id (naming.pack_id); the texts of the manifest, a description of up to 500 characters; what pack_bytes counts; the tests of touches as data (touches.found_by), where annotations that name their anchors count as layout; at_most and at_least, which order the meter zones; follows, by which heading, display and note are set in sans and the terminal in mono when nothing sets them; the arcs of a path and the text a path is measured as, written back; how aliases are written and that a reference follows them; the parts command, command-input, menu-label, dialog-header and resize-handle, and a pair for each of the four that set text; the state open on button. The destructive confirmation is now marked in packages/ui/src/overlays/Dialog.tsx, the file that renders its <Protected>. Nothing was renamed or removed."
+    "1.2": "CONTRACT-04. Added: the art section of theme.json (assets.art) and the json line of sounds (assets.sounds); the keys of theme.json (theme_file); the value type sprite and the id of a sprite; the grammar of a pack id (naming.pack_id); the texts of the manifest, a description of up to 500 characters; what pack_bytes counts; the tests of touches as data (touches.found_by), where annotations that name their anchors count as layout; at_most and at_least, which order the meter zones; follows, by which heading, display and note are set in sans and the terminal in mono when nothing sets them; the arcs of a path and the text a path is measured as, written back; how aliases are written and that a reference follows them; the parts command, command-input, menu-label, dialog-header and resize-handle, and a pair for each of the four that set text; the state open on button; the parts a dragged card may tilt (or_state_parts: card, board-card and node-card); what happens to an art that holds two forms, none, or one its slot does not take (assets.art.outcomes). A scroll area is no part: its scrollbar is the browser's, in the token scrollbar. The destructive confirmation is now marked in packages/ui/src/overlays/Dialog.tsx, the file that renders its <Protected>. Nothing was renamed or removed."
   },
   "naming": {
     "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
@@ -35,7 +35,10 @@
   "theme_file": {
     "file": "theme.json",
     "sections": {
-      "tokens": { "json": "tokens: { <block>: { <group>: { <key>: value } } }", "described": "token_blocks" },
+      "tokens": {
+        "json": "tokens: { <block>: { <group>: { <key>: value }, custom: { <group>: { <name>: value } } } }",
+        "described": "token_blocks"
+      },
       "parts": { "json": "parts: { <part>: part style }", "described": "part_style" },
       "slots": { "json": "slots: { <slot>: one of its values, or a number }", "described": "slots" },
       "graph": { "json": "graph: { ... }", "described": "graph" },
@@ -60,7 +63,7 @@
       "layout": "slots of theme.json holds at least one slot, whatever the slot picks: the arrangement of the shell, an alternative, a voice, the margin notes. Or annotations of theme.json names its anchors (annotations.select), even as an empty list: which margin notes may show.",
       "graph": "graph of theme.json holds at least one field.",
       "terminal": "terminal of theme.json holds at least one field. A terminal color or terminal.scheme alone is tokens.",
-      "images": "The manifest lists an asset of the kind image, or the pack has drawings (vectors.json).",
+      "images": "The manifest lists an asset of the kind image, or names a drawings file (vectors), whatever that file holds.",
       "sounds": "The manifest lists an asset of the kind sound.",
       "raw_css": "The manifest names a raw CSS file (raw_css)."
     },
@@ -107,6 +110,8 @@
     "surface": "The guarded surface that a slot, an anchor, an art slot or a part is drawn inside.",
     "guarded": "true on what is drawn inside a guarded surface: it does nothing until the guarded section lists it.",
     "display_max": "The largest size in px a display part is set at; the host holds a display step to it.",
+    "or_state": "The state in which a part without the flag may set this effect as well.",
+    "or_state_parts": "The only parts that or_state opens the effect to. Each has that state.",
     "at_most": "The slot named here, which this number slot may not be above. Both are read as the theme sets them, else as base sets them, else at their default. A theme that breaks the order is refused (invalid_value) at a slot it sets.",
     "at_least": "The same, for the slot this number slot may not be under.",
     "follows": "The font role whose family a font is set in when the theme and base both leave it out, whatever the theme makes that role: as if it were written {font.<role>}."
@@ -514,7 +519,12 @@
       "port-bg": { "css": "--port-bg", "type": "color", "role": "The fill of a port" },
       "port-border": { "css": "--port-border", "type": "color", "role": "The border of a port" },
       "selection": { "css": "--selection", "type": "color", "role": "Selected text" },
-      "scrollbar": { "css": "--scrollbar", "type": "color", "role": "Scrollbar thumbs" },
+      "scrollbar": {
+        "css": "--scrollbar",
+        "type": "color",
+        "role": "Scrollbar thumbs",
+        "note": "The thumb of every scrollbar. A scroll area is no part: ScrollArea (packages/ui/src/ShadcnLayout.tsx) is a box that scrolls, and its scrollbar is the browser's own, drawn in this color everywhere (scrollbar-color), with no element a part could style. No design styles one."
+      },
       "minimap-mask": { "css": "--minimap-mask", "type": "color", "role": "The area of the mini map outside the view" },
       "minimap-node": { "css": "--minimap-node", "type": "color", "role": "Nodes in the mini map" },
       "avatar-0": { "css": "--avatar-0", "type": "color", "role": "Avatar color 1 of 10" },
@@ -861,8 +871,8 @@
     "command-input": {
       "group": "surfaces",
       "states": ["focus"],
-      "flags": ["surface", "control", "text"],
-      "note": "The search row at the top of a command: its glyph and its field. Its state is focus while its field has the focus."
+      "flags": ["surface", "text"],
+      "note": "The search row at the top of a command: its glyph and its field. The host writes focus into data-state while its field has the focus (focus within the row): :focus-visible, the browser's form of focus, matches the field, never the row."
     },
     "dialog": { "group": "surfaces", "states": ["open"], "flags": ["surface", "glass", "decorable"] },
     "dialog-header": {
@@ -897,7 +907,7 @@
       "states": ["hover", "active", "focus", "disabled", "pressed", "open", "busy"],
       "flags": ["surface", "control", "text", "glow", "decorable", "animated"],
       "only": { "glow": { "variant": ["primary"] } },
-      "note": "open: the button that opens a menu or a popover, while that is open (aria-expanded)."
+      "note": "open: a button whose aria-expanded is true, as the state's ARIA form matches it: the trigger of a menu, a popover or a disclosure while that is open."
     },
     "field": {
       "group": "controls",
@@ -1669,8 +1679,9 @@
     "tilt": {
       "flag": "label",
       "or_state": "dragging",
+      "or_state_parts": ["card", "board-card", "node-card"],
       "value": { "type": "number", "min": -3, "max": 3, "css_unit": "deg", "default": 0 },
-      "note": "Without the flag, a part may set it only in its dragging state.",
+      "note": "Without the flag, only a card in the hand may set it, in its dragging state: the parts of or_state_parts. A row being reordered and a resize bar being held do not tilt.",
       "reduced": "Unchanged."
     },
     "leader": {
@@ -1873,14 +1884,19 @@
       "forms": {
         "picture": {
           "key": "image",
-          "fields_of": "picture",
-          "backdrop_fields_of": "backdrop",
+          "fields_of": "assets.picture",
+          "backdrop_fields_of": "assets.backdrop",
           "note": "A picture takes the fields of picture; on a slot of backdrop.surfaces, those of backdrop as well."
         },
         "vector": { "key": "vector", "fields": { "vector": { "type": "vector", "required": true } } },
         "sprite": { "key": "sprite", "fields": { "sprite": { "type": "sprite", "required": true } } }
       },
-      "rule": "An art is an object that holds exactly one key of the forms (image, vector or sprite), which says its form, and the slot takes that form (takes). Every other field is a field of that form, or is reported and ignored.",
+      "rule": "An art is an object that holds exactly one key of the forms (image, vector or sprite), which says its form, and the slot takes that form (takes). Every other field is a field of that form, or is reported and ignored. An art that holds two keys of the forms is refused. An art that holds none, or whose form its slot does not take, is reported and ignored, and the slot shows the built-in look: a pack written for a later version, with a new form or a slot that takes more, loses that slot only (outcomes).",
+      "outcomes": {
+        "two_forms": { "outcome": "refused", "code": "invalid_value" },
+        "no_form": { "outcome": "ignored", "reported_in": "unknown_names" },
+        "form_not_taken": { "outcome": "ignored", "reported_in": "unknown_names" }
+      },
       "guarded": "An art slot drawn inside a guarded surface does nothing until guarded.art lists it."
     },
     "sounds": {

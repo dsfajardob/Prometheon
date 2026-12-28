@@ -107,6 +107,10 @@ const statuses = Object.keys(section('statuses'));
 const tones = names(contract['tones'], 'tones');
 const colorTokens = Object.keys(record(tokens['color'], 'tokens.color'));
 const FACETS = ['variants', 'sizes', 'tones', 'kinds', 'states', 'statuses'] as const;
+/** What a dotted path from the root of the contract names (assets.picture). */
+const at = (path: string): Json => path.split('.').reduce<Json>((node, step) => record(node[step], path), contract);
+/** A source file of the repo, to read a constant the contract must agree with. */
+const source = (...path: string[]): string => readFileSync(join(ROOT, ...path), 'utf8');
 const flagsOf = (part: string): readonly string[] => names(record(parts[part], part)['flags'], `${part}.flags`);
 /** Whether one part carries both flags: a field that needs two flags can then be set somewhere. */
 const together = (a: string, b: string): boolean =>
@@ -389,7 +393,16 @@ describe('the theme contract', () => {
         expect(states, name).toContain(state);
       }
       for (const part of names(effect['parts'], name)) expect(flagsOf(part), name).toContain(flag);
+      // or_state opens the effect to the parts it names only, each in that state.
+      if (effect['or_state'] === undefined) continue;
+      const listed = names(effect['or_state_parts'], `${name}.or_state_parts`);
+      expect(listed.length, name).toBeGreaterThan(0);
+      for (const part of listed) {
+        expect(names(record(parts[part], part)['states'], part), `${name}: ${part}`).toContain(effect['or_state']);
+      }
     }
+    // Only a card in the hand tilts (galley, ink, ink_2): not a row being reordered, not a resize bar being held.
+    expect(record(effects['tilt'], 'tilt')['or_state_parts']).toEqual(['card', 'board-card', 'node-card']);
     for (const [name, value] of Object.entries(record(section('part_style')['properties'], 'properties'))) {
       const outer = record(value, name)['flag'];
       for (const inner of needed(value)) {
@@ -707,21 +720,35 @@ describe('the theme contract', () => {
     expect(/FOLLOWS_SANS = new Set\(\[([^\]]*)\]\)/.exec(script)?.[1]?.replaceAll(/['\s]/g, '')).toBe('heading,display,note');
     const terminalFont = record(record(section('terminal')['fields'], 'terminal.fields')['font'], 'terminal.font');
     expect(fonts[text(terminalFont['follows'], 'terminal.font')]).toBeDefined();
+    // follows holds only while base leaves the followers out: base sets none of them, and no terminal font.
+    const base = record(JSON.parse(source('definitions', 'themes', 'base', 'theme.json')), 'base');
+    const followers = Object.keys(fonts).filter((role) => record(fonts[role], role)['follows'] !== undefined);
+    for (const [block, value] of Object.entries(record(base['tokens'], 'base.tokens'))) {
+      const font = record(value, block)['font'];
+      for (const role of followers) expect(isRecord(font) ? font[role] : undefined, `${block}.${role}`).toBeUndefined();
+    }
+    expect(record(base['terminal'] ?? {}, 'base.terminal')['font']).toBeUndefined();
 
     // A path is held to its cap twice, and an arc to the box as drawn.
     const path = record(section('value_types')['path'], 'path');
     for (const key of ['rule', 'arcs', 'written_back', 'max_bytes_note']) expect(typeof path[key], key).toBe('string');
-    expect(path['arc_slack']).toBe(0.001);
+    // The engine's numbers (crates/flow-engine/src/theme_values.rs): the caps, the slack of an arc, the decimals.
+    const values = source('crates', 'flow-engine', 'src', 'theme_values.rs');
+    const constant = (name: string): number => {
+      const found = new RegExp(`const ${name}: \\w+ = ([0-9_.* ]+);`).exec(values)?.[1];
+      if (found === undefined) throw new Error(`theme_values.rs has no ${name}`);
+      return found.split('*').reduce((product, factor) => product * Number(factor.trim().replaceAll('_', '')), 1);
+    };
+    expect(path['max_bytes']).toBe(constant('MAX_PATH_BYTES'));
+    expect(path['arc_slack']).toBe(constant('SLACK'));
+    expect(10 ** Number(record(section('value_types')['number'], 'number')['decimals'])).toBe(constant('SCALE'));
+    expect(section('value_rules')['max_bytes']).toBe(constant('MAX_VALUE_BYTES'));
   });
 
   it('reads art, sprites and sounds from theme.json in forms the slots take', () => {
     const assets = section('assets');
     const sections = record(section('theme_file')['sections'], 'theme_file.sections');
-    for (const [key, value] of Object.entries(sections)) {
-      let described: unknown = contract;
-      for (const step of text(record(value, key)['described'], key).split('.')) described = record(described, key)[step];
-      expect(isRecord(described), key).toBe(true);
-    }
+    for (const [key, value] of Object.entries(sections)) expect(() => at(text(record(value, key)['described'], key))).not.toThrow();
     const art = record(assets['art'], 'art');
     const forms = record(art['forms'], 'art.forms');
     const takes = new Set(Object.values(artSlots).flatMap((slot) => names(record(slot, 'art slot')['takes'], 'takes')));
@@ -731,13 +758,30 @@ describe('the theme contract', () => {
     const picture = record(forms['picture'], 'picture');
     // A picture is the fields of picture, its image first; on a backdrop slot those of backdrop as well.
     const fieldsOf = (key: string): readonly string[] =>
-      Object.keys(record(record(assets[text(picture[key], key)], key)['fields'], `${key}.fields`));
+      Object.keys(record(at(text(picture[key], key))['fields'], `${key}.fields`));
     expect(fieldsOf('fields_of')[0]).toBe(picture['key']);
     expect(fieldsOf('backdrop_fields_of').filter((field) => fieldsOf('fields_of').includes(field))).toEqual([]);
     // The key that names a form is a field of that form.
     for (const [name, value] of Object.entries(forms)) {
       const form = record(value, name);
       if (form['fields'] !== undefined) expect(record(form['fields'], name)[text(form['key'], name)], name).toBeDefined();
+    }
+    // An art the core cannot read: two forms refuse the pack; none, or one the slot does not take, loses the slot only.
+    const outcomes = record(art['outcomes'], 'art.outcomes');
+    const outcome = (name: string): unknown => record(outcomes[name], name)['outcome'];
+    expect(Object.keys(outcomes).map((name) => [name, outcome(name)])).toEqual([
+      ['two_forms', 'refused'], ['no_form', 'ignored'], ['form_not_taken', 'ignored'],
+    ]);
+    const themes = source('crates', 'flow-contracts', 'src', 'themes.rs');
+    const block = (head: string): string => themes.slice(themes.indexOf(head), themes.indexOf('\n}\n', themes.indexOf(head)));
+    const refusals = [...block('pub enum ThemePackRefusal {').matchAll(/^ {4}([A-Z]\w+)\b/gm)].map(([, variant = '']) =>
+      variant.replaceAll(/[A-Z]/g, (letter, index: number) => `${index > 0 ? '_' : ''}${letter.toLowerCase()}`));
+    const reported = [...block('pub struct ThemePackReport {').matchAll(/^ {4}pub (\w+):/gm)].map(([, field = '']) => field);
+    expect(refusals).toContain('invalid_value');
+    for (const name of Object.keys(outcomes)) {
+      const { code, reported_in: reportedIn } = record(outcomes[name], name);
+      if (outcome(name) === 'refused') expect(refusals, name).toContain(code);
+      else expect(reported, name).toContain(reportedIn);
     }
     expect(record(assets['sounds'], 'sounds')['value']).toEqual({ type: 'asset', kind: 'sound' });
     // The asset slots stay a list of slots: what fills them is described beside them, not inside.
