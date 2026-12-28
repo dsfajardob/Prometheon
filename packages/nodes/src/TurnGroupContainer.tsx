@@ -5,7 +5,7 @@ import type {
   ThemePartStatus,
   ThemePartVariant,
 } from '@prometheon/contracts';
-import { Icon, part, useI18n } from '@prometheon/ui';
+import { Icon, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 
 export type TurnGroupTone = 'slate' | 'violet';
@@ -155,6 +155,7 @@ export function TurnGroupContainer(
     status,
   } = props;
   const { t } = useI18n();
+  const isLegend = useThemeSlot('group.header') === 'legend';
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(turn.title);
@@ -196,6 +197,34 @@ export function TurnGroupContainer(
     onSelectTurn !== undefined ||
     onAddAgentToTurn !== undefined ||
     onRenameTurn !== undefined;
+  const addAgentButton =
+    onAddAgentToTurn !== undefined ? (
+      <button
+        type="button"
+        data-testid={`turn-group-add-agent-${turn.id}`}
+        disabled={addAgentDisabled}
+        aria-label={
+          addAgentDisabled
+            ? t('nodes.step.defineAgent')
+            : t('nodes.step.addAgent', { title: turn.title })
+        }
+        title={
+          addAgentDisabled
+            ? t('nodes.step.defineAgent')
+            : t('nodes.step.addAgent', { title: turn.title })
+        }
+        onMouseDown={(event) => {
+          event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          onAddAgentToTurn(turn.id);
+        }}
+        className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
+      >
+        <Icon name="plus" className="h-3 w-3 shrink-0" aria-hidden="true" />
+      </button>
+    ) : null;
 
   function beginEditing(): void {
     if (onRenameTurn === undefined) {
@@ -242,6 +271,7 @@ export function TurnGroupContainer(
         status: frameStatus,
       })}
       data-testid={`turn-group-container-${turn.id}`}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       data-turn-tone={tone}
       data-turn-active={active === true ? 'true' : 'false'}
       data-turn-highlighted={highlighted === true ? 'true' : 'false'}
@@ -251,7 +281,8 @@ export function TurnGroupContainer(
         height: `${String(height)}px`,
       }}
       className={joinClassNames(
-        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pt-2.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
+        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
+        isLegend ? 'relative pt-4' : 'pt-2.5',
         getContainerSurfaceClass(
           toneStyles,
           isCompleted,
@@ -261,7 +292,7 @@ export function TurnGroupContainer(
         ),
       )}
     >
-      {/* Top Step Header — single clean typographic row */}
+      {/* Top Step Header — single clean typographic row (or set into top border when group.header is legend) */}
       <div
         onClick={(event) => {
           event.stopPropagation();
@@ -269,12 +300,20 @@ export function TurnGroupContainer(
             onSelectTurn?.(turn.id);
           }
         }}
+        {...(isLegend ? { 'data-group-header': 'legend', style: { maxHeight: '54px' } } : {})}
         className={joinClassNames(
           'turn-group-drag-handle group/turn pointer-events-auto flex items-center justify-between gap-2',
+          isLegend ? 'absolute inset-x-3 top-0 -translate-y-1/2 overflow-hidden' : '',
           isInteractive ? 'cursor-pointer active:cursor-grabbing' : '',
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-semibold leading-4 text-foreground">
+        <div
+          {...(isLegend ? part('legend') : undefined)}
+          className={joinClassNames(
+            'flex min-w-0 items-center gap-1.5 text-xs font-semibold leading-4 text-foreground',
+            isLegend ? 'max-w-full bg-card px-1.5' : 'flex-1',
+          )}
+        >
           <span
             data-testid={`turn-group-indicator-${turn.id}`}
             className={joinClassNames(
@@ -382,32 +421,8 @@ export function TurnGroupContainer(
           )}
         </div>
 
-        {onAddAgentToTurn !== undefined ? (
-          <button
-            type="button"
-            data-testid={`turn-group-add-agent-${turn.id}`}
-            disabled={addAgentDisabled}
-            aria-label={
-              addAgentDisabled
-                ? t('nodes.step.defineAgent')
-                : t('nodes.step.addAgent', { title: turn.title })
-            }
-            title={
-              addAgentDisabled
-                ? t('nodes.step.defineAgent')
-                : t('nodes.step.addAgent', { title: turn.title })
-            }
-            onMouseDown={(event) => {
-              event.stopPropagation();
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAddAgentToTurn(turn.id);
-            }}
-            className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Icon name="plus" className="h-3 w-3 shrink-0" aria-hidden="true" />
-          </button>
+        {addAgentButton !== null ? (
+          isLegend ? <span className="shrink-0 bg-card px-0.5">{addAgentButton}</span> : addAgentButton
         ) : null}
       </div>
       {isEditing && renameError !== null ? (

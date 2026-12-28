@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { Button, Icon, Protected, Tooltip, TooltipContent, TooltipTrigger, useI18n } from '@prometheon/ui';
+import { Button, Icon, Protected, Tooltip, TooltipContent, TooltipTrigger, useI18n, useThemeSlot } from '@prometheon/ui';
 import { SidebarFooter } from '../../SidebarFooter';
 import type { NavSectionProps } from './navPageMeta';
 import type { StopEverything } from './useStopEverything';
@@ -26,8 +26,62 @@ export function NavStopAlert(props: NavFooterActionsProps): ReactElement {
 
 /** Stop everything, in the destructive color; in compact form a failed stop puts a dot on it. */
 export function NavStopButton(props: NavFooterActionsProps): ReactElement {
-  const { compact, stop } = props;
+  const { orientation, compact, stop } = props;
   const { t } = useI18n();
+  // Read outside `<Protected>` so a theme requesting `stop.model: round` styles the guarded button.
+  const stopModel = useThemeSlot('stop.model');
+  const tooltipText = stop.stopping
+    ? t('shell.sidebar.stopping')
+    : stop.error !== null
+      ? stop.hint
+      : t('shell.sidebar.stopEverythingHint', { hint: stop.hint });
+
+  if (stopModel === 'round') {
+    const isHorizontal = orientation === 'horizontal';
+    return (
+      <Protected level="guarded" as="span">
+        <span
+          data-stop-model="round"
+          className={isHorizontal
+            ? 'inline-flex shrink-0 flex-col items-center gap-0.5'
+            : 'inline-flex shrink-0 flex-col items-center gap-1'}
+        >
+          <Tooltip>
+            <TooltipTrigger>
+              <Button
+                type="button" variant="destructive" size="icon" testId="sidebar-stop-everything"
+                ariaLabel={t('shell.sidebar.stopEverything')} ariaBusy={stop.stopping} disabled={stop.stopping} onClick={stop.stop}
+                className={isHorizontal
+                  ? 'relative size-7 rounded-full bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90 active:bg-destructive/80'
+                  : 'relative size-11 rounded-full bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90 active:bg-destructive/80'}
+              >
+                <Icon name="octagon-x" className={isHorizontal ? 'h-3.5 w-3.5' : 'h-5 w-5'} aria-hidden="true" />
+                {compact && stop.error !== null ? (
+                  <span
+                    data-testid="sidebar-stop-everything-error-dot"
+                    aria-hidden="true"
+                    className={isHorizontal
+                      ? 'absolute top-0.5 right-0.5 size-1.5 rounded-full bg-destructive-foreground ring-1 ring-destructive'
+                      : 'absolute top-1.5 right-1.5 size-2 rounded-full bg-destructive-foreground ring-2 ring-destructive'}
+                  />
+                ) : null}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{tooltipText}</TooltipContent>
+          </Tooltip>
+          <span
+            aria-hidden="true"
+            className={isHorizontal
+              ? 'max-w-14 truncate text-center text-4xs leading-none font-medium text-destructive'
+              : 'max-w-14 truncate text-center text-4xs leading-tight font-medium text-destructive'}
+          >
+            {t('shell.sidebar.stopEverything')}
+          </span>
+        </span>
+      </Protected>
+    );
+  }
+
   return (
     <Protected level="guarded" as="span">
       <Tooltip>
@@ -43,7 +97,7 @@ export function NavStopButton(props: NavFooterActionsProps): ReactElement {
             ) : null}
           </Button>
         </TooltipTrigger>
-        <TooltipContent side="top">{stop.stopping ? t('shell.sidebar.stopping') : stop.error !== null ? stop.hint : t('shell.sidebar.stopEverythingHint', { hint: stop.hint })}</TooltipContent>
+        <TooltipContent side="top">{tooltipText}</TooltipContent>
       </Tooltip>
     </Protected>
   );

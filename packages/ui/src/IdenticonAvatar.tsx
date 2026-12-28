@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
 import { part } from './theming/part';
+import { useThemeSlot } from './theming/runtime';
 
 export interface IdenticonCellsResult {
   readonly color: string;
@@ -39,6 +40,8 @@ const IDENTICON_PALETTE: readonly string[] = [
   'var(--avatar-9)',
 ];
 
+const WORD_TOKEN_RE = /[\p{L}\p{N}]+/gu;
+
 function fnv1a32(input: string): number {
   let hash = FNV1A_32_OFFSET;
   for (let i = 0; i < input.length; i += 1) {
@@ -53,6 +56,31 @@ function sanitizeSize(size: number | undefined): number {
     return DEFAULT_SIZE;
   }
   return Math.max(16, Math.round(size));
+}
+
+function monogramTextClass(size: number): string {
+  if (size <= 20) return 'text-4xs';
+  if (size <= 24) return 'text-3xs';
+  if (size <= 32) return 'text-2xs';
+  if (size <= 40) return 'text-xs';
+  if (size <= 52) return 'text-sm';
+  return 'text-base';
+}
+
+/** Extracts one or two uppercase letters/digits for `avatar.model: monogram`. */
+export function computeMonogram(name: string | undefined, seed: string): string {
+  const source = name !== undefined && name.trim().length > 0 ? name.trim() : seed.trim();
+  const words = source.match(WORD_TOKEN_RE) ?? [];
+  if (words.length >= 2) {
+    const first = Array.from(words[0] ?? '')[0] ?? '';
+    const second = Array.from(words[1] ?? '')[0] ?? '';
+    return `${first}${second}`.toUpperCase() || '?';
+  }
+  if (words.length === 1) {
+    const chars = Array.from(words[0] ?? '');
+    return chars.slice(0, 2).join('').toUpperCase() || '?';
+  }
+  return '?';
 }
 
 export function computeIdenticonCells(seed: string): IdenticonCellsResult {
@@ -90,12 +118,13 @@ export function computeIdenticonCells(seed: string): IdenticonCellsResult {
 export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
   const { seed, name, avatarUrl, size, className, testId } = props;
   const { t } = useI18n();
+  const avatarModel = useThemeSlot('avatar.model');
 
   const safeSize = sanitizeSize(size);
   const altText =
     name !== undefined && name.trim().length > 0 ? name.trim() : t('ui.avatar.unnamed');
   const trimmedAvatarUrl = avatarUrl?.trim() ?? '';
-  // A picture that fails to load falls back to the identicon of the same seed.
+  // A picture that fails to load falls back to the identicon or monogram of the same seed.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   if (trimmedAvatarUrl.length > 0 && failedUrl !== trimmedAvatarUrl) {
@@ -120,6 +149,31 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
   }
 
   const { color, cells } = computeIdenticonCells(seed);
+
+  if (avatarModel === 'monogram') {
+    const monogram = computeMonogram(name, seed);
+    return (
+      <span
+        role="img"
+        aria-label={altText}
+        {...part('avatar', { variant: 'monogram' })}
+        data-testid={testId ?? 'identicon-avatar'}
+        data-seed={seed}
+        style={{
+          width: `${String(safeSize)}px`,
+          height: `${String(safeSize)}px`,
+          backgroundColor: color,
+        }}
+        className={cn(
+          'inline-flex shrink-0 items-center justify-center rounded-md border border-border font-mono font-semibold leading-none tracking-tight text-avatar-foreground select-none',
+          monogramTextClass(safeSize),
+          className,
+        )}
+      >
+        {monogram}
+      </span>
+    );
+  }
 
   return (
     <svg
