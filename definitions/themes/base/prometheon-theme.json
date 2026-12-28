@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "base",
+  "name": "Base",
+  "description": "The built-in look that every theme is laid over and that locked surfaces and safe mode wear. Until BASE-02 it holds today's values (the current light and dark looks), so the stylesheet can be checked against it; BASE-02 replaces them with the plain base look.",
+  "version": "0.1.0",
+  "author": "Prometheon",
+  "core": { "min": "0.1.0" },
+  "contract": 1,
+  "modes": ["light", "dark"],
+  "theme": "theme.json",
+  "touches": ["tokens", "fonts", "layout"]
+}
