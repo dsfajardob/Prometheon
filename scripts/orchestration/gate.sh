@@ -388,6 +388,9 @@ fi
 if [ -f scripts/codemods/type-scale.test.mjs ]; then
   node --test scripts/codemods/type-scale.test.mjs > "$tmp.typescale" 2>&1 && echo "== type-scale codemod tests ok" || { fail=1; echo "== type-scale codemod tests FAILED"; tail -15 "$tmp.typescale"; }
 fi
+if [ -f scripts/codemods/icons.test.mjs ]; then
+  node --test scripts/codemods/icons.test.mjs > "$tmp.iconscodemod" 2>&1 && echo "== icons codemod tests ok" || { fail=1; echo "== icons codemod tests FAILED"; tail -15 "$tmp.iconscodemod"; }
+fi
 if [ -f scripts/sync-builtin-theme.mjs ]; then
   node scripts/sync-builtin-theme.mjs --verify-css > "$tmp.basetheme" 2>&1 && echo "== base theme matches styles.css" || { fail=1; echo "== base theme DIFFERS from styles.css (node scripts/sync-builtin-theme.mjs --verify-css)"; tail -15 "$tmp.basetheme"; }
 fi
