@@ -9,5 +9,5 @@
   "contract": 1,
   "modes": ["light", "dark"],
   "theme": "theme.json",
-  "touches": ["tokens", "fonts", "layout"]
+  "touches": ["tokens", "fonts", "layout", "graph", "terminal"]
 }

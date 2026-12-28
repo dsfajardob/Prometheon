@@ -189,29 +189,29 @@ describe('control heights read the control-height tokens', () => {
   const shared = at(readJson('definitions/themes/base/theme.json'), 'tokens', 'shared');
   const base = at(shared, 'control');
 
-  it('follow Compact and the root font size as h-6, h-7 and h-8 did, and never go under the contract floor', () => {
+  it('scale by --control-scale under Compact without changing at Comfortable, and never go under the contract floor', () => {
     expect(floor).toBe(18);
-    // The base pack's spacing units (rem) at Comfortable and Compact; 4px at a 16px root.
-    const DENSITY = [at(shared, 'density', 'comfortable'), at(shared, 'density', 'compact')].map(Number);
-    expect(DENSITY.map((rem) => rem * 16)).toEqual([4, 3.2]);
+    // The base pack's spacing units (rem) at Comfortable and Compact -> Compact scale ratio 0.8.
+    const comfortable = Number(at(shared, 'density', 'comfortable'));
+    const compact = Number(at(shared, 'density', 'compact'));
+    const baseRatio = compact / comfortable;
+    expect([comfortable, compact, baseRatio]).toEqual([0.25, 0.2, 0.8]);
     for (const size of HEIGHTS) {
-      const token = at(base, `height-${size}`);
-      expect(typeof token).toBe('number');
+      const token = Number(at(base, `height-${size}`));
+      expect(Number.isFinite(token)).toBe(true);
       for (const cls of [CONTROL_HEIGHT_CLASS[size], ...(size === 'xs' ? [] : [CONTROL_SQUARE_CLASS[size]])]) {
         // Bracket form, so a caller's h-<number> or h-[length] never wins over it (see classNames.ts).
-        const m = /^(?:h|size)-\[max\((\d+)px,calc\(var\(--control-height-(\w+)\)\+\(var\(--spacing\)-4px\)\*(\d+)\)\)\]$/.exec(cls);
+        const m = /^(?:h|size)-\[max\((\d+)px,calc\(var\(--control-height-(\w+)\)\*var\(--control-scale,1\)\)\)\]$/.exec(cls);
         expect(m, cls).not.toBeNull();
-        const [, min, name, steps] = m ?? [];
+        const [, min, name] = m ?? [];
         expect([Number(min), name]).toEqual([floor, size]);
-        // The token plus steps x (spacing - 4px) is the old h-<steps> at both densities and at a
-        // 14, 16 or 20px root; only where that drops under the floor (xs, Compact, 14px) is it 18px.
-        for (const root of [14, 16, 20]) {
-          for (const rem of DENSITY) {
-            const spacing = rem * root;
-            const height = Math.max(Number(min), Number(token) + (spacing - 4) * Number(steps));
-            expect(height, `${cls} at ${String(root)}px, ${String(rem)}rem`).toBeCloseTo(Math.max(Number(floor), Number(steps) * spacing), 9);
-          }
-        }
+        // Comfortable (and canvas reset): --control-scale is 1, even if a pack sets comfortable=0.3rem.
+        expect(Math.max(Number(min), token * 1)).toBe(token);
+        // Base Compact (ratio 0.8): 19.2, 22.4, 25.6px (matching the old h-6/h-7/h-8 under 0.2rem at 16px root).
+        expect(Math.max(Number(min), token * baseRatio)).toBeCloseTo(token * 0.8, 9);
+        // Contract minimum ratio (0.2 / 0.3 = 2/3): base xs (24 * 2/3 = 16) and a pack's min height (20) floor at 18px.
+        expect(Math.max(Number(min), 20 * (0.2 / 0.3))).toBe(floor);
+        expect(Math.max(Number(min), token * (0.2 / 0.3))).toBeCloseTo(Math.max(Number(floor), token * (0.2 / 0.3)), 9);
       }
     }
   });

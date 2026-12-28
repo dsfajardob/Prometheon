@@ -348,7 +348,9 @@ fn the_built_in_pack_passes_and_no_other_pack_may_take_its_id() -> TestResult {
         [
             ThemePackTouch::Tokens,
             ThemePackTouch::Fonts,
-            ThemePackTouch::Layout
+            ThemePackTouch::Layout,
+            ThemePackTouch::Graph,
+            ThemePackTouch::Terminal,
         ]
     );
     assert_eq!(
