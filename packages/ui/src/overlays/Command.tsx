@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useState } from 'react';
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { cn } from '../classNames';
 import { useI18n } from '../i18n';
+import { part } from '../theming/part';
 import { Dialog, DialogContent, DialogTitle } from './Dialog';
 import type { DialogSectionProps } from './Dialog';
 
@@ -202,6 +203,7 @@ export function CommandItem(props: CommandItemProps): ReactElement | null {
     <button
       type="button"
       role="option"
+      {...part('menu-item', { tone: 'neutral' })}
       disabled={disabled}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       onClick={(): void => {
@@ -233,5 +235,11 @@ export function CommandShortcut(props: DialogSectionProps): ReactElement {
 }
 
 export function CommandSeparator(): ReactElement {
-  return <div role="separator" className="my-1 h-px bg-border" />;
+  return (
+    <div
+      role="separator"
+      {...part('separator', { variant: 'horizontal' })}
+      className="my-1 h-px bg-border"
+    />
+  );
 }

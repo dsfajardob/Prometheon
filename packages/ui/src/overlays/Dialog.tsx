@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useId, useRef } from 'react';
-import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from 'react';
 import { Button } from '../Button';
 import { cn } from '../classNames';
 import { focusablesIn, trapTab, useFocusReturn } from '../focusTrap';
 import { useI18n } from '../i18n';
+import { Protected } from '../theming/Protected';
+import { part } from '../theming/part';
 
 interface DialogContextValue {
   readonly open: boolean;
@@ -68,6 +70,11 @@ export interface DialogContentProps {
  * The open dialog keeps the focus: it starts where the caller put it (`autoFocus`) or on the
  * first control, Tab and Shift+Tab go round inside, and on close it goes back to the control
  * that had it before the dialog opened, while that control is still in the document.
+ *
+ * The panel is the part `dialog` (open), on the part `scrim`. With the role `alertdialog` (an
+ * `AlertDialogContent`, a destructive confirmation) the whole surface is guarded (§4.3), from the
+ * scrim down. The role does not change while a dialog is open, so the mark is never put on or
+ * taken off around a live subtree.
  */
 export function DialogContent(props: DialogContentProps): ReactElement {
   const {
@@ -87,62 +94,75 @@ export function DialogContent(props: DialogContentProps): ReactElement {
     trapTab(event, panelRef.current);
   };
 
-  return (
-    // The backdrop takes the keys too, so a click on it does not let Tab reach the page behind.
-    // `m-0`: a dialog rendered inside a `space-y-*` list would take its margin and stop short of the edge.
+  // The backdrop takes the keys too, so a click on it does not let Tab reach the page behind.
+  // `m-0`: a dialog rendered inside a `space-y-*` list would take its margin and stop short of the edge.
+  const backdrop = {
+    ...part('scrim'),
+    className:
+      'fixed inset-0 z-50 m-0 flex items-center justify-center bg-scrim p-4 outline-none backdrop-blur-xs',
+    tabIndex: -1,
+    onKeyDown: keepFocusInside,
+    onClick: (event: MouseEvent<HTMLDivElement>): void => {
+      if (event.target === event.currentTarget && role !== 'alertdialog') {
+        ctx?.onOpenChange(false);
+      }
+    },
+  };
+
+  const panel = (
     <div
-      className="fixed inset-0 z-50 m-0 flex items-center justify-center bg-scrim p-4 outline-none backdrop-blur-xs"
-      tabIndex={-1}
-      onKeyDown={keepFocusInside}
-      onClick={(event): void => {
-        if (event.target === event.currentTarget && role !== 'alertdialog') {
-          ctx?.onOpenChange(false);
-        }
-      }}
+      ref={panelRef}
+      {...part('dialog', { state: 'open' })}
+      role={role}
+      aria-modal="true"
+      {...(ariaLabel !== undefined
+        ? { 'aria-label': ariaLabel }
+        : ctx !== null
+          ? { 'aria-labelledby': ctx.titleId }
+          : {})}
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      className={cn(
+        // `isolate`: a theme's decoration stays behind the panel's content (C8).
+        'relative isolate flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
+        // `cn` joins without merging, so a caller's own width must replace the default, not compete with it.
+        className?.includes('max-w-') === true ? null : 'max-w-lg',
+        className,
+      )}
     >
-      <div
-        ref={panelRef}
-        role={role}
-        aria-modal="true"
-        {...(ariaLabel !== undefined
-          ? { 'aria-label': ariaLabel }
-          : ctx !== null
-            ? { 'aria-labelledby': ctx.titleId }
-            : {})}
-        {...(testId !== undefined ? { 'data-testid': testId } : {})}
-        className={cn(
-          'relative flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
-          // `cn` joins without merging, so a caller's own width must replace the default, not compete with it.
-          className?.includes('max-w-') === true ? null : 'max-w-lg',
-          className,
-        )}
-      >
-        {children}
-        {showCloseButton && role !== 'alertdialog' ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            ariaLabel={t('ui.dialog.close')}
-            onClick={(): void => {
-              ctx?.onOpenChange(false);
-            }}
-            className="absolute right-3 top-3"
+      {children}
+      {showCloseButton && role !== 'alertdialog' ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          ariaLabel={t('ui.dialog.close')}
+          onClick={(): void => {
+            ctx?.onOpenChange(false);
+          }}
+          className="absolute right-3 top-3"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.75}
+            strokeLinecap="round"
           >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.75}
-              strokeLinecap="round"
-            >
-              <path d="M4 4l8 8M12 4l-8 8" />
-            </svg>
-          </Button>
-        ) : null}
-      </div>
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </Button>
+      ) : null}
     </div>
   );
+
+  if (role === 'alertdialog') {
+    return (
+      <Protected level="guarded">
+        <div {...backdrop}>{panel}</div>
+      </Protected>
+    );
+  }
+  return <div {...backdrop}>{panel}</div>;
 }
 
 export interface DialogSectionProps {

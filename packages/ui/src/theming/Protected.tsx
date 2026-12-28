@@ -4,7 +4,7 @@ import {
   isValidElement,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -191,11 +191,20 @@ function isCancelable(value: unknown): value is Cancelable {
 /** The keys that press a focused button. */
 const ACTIVATION_KEYS: ReadonlySet<string> = new Set(['Enter', ' ']);
 
-/** A key event of a key that does not activate: it passes an unarmed guard untouched. */
+/** The types of the events a key sends. */
+const KEY_EVENT_TYPES: ReadonlySet<string> = new Set(['keydown', 'keyup', 'keypress']);
+
+/**
+ * A key event of a key that does not activate: it passes an unarmed guard untouched. Only an event
+ * counts, one that can be cancelled and is of a key type: an item or an element handed to the
+ * action that happens to have a string `key` is no key press, and is dropped.
+ */
 function isOtherKey(value: unknown): boolean {
   return (
-    typeof value === 'object' &&
-    value !== null &&
+    isCancelable(value) &&
+    'type' in value &&
+    typeof value.type === 'string' &&
+    KEY_EVENT_TYPES.has(value.type) &&
     'key' in value &&
     typeof value.key === 'string' &&
     !ACTIVATION_KEYS.has(value.key)
@@ -208,11 +217,13 @@ function isOtherKey(value: unknown): boolean {
  * changes), not when the caller mounts: a dialog that shows Preview first and puts Install in its
  * place passes whether Install is shown, so a double click on Preview cannot install. Never pass
  * the dialog's own open state when the control comes later; a caller that stays mounted while the
- * dialog closes folds it in (`open ? preview : null`), so each opening waits again. The control
+ * dialog closes folds it in (`open ? preview : null`), so each opening waits again. Pass a key (the
+ * review hash, the pin), not a boolean, wherever the subject can change while the control stays:
+ * `true` tells only shown from hidden, so a new subject would find the control armed. The control
  * never takes the first focus: the surface starts on Cancel (`autoFocus`).
  *
  * ```tsx
- * const { guard } = useArmedConfirm(preview !== null && ok);
+ * const { guard } = useArmedConfirm(open && preview !== null ? preview.hash : null);
  * <Button autoFocus onClick={cancel}>Cancel</Button>
  * {preview === null
  *   ? <Button onClick={look}>Preview</Button>
@@ -224,7 +235,11 @@ export function useArmedConfirm(onScreen: ConfirmOnScreen): ArmedConfirm {
   const [armedFor, setArmedFor] = useState<ConfirmOnScreen>(null);
   const shown = onScreen !== false && onScreen !== null;
 
-  useEffect(() => {
+  // A layout effect, so the count lives and dies with the commit: a new subject is disarmed, and the
+  // old count cleared, in the commit that draws it, before the page can send the control an event.
+  // A passive cleanup would leave the guard open, or let the old count arm the new subject, until
+  // React's next task.
+  useLayoutEffect(() => {
     if (onScreen === false || onScreen === null) {
       return undefined;
     }

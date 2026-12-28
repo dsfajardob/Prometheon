@@ -13,6 +13,7 @@ export function AlertDialog(props: DialogProps): ReactElement | null {
   return <Dialog {...props} />;
 }
 
+/** A destructive confirmation: `DialogContent` marks it guarded (§4.3) for its role. */
 export function AlertDialogContent(
   props: Omit<DialogContentProps, 'role' | 'showCloseButton'>,
 ): ReactElement {

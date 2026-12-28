@@ -2,6 +2,7 @@ import { createContext, useContext, useRef, useState } from 'react';
 import type { ReactElement, ReactNode, RefObject } from 'react';
 import { cn } from '../classNames';
 import { useFloating } from '../floating';
+import { part } from '../theming/part';
 import type { DialogSectionProps } from './Dialog';
 
 export interface TooltipProviderProps {
@@ -78,6 +79,7 @@ export function TooltipContent(
       ref={floatingRef}
       style={style}
       role="tooltip"
+      {...part('tooltip')}
       className={cn(
         'pointer-events-none z-50 flex w-max max-w-80 items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium text-popover-foreground shadow-pop',
         className,
