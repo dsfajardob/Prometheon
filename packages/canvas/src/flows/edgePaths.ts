@@ -68,7 +68,8 @@ export function cableDrop(dx: number, sag: number, perDx: number): number {
 
 function horizontalControlOffset(position: Position, dx: number, drop: number, side: 'source' | 'target'): number {
   const absDx = Math.abs(dx);
-  if (position === Position.Bottom || position === Position.Top) return side === 'source' ? dx * 0.18 : -dx * 0.18;
+  if (position === Position.Bottom) return 0;
+  if (position === Position.Top) return side === 'source' ? dx * 0.18 : -dx * 0.18;
   if (absDx === 0 && drop === 0) return 0;
   const reach = Math.min(48, Math.max(absDx * 0.18, drop * 0.3));
   return position === Position.Right ? reach : -reach;
