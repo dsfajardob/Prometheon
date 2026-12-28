@@ -8,13 +8,14 @@ import {
   BaseEdge, EdgeLabelRenderer, getBezierPath, getSimpleBezierPath, getSmoothStepPath, getStraightPath, useStore,
 } from '@xyflow/react';
 import type { Edge, EdgeProps, EdgeTypes, Position } from '@xyflow/react';
-import { Icon, useEffectsLevel } from '@prometheon/ui';
+import { Icon, useEffectsLevel, useThemeSlot } from '@prometheon/ui';
 import { cablePath, sketchPath, sketchPressurePath } from './edgePaths';
 import {
   EdgeArrowMarkerDef, EdgeCasingLayer, EdgeGlowLayer, EdgeInteractionLayer, EdgeSketchPressureLayer, edgeArrowMarkerId, edgeArrowMarkerUrl,
 } from './EdgeDefs';
 import { BASE_GRAPH_SKIN, edgeArrowSize, marchRepeat, resolveEdgeStatePaint, useGraphSkin } from './graphSkin';
 import type { GraphEdgePathSpec, GraphResolvedEdgePaint, GraphSkin } from './graphSkin';
+import { LoopBackEdge } from './LoopBackEdge';
 
 export interface FlowEdgeRenderData extends Record<string, unknown> {
   readonly edgeKind?: EdgeKind | undefined;
@@ -525,9 +526,25 @@ export const TalkLineFlowEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>
   },
 );
 
+function isLoopBackEdgeProps(props: EdgeProps<Edge<FlowEdgeRenderData>>): boolean {
+  const kind = resolveEdgeKindForRender(
+    { id: props.id, data: props.data, sourceHandleId: props.sourceHandleId, targetHandleId: props.targetHandleId },
+    'handoff',
+  );
+  return kind === 'loop' || kind === 'router-back' || kind === 'next-round';
+}
+
+function SkinnedSmoothStepEdgeBody(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
+  return useSkinnedStandardEdge(props, 'smoothstep');
+}
+
 export const SkinnedSmoothStepEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>> = memo(
   function SkinnedSmoothStepEdgeInner(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
-    return useSkinnedStandardEdge(props, 'smoothstep');
+    const loopRoute = useThemeSlot('graph.loop.route');
+    if (loopRoute === 'under' && isLoopBackEdgeProps(props)) {
+      return <LoopBackEdge {...props} />;
+    }
+    return <SkinnedSmoothStepEdgeBody {...props} />;
   },
 );
 
@@ -538,6 +555,7 @@ export const SkinnedDefaultEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData
 );
 
 export const FLOW_EDGE_RENDERERS: EdgeTypes = {
+  'prometheon-loop-back': LoopBackEdge,
   'prometheon-conditional': ConditionalFlowEdge,
   'prometheon-talk-line': TalkLineFlowEdge,
   smoothstep: SkinnedSmoothStepEdge,
