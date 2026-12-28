@@ -12,7 +12,7 @@ import type {
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
   AlertDialogTitle, Badge, Button, Card, CardDescription, CardHeader, CardTitle, DropdownMenuItem, SectionHeading,
-  formatNumber, formatTime, getLocale, translate, useI18n,
+  formatNumber, formatTime, getLocale, part, translate, useI18n,
 } from '@prometheon/ui';
 
 export interface PluginViewRendererProps {
@@ -63,7 +63,7 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
       {props.data.nodes.map((node) => {
         const out = outgoing.get(node.id) ?? [];
         return (
-          <li key={node.id} id={domId(node.id)} tabIndex={-1} className="rounded-md px-2 py-1 focus:bg-muted/50 focus:outline-none">
+          <li key={node.id} id={domId(node.id)} tabIndex={-1} {...part('row')} className="rounded-md px-2 py-1 focus:bg-muted/50 focus:outline-none">
             <span className="font-medium text-foreground">{node.label}</span>
             {out.length > 0 ? (
               <span className="ml-2 text-muted-foreground">
@@ -94,11 +94,11 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
     case 'table':
       return (
         <div className="space-y-1">
-        <table className="w-full text-left text-sm tabular-nums" data-testid="plugin-view-table">
-          <thead className="text-muted-foreground"><tr>{data.columns.map((c, i) => <th key={i} className="px-2 py-1 font-medium">{c}</th>)}</tr></thead>
+        <table {...part('table')} className="w-full text-left text-sm tabular-nums" data-testid="plugin-view-table">
+          <thead className="text-muted-foreground"><tr {...part('table-row')}>{data.columns.map((c, i) => <th key={i} {...part('table-cell', { variant: 'head' })} className="px-2 py-1 font-medium">{c}</th>)}</tr></thead>
           <tbody>
             {data.rows.slice(0, MAX_TABLE_ROWS).map((row, r) => (
-              <tr key={r} className="border-t border-border">{data.columns.map((_, i) => <td key={i} className="px-2 py-1">{cellText(row[i])}</td>)}</tr>
+              <tr key={r} {...part('table-row')} className="border-t border-border">{data.columns.map((_, i) => <td key={i} {...part('table-cell', { variant: 'body' })} className="px-2 py-1">{cellText(row[i])}</td>)}</tr>
             ))}
           </tbody>
         </table>
@@ -142,7 +142,7 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
             {([[t('mediaCompare.before'), data.before], [t('mediaCompare.after'), data.after]] as const).map(([label, text]) => (
               <div key={label} className="min-w-0 space-y-1">
                 <p className="text-xs text-muted-foreground">{label}</p>
-                <pre className="overflow-auto rounded-md bg-muted/50 p-2 font-mono text-xs text-foreground">{text}</pre>
+                <pre {...part('code')} className="overflow-auto rounded-md bg-muted/50 p-2 font-mono text-xs text-foreground">{text}</pre>
               </div>
             ))}
           </div>
@@ -152,7 +152,7 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
       return (
         <ol className="space-y-1 text-sm" data-testid="plugin-view-trace">
           {data.steps.map((step, i) => (
-            <li key={i} className="flex gap-3">
+            <li key={i} {...part('row')} className="flex gap-3">
               <span className="w-6 shrink-0 text-muted-foreground tabular-nums">{i + 1}</span>
               <span className="min-w-0 flex-1">
                 <span className="text-foreground">{step.label}</span>
@@ -246,7 +246,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   );
 
   return (
-    <section className="space-y-3" data-testid={`plugin-surface-${surface.id}`}>
+    <section {...part('plugin-surface')} className="space-y-3" data-testid={`plugin-surface-${surface.id}`}>
       <SectionHeading title={surface.title} actions={actionBar} />
       {actions.filter(needsForm).map((a) => (
         <p key={a.id} className="text-xs text-muted-foreground" data-testid={`plugin-action-needs-form-${a.id}`}>{`${a.label}: ${t('pluginView.needsForm')}`}</p>
