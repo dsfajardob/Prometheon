@@ -56,7 +56,7 @@ export function SafeThemeBanner(props: SafeThemeBannerProps): ReactElement | nul
     targetId !== null &&
     ((activePack !== null && activePack.id === targetId && activePack.raw_css_path != null) ||
       installedEntry?.report.raw_css?.used === true ||
-      (settings.appearance?.raw_theme_css === true && installedEntry?.raw_css != null));
+      (settings.appearance?.raw_theme_css === true && installedEntry?.record.confirmed_raw_css_notice_hash != null));
   const targetName = installedEntry?.manifest.name ?? targetId ?? '';
 
   const handleUseMine = (): void => {
@@ -72,6 +72,10 @@ export function SafeThemeBanner(props: SafeThemeBannerProps): ReactElement | nul
       await useThemePackStore.getState().setRawCss(themesClient, targetId, { use: false });
       exitSafeTheme();
     } catch (err: unknown) {
+      if (err instanceof ThemesApiError && err.refusal?.code === 'raw_css_off') {
+        exitSafeTheme();
+        return;
+      }
       const reason = err instanceof ThemesApiError && err.refusal !== null
         ? formatThemeRefusal(err.refusal, t)
         : t('themes.refusal.nothing_to_use');

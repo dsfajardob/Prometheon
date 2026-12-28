@@ -14,7 +14,7 @@ import type {
   ThemePackTouch,
   Value,
 } from '@prometheon/contracts';
-import { KEYBOARD_SHORTCUTS, useThemePackStore } from '@prometheon/domain';
+import { useAppSettingsStore, useThemePackStore } from '@prometheon/domain';
 import type { ThemePackFailure, ThemesApiClient } from '@prometheon/domain';
 import {
   Button,
@@ -33,9 +33,9 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { PackNotice } from './PackNotice';
+import { PackNotice, RawCssNoticeBlock } from './PackNotice';
 import { ThemeSpecimen } from './ThemeSpecimen';
-import { formatThemeRefusal } from './themeRuntimeHost';
+import { formatByteSize, formatSafeThemeKeys, formatThemeRefusal } from './themeRuntimeHost';
 
 type TranslateFn = (key: MessageKey, params?: MessageParams) => string;
 
@@ -182,12 +182,6 @@ export function parseThemePackFileJson(raw: unknown): ThemePackFile | null {
   };
 }
 
-function formatByteSize(bytes: number, t: TranslateFn): string {
-  if (bytes >= 1024 * 1024) return t('themes.unit.mb', { n: Number((bytes / (1024 * 1024)).toFixed(1)) });
-  if (bytes >= 1024) return t('themes.unit.kb', { n: Math.round(bytes / 1024) });
-  return t(bytes === 1 ? 'themes.unit.bytes.one' : 'themes.unit.bytes.other', { n: bytes });
-}
-
 export function formatThemeModes(modes: readonly ThemePackMode[], t: TranslateFn): string {
   const hasLight = modes.includes('light');
   const hasDark = modes.includes('dark');
@@ -209,13 +203,6 @@ function formatChangesLine(touches: readonly ThemePackTouch[], t: TranslateFn): 
   if (hasLook && hasSound) return t('themes.notice.changesLookAndSound', { touches: list });
   if (hasSound) return t('themes.notice.changesSound', { touches: list });
   return t('themes.notice.changesLook', { touches: list });
-}
-
-function formatSafeThemeKeys(): string {
-  const shortcut = KEYBOARD_SHORTCUTS.find((item) => item.id === 'safe-theme');
-  const keys = shortcut?.keys ?? ['Mod', 'Alt', '⇧', '0'];
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
-  return keys.map((key) => (key === 'Mod' ? (isMac ? '⌘' : 'Ctrl') : key)).join('+');
 }
 
 function formatCompatibility(compat: ExtensionCompatibility, t: TranslateFn): string | null {
@@ -260,6 +247,7 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
   const previewInProgress = useThemePackStore((s) => s.preview);
   const previewing = useThemePackStore((s) => s.previewing);
   const storeFailure = useThemePackStore((s) => s.failure);
+  const rawCssSwitchOn = useAppSettingsStore((s) => s.settings.appearance?.raw_theme_css === true);
   const { t } = useI18n();
 
   const [location, setLocation] = useState<string>('');
@@ -267,12 +255,15 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
   const [localError, setLocalError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<boolean>(false);
   const [failedStage, setFailedStage] = useState<'preview' | 'install'>('preview');
+  const [consentedHash, setConsentedHash] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const preview = previewInProgress?.preview ?? null;
   const installable = preview !== null && canInstallPreview(preview);
+  const rawCssNoticeHash = preview?.notice.raw_css?.notice_hash ?? null;
+  const rawCssConsent = open && rawCssNoticeHash !== null && consentedHash === rawCssNoticeHash;
 
   // Return focus to Cancel when a preview completes so focus never lands on Install (§4.3).
   useLayoutEffect(() => {
@@ -343,7 +334,9 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
     setLocalError(null);
     setFailedStage('install');
     try {
-      const installed = await useThemePackStore.getState().installPreview(client);
+      const installed = await useThemePackStore.getState().installPreview(client, {
+        rawCssConsent: rawCssSwitchOn && rawCssConsent,
+      });
       announce(
         t(isUpdate ? 'themes.install.updated' : 'themes.install.installed', {
           name: installed.manifest.name,
@@ -391,9 +384,6 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
     const changesLine = formatChangesLine(notice.touches, t);
     if (changesLine !== null) summaryLines.push(changesLine);
     summaryLines.push(t('themes.notice.data'));
-    if (notice.raw_css != null || report.raw_css != null) {
-      summaryLines.push(t('themes.rawCss.notice.off'));
-    }
     summaryLines.push(t('themes.notice.escape', { keys: formatSafeThemeKeys() }));
     summaryLines.push(t('themes.notice.worksIn', { modes: formatThemeModes(notice.modes, t) }));
     if (notice.ignored > 0) {
@@ -402,6 +392,8 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
       );
     }
     const compatNote = formatCompatibility(compatibility, t);
+    const hasRawCss = notice.raw_css != null || report.raw_css != null;
+    const rawCssBytes = notice.raw_css?.bytes ?? report.raw_css?.bytes ?? 0;
     return (
       <PackNotice
         testId="theme-install-notice"
@@ -410,6 +402,18 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
         updateLines={updateLines}
         summaryLines={summaryLines}
       >
+        {hasRawCss ? (
+          <RawCssNoticeBlock
+            switchOn={rawCssSwitchOn && notice.raw_css != null}
+            packName={notice.name}
+            bytes={rawCssBytes}
+            css={notice.raw_css?.css ?? null}
+            consented={rawCssConsent}
+            onConsentChange={(next): void => { setConsentedHash(next ? rawCssNoticeHash : null); }}
+            armKey={open && notice.raw_css != null ? notice.raw_css.notice_hash : null}
+            testId="theme-install-raw-css"
+          />
+        ) : null}
         {compatNote !== null ? (
           <p
             data-testid="theme-install-compatibility"

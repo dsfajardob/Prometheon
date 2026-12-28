@@ -30,9 +30,11 @@ import {
   useEffectsLevel,
   useI18n,
 } from '@prometheon/ui';
+import { RawCssUseDialog } from './RawCssUseDialog';
+import { RawCssWarningDialog } from './RawCssWarningDialog';
 import { SettingsClientsContext } from './SettingsPage';
 import { ThemeInstallDialog, formatThemeModes } from './ThemeInstallDialog';
-import { hasKeptThemeVersion, useThemeKeepStore } from './ThemeKeepBar';
+import { hasKeptRawCssVersion, hasKeptThemeVersion, useThemeKeepStore } from './ThemeKeepBar';
 import { useThemesClient } from './ThemePackProvider';
 import {
   formatThemeActiveFailure,
@@ -65,6 +67,9 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
   const { t } = useI18n();
 
   const [installOpen, setInstallOpen] = useState<boolean>(false);
+  const [rawWarningOpen, setRawWarningOpen] = useState<boolean>(false);
+  const [rawCssTarget, setRawCssTarget] = useState<InstalledThemePack | null>(null);
+  const [rawCssBusyId, setRawCssBusyId] = useState<ThemePackId | null>(null);
   const [applyingId, setApplyingId] = useState<ThemePackId | null>(null);
   const [removeTarget, setRemoveTarget] = useState<InstalledThemePack | null>(null);
   const [removingId, setRemovingId] = useState<ThemePackId | null>(null);
@@ -94,6 +99,7 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
   const density = appearance?.density ?? null;
   const motion = appearance?.motion ?? null;
   const effects = appearance?.effects ?? null;
+  const rawCssEnabled = appearance?.raw_theme_css === true;
 
   const targetPack = targetThemePackId(settings, effective);
   const activePackId: ThemePackId =
@@ -152,16 +158,28 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
       if (themesClient !== null) {
         await useThemePackStore.getState().syncActive(themesClient, id);
       }
-      if (
-        useThemePackStore.getState().activeFailure === null &&
-        !hasKeptThemeVersion(id, entry.manifest.version)
-      ) {
-        useThemeKeepStore.getState().start({
-          packId: id,
-          packName: entry.manifest.name,
-          version: entry.manifest.version,
-          previousPackId,
-        });
+      const activeAfter = useThemePackStore.getState().active;
+      if (useThemePackStore.getState().activeFailure === null) {
+        const rawNoticeHash = entry.raw_css?.notice_hash ?? entry.record.confirmed_raw_css_notice_hash ?? null;
+        if (activeAfter?.raw_css_path != null && rawNoticeHash !== null) {
+          if (!hasKeptRawCssVersion(id, entry.manifest.version, rawNoticeHash)) {
+            useThemeKeepStore.getState().startRawCssTrial({
+              packId: id,
+              packName: entry.manifest.name,
+              version: entry.manifest.version,
+              rawCssNoticeHash: rawNoticeHash,
+              previousPackId,
+              withdrawConsentOnRevert: false,
+            });
+          }
+        } else if (!hasKeptThemeVersion(id, entry.manifest.version)) {
+          useThemeKeepStore.getState().start({
+            packId: id,
+            packName: entry.manifest.name,
+            version: entry.manifest.version,
+            previousPackId,
+          });
+        }
       }
     } finally {
       setApplyingId(null);
@@ -173,6 +191,102 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
     save({ theme_pack: null });
   };
 
+  const handleRawCssSwitchChange = (next: boolean): void => {
+    if (workerClient == null) return;
+    if (next) {
+      setRawWarningOpen(true);
+      return;
+    }
+    useThemeKeepStore.getState().cancel();
+    void (async (): Promise<void> => {
+      await useAppSettingsStore.getState().patch(workerClient, {
+        appearance: { raw_theme_css: false },
+      });
+      if (themesClient !== null) {
+        await useThemePackStore.getState().refresh(themesClient);
+        const wornId = useThemePackStore.getState().active?.id ?? null;
+        if (wornId !== null) {
+          await useThemePackStore.getState().syncActive(themesClient, wornId);
+        }
+      }
+    })();
+  };
+
+  const handleConfirmRawCssSwitch = async (): Promise<void> => {
+    if (workerClient == null) return;
+    setRawWarningOpen(false);
+    await useAppSettingsStore.getState().patch(workerClient, {
+      appearance: { raw_theme_css: true },
+    });
+    if (themesClient !== null) {
+      await useThemePackStore.getState().refresh(themesClient);
+    }
+  };
+
+  const handleResetRawCssSwitch = (): void => {
+    if (workerClient == null) return;
+    useThemeKeepStore.getState().cancel();
+    void (async (): Promise<void> => {
+      await useAppSettingsStore.getState().patch(workerClient, {
+        appearance: { raw_theme_css: null },
+      });
+      if (themesClient !== null) {
+        await useThemePackStore.getState().refresh(themesClient);
+        const wornId = useThemePackStore.getState().active?.id ?? null;
+        if (wornId !== null) {
+          await useThemePackStore.getState().syncActive(themesClient, wornId);
+        }
+      }
+    })();
+  };
+
+  const handleStopRawCss = async (entry: InstalledThemePack): Promise<void> => {
+    if (themesClient === null || rawCssBusyId !== null) return;
+    const id = entry.manifest.id;
+    setRawCssBusyId(id);
+    try {
+      await useThemePackStore.getState().setRawCss(themesClient, id, { use: false });
+      if (useThemeKeepStore.getState().rawCssTrial?.packId === id) {
+        useThemeKeepStore.getState().cancel();
+      }
+    } catch (err: unknown) {
+      if (err instanceof ThemesApiError && err.refusal?.code === 'raw_css_off') {
+        await useThemePackStore.getState().refresh(themesClient);
+        const wornId = useThemePackStore.getState().active?.id ?? null;
+        if (wornId !== null) {
+          await useThemePackStore.getState().syncActive(themesClient, wornId);
+        }
+      }
+    } finally {
+      setRawCssBusyId(null);
+    }
+  };
+
+  const handleRawCssConfirmed = async (updated: InstalledThemePack): Promise<void> => {
+    const id = updated.manifest.id;
+    const previousPackId = activePackId === id ? id : (appearance?.theme_pack ?? null);
+    setRawCssTarget(null);
+    if (workerClient != null && activePackId !== id) {
+      await useAppSettingsStore.getState().patch(workerClient, {
+        appearance: { theme_pack: id },
+      });
+    }
+    if (themesClient !== null) {
+      await useThemePackStore.getState().syncActive(themesClient, id);
+    }
+    const rawNoticeHash = updated.raw_css?.notice_hash ?? updated.record.confirmed_raw_css_notice_hash;
+    if (rawNoticeHash != null && useThemePackStore.getState().activeFailure === null) {
+      useThemeKeepStore.getState().startRawCssTrial({
+        packId: id,
+        packName: updated.manifest.name,
+        version: updated.manifest.version,
+        rawCssNoticeHash: rawNoticeHash,
+        previousPackId,
+        withdrawConsentOnRevert: true,
+      });
+    }
+  };
+
   const handleConfirmRemove = async (): Promise<void> => {
     if (removeTarget === null || themesClient === null || removingId !== null) return;
     const id = removeTarget.manifest.id;
@@ -182,7 +296,10 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
     setRemoveError(null);
     try {
       await useThemePackStore.getState().remove(themesClient, id);
-      if (useThemeKeepStore.getState().pending?.packId === id) {
+      if (
+        useThemeKeepStore.getState().pending?.packId === id ||
+        useThemeKeepStore.getState().rawCssTrial?.packId === id
+      ) {
         useThemeKeepStore.getState().cancel();
       }
       if (wasActive) {
@@ -323,6 +440,8 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
             const isActive = activePackId === id;
             const isDefault = defaultPackId === id;
             const usable = entry.unusable == null && entry.compiled_hash != null;
+            const hasRawCss = entry.report.raw_css != null || entry.raw_css != null;
+            const rawCssInUse = rawCssEnabled && entry.report.raw_css?.used === true;
             const previewUrl =
               entry.preview_path != null && themesClient !== null
                 ? themesClient.address(entry.preview_path)
@@ -370,6 +489,15 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
                           {t('themes.origin.dev')}
                         </Badge>
                       ) : null}
+                      {hasRawCss ? (
+                        <Badge
+                          tone={rawCssInUse ? 'warning' : undefined}
+                          variant={rawCssInUse ? undefined : 'outline'}
+                          testId={`theme-pack-raw-css-badge-${id}`}
+                        >
+                          {t(rawCssInUse ? 'themes.rawCss.inUse' : 'themes.rawCss.unused')}
+                        </Badge>
+                      ) : null}
                     </div>
                     <p className="text-xs text-muted-foreground">
                       {t('themes.list.by', { author: entry.manifest.author })} · {formatThemeModes(entry.manifest.modes, t)}
@@ -392,7 +520,32 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
                     ) : null}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                  {hasRawCss && rawCssEnabled && usable && themesClient !== null ? (
+                    rawCssInUse ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        testId={`theme-pack-raw-css-stop-${id}`}
+                        disabled={disabled || rawCssBusyId !== null}
+                        onClick={(): void => { void handleStopRawCss(entry); }}
+                      >
+                        {t('themes.rawCss.stop')}
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        testId={`theme-pack-raw-css-use-${id}`}
+                        disabled={disabled || rawCssBusyId !== null}
+                        onClick={(): void => { setRawCssTarget(entry); }}
+                      >
+                        {t('themes.rawCss.use')}
+                      </Button>
+                    )
+                  ) : null}
                   {usable && !isActive ? (
                     <Button
                       type="button"
@@ -526,14 +679,52 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
         )}
       </SettingRow>
 
+      <SettingRow
+        label={t('settings.entry.raw-theme-css')}
+        description={t('themes.rawCss.settingHint')}
+        source={appearance?.raw_theme_css != null ? 'user' : 'app_default'}
+        onReset={handleResetRawCssSwitch}
+        testId="settings-raw-theme-css"
+        focused={focusedEntryId === 'raw-theme-css'}
+      >
+        {(control) => (
+          <input
+            {...control}
+            {...part('switch', { state: { checked: rawCssEnabled } })}
+            type="checkbox"
+            role="switch"
+            aria-checked={rawCssEnabled}
+            data-testid="settings-raw-theme-css-switch"
+            disabled={disabled}
+            checked={rawCssEnabled}
+            onChange={(e): void => { handleRawCssSwitchChange(e.currentTarget.checked); }}
+            className="size-4 shrink-0 cursor-pointer accent-primary"
+          />
+        )}
+      </SettingRow>
+
+      <RawCssWarningDialog
+        open={rawWarningOpen}
+        onCancel={(): void => { setRawWarningOpen(false); }}
+        onConfirm={(): void => { void handleConfirmRawCssSwitch(); }}
+      />
+
       {themesClient !== null ? (
-        <ThemeInstallDialog
-          open={installOpen}
-          client={themesClient}
-          onOpenChange={setInstallOpen}
-          onInstalled={(): void => { setInstallOpen(false); }}
-          onBrowseDirectory={onBrowseDirectory}
-        />
+        <>
+          <ThemeInstallDialog
+            open={installOpen}
+            client={themesClient}
+            onOpenChange={setInstallOpen}
+            onInstalled={(): void => { setInstallOpen(false); }}
+            onBrowseDirectory={onBrowseDirectory}
+          />
+          <RawCssUseDialog
+            pack={rawCssTarget}
+            client={themesClient}
+            onCancel={(): void => { setRawCssTarget(null); }}
+            onConfirmed={(updated): void => { void handleRawCssConfirmed(updated); }}
+          />
+        </>
       ) : null}
 
       <AlertDialog
