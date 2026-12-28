@@ -10,7 +10,7 @@ import { Spec002ApiError } from '@prometheon/domain';
 import { AssetMediaViewer, MediaCompareSlider, MediaRangePlayer } from '@prometheon/inspectors';
 import {
   Badge, Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
-  ErrorBanner, FieldErrorText, SectionHeading, getLocale, translate, useI18n,
+  ErrorBanner, FieldErrorText, SectionHeading, getLocale, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { assetFacts } from './AssetDetailPanel';
@@ -206,7 +206,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                   const vm = formatAssetMeasures(v.measures);
                   const activeCmp = canCompare && compared?.id === v.id;
                   return (
-                    <div key={v.id} data-testid={`asset-version-${v.id}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 tabular-nums text-muted-foreground">
+                    <div {...part('card')} key={v.id} data-testid={`asset-version-${v.id}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 tabular-nums text-muted-foreground">
                       <span className="min-w-0 truncate">
                         {tr('assetDetail.version', { n: v.version })} · {formatByteSize(v.file.size_bytes)}{vm !== null ? ` · ${vm}` : ''} · {formatDateTimeStamp(v.collected_at_utc_ms)}
                       </span>
@@ -216,7 +216,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                             {tr('assetDetail.compare')}
                           </Button>
                         ) : null}
-                        <a href={client.assetContentUrl(session.id, v.id)} download={v.file.filename} data-testid={`asset-version-download-${v.id}`} className={DOWNLOAD_CLS}>{tr('handover.download')}</a>
+                        <a {...part('link')} href={client.assetContentUrl(session.id, v.id)} download={v.file.filename} data-testid={`asset-version-download-${v.id}`} className={DOWNLOAD_CLS}>{tr('handover.download')}</a>
                       </div>
                     </div>
                   );
@@ -233,15 +233,15 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                 {candidates.map((cand, i) => {
                   const url = blobUrl(cand.hash);
                   return (
-                    <div key={`${cand.hash}-${String(i)}`} data-testid={`asset-candidate-${String(i)}`} className="flex flex-col gap-2 rounded-md border border-border bg-card p-2.5">
+                    <div {...part('card')} key={`${cand.hash}-${String(i)}`} data-testid={`asset-candidate-${String(i)}`} className="flex flex-col gap-2 rounded-md border border-border bg-card p-2.5">
                       {isPassiveRasterImageMime(cand.mime) ? (
-                        <img src={url} alt={tr('assetDetail.candidate', { n: i + 1 })} loading="lazy" className="aspect-video w-full rounded-sm bg-muted object-contain" />
+                        <img {...part('well')} src={url} alt={tr('assetDetail.candidate', { n: i + 1 })} loading="lazy" className="aspect-video w-full rounded-sm bg-muted object-contain" />
                       ) : isPassiveAudioMime(cand.mime) ? (
                         <MediaRangePlayer kind="audio" src={url} label={tr('assetDetail.candidate', { n: i + 1 })} />
                       ) : isPassiveVideoMime(cand.mime) ? (
                         <MediaRangePlayer kind="video" src={url} label={tr('assetDetail.candidate', { n: i + 1 })} />
                       ) : (
-                        <div className="flex aspect-video w-full items-center justify-center rounded-sm bg-muted font-mono text-2xs text-muted-foreground">{cand.mime}</div>
+                        <div {...part('well')} className="flex aspect-video w-full items-center justify-center rounded-sm bg-muted font-mono text-2xs text-muted-foreground">{cand.mime}</div>
                       )}
                       <div className="flex items-center justify-between gap-2 text-2xs tabular-nums">
                         <div className="flex items-center gap-1.5">
@@ -250,7 +250,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                         </div>
                         <span className="text-muted-foreground">{formatByteSize(cand.size_bytes)}</span>
                       </div>
-                      <a href={url} download={cand.filename} data-testid={`asset-candidate-download-${String(i)}`} className={`${DOWNLOAD_CLS} w-fit`}>{tr('handover.download')}</a>
+                      <a {...part('link')} href={url} download={cand.filename} data-testid={`asset-candidate-download-${String(i)}`} className={`${DOWNLOAD_CLS} w-fit`}>{tr('handover.download')}</a>
                     </div>
                   );
                 })}

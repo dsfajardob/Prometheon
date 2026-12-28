@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCard, SessionViewProps } from '@prometheon/contracts';
 import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
-import { Button, Icon, cn, useI18n } from '@prometheon/ui';
+import { Button, Icon, cn, part, useDragLook, useI18n } from '@prometheon/ui';
 import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
@@ -66,6 +66,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const pendingEdits = useRef(new Set<CardId>());
   const [hovered, setHovered] = useState<string | null>(null);
   const [dragCode, setDragCode] = useState<string | null>(null);
+  const dragLook = useDragLook<HTMLDivElement>();
   const [cardError, setCardError] = useState<{ readonly code: string; readonly message: string } | null>(null);
   const [openCardId, setOpenCardId] = useState<CardId | null>(null);
   const [byFolder, setByFolder] = useState(false);
@@ -238,7 +239,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
       if (routes.length === 0) return <span data-testid={`plan-card-no-owner-${card.code}`}>{t('plan.noAgentInFolder')}</span>;
       const index = routeIndex(card);
       return (
-        <select aria-label={t('plan.ownerOf', { code: card.code })} data-testid={`plan-card-owner-${card.code}`} value={name === null ? ANY_OWNER : String(index)}
+        <select {...part('field')} aria-label={t('plan.ownerOf', { code: card.code })} data-testid={`plan-card-owner-${card.code}`} value={name === null ? ANY_OWNER : String(index)}
           onChange={(e) => { setRoute(card, e.target.value); }} className={pickerClass}>
           <option value={ANY_OWNER}>{t('plan.anyOwner')}</option>
           {name !== null && index < 0 ? <option value="-1">{name}</option> : null}
@@ -248,7 +249,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
     }
     if (agentNames.length === 0) return name ?? t('plan.noOwner');
     return (
-      <select aria-label={t('plan.ownerOf', { code: card.code })} data-testid={`plan-card-owner-${card.code}`} value={name ?? ''}
+      <select {...part('field')} aria-label={t('plan.ownerOf', { code: card.code })} data-testid={`plan-card-owner-${card.code}`} value={name ?? ''}
         onChange={(e) => { setOwner(card, e.target.value); }} className={pickerClass}>
         <option value="">{t('plan.anyOwner')}</option>
         {name !== null && !agentNames.includes(name) ? <option value={name}>{name}</option> : null}
@@ -285,9 +286,9 @@ export function PlanView(props: SessionViewProps): ReactElement {
     const reason = laterReason(card);
     const dropTarget = dragCode !== null && dragCode !== card.code && card.column === 'Backlog';
     return (
-      <div key={card.id} data-testid={`plan-card-${card.code}`} data-plan-code={card.code} data-state={state} data-hover={hover} draggable
-        onDragStart={(e) => { e.dataTransfer.setData('text/plain', card.code); setDragCode(card.code); }}
-        onDragEnd={() => { setDragCode(null); }}
+      <div {...part('card')} key={card.id} data-testid={`plan-card-${card.code}`} data-plan-code={card.code} data-state={dragCode === card.code ? dragLook.dragState : state} data-hover={hover} draggable
+        onDragStart={(e) => { e.dataTransfer.setData('text/plain', card.code); setDragCode(card.code); dragLook.onDragStart(e); }}
+        onDragEnd={() => { setDragCode(null); dragLook.onDragEnd(); }}
         onDragOver={(e) => { if (dropTarget) e.preventDefault(); }}
         onDrop={(e) => { e.preventDefault(); if (dropTarget) editDependency(card, dragCode, false); setDragCode(null); }}
         onMouseEnter={() => { setHovered(card.code); }} onMouseLeave={() => { setHovered(null); }}
@@ -297,7 +298,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
           showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <input type="checkbox" aria-label={t('plan.select', { code: card.code })} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
+            <input {...part('checkbox', { state: { checked: selected.has(card.id) && selectable(card), disabled: gateId === null || !selectable(card) } })} type="checkbox" aria-label={t('plan.select', { code: card.code })} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
             <span className="font-mono text-2xs text-muted-foreground">{card.code}</span>
             <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
@@ -309,7 +310,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
         <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
         <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={estimatesSome} priceInTitle className="mt-1.5" />
         {card.folder_id ? (
-          <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
+          <span {...part('badge', { tone: 'neutral' })} data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
             <Icon name="folder" className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}
           </span>
         ) : null}
@@ -357,11 +358,11 @@ export function PlanView(props: SessionViewProps): ReactElement {
     <div data-testid="session-view-plan" className="space-y-4 px-4 pt-2 pb-6 text-foreground">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
         <label className="inline-flex items-center gap-1.5">
-          <input type="checkbox" data-testid="plan-show-chain" checked={showChain} onChange={(e) => { setShowChain(e.target.checked); }} className="size-3.5 accent-primary" />
+          <input {...part('checkbox', { state: { checked: showChain } })} type="checkbox" data-testid="plan-show-chain" checked={showChain} onChange={(e) => { setShowChain(e.target.checked); }} className="size-3.5 accent-primary" />
           {t('plan.longestChain')} <span className="tabular-nums">{t('plan.chainCards', { n: chain.length })}</span>
         </label>
         <label className="inline-flex items-center gap-1.5">
-          <input type="checkbox" data-testid="plan-group-by-folder" checked={byFolder} onChange={(e) => { setByFolder(e.target.checked); }} className="size-3.5 accent-primary" />
+          <input {...part('checkbox', { state: { checked: byFolder } })} type="checkbox" data-testid="plan-group-by-folder" checked={byFolder} onChange={(e) => { setByFolder(e.target.checked); }} className="size-3.5 accent-primary" />
           {t('plan.groupByFolder')}
         </label>
         <span>{t('plan.dragHint')}</span>
@@ -391,7 +392,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
         <div data-testid="plan-round-team" className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-medium tabular-nums text-foreground">{t('plan.roundTeam', { round: team.round })}</span>
           {teamShown.map((m) => (
-            <span key={m.node_id} data-testid={`plan-round-member-${m.node_id}`} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
+            <span {...part('chip')} key={m.node_id} data-testid={`plan-round-member-${m.node_id}`} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
               <span className="text-foreground">{m.agent_name}</span>{t(m.role === 'owner' ? 'plan.owner' : 'plan.checks')}
               <span className="tabular-nums text-foreground">{String(m.count)}</span>
             </span>
@@ -412,7 +413,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
       <div className="overflow-x-auto pb-4">
         <div ref={boxRef} className="relative flex w-max items-start gap-6">
           {lanes.map((lane) => (
-            <div key={lane.key} data-testid={`plan-lane-${lane.key}`} className="w-72 shrink-0 rounded-lg bg-muted/40 p-2">
+            <div {...part('board-column')} key={lane.key} data-testid={`plan-lane-${lane.key}`} className="w-72 shrink-0 rounded-lg bg-muted/40 p-2">
               <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2 text-xs">
                 <span className="font-medium text-foreground">{lane.label}</span>
                 <span className="tabular-nums text-muted-foreground">{String(lane.cards.length)}</span>

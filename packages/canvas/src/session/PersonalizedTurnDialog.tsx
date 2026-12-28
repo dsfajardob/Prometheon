@@ -12,7 +12,7 @@ import type {
   TurnOutputRequirement,
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
-import { Button, FIELD_CLASS, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, FIELD_CLASS, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useSessionStore } from '@prometheon/domain';
 
@@ -207,6 +207,7 @@ function PersonalizedTurnDialogBody(
       }}
     >
       <div
+        {...part('dialog', { state: 'open' })}
         role="dialog"
         aria-modal="true"
         aria-labelledby="personalized-turn-dialog-title"
@@ -247,6 +248,7 @@ function PersonalizedTurnDialogBody(
             <label className="col-span-2 block">
               <span className={LABEL_CLASS}>{tr('cardEdit.title')}</span>
               <input
+                {...part('field')}
                 type="text"
                 required
                 data-testid="turn-dialog-title"
@@ -261,6 +263,7 @@ function PersonalizedTurnDialogBody(
             <label className="block">
               <span className={LABEL_CLASS}>{tr('turnDialog.round')}</span>
               <input
+                {...part('field')}
                 type="number"
                 min={0}
                 data-testid="turn-dialog-round"
@@ -279,6 +282,7 @@ function PersonalizedTurnDialogBody(
                 {tr('turnDialog.requires')}
               </span>
               <input
+                {...part('field')}
                 type="text"
                 data-testid="turn-dialog-requires"
                 value={requiresText}
@@ -294,6 +298,7 @@ function PersonalizedTurnDialogBody(
                 {tr('turnDialog.loopLabel')}
               </span>
               <input
+                {...part('field')}
                 type="text"
                 data-testid="turn-dialog-loop-label"
                 value={loopLabel}
@@ -315,6 +320,7 @@ function PersonalizedTurnDialogBody(
                 const active = requirement === req;
                 return (
                   <button
+                    {...part('toggle-item', { state: { pressed: active } })}
                     key={req}
                     type="button"
                     data-testid={`turn-dialog-req-${req}`}
@@ -347,6 +353,7 @@ function PersonalizedTurnDialogBody(
                   {tr('turnDialog.outputKind')}
                 </span>
                 <select
+                  {...part('field')}
                   data-testid="turn-dialog-output-kind"
                   value={expectedKind}
                   onChange={(e) => {
@@ -371,6 +378,7 @@ function PersonalizedTurnDialogBody(
                   {tr('turnDialog.outputDesc')}
                 </span>
                 <input
+                  {...part('field')}
                   type="text"
                   data-testid="turn-dialog-output-desc"
                   value={outputDesc}
@@ -386,6 +394,7 @@ function PersonalizedTurnDialogBody(
 
           <label className="flex items-center gap-2 text-xs text-secondary-foreground">
             <input
+              {...part('checkbox', { state: { checked: humanGate } })}
               type="checkbox"
               data-testid="turn-dialog-wait-for-me"
               checked={humanGate}
@@ -414,6 +423,7 @@ function PersonalizedTurnDialogBody(
                   const selected = selectedAgents.includes(agent.name);
                   return (
                     <button
+                      {...part('chip', { state: { selected } })}
                       key={agent.id}
                       type="button"
                       onClick={() => {
@@ -430,6 +440,7 @@ function PersonalizedTurnDialogBody(
                   .filter((name) => !agents.some((a) => a.name === name))
                   .map((custom) => (
                     <button
+                      {...part('chip', { state: { selected: true } })}
                       key={custom}
                       type="button"
                       onClick={() => {
@@ -444,6 +455,7 @@ function PersonalizedTurnDialogBody(
               </div>
               <div className="flex gap-2">
                 <input
+                  {...part('field')}
                   type="text"
                   value={customAgentName}
                   onChange={(e) => {

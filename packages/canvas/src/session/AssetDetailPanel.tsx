@@ -12,7 +12,7 @@ import type {
 import { isArtReferenceMime } from '@prometheon/contracts';
 import type { ArtDirectionApiClient, AssetCatalogApiClient } from '@prometheon/domain';
 import { Spec002ApiError } from '@prometheon/domain';
-import { Button, DrawerShell, ErrorBanner, FieldErrorText, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBanner, FieldErrorText, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatAssetInProject,
@@ -56,12 +56,13 @@ export function assetFacts(record: AssetCatalogRecord): string {
     formatAssetMeasures(record.measures),
     record.version > 1 ? tr('assetDetail.version', { n: record.version }) : null,
   ];
-  return parts.filter((part): part is string => part !== null).join(' · ');
+  return parts.filter((piece): piece is string => piece !== null).join(' · ');
 }
 
 function DownloadLink(props: { readonly href: string; readonly filename: string; readonly testId: string }): ReactElement {
   return (
     <a
+      {...part('link')}
       href={props.href}
       download={props.filename}
       data-testid={props.testId}
@@ -193,7 +194,7 @@ export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
         headerActions={shown ? undefined : <DownloadLink href={contentUrl} filename={asset.file.filename} testId="asset-detail-download" />}
       >
         <div className="space-y-5 text-xs text-foreground">
-          {shown ? <img src={contentUrl} alt={asset.relative_path} data-testid="asset-detail-picture" className="max-w-full rounded-md bg-muted" /> : null}
+          {shown ? <img {...part('well')} src={contentUrl} alt={asset.relative_path} data-testid="asset-detail-picture" className="max-w-full rounded-md bg-muted" /> : null}
           <div className="space-y-1">
             <p className="tabular-nums text-muted-foreground">{assetFacts(asset)}</p>
             {description.length > 0 ? <p data-testid="asset-detail-line">{description}</p> : null}

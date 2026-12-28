@@ -3,7 +3,7 @@ import type { Context, ReactElement } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
 import { isQuestionPending, selectCardQuestions, selectTurnQuestions, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, translate, useAttachmentHost, useI18n, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, part, translate, useAttachmentHost, useI18n, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import {
@@ -107,6 +107,7 @@ function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
                     {questionOptionsOf(question).map((option) => (
                       <label key={option.value} className="flex cursor-pointer items-start gap-2 text-foreground">
                         <input
+                          {...part('radio', { state: { checked: draft.pick === option.value, disabled: busy } })}
                           type="radio"
                           name={`${id}-answer`}
                           value={option.value}
@@ -158,7 +159,7 @@ function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
             )}</OfflineGuard>
             {cardId === null ? (
               <label className="ml-auto inline-flex cursor-pointer items-center gap-2 text-muted-foreground">
-                <input type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { onAskMoreChange(event.target.checked); }} className={BOX_CLASS} />
+                <input {...part('checkbox', { state: { checked: askMore, disabled: busy } })} type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { onAskMoreChange(event.target.checked); }} className={BOX_CLASS} />
                 {tr('answer.askMore')}
               </label>
             ) : null}

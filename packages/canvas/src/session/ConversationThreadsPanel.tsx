@@ -4,7 +4,7 @@ import type {
   AgentId, AgentMessageRecord, CardId, ConversationRecord, NodeId, SessionId, TurnAgentExecution, TurnId,
 } from '@prometheon/contracts';
 import type { ConversationsApiClient, ConversationsListing } from '@prometheon/domain';
-import { Badge, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -152,6 +152,7 @@ export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): 
       <div className="space-y-1.5">
         {groups.map(({ conversation, threads }) => (
           <div
+            {...part('panel')}
             key={conversation.id}
             data-testid={`conversation-group-${conversation.id}`}
             className="space-y-2 rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"

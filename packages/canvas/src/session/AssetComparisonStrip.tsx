@@ -13,7 +13,7 @@ import type {
 import { alignComparedSessionAssets, compareAsset, isPassiveRasterImageMime, latestAssetVersions, soleAgentWay } from '@prometheon/contracts';
 import { useAgentRosterStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient } from '@prometheon/domain';
-import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatAssetKindLabel,
@@ -86,7 +86,7 @@ function figuresOf(asset: ComparedAsset): string {
     asset.duration_ms !== null ? tr('assetCompare.madeIn', { duration: formatDurationCompact(asset.duration_ms) }) : null,
     asset.tokens !== null ? tr('output.tokens', { n: formatTokensCompact(asset.tokens) }) : null,
     asset.cost_usd != null ? formatUsd(asset.cost_usd) : null,
-  ].filter((part): part is string => part !== null).join(' · ');
+  ].filter((piece): piece is string => piece !== null).join(' · ');
 }
 
 function SideCell(props: {
@@ -112,14 +112,14 @@ function SideCell(props: {
       ? props.blobUrl(record.preview_file.hash)
       : null;
   return (
-    <div data-testid={testId} className="flex min-h-24 gap-3 rounded-lg border border-border bg-card p-2.5 text-xs shadow-card">
-      <div className="flex size-20 shrink-0 flex-col items-center justify-center gap-1.5 overflow-hidden rounded-md bg-muted/60 text-muted-foreground">
+    <div {...part('card')} data-testid={testId} className="flex min-h-24 gap-3 rounded-lg border border-border bg-card p-2.5 text-xs shadow-card">
+      <div {...part('well')} className="flex size-20 shrink-0 flex-col items-center justify-center gap-1.5 overflow-hidden rounded-md bg-muted/60 text-muted-foreground">
         {thumb !== null ? (
           <img src={thumb} alt={record.relative_path} loading="lazy" className="h-full w-full object-cover" />
         ) : (
           <>
             <span className="text-2xs">{formatAssetKindLabel(record.file.kind)}</span>
-            <a href={contentUrl} download={record.file.filename} data-testid={`${testId}-download`}>
+            <a {...part('link')} href={contentUrl} download={record.file.filename} data-testid={`${testId}-download`}>
               <Badge>{tr('handover.download')}</Badge>
             </a>
           </>

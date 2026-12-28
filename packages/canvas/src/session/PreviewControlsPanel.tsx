@@ -17,6 +17,7 @@ import {
   Icon,
   Textarea,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -195,12 +196,12 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
   const meta = instance !== null ? statusMeta(instance.status) : null;
   const canOpen = instance !== null && (isActive || instance.mode === 'static_files') && client?.openPreview !== undefined;
   return (
-    <div data-testid={`${testIdPrefix}-panel`} className={embedded ? 'border-t border-border pt-2 space-y-2 text-xs' : 'rounded-lg border border-border bg-card p-3 space-y-2.5 text-xs'}>
+    <div {...part('panel')} data-testid={`${testIdPrefix}-panel`} className={embedded ? 'border-t border-border pt-2 space-y-2 text-xs' : 'rounded-lg border border-border bg-card p-3 space-y-2.5 text-xs'}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="font-medium text-foreground">{tr('preview.title')}</span>
           {folders.length > 1 ? (
-            <select aria-label={tr('preview.folder')} data-testid={`${testIdPrefix}-folder-select`} value={folder.id} onChange={(e) => { setSelectedFolderId(e.target.value); setInstance(null); setLogs(''); setError(null); }} className={`${FIELD_CLASS} h-7 w-auto`}>
+            <select {...part('field')} aria-label={tr('preview.folder')} data-testid={`${testIdPrefix}-folder-select`} value={folder.id} onChange={(e) => { setSelectedFolderId(e.target.value); setInstance(null); setLogs(''); setError(null); }} className={`${FIELD_CLASS} h-7 w-auto`}>
               {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
             </select>
           ) : <span className="text-muted-foreground">{folder.label}</span>}
@@ -219,7 +220,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
         </div>
       </div>
       {needsAccept ? (
-        <div data-testid={`${testIdPrefix}-accept-banner`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-2xs">
+        <div {...part('alert', { tone: 'warning' })} data-testid={`${testIdPrefix}-accept-banner`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-2xs">
           <div className="min-w-0 flex-1 space-y-0.5">
             <span className="font-medium text-status-warning">{tr(proposedCmd.length > 0 ? 'preview.acceptProposed' : 'preview.acceptInFolders')}</span>
             <code className="block font-mono text-foreground break-all">{pendingCmd}</code>
@@ -235,7 +236,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
       )}
       {error !== null ? <p role="alert" data-testid={`${testIdPrefix}-error`} className="text-status-error">{error}</p> : null}
       {activeInstanceId !== null && logsOpen ? (
-        <pre data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : tr('preview.waitingOutput')}</pre>
+        <pre {...part('code')} data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : tr('preview.waitingOutput')}</pre>
       ) : null}
       <div data-testid={`${testIdPrefix}-comment-box`} onPaste={handleCommentPaste} className="space-y-1.5">
         <form onSubmit={(e) => { void handleCommentSubmit(e); }} className="space-y-1.5">
@@ -243,11 +244,11 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {attachments.map((att, idx) => (
-                <span key={`${att.hash}-${String(idx)}`} data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-2xs text-secondary-foreground">
+                <span {...part('chip')} key={`${att.hash}-${String(idx)}`} data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-2xs text-secondary-foreground">
                   <Icon name="image" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="font-medium text-foreground">{att.name}</span>
                   <span className="tabular-nums text-muted-foreground">{att.sizeBytes < 1024 ? `${String(att.sizeBytes)} B` : `${(att.sizeBytes / 1024).toFixed(1)} KB`}</span>
                   <span className="font-mono text-muted-foreground">{att.assetUrl.slice(0, 24)}</span>
-                  <button type="button" aria-label={tr('preview.remove', { name: att.name })} onClick={() => { setAttachments((prev) => prev.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground"><Icon name="x" className="size-3" aria-hidden="true" /></button>
+                  <button {...part('button', { variant: 'ghost', size: 'icon-sm' })} type="button" aria-label={tr('preview.remove', { name: att.name })} onClick={() => { setAttachments((prev) => prev.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground"><Icon name="x" className="size-3" aria-hidden="true" /></button>
                 </span>
               ))}
             </div>
@@ -264,7 +265,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
             <AlertDialogTitle>{tr('preview.warnTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{tr('preview.warnBody')}</AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="px-5 py-1"><pre className="rounded-md bg-muted/60 px-3 py-2 font-mono text-xs text-foreground whitespace-pre-wrap break-all">{previewCmd}</pre></div>
+          <div className="px-5 py-1"><pre {...part('code')} className="rounded-md bg-muted/60 px-3 py-2 font-mono text-xs text-foreground whitespace-pre-wrap break-all">{previewCmd}</pre></div>
           <AlertDialogFooter>
             <Button type="button" variant="ghost" size="sm" autoFocus testId={`${testIdPrefix}-first-start-cancel`} disabled={busy} onClick={() => { setWarningOpen(false); }}>{tr('ui.common.cancel')}</Button>
             <Button type="button" variant="primary" size="sm" testId={`${testIdPrefix}-first-start-confirm`} disabled={busy} onClick={() => { void executeStart(true); }}>{tr('preview.startOpen')}</Button>

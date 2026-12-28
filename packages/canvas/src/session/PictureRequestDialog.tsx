@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import type { PictureRequest, WatchedFile } from '@prometheon/contracts';
 import type { PictureRequestApiClient } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -93,7 +93,7 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4 text-xs">
           <section className="flex flex-col gap-1.5">
-            <p data-testid="picture-request-prompt" className="max-h-40 overflow-y-auto rounded-md bg-muted/50 px-3 py-2 break-words whitespace-pre-wrap text-foreground">{prompt}</p>
+            <p {...part('well')} data-testid="picture-request-prompt" className="max-h-40 overflow-y-auto rounded-md bg-muted/50 px-3 py-2 break-words whitespace-pre-wrap text-foreground">{prompt}</p>
             <div className="flex items-center justify-between gap-3 text-muted-foreground">
               <span data-testid="picture-request-size" className="tabular-nums">
                 {request.size != null ? `${String(request.size.width)} × ${String(request.size.height)} px` : tr('pictureRequest.anySize')}
@@ -129,6 +129,7 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
             )}
             <Button variant="secondary" size="xs" testId="picture-request-choose" disabled={sending} onClick={() => { fileInput.current?.click(); }}>{tr('pictureRequest.choose')}</Button>
             <input
+              {...part('field')}
               ref={fileInput}
               type="file"
               accept={ACCEPTED}
@@ -143,6 +144,7 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
               <div className="flex flex-wrap gap-2">
                 {watched.map((file) => (
                   <button
+                    {...part('chip', { state: { pressed: choice?.kind === 'watched' && choice.name === file.name } })}
                     key={file.name}
                     type="button"
                     data-testid={`picture-request-watched-${file.name}`}

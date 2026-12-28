@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { UserQuestion } from '@prometheon/contracts';
-import { TextWithPictures, useAttachmentHost } from '@prometheon/ui';
+import { TextWithPictures, part, useAttachmentHost } from '@prometheon/ui';
 
 /** The questions the person answered themself, among `questions`. */
 export function personAnswered(questions: readonly UserQuestion[]): readonly UserQuestion[] {
@@ -18,7 +18,7 @@ export function PersonAnswers(props: { readonly questions: readonly UserQuestion
   return (
     <ul data-testid={props.testId} className="space-y-1.5">
       {answered.map((question) => (
-        <li key={question.id} className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs">
+        <li {...part('panel')} key={question.id} className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs">
           <p className="whitespace-pre-wrap break-words text-2xs text-muted-foreground">{question.prompt_text}</p>
           <TextWithPictures text={question.answer ?? ''} pictureUrl={pictureUrl} className="mt-1 text-foreground" testId={`${props.testId}-${question.id}`} />
         </li>

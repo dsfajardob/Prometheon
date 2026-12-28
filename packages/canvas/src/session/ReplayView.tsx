@@ -6,7 +6,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
-import { Button, Icon, SectionHeading, useI18n } from '@prometheon/ui';
+import { Button, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
 import { formatBoardColumnLabel, formatClockTime, formatSubRunState, formatSubRunTitle } from './sessionFormatters';
@@ -271,6 +271,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
         </Button>
 
         <input
+          {...part('field')}
           type="range"
           min={0}
           max={100}
@@ -295,9 +296,10 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           {formatClockTime(frames === null ? snapshot.currentTimestampMs : atMs)}
         </span>
 
-        <div role="group" aria-label={tr('replay.speed')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
+        <div {...part('toggle-group')} role="group" aria-label={tr('replay.speed')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
           {REPLAY_SPEEDS.map((s) => (
             <button
+              {...part('toggle-item', { state: { pressed: speed === s } })}
               key={s}
               type="button"
               data-testid={`replay-speed-${String(s)}`}
@@ -312,7 +314,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       </div>
 
       {stored !== null ? (
-        <section data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-2xs">
+        <section {...part('panel')} data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-2xs">
           <div>
             <SectionHeading title={tr('flowGraph.toolbar.nodes')} count={stored.nodes.size} className="mb-1" />
             <ul className="space-y-1">
@@ -393,9 +395,10 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       {/* Split panel */}
       <div className="grid grid-cols-12 gap-5">
         {/* Left: Visual Session Graph mini-map */}
-        <div className="relative col-span-8 min-h-[420px] overflow-hidden rounded-lg border border-border bg-canvas p-4">
-          <div className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-pop backdrop-blur-md">
+        <div {...part('graph-canvas')} className="relative col-span-8 min-h-[420px] overflow-hidden rounded-lg border border-border bg-canvas p-4">
+          <div {...part('hud')} className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-pop backdrop-blur-md">
             <button
+              {...part('button', { variant: 'ghost', size: 'xs' })}
               type="button"
               onClick={() => {
                 setZoomScale(1);
@@ -407,6 +410,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             </button>
             <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               type="button"
               aria-label={tr('graph.zoomOut')}
               onClick={() => {
@@ -420,6 +424,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               {`${String(Math.round(zoomScale * 100))}%`}
             </span>
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               type="button"
               aria-label={tr('graph.zoomIn')}
               onClick={() => {
@@ -438,7 +443,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             }}
             className="flex flex-wrap items-center gap-3 pt-12"
           >
-            <div className="flex h-8 w-14 items-center justify-center rounded-lg border border-border bg-card text-3xs text-muted-foreground shadow-card">
+            <div {...part('node-card', { variant: 'standard', kind: 'start' })} className="flex h-8 w-14 items-center justify-center rounded-lg border border-border bg-card text-3xs text-muted-foreground shadow-card">
               <Icon name="play" className="mr-1 h-2.5 w-2.5" />
             </div>
 
@@ -462,7 +467,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                   </div>
 
                   {entry.turn.human_gate ? (
-                    <div className="mt-2 flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-3xs text-muted-foreground">
+                    <div {...part('chip')} className="mt-2 flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-3xs text-muted-foreground">
                       <Icon name="user" className="h-3 w-3" />
                       <span>{tr('newSession.humanGate')}</span>
                     </div>
@@ -470,6 +475,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {entry.turn.agents.map((exec) => (
                         <div
+                          {...part('chip')}
                           key={`${entry.turn.id}-${exec.agent_name}`}
                           onMouseEnter={() => {
                             setHoveredAgent(
@@ -500,7 +506,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                 {idx === snapshot.turns.length - 1 ? (
                   <>
                     <span className="h-px w-4 bg-border-strong" />
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-card">
+                    <div {...part('node-card', { variant: 'standard', kind: 'end' })} className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-card">
                       <Icon name="square" className="h-3 w-3" />
                     </div>
                   </>
@@ -510,7 +516,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           </div>
 
           {hoveredAgent !== null ? (
-            <div className="mt-4 inline-block rounded-md border border-border bg-popover px-2.5 py-1 text-2xs text-popover-foreground shadow-pop">
+            <div {...part('tooltip')} className="mt-4 inline-block rounded-md border border-border bg-popover px-2.5 py-1 text-2xs text-popover-foreground shadow-pop">
               {hoveredAgent}
             </div>
           ) : null}
