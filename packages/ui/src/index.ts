@@ -248,12 +248,17 @@ export {
   NodeStatusBadge,
   QuotaStatusBadge,
   RunStatusBadge,
+  STATUS_GLYPH_FAMILIES,
+  STATUS_SHAPES,
+  StatusGlyph,
   StatusIndicator,
 } from './StatusBadge';
 export type {
   NodeStatusBadgeProps,
   QuotaStatusBadgeProps,
   RunStatusBadgeProps,
+  StatusGlyphFamily,
+  StatusGlyphProps,
   StatusIndicatorProps,
   StatusShape,
   UiNodeStatus,

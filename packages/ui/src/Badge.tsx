@@ -16,6 +16,8 @@ export type BadgeVariant = 'default' | 'secondary' | 'outline' | 'destructive';
 export interface BadgeProps {
   readonly tone?: BadgeTone | undefined;
   readonly variant?: BadgeVariant | undefined;
+  /** Optional part attributes override (e.g. `part('status', { status })` for status badges). */
+  readonly part?: PartAttributes<'badge'> | PartAttributes<'status'> | undefined;
   readonly children: ReactNode;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
@@ -73,11 +75,11 @@ function badgePart(variant: BadgeVariant | undefined, tone: BadgeTone): PartAttr
 }
 
 export function Badge(props: BadgeProps): ReactElement {
-  const { tone = 'neutral', variant, children, className, testId, title } = props;
+  const { tone = 'neutral', variant, part: partOverride, children, className, testId, title } = props;
 
   return (
     <span
-      {...badgePart(variant, tone)}
+      {...(partOverride ?? badgePart(variant, tone))}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       {...(title !== undefined ? { title } : {})}
       className={cn(
