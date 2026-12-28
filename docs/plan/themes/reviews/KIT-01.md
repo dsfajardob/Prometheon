@@ -186,3 +186,29 @@ Notes, none blocking:
 - The names `appearance.effects` and `data-effects` are the driver's guess; the spec has neither. Fix them in the driver when CONTRACT-02 names them.
 - The inspector on 06 asks `/api/invocations/<id>/prompt-parts` of a running invocation and gets 404, four times a run. That is the app's, for the gap log.
 - The driver also relies on three `localStorage` keys (`prometheon.theme.v1`, `prometheon.notifications.asked.v1`, `prometheon.flowWorkspaces.v1`) and on the test ids in `screens.mjs`. If one is renamed, the screen fails with its name in the message.
+
+## Final check (dc261416)
+
+Checked 2026-12-27: the delta `git diff 0e1f6de9 dc261416` (3 files, +42 −22: the driver, `page-clock.mjs`, `screens.mjs`), the retakes `run45a` and `run45b` (04 and 05), and three captures taken here with dev's `capture.sh` (no `CAPTURE_PORTS`, the task worktree as the checkout, the scratch folder as the out folder): all ten screens at this tip, the previous tip on 04 and 05, and one run that asks for a pack this core cannot show. Ports were free and no process was left after each.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| KIT-01 | `dc261416` | **PASS** |
+
+Scope: 7 files against dev, +1788, all owned. The gate stays the orchestrator's.
+
+| Finding | Result |
+|---|---|
+| F1, the id stand-ins recolor the terminal | **Closed.** The walker rejects text inside `style`, `script`, `noscript` and `template` (`page-clock.mjs:150-152`). On 05 the terminal's text is `rgb(241,243,247)` on dark and `rgb(17,19,24)` on light, the palette's foreground, in both retakes and in the full run. Taken in the same setup, the previous tip and this one differ on 05 only inside the terminal's text (19,361 pixels within x 1043 to 1410, y 546 to 810, plus one stray pixel in one of the four files), and on 04 by three pixels in light and none in dark. |
+| F2, 04's landmark | **Closed.** 04 now waits for the edge `edge-next-round` with its class and its "next round" label, and for `timeline-next-round-connector` (`screens.mjs:56-59`). |
+| F3, a look that is not shown | **Closed, tried.** `THEME_PACK=kiln` on this core: "STOPPED … cannot be shown", `result: FAILED` in `console.txt`, exit 1 from the driver and from `capture.sh`; the forty pictures and the manifest of the run before stayed as they were. `THEME_DIRS` and `THEME_EFFECTS` stop the same way, before the folder is known (read, not run). |
+| F4, `problems` unmasked | **Closed.** Problems, failed screens and the stop reason pass through the privacy list, longest value first, and carry the label in place of the value. Probe on made-up values: a `/@fs/` address, a stack, a name with its email, and an ordinary address left alone, four of four. |
+| 60 s limits | A daemon call aborts after 60 s; a browser call that gets no answer fails after 60 s. |
+
+**All ten screens at this tip:** 40 of 40 pictures, exit 0, four "problems" (the app's 404 on `prompt-parts`, as before). Against the retakes: the same on 04 and 05 (3 identical, 5 within the tolerance). Against `runA` of the fix check: 36 the same (29 identical, 7 within the tolerance); only the four pictures of 05 differ, as they must.
+
+Notes, none blocking:
+
+1. **05 sat half a pixel lower in `runA` and `runB`** than in every run since: the editor's offset is `136.244px` there and `135.744px` in `run45a`, `run45b` and the three runs here, the previous tip included. So this fix did not move it, and the cause was not found. The manifest records the offset for this case: if 05 alone fails `--same` by tens of thousands of pixels, compare `viewport` in the two manifests first. Take a before and an after in one sitting. A later hardening could do the one-pixel resize before the editor's Fit, or fit twice.
+2. A crash of the driver itself prints a Node stack, with the checkout path, into `work/drive.log`, and `capture.sh` shows its last lines. That stays in the scratch folder.
+3. Notes 1 to 3 and the orchestrator's items of the fix check stand: sheets stay in the scratch folder, §F.6 names the tolerance and `--same`, `appearance.effects` and `data-effects` wait for CONTRACT-02.
