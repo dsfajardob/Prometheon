@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import type { PluginViewData, PluginViewSection } from '@prometheon/contracts';
-import { Badge, cn, useI18n } from '@prometheon/ui';
+import { Badge, cn, formatNumber, useI18n } from '@prometheon/ui';
 import { ChevronRight } from 'lucide-react';
 import { CallBar, InlineSlot } from './viewParts';
 
 type StackData = Extract<PluginViewData, { kind: 'stack' }>;
+
+const MAX_STACK_SECTIONS = 100;
 
 /** How a stack draws the view of each of its sections (the renderer's own body). */
 export type PluginViewBodyComponent = ComponentType<{ readonly data: PluginViewData; readonly place: string }>;
@@ -50,11 +52,18 @@ function Section(props: { readonly section: PluginViewSection; readonly place: s
 
 /** Views under one another, each with its own heading and buttons; a folded one opens on demand. */
 export function StackView(props: { readonly data: StackData; readonly place: string; readonly Body: PluginViewBodyComponent }): ReactElement {
+  const { locale, t } = useI18n();
+  const shown = props.data.sections.slice(0, MAX_STACK_SECTIONS);
   return (
     <div className="space-y-6" data-testid="plugin-view-stack">
-      {props.data.sections.map((section, i) => (
+      {shown.map((section, i) => (
         <Section key={i} section={section} index={i} place={`${props.place}/s${String(i)}`} Body={props.Body} />
       ))}
+      {props.data.sections.length > MAX_STACK_SECTIONS ? (
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {t('pluginView.showing', { shown: formatNumber(MAX_STACK_SECTIONS, locale), total: formatNumber(props.data.sections.length, locale) })}
+        </p>
+      ) : null}
     </div>
   );
 }

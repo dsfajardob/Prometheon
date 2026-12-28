@@ -113,8 +113,8 @@ export function ScopedPluginSlot(props: {
     () => pluginRows(installed, entries).map(({ entry, scope: s }) => ({ entry, effective: s.effective })), [installed, entries],
   );
   const createHost = useCallback(
-    (entry: PluginListEntry): PluginHostApi => createPluginHostApi(resolveApiBaseUrl(), entry.manifest.plugin_id, projectId, () => undefined, refreshTick),
-    [projectId, refreshTick],
+    (entry: PluginListEntry): PluginHostApi => createPluginHostApi(resolveApiBaseUrl(), entry.manifest.plugin_id, projectId, () => undefined, refreshTick, scope),
+    [projectId, refreshTick, scope],
   );
   if (selectPluginSurfaces(sources, slot, scope).length === 0) return null;
   return <div className={className}><PluginSlotHost slot={slot} scope={scope} plugins={sources} createHost={createHost} /></div>;

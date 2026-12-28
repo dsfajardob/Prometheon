@@ -3,7 +3,8 @@ import type { PluginActionCall, PluginBadge, PluginFormField, PluginListEntry, P
 import { createPluginRegistry } from './plugins';
 import type { NodeKindTag, NodePlugin } from './plugins';
 import {
-  PluginViewUnreadable, parsePluginActionAnswer, parsePluginViewData, parsePluginViewText, pluginCharCount, pluginPatternFlags, selectPluginSurfaces,
+  PluginViewUnreadable, parsePluginActionAnswer, parsePluginViewData, parsePluginViewText, pluginActionScope, pluginCharCount, pluginPatternFlags,
+  readPluginHostRefusal, resolvePluginDataFile, selectPluginSurfaces,
 } from './pluginSurfaces';
 import type { PluginSurfaceScope, PluginSurfaceSource, PluginUiPlugin } from './pluginSurfaces';
 
@@ -252,5 +253,19 @@ describe('the one view reader (D-094)', () => {
     // A field that does not fit is left out; a view that does not is not drawn.
     expect(parsePluginActionAnswer(text({ message: 3, tone: 'loud' }), false)).toMatchObject({ message: null, tone: null });
     expect(unreadable(() => parsePluginActionAnswer(text({ view: { kind: 'chart' } }), true))).toBe('shape');
+  });
+
+  it('fills data_file placeholders from scope, refuses missing or unsafe ids, and builds action scopes', () => {
+    expect(resolvePluginDataFile('views/path/{run_id}.json', { kind: 'inspector', workspace: '/w', nodeId: 'n_1', runId: 'run_42' })).toBe('views/path/run_42.json');
+    expect(resolvePluginDataFile('views/turn/{turn_id}/knowledge.json', { kind: 'session', workspace: '/w', sessionId: 'ses_1', view: 'turn', turnId: 'trn_7' })).toBe('views/turn/trn_7/knowledge.json');
+    expect(resolvePluginDataFile('views/agent/{agent_id}.json', { kind: 'agent', workspace: '/w', agentId: 'agt_a-1' })).toBe('views/agent/agt_a-1.json');
+    expect(resolvePluginDataFile('views/path/{run_id}.json', { kind: 'inspector', workspace: '/w', nodeId: 'n_1' })).toBeNull();
+    expect(resolvePluginDataFile('views/path/{run_id}.json', { kind: 'inspector', workspace: '/w', nodeId: 'n_1', runId: '../escape' })).toBeNull();
+    expect(resolvePluginDataFile('views/static.json', { kind: 'app' })).toBe('views/static.json');
+    expect(pluginActionScope({ kind: 'session', workspace: '/w', sessionId: 'ses_1', view: 'turn', turnId: 'trn_1', runId: 'run_1' })).toEqual({ session_id: 'ses_1', turn_id: 'trn_1', run_id: 'run_1' });
+    expect(pluginActionScope({ kind: 'app' })).toEqual({});
+    expect(readPluginHostRefusal({ hostRefusal: { code: 'preflight_changed', preflight_hash: 'h2' } })).toEqual({ code: 'preflight_changed', preflight_hash: 'h2' });
+    expect(readPluginHostRefusal({ hostRefusal: { code: 'target_changed' } })).toEqual({ code: 'target_changed' });
+    expect(readPluginHostRefusal(new Error('plain'))).toBeNull();
   });
 });

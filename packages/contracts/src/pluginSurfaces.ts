@@ -8,21 +8,30 @@
 import type { ComponentType } from 'react';
 import type {
   AgentId,
+  Blake3Hash,
   EffectivePlugin,
   NodeId,
   PluginActionAnswer,
   PluginActionCall,
+  PluginActionScope,
   PluginBadge,
   PluginConfirm,
   PluginFormField,
   PluginFormFieldKind,
   PluginFormOption,
+  PluginHostRefusal,
   PluginId,
   PluginKeyValue,
   PluginListEntry,
   PluginMatrixCell,
   PluginMetric,
+  PluginProposalId,
   PluginProposalStatus,
+  PluginProposalView,
+  PluginRunBatchEvent,
+  PluginRunBatchId,
+  PluginRunBatchView,
+  PluginRunOutput,
   PluginSessionView,
   PluginSlot,
   PluginSurfaceDef,
@@ -51,20 +60,39 @@ export type PluginSurfaceScope =
   | { readonly kind: 'inspector'; readonly workspace: string; readonly nodeId: NodeId; readonly runId?: string | undefined }
   | { readonly kind: 'agent'; readonly workspace: string | null; readonly agentId: AgentId };
 
+/** What a `runs` view asks the host about one plugin's run batches in this project. */
+export interface PluginHostRunsApi {
+  readonly listBatches: (query?: { readonly group?: string | null; readonly openOnly?: boolean }) => Promise<readonly PluginRunBatchView[]>;
+  readonly getBatch: (batchId: PluginRunBatchId) => Promise<PluginRunBatchView>;
+  readonly confirmBatch: (batchId: PluginRunBatchId, confirmedPreflightHash: Blake3Hash) => Promise<PluginRunBatchView>;
+  readonly declineBatch: (batchId: PluginRunBatchId) => Promise<PluginRunBatchView>;
+  readonly cancelBatch: (batchId: PluginRunBatchId) => Promise<PluginRunBatchView>;
+  readonly getRunOutput?: ((batchId: PluginRunBatchId, key: string) => Promise<PluginRunOutput>) | undefined;
+  readonly subscribeBatch?: ((batchId: PluginRunBatchId, onEvent: (event: PluginRunBatchEvent) => void) => () => void) | undefined;
+}
+
+/** What a `proposals` view asks the host about one plugin's proposals in this project. */
+export interface PluginHostProposalsApi {
+  readonly listProposals: (query?: { readonly group?: string | null; readonly status?: PluginProposalStatus | null }) => Promise<readonly PluginProposalView[]>;
+  readonly acceptProposal: (proposalId: PluginProposalId, editedValue?: string | null) => Promise<PluginProposalView>;
+  readonly refuseProposal: (proposalId: PluginProposalId) => Promise<PluginProposalView>;
+  readonly undoProposal: (proposalId: PluginProposalId) => Promise<PluginProposalView>;
+}
+
 /**
  * What a surface may ask of the host, bound by the canvas to one plugin and one scope. Every
  * function is injected: none fetches by itself, so `nodes`, `ui` and `inspectors` never reach
  * the domain package (HC6).
  */
 export interface PluginHostApi {
-  /** Reads a surface's data file. A read only: it never starts the plugin. */
-  readonly loadData: (surface: PluginSurfaceDef) => Promise<PluginViewData>;
+  /** Reads a surface's data file (`null` when absent or a scope placeholder has no id here). A read only: it never starts the plugin. */
+  readonly loadData: (surface: PluginSurfaceDef, scope?: PluginSurfaceScope) => Promise<PluginViewData | null>;
   /** Reads a declared JSON data file (relative to plugin data dir); `null` when absent (404). */
   readonly loadJson?: ((relPath: string) => Promise<Value | null>) | undefined;
   /** Bumps when a project run finishes so compiled plugin panels can refresh read-only data. */
   readonly refreshTick?: number | undefined;
   /** Runs a declared action on an explicit click; bounded and recorded by the host (D-078). */
-  readonly runAction: (actionId: string, args: Value) => Promise<PluginToolResult>;
+  readonly runAction: (actionId: string, args: Value, scope?: PluginSurfaceScope) => Promise<PluginToolResult>;
   /** Reads the plugin's trace for this scope (`inspector_trace`). */
   readonly loadTraces: () => Promise<readonly PluginTraceStep[]>;
   /** Moves to another surface of the same plugin, by `PluginSurfaceDef::id`. */
@@ -74,6 +102,125 @@ export interface PluginHostApi {
    * the user may choose here. The plugin never reads the list. Left out, nothing can be picked.
    */
   readonly listChoices?: ((request: PluginChoiceRequest) => Promise<readonly PluginChoice[]>) | undefined;
+  /** The host's own run-batch routes for `runs` views (D-093). */
+  readonly runs?: PluginHostRunsApi | undefined;
+  /** The host's own proposal routes for `proposals` views (D-093). */
+  readonly proposals?: PluginHostProposalsApi | undefined;
+}
+
+const SAFE_SCOPE_ID = /^[A-Za-z0-9_-]+$/u;
+const DATA_FILE_PLACEHOLDER = /\{(run_id|node_id|session_id|turn_id|agent_id)\}/gu;
+
+/** The ids a surface's scope carries, for filling `data_file` placeholders and action `scope`. */
+export function pluginActionScope(scope: PluginSurfaceScope): PluginActionScope {
+  switch (scope.kind) {
+    case 'app':
+    case 'project':
+      return {};
+    case 'session':
+      return {
+        session_id: scope.sessionId,
+        ...(scope.turnId != null ? { turn_id: scope.turnId } : {}),
+        ...(scope.runId != null ? { run_id: scope.runId } : {}),
+      };
+    case 'inspector':
+      return {
+        node_id: scope.nodeId,
+        ...(scope.runId != null ? { run_id: scope.runId } : {}),
+      };
+    case 'agent':
+      return { agent_id: scope.agentId };
+    default:
+      return scope satisfies never;
+  }
+}
+
+/**
+ * Fills `{run_id}`, `{node_id}`, `{session_id}`, `{turn_id}` and `{agent_id}` in a surface's
+ * `data_file` from its scope (`docs/PLUGINS.md` §6.5). An id must hold letters, digits, `-` and
+ * `_` only; returns `null` when a named placeholder is missing in this scope or unsafe.
+ */
+export function resolvePluginDataFile(template: string, scope: PluginSurfaceScope): string | null {
+  const ids = pluginActionScope(scope);
+  const byName: Readonly<Record<string, string | null | undefined>> = {
+    run_id: ids.run_id,
+    node_id: ids.node_id,
+    session_id: ids.session_id,
+    turn_id: ids.turn_id,
+    agent_id: ids.agent_id,
+  };
+  let missing = false;
+  const resolved = template.replace(DATA_FILE_PLACEHOLDER, (_match, name: string): string => {
+    const id = byName[name];
+    if (typeof id !== 'string' || !SAFE_SCOPE_ID.test(id)) {
+      missing = true;
+      return '';
+    }
+    return id;
+  });
+  return missing ? null : resolved;
+}
+
+/** Reads the typed `PluginHostRefusal` carried by a host API error (`PluginHostApiError`), or `null`. */
+export function readPluginHostRefusal(err: unknown): PluginHostRefusal | null {
+  if (typeof err !== 'object' || err === null || !('hostRefusal' in err)) return null;
+  const candidate: unknown = err.hostRefusal;
+  if (typeof candidate !== 'object' || candidate === null || !('code' in candidate) || typeof candidate.code !== 'string') return null;
+  switch (candidate.code) {
+    case 'ticket_refused':
+    case 'plugin_not_enabled':
+    case 'wrong_caller':
+    case 'unknown_batch':
+    case 'unknown_run':
+    case 'unknown_target':
+    case 'target_changed':
+    case 'too_many_pending':
+    case 'unknown_proposal':
+      return { code: candidate.code };
+    case 'preflight_changed':
+      return 'preflight_hash' in candidate && typeof candidate.preflight_hash === 'string'
+        ? { code: 'preflight_changed', preflight_hash: candidate.preflight_hash }
+        : null;
+    case 'invalid':
+      return 'field' in candidate && typeof candidate.field === 'string' && 'reason' in candidate && typeof candidate.reason === 'string'
+        ? { code: 'invalid', field: candidate.field, reason: candidate.reason }
+        : null;
+    case 'secret_found':
+      return 'field' in candidate && typeof candidate.field === 'string' && 'pattern_id' in candidate && typeof candidate.pattern_id === 'string'
+        ? { code: 'secret_found', field: candidate.field, pattern_id: candidate.pattern_id }
+        : null;
+    case 'over_limits':
+      return 'limits' in candidate && Array.isArray(candidate.limits)
+        ? { code: 'over_limits', limits: candidate.limits.filter((l): l is 'runs' | 'tokens' | 'cost' => l === 'runs' || l === 'tokens' || l === 'cost') }
+        : null;
+    case 'grant_missing':
+      return 'grant' in candidate && (candidate.grant === 'runs.start' || candidate.grant === 'records.read' || candidate.grant === 'definitions.propose')
+        ? { code: 'grant_missing', grant: candidate.grant }
+        : null;
+    case 'too_many_runs':
+      return 'asked' in candidate && typeof candidate.asked === 'number' && 'allowed' in candidate && typeof candidate.allowed === 'number'
+        ? { code: 'too_many_runs', asked: candidate.asked, allowed: candidate.allowed }
+        : null;
+    case 'not_reserved':
+      return 'key' in candidate && typeof candidate.key === 'string'
+        ? { code: 'not_reserved', key: candidate.key }
+        : null;
+    case 'batch_open':
+      return 'batch_id' in candidate && typeof candidate.batch_id === 'string'
+        ? { code: 'batch_open', batch_id: candidate.batch_id }
+        : null;
+    case 'agent_not_runnable':
+      return 'agent_id' in candidate && typeof candidate.agent_id === 'string'
+        ? { code: 'agent_not_runnable', agent_id: candidate.agent_id }
+        : null;
+    case 'proposal_state':
+      return 'status' in candidate && (
+        candidate.status === 'pending' || candidate.status === 'accepted' || candidate.status === 'accepted_after_edit'
+        || candidate.status === 'refused' || candidate.status === 'undone'
+      ) ? { code: 'proposal_state', status: candidate.status } : null;
+    default:
+      return null;
+  }
 }
 
 /** What one picker of a form asks the host for. */

@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   CardId,
   HarnessId,
   OpenGate,
+  PluginHostRunsApi,
+  PluginRunBatchView,
+  Project,
   ProjectId,
   Session,
   SessionId,
@@ -13,6 +16,7 @@ import type {
 import {
   Spec002ApiError,
   createLimitsApiClient,
+  createPluginHostApiClient,
   findGateForAttention,
   selectAttentionCount,
   specCheckWaits,
@@ -23,8 +27,9 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient } from '@prometheon/domain';
-import { Button, SectionHeading, formatRelativeTime, useI18n } from '@prometheon/ui';
+import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient, PluginHostApiClient } from '@prometheon/domain';
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, SectionHeading, formatNumber, formatRelativeTime, useI18n } from '@prometheon/ui';
+import { RunBatchCard } from '@prometheon/inspectors';
 import { resolveApiBaseUrl } from '../origin';
 import { rememberSession } from '../session/SessionTreeBreadcrumb';
 
@@ -145,22 +150,32 @@ function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: rea
 
 export interface NeedsYouSectionProps {
   readonly sessions: readonly Session[];
+  readonly projects?: readonly Project[] | undefined;
   readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
   readonly onOpenProject: (projectId: ProjectId) => void | Promise<void>;
   /** Decides a gate, goes on with a turn or retries it; without it the session store does. */
   readonly onResolveAttention?: ((item: AttentionRow, decision: AttentionResolutionDecision) => void | Promise<void>) | undefined;
   /** Tries a held CLI now; without it one is made for the daemon's address. */
   readonly limitsClient?: LimitsApiClient | undefined;
+  /** Reads and settles plugin run batches waiting for confirmation; without it one is made for the daemon's address. */
+  readonly pluginHostClient?: PluginHostApiClient | undefined;
   /** Opens the dialog of a wanted picture; without it the row opens its session. */
   readonly onHandInPicture?: ((item: AttentionRow) => Promise<void>) | undefined;
 }
 
+interface PendingPluginBatch {
+  readonly project: Project;
+  readonly batch: PluginRunBatchView;
+}
+
 /** "Needs you": what waits for the person, in the daemon's order, one button per row. */
 export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
-  const { sessions, onOpenSession, onOpenProject, onResolveAttention, limitsClient, onHandInPicture } = props;
+  const { sessions, onOpenSession, onOpenProject, onResolveAttention, limitsClient, pluginHostClient, onHandInPicture } = props;
   const items = useAttentionStore((state) => state.items);
   const notices = useAttentionStore((state) => state.notices);
   const count = useAttentionStore(selectAttentionCount);
+  const storeProjects = useProjectStore((state) => state.projects);
+  const projects = props.projects ?? storeProjects;
   const gates = useSessionStore((state) => state.gates) ?? [];
   const gateNotice = useSessionStore((state) => state.gateNotice);
   // On a cold start the workbench hands the daemon client to the store after this page's own
@@ -170,8 +185,35 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
     if (sessionClient !== null) void useSessionStore.getState().loadGates(sessionClient);
   }, [sessionClient]);
   useEffect(() => (): void => { useSessionStore.getState().clearGateNotice(); }, []);
+  const hostClient = useMemo(
+    () => pluginHostClient ?? (projects.length > 0 ? createPluginHostApiClient(resolveApiBaseUrl()) : null),
+    [pluginHostClient, projects.length],
+  );
+  const projectsKey = useMemo(() => projects.map((p) => p.id).join('\u0000'), [projects]);
+  const [loadedBatches, setLoadedBatches] = useState<{ readonly key: string; readonly items: readonly PendingPluginBatch[] }>({ key: '', items: [] });
+  const [reviewingBatch, setReviewingBatch] = useState<PendingPluginBatch | null>(null);
+  useEffect(() => {
+    if (hostClient === null || projects.length === 0) return undefined;
+    let live = true;
+    void Promise.all(
+      projects.map(async (project): Promise<PendingPluginBatch[]> => {
+        try {
+          const res = await hostClient.listAllRunBatches({ project_id: project.id, open_only: true });
+          return res.batches
+            .filter((b) => b.state === 'awaiting_confirmation')
+            .map((batch) => ({ project, batch }));
+        } catch {
+          return [];
+        }
+      }),
+    ).then((groups) => {
+      if (live) setLoadedBatches({ key: projectsKey, items: groups.flat() });
+    });
+    return (): void => { live = false; };
+  }, [hostClient, projects, projectsKey]);
+  const pendingBatches = projects.length === 0 || loadedBatches.key !== projectsKey ? [] : loadedBatches.items;
   const now = useMinuteNow();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [showAll, setShowAll] = useState<boolean>(false);
   // The rows whose button is working: only the pressed one, and never twice at once.
   const inFlight = useRef(new Set<string>());
@@ -349,18 +391,69 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
     );
   };
 
+  const reviewingPluginId = reviewingBatch?.batch.plugin_id ?? null;
+  const reviewingProjectId = reviewingBatch?.project.id ?? null;
+  const reviewingRunsApi = useMemo<Pick<PluginHostRunsApi, 'getBatch' | 'confirmBatch' | 'declineBatch' | 'cancelBatch' | 'subscribeBatch'> | null>(() => {
+    if (hostClient === null || reviewingPluginId === null || reviewingProjectId === null) return null;
+    return {
+      getBatch: (batchId) => hostClient.getRunBatch(reviewingPluginId, batchId, reviewingProjectId),
+      confirmBatch: (batchId, hash) => hostClient.confirmRunBatch(reviewingPluginId, batchId, { project_id: reviewingProjectId, confirmed_preflight_hash: hash }),
+      declineBatch: (batchId) => hostClient.declineRunBatch(reviewingPluginId, batchId, { project_id: reviewingProjectId }),
+      cancelBatch: (batchId) => hostClient.cancelRunBatch(reviewingPluginId, batchId, { project_id: reviewingProjectId }),
+      subscribeBatch: (batchId, onEvent) => hostClient.subscribeRunBatch(reviewingPluginId, batchId, reviewingProjectId, onEvent),
+    };
+  }, [hostClient, reviewingPluginId, reviewingProjectId]);
+
+  const totalCount = count + pendingBatches.length;
   const shown = showAll ? items : items.slice(0, MAX_ROWS);
   return (
     <section data-testid="home-section-needs-you" aria-label={t('palette.needsYou')} className="space-y-2">
-      <SectionHeading title={t('palette.needsYou')} count={count > 0 ? count : undefined} countTestId="home-needs-you-count" />
+      <SectionHeading title={t('palette.needsYou')} count={totalCount > 0 ? totalCount : undefined} countTestId="home-needs-you-count" />
       {gateNotice !== null && gates.some((g) => g.gate_id === gateNotice.gateId) ? (
         <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
       ) : null}
-      {items.length === 0 ? (
+      {items.length === 0 && pendingBatches.length === 0 ? (
         <p data-testid="home-needs-you-empty" className="text-[13px] text-muted-foreground">{t('home.needsYou.empty')}</p>
       ) : (
         <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
           {shown.map((item) => renderRow(item, false))}
+          {pendingBatches.map((entry) => {
+            const { batch, project } = entry;
+            const planned = batch.preflight.runs + batch.preflight.follow_up_runs;
+            const sentence = planned === 1
+              ? t('home.needsYou.pluginBatch.one', { plugin: batch.plugin_id, title: batch.title })
+              : t('home.needsYou.pluginBatch.other', { plugin: batch.plugin_id, count: formatNumber(planned, locale), title: batch.title });
+            return (
+              <li
+                key={`plugin-batch-${project.id}-${batch.batch_id}`}
+                data-testid={`attention-plugin-batch-item-${batch.batch_id}`}
+                className="flex items-center gap-3 px-4 py-3"
+                onKeyDown={(event): void => {
+                  if (event.key !== 'Enter') return;
+                  event.preventDefault();
+                  setReviewingBatch(entry);
+                }}
+              >
+                <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warning" />
+                <div className="min-w-0 flex-1 break-words">
+                  <p className="text-[13px] font-medium text-card-foreground">{sentence}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {project.name.length > 0 ? `${project.name} · ` : ''}
+                    <span className="tabular-nums">{formatAge(batch.requested_at_utc_ms, now)}</span>
+                  </p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="shrink-0"
+                  testId={`attention-plugin-batch-${batch.batch_id}`}
+                  onClick={(): void => { setReviewingBatch(entry); }}
+                >
+                  {t('home.needsYou.pluginBatch.action')}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       )}
       {shown.length < items.length ? (
@@ -370,6 +463,30 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
       ) : null}
       {/* What only informs follows the list, quieter, and is never counted. */}
       {notices.length > 0 ? <ul data-testid="home-needs-you-notices">{notices.map((item) => renderRow(item, true))}</ul> : null}
+      <Dialog open={reviewingBatch !== null} onOpenChange={(open): void => { if (!open) setReviewingBatch(null); }}>
+        <DialogContent testId="needs-you-plugin-batch-dialog" className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t('home.needsYou.pluginBatch.dialogTitle')}</DialogTitle>
+          </DialogHeader>
+          {reviewingBatch !== null && reviewingRunsApi !== null ? (
+            <div className="p-4">
+              <RunBatchCard
+                batch={reviewingBatch.batch}
+                api={reviewingRunsApi}
+                onUpdated={(next): void => {
+                  setReviewingBatch((prev) => (prev === null ? null : { ...prev, batch: next }));
+                  setLoadedBatches((prev) => ({
+                    key: prev.key,
+                    items: next.state === 'awaiting_confirmation'
+                      ? prev.items.map((e) => (e.batch.batch_id === next.batch_id ? { ...e, batch: next } : e))
+                      : prev.items.filter((e) => e.batch.batch_id !== next.batch_id),
+                  }));
+                }}
+              />
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

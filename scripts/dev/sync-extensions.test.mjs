@@ -157,7 +157,7 @@ function createFixtureRoot(baseDir) {
   return { pluginDir, langDir };
 }
 
-test('helpers enforce loopback origins, pin comparison and manifest discovery', () => {
+void test('helpers enforce loopback origins, pin comparison and manifest discovery', () => {
   assert.equal(normalizeDevOrigin('http://127.0.0.1:8421/'), 'http://127.0.0.1:8421');
   assert.equal(normalizeDevOrigin('http://localhost:9000'), 'http://localhost:9000');
   assert.throws(() => normalizeDevOrigin('https://example.com'), /non-loopback/);
@@ -170,7 +170,7 @@ test('helpers enforce loopback origins, pin comparison and manifest discovery', 
   assert.equal(pinsEqual(null, { kind: 'content_hash', hash: 'a' }), false);
 });
 
-test('syncExtensions installs, skips unchanged, skips incompatible, updates on change, and gives no grants or enablement', async () => {
+void test('syncExtensions installs, skips unchanged, skips incompatible, updates on change, and gives no grants or enablement', async () => {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'prometheon-sync-ext-')));
   const dataDir = join(tmp, 'data');
   const siblingRoot = join(tmp, 'workspace');

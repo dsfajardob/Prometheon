@@ -1,8 +1,8 @@
 import { createContext, useContext } from 'react';
 import type { Context, ReactElement, ReactNode } from 'react';
 import type {
-  PluginActionCall, PluginBadge, PluginChoice, PluginChoiceRequest, PluginKeyValue, PluginMetric, PluginTone, PluginValueFormat,
-  PluginViewData, SpecDiffLineKind, Value,
+  PluginActionCall, PluginBadge, PluginChoice, PluginChoiceRequest, PluginHostProposalsApi, PluginHostRunsApi, PluginKeyValue, PluginMetric, PluginTone,
+  PluginValueFormat, PluginViewData, SpecDiffLineKind, Value,
 } from '@prometheon/contracts';
 import {
   ActionMenu, Badge, Button, DropdownMenuItem, cn, formatCurrency, formatDateTime, formatDurationShort, formatNumber, translate, useI18n,
@@ -41,6 +41,9 @@ export interface PluginViewActions {
   readonly renderView: (view: PluginViewData | null, place: string) => ReactNode;
   readonly checkPattern: PatternChecker;
   readonly listChoices?: ((request: PluginChoiceRequest) => Promise<readonly PluginChoice[]>) | undefined;
+  readonly runs?: PluginHostRunsApi | undefined;
+  readonly proposals?: PluginHostProposalsApi | undefined;
+  readonly onDataChanged?: (() => void) | undefined;
 }
 
 export const PluginViewActionsContext: Context<PluginViewActions | null> = createContext<PluginViewActions | null>(null);
@@ -145,21 +148,30 @@ export function CallButton(props: {
   );
 }
 
-/** The calls of one row, card or cell: the first as a button, the rest in a quiet menu (DESIGN §6). */
+const isDestructiveCall = (call: PluginActionCall): boolean =>
+  call.tone === 'danger' || call.confirm?.destructive === true;
+
+/**
+ * The calls of one row, card or cell: the first non-destructive call as a button, the rest
+ * (and every destructive call, even when listed first) in a quiet menu (DESIGN §6).
+ */
 export function CallBar(props: { readonly calls: readonly PluginActionCall[] | null | undefined; readonly place: string; readonly title: string }): ReactElement | null {
   const ctx = usePluginViewActions();
   const { t } = useI18n();
-  const [first, ...rest] = props.calls ?? [];
-  if (first === undefined) return null;
+  const calls = props.calls ?? [];
+  if (calls.length === 0) return null;
+  const primaryIndex = calls.findIndex((c) => !isDestructiveCall(c));
+  const primary = primaryIndex >= 0 ? calls[primaryIndex] : undefined;
+  const menu = primaryIndex >= 0 ? calls.filter((_, i) => i !== primaryIndex) : calls;
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      <CallButton call={first} place={props.place} />
-      {rest.length > 0 ? (
+      {primary !== undefined ? <CallButton call={primary} place={props.place} /> : null}
+      {menu.length > 0 ? (
         <ActionMenu ariaLabel={t('pluginView.moreActions', { title: props.title })}>
-          {rest.map((c, i) => (
+          {menu.map((c, i) => (
             <DropdownMenuItem
               key={i}
-              destructive={c.tone === 'danger'}
+              destructive={isDestructiveCall(c)}
               disabled={ctx === null || ctx.busy || c.disabled_reason != null}
               testId={`plugin-call-${c.action}`}
               onSelect={(): void => { if (ctx !== null) void ctx.run(c, props.place); }}

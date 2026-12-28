@@ -307,7 +307,7 @@ function FieldControl(props: FieldProps): ReactElement {
         className: cn(kind.mono === true && 'font-mono'),
       };
       control = kind.multiline === true
-        ? <Textarea {...common} rows={kind.rows ?? 4} onChange={(e): void => { set(e.currentTarget.value); }} />
+        ? <Textarea {...common} rows={Math.min(Math.max(kind.rows ?? 4, 1), 24)} onChange={(e): void => { set(e.currentTarget.value); }} />
         : <Input {...common} onChange={(e): void => { set(e.currentTarget.value); }} />;
       if (kind.compare_to != null) {
         const changed = lineDiff(kind.compare_to, text).filter((l) => l.kind !== 'context');

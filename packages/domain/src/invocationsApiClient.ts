@@ -10,6 +10,11 @@ import { parseReportedTokens } from './usageApiClient';
 export interface InvocationsApiClient {
   /** `GET /api/invocations/{id}`: the stored record of a finished invocation. */
   readonly getInvocation: (invocationId: string) => Promise<InvocationRecord>;
+  /** `GET /api/projects/{id}/invocations`: recent non-demo invocations of one project, newest first. */
+  readonly listProjectInvocations?: ((
+    projectId: string,
+    opts?: { readonly agentId?: string | null; readonly limit?: number },
+  ) => Promise<readonly InvocationRecord[]>) | undefined;
   readonly listToolCalls: (invocationId: string) => Promise<readonly ToolCallRecord[]>;
   /** The CAS route that serves the full bytes of a result kept outside its row. */
   readonly blobUrl: (hash: Blake3Hash) => string;
@@ -154,6 +159,17 @@ export function createInvocationsApiClient(baseUrl: string): InvocationsApiClien
       { method: 'GET' },
       (raw) => parseInvocationRecord(raw),
     ),
+    listProjectInvocations: (projectId, opts) => {
+      const params = new URLSearchParams();
+      if (opts?.agentId != null && opts.agentId.length > 0) params.set('agent_id', opts.agentId);
+      if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+      const q = params.toString();
+      return fetchJson(
+        `${base}/api/projects/${encodeURIComponent(projectId)}/invocations${q.length > 0 ? `?${q}` : ''}`,
+        { method: 'GET' },
+        (raw) => expectArray(raw, 'invocations').map((item, i) => parseInvocationRecord(item, `invocations[${String(i)}]`)),
+      );
+    },
     listToolCalls: (invocationId) => fetchJson(
       `${base}/api/invocations/${encodeURIComponent(invocationId)}/tool-calls`,
       { method: 'GET' },

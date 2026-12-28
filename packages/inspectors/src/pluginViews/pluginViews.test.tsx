@@ -241,11 +241,21 @@ describe('declared plugin views (1440x900)', () => {
     expect(screen.queryByTestId('plugin-inline-answer')).toBeNull();
   });
 
-  it('asks before a call that carries a confirmation, with its own words', async () => {
+  it('moves a destructive first call into the action menu and asks before running it (review C6-8)', async () => {
     const view: PluginViewData = {
-      kind: 'cards', cards: [{ title: 'Draft', actions: [{ action: 'go', label: 'Delete', tone: 'danger', confirm: { title: 'Delete the draft?', body: 'It cannot be restored.', confirm_label: 'Delete it', destructive: true } }] }],
+      kind: 'cards', cards: [{
+        title: 'Draft',
+        actions: [
+          { action: 'go', label: 'Delete', tone: 'danger', confirm: { title: 'Delete the draft?', body: 'It cannot be restored.', confirm_label: 'Delete it', destructive: true } },
+          { action: 'save', label: 'Inspect' },
+        ],
+      }],
     };
     const { runAction } = draw(view);
+    // The non-destructive call becomes the visible button; the destructive first call sits in the menu.
+    expect(await screen.findByTestId('plugin-call-save')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-call-go')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Draft' }));
     fireEvent.click(await screen.findByTestId('plugin-call-go'));
     expect(screen.getByText('Delete the draft?')).toBeTruthy();
     expect(screen.getByText('It cannot be restored.')).toBeTruthy();
@@ -253,6 +263,35 @@ describe('declared plugin views (1440x900)', () => {
     expect(screen.getByTestId('plugin-action-confirm-run').textContent).toBe('Delete it');
     fireEvent.click(screen.getByTestId('plugin-action-confirm-run'));
     await waitFor(() => { expect(runAction).toHaveBeenCalledWith('go', {}); });
+  });
+
+  it('caps large drawn arrays and clamps multiline form rows (review C6-7)', async () => {
+    const cardsView: PluginViewData = {
+      kind: 'cards',
+      cards: Array.from({ length: 205 }, (_, i) => ({ title: `Card ${String(i)}` })),
+    };
+    draw(cardsView);
+    const cardsEl = await screen.findByTestId('plugin-view-cards');
+    expect(cardsEl.children).toHaveLength(200);
+    expect(screen.getByText('Showing 200 of 205')).toBeTruthy();
+    cleanup();
+
+    const stackView: PluginViewData = {
+      kind: 'stack',
+      sections: Array.from({ length: 105 }, (_, i) => ({ title: `Sec ${String(i)}`, view: { kind: 'text', text: 'x' } })),
+    };
+    draw(stackView);
+    expect((await screen.findAllByTestId(/^plugin-stack-section-/)).length).toBe(100);
+    expect(screen.getByText('Showing 100 of 105')).toBeTruthy();
+    cleanup();
+
+    const formView: PluginViewData = {
+      kind: 'form',
+      submit: { action: 'save' },
+      fields: [field('notes', { type: 'text', multiline: true, rows: 999 })],
+    };
+    draw(formView);
+    expect((await screen.findByTestId('plugin-form-field-notes')).getAttribute('rows')).toBe('24');
   });
 
   it('draws a form\'s inline answer once inside a stack (review C6-1)', async () => {

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OpenGate, PauseReason, Session } from '@prometheon/contracts';
-import { Spec002ApiError, createSpec003ApiClient, useAttentionStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { OpenGate, PauseReason, PluginRunBatchView, Project, Session } from '@prometheon/contracts';
+import { Spec002ApiError, createPluginHostApiClient, createSpec003ApiClient, useAttentionStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { ActivityRow, AttentionRow, LimitsApiClient } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from './HomeOverviewPage';
@@ -236,5 +236,67 @@ describe('What happened on Home', () => {
     act(() => { useAttentionStore.setState({ activity: [] }); });
     expect(screen.queryByTestId('home-section-what-happened')).toBeNull();
     expect(screen.getByTestId('home-needs-you-empty').textContent).toBe('Nothing is waiting on you.');
+  });
+
+  it('lists a plugin run batch waiting for confirmation under Needs you and lets the user confirm it', async () => {
+    const project: Project = {
+      id: 'prj_lab', name: 'Prompt Repo', description: '', root_path: '/tmp/lab',
+      asset_output_subdir: 'outputs', linked_folders: [], core_instruction: '',
+      created_at_utc_ms: 1, updated_at_utc_ms: 1,
+    };
+    const waitingBatch: PluginRunBatchView = {
+      batch_id: 'prb_wait',
+      plugin_id: 'prompt-lab',
+      title: 'Greeting test',
+      state: 'awaiting_confirmation',
+      limits: { max_runs: 6 },
+      preflight: {
+        runs: 2,
+        follow_up_runs: 1,
+        runs_with_write_tools: 0,
+        runs_reading_records: 0,
+        runs_per_plan: [{ harness_id: 'ClaudeCode', plan_label: 'Pro', runs: 3 }],
+        estimated_tokens: { input_tokens: 500, output_tokens: 200 },
+        estimated_cost_usd: 0.05,
+        exceeded_limits: [],
+        preflight_hash: 'hash_wait',
+      },
+      runs: [{ key: 'c1', agent_id: 'agt_1', state: 'queued', starts: 0 }],
+      starts: 0,
+      spent_tokens: { input_tokens: 0, output_tokens: 0 },
+      requested_at_utc_ms: NOW,
+    };
+    const confirmRunBatch = vi.fn().mockResolvedValue({ ...waitingBatch, state: 'running', confirmed_at_utc_ms: NOW });
+    const hostClient = {
+      ...createPluginHostApiClient('http://daemon.test'),
+      listAllRunBatches: vi.fn().mockResolvedValue({ batches: [waitingBatch] }),
+      confirmRunBatch,
+      subscribeRunBatch: vi.fn(() => (): void => undefined),
+    };
+    render(
+      <NeedsYouSection
+        sessions={[]}
+        projects={[project]}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        pluginHostClient={hostClient}
+      />,
+    );
+
+    const rowEl = await screen.findByTestId('attention-plugin-batch-item-prb_wait');
+    expect(rowEl.textContent).toContain('prompt-lab wants to start 3 runs: Greeting test');
+    expect(rowEl.textContent).toContain('Prompt Repo');
+    expect(screen.getByTestId('home-needs-you-count').textContent).toBe('1');
+
+    fireEvent.click(screen.getByTestId('attention-plugin-batch-prb_wait'));
+    const dialog = await screen.findByTestId('needs-you-plugin-batch-dialog');
+    fireEvent.click(within(dialog).getByTestId('plugin-run-confirm-prb_wait'));
+    await waitFor(() => {
+      expect(confirmRunBatch).toHaveBeenCalledWith('prompt-lab', 'prb_wait', { project_id: 'prj_lab', confirmed_preflight_hash: 'hash_wait' });
+    });
+    // Once confirmed, the batch leaves Needs you.
+    await waitFor(() => {
+      expect(screen.queryByTestId('attention-plugin-batch-item-prb_wait')).toBeNull();
+    });
   });
 });
