@@ -375,15 +375,15 @@ export function lintSource(relPath, src, contract) {
   if (!isGeneratedFile(relPath)) {
     const exemptColor = EXEMPT_COLOR_FILES.has(relPath);
     const rules = [
-      [RE_RAW_PALETTE, 'raw palette utility'],
-      [RE_DARK_VARIANT, 'dark: variant'],
-      [RE_TRANSITION_ALL, 'transition-all'],
-      ...(exemptColor ? [] : [[RE_HEX_COLOR, 'hex color literal'], [RE_COLOR_FN, 'color function literal']]),
-      [RE_ARB_THEMABLE, 'arbitrary themable utility', (tok) => !RE_RELATIVE_EM.test(tok)],
+      { re: RE_RAW_PALETTE, reason: 'raw palette utility' },
+      { re: RE_DARK_VARIANT, reason: 'dark: variant' },
+      { re: RE_TRANSITION_ALL, reason: 'transition-all' },
+      ...(exemptColor ? [] : [{ re: RE_HEX_COLOR, reason: 'hex color literal' }, { re: RE_COLOR_FN, reason: 'color function literal' }]),
+      { re: RE_ARB_THEMABLE, reason: 'arbitrary themable utility', filter: (tok) => !RE_RELATIVE_EM.test(tok) },
     ];
     for (const s of strings) {
       if (!s.value) continue;
-      for (const [re, reason, filter] of rules) {
+      for (const { re, reason, filter } of rules) {
         re.lastIndex = 0;
         for (const m of s.value.matchAll(re)) if (!filter || filter(m[0])) violations.push({ file: relPath, line: lineAtOffset(lineStarts, s.start + m.index), rule: 'T1', message: `${reason}: ${m[0]}` });
       }
