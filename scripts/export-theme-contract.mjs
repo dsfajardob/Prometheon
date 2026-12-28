@@ -494,14 +494,28 @@ export function renderTypes(contract) {
       contract.graph.edge_state_order,
       'The edge states, lowest first: the paint of a later state lies over that of an earlier one.',
     ),
+    `/** The entry of \`graph.edges\` that holds for every kind, under the kinds of the same theme. */\nexport const THEME_EDGE_ALL = ${quote(contract.graph.edge_all.key)} as const;`,
+    mapConst(
+      'THEME_STEP_ORDER_STATES',
+      'Readonly<Record<string, readonly ThemeEdgeState[]>>',
+      Object.entries(contract.graph.step_order.states).map(([canvas, states]) => [
+        canvas,
+        `[${states.map(literal).join(', ')}]`,
+      ]),
+      'The states the host gives the step order line, per canvas.',
+    ),
     mapConst(
       'THEME_HOST_EDGES',
       'Readonly<Record<string, ThemeEdgeKind>>',
       Object.entries(contract.graph.host_edges.follows).map(([line, kind]) => [line, quote(kind)]),
-      'Lines of the canvas that are no kind of their own, each with the kind whose idle paint it takes.',
+      'Lines of the canvas that are no kind of their own, each with the kind it is drawn as.',
     ),
     unionType('ThemeEdgePath', keys(contract.graph.edge.path.forms), 'A shape an edge path can take.'),
-    unionType('ThemeEdgeArrow', contract.graph.edge.paint.arrow.values, 'An arrowhead.'),
+    unionType(
+      'ThemeEdgeArrow',
+      contract.graph.edge.paint.arrow.forms.shape.values,
+      'The shape of an arrowhead. Named alone it takes the color of the line.',
+    ),
     unionType('ThemePortShape', contract.graph.port.shape.values, 'The shape of a port inside its 14 px target.'),
     unionType(
       'ThemePortLit',

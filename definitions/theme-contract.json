@@ -2,7 +2,7 @@
   "version": 1,
   "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
   "changes": {
-    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture and what dim is; the hero parts and the count-sentence voice; attention on nav-item; four edge kinds, the edge states hover and selected, opacity and march; canvas-muted-foreground and its pair; contrast_advisories; glass on dialog; marks on node-card, step-frame and step-title; switch; tones on status-glyph; port.lit; the gauge parts; the states first, last and critical; meter.critical-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; heading steps from 14 px; a font that refers to a role; what touches counts; the opacity of a vector color. Nothing was renamed or removed."
+    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; five edge kinds (next-round, internal, router-on, router-back, step-order), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral (now up to 128 px); switch; tones on status-glyph; port.lit; the gauge parts; the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; heading steps from 14 px; a font that refers to a role; what touches counts; the opacity of a vector color. Nothing was renamed or removed."
   },
   "naming": {
     "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
@@ -43,6 +43,7 @@
     "left_out": "What leaving the value out means, where that is not a default value: usually that nothing of it is drawn.",
     "required": "The value may not be left out.",
     "only_with": "The field is read only while a sibling field has one of these values. It is then required unless it has a default or says left_out, and is refused with any other value.",
+    "per_mode": "true: the value is given once for both modes, or as { light, dark } with one value for each.",
     "flag": "The flag a part needs before a theme may set this on it.",
     "value_flags": "The flag a part needs for each value of a choice.",
     "states": "The only states in which this may be set.",
@@ -910,14 +911,14 @@
     "meter-numeral": {
       "group": "data",
       "states": ["attention", "critical"],
-      "flags": ["text", "display"],
-      "display_max": 96
+      "flags": ["text", "display", "markable"],
+      "display_max": 128
     },
     "meter-zone": {
       "group": "data",
-      "kinds": ["low", "critical"],
+      "kinds": ["low", "critical", "good"],
       "flags": ["surface"],
-      "note": "The stretch of a gauge's scale that is marked as low (meter.low-zone) or as critical (meter.critical-zone)."
+      "note": "A stretch of a gauge's scale: low (under meter.low-zone), critical (meter.critical-zone) or good (from meter.good-zone up)."
     },
     "meter-needle": {
       "group": "data",
@@ -974,21 +975,21 @@
       "statuses": ["idle", "running", "blocked", "done", "failed"],
       "flags": ["text", "display"],
       "display_max": 200,
-      "note": "A number in a line of the hero, as a figure or as a number word."
+      "note": "The number of the first line of the hero, as a figure or as a number word."
     },
     "hero-word": {
       "group": "home",
       "statuses": ["idle", "running", "blocked", "done", "failed"],
       "flags": ["text", "display", "markable"],
       "display_max": 200,
-      "note": "The word in a line of the hero that names the state: running."
+      "note": "The word of the first line of the hero that names the state: running."
     },
     "hero-line": {
       "group": "home",
       "statuses": ["idle", "running", "blocked", "done", "failed"],
       "flags": ["surface", "text", "display", "markable"],
       "display_max": 200,
-      "note": "The second line of the hero: what waits on the person, or what failed."
+      "note": "The second line of the hero, set whole: what waits on the person, or what failed."
     },
     "session-tile": {
       "group": "home",
@@ -1042,7 +1043,10 @@
     },
     "edge-label": {
       "group": "graph",
-      "kinds": ["handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back"],
+      "kinds": [
+        "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back",
+        "step-order"
+      ],
       "states": ["selected"],
       "flags": ["surface", "text", "label", "note_text", "in_canvas"]
     },
@@ -1342,7 +1346,7 @@
               "min": 0,
               "max": 1,
               "default": 0,
-              "note": "0 draws a line of even width. Above 0 the stroke is a filled outline that swells and tapers."
+              "note": "0 draws a line of even width. Above 0 the stroke is a filled outline that swells and tapers. A mark defaults to 0; the sketch path of an edge defaults to 0.5."
             },
             "grain": {
               "type": "choice",
@@ -1624,6 +1628,14 @@
       "param_of": "meter.quota",
       "note": "The share left at or under which a meter is critical: it takes the state critical as well. 0 means no critical zone. A value above meter.low-zone is refused."
     },
+    "meter.good-zone": {
+      "type": "number",
+      "min": 0.2,
+      "max": 1,
+      "default": 1,
+      "param_of": "meter.quota",
+      "note": "The share left from which the scale of a gauge is marked as good, up to full. 1 means no such stretch. A value under meter.low-zone is refused."
+    },
     "meter.turns": { "values": ["bar", "segments"] },
     "status.glyph": { "values": ["dot", "mark", "lamp", "block"] },
     "status.label": { "values": ["auto", "always"] },
@@ -1783,14 +1795,16 @@
           "min": 0,
           "max": 1,
           "default": 0.5,
-          "note": "How strongly the picture is drawn over the color of its surface. The bound does not keep text readable; the check of readability does. It holds the dark smoke of kiln at about half: at full strength text on its ember band fails."
+          "per_mode": true,
+          "note": "How strongly the picture is drawn over the color of its surface. The bound does not keep text readable; the check of readability does. It holds the dark smoke of kiln at about half: at full strength text on its ember band fails. One number, or { light, dark }."
         },
         "dim": {
           "type": "number",
           "min": 0,
           "max": 0.6,
           "default": 0,
-          "note": "A black veil laid over the picture and under the content, at this strength. It darkens the picture, so it helps light text and harms dark text."
+          "per_mode": true,
+          "note": "A black veil laid over the picture and under the content, at this strength. It darkens the picture, so it helps light text and harms dark text. One number, or { light, dark }."
         },
         "drift": { "type": "choice", "values": ["none", "slow"], "default": "none" },
         "drift_image": {
@@ -1804,7 +1818,7 @@
       "drift": "Two packaged stills moved by transform only, one loop.",
       "surfaces": { "backdrop.app": "background", "backdrop.canvas": "canvas", "backdrop.nav": "sidebar" },
       "drawn": "From the bottom: the color of the surface, the picture at opacity, black at dim. Each layer is mixed per channel in sRGB, as a browser does.",
-      "readability": "Every contrast pair whose surface a backdrop lies under (surfaces) is computed against the lightest and the darkest of the picture as drawn (contrast_rules.picture_extremes), in both modes. A pack that fails lowers the opacity, changes dim or changes the picture.",
+      "readability": "Every contrast pair whose surface a backdrop lies under (surfaces) is computed against the lightest and the darkest of the picture as drawn (contrast_rules.picture_extremes), in both modes, each with its own opacity and dim. A pack that fails lowers the opacity, changes dim or changes the picture.",
       "reduced_max": 0.5,
       "reduced": "Still, and drawn at no more than reduced_max."
     },
@@ -1876,9 +1890,10 @@
     }
   },
   "graph": {
-    "json": "In theme.json, graph: { background, edges: { <kind>: paint and path, with <state>: paint }, ports: { shape, lit }, charts }.",
+    "json": "In theme.json, graph: { background, edges: { all, <kind>: paint and path, with <state>: paint }, ports: { shape, lit }, charts }.",
     "edge_kinds": [
-      "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back"
+      "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back",
+      "step-order"
     ],
     "edge_kinds_note": {
       "handoff": "An output handed on to the next agent or step.",
@@ -1889,11 +1904,27 @@
       "next-round": "From the last step of a round to the first step of the next one.",
       "internal": "A handoff between two agents inside one loop.",
       "router-on": "From a loop's Router on into the loop.",
-      "router-back": "Back to a loop's Router."
+      "router-back": "Back to a loop's Router.",
+      "step-order": "The line of the step order: from Start through the Inputs and each step to End in the flow editor, and between the steps in the session graph. It carries the output label of each step."
     },
     "edge_states": ["idle", "ran", "running", "failed", "hover", "selected"],
     "edge_state_order": ["idle", "ran", "hover", "selected", "running", "failed"],
-    "edge_state_rule": "An edge may be in several states. A state sets only what it changes and the rest shows the paint under it, in edge_state_order, the later over the earlier: a selected edge that runs keeps the width of selected and takes the color and dash of running. A state a theme leaves out keeps the value of base.",
+    "edge_state_rule": "An edge may be in several states. A state sets only what it changes and the rest shows the paint under it, in edge_state_order, the later over the earlier: a selected edge that runs keeps the width of selected and takes the color and dash of running. A state a theme leaves out keeps the value of base. The host gives a kind only the states it has for it; step_order names those of the step order line.",
+    "edge_all": {
+      "key": "all",
+      "json": "In graph.edges, the entry all takes what the entry of a kind takes: a path, a paint, and a paint per state.",
+      "rule": "all holds for every kind. For a kind, a field is read from the entry of that kind, then from all, then from base (its entry of the kind, then its all). So all lies under the kinds of the same theme and over everything of base: a theme with one path form or one arrowhead writes it once, and a kind it never names is drawn like the rest.",
+      "states": "The same order holds inside each state. A state of base still lies over the idle paint of a theme: a theme whose running edge takes no dash says so in the running block of all.",
+      "not_a_kind": "No kind is ever named all."
+    },
+    "step_order": {
+      "kind": "step-order",
+      "states": { "flow-editor": ["idle", "hover"], "session-graph": ["idle", "ran", "running", "failed", "selected"] },
+      "states_note": "In the session graph: ran on a line the run has passed along, running on the line into the step that runs, failed on the line into a step that failed, selected on the lines into and out of the picked step.",
+      "path": "Takes every path form, like any kind: the cable of faceplate, the sketch of kiln and of galley. Where the line turns back to start the next row, the route is the host's.",
+      "label": "The output label of a step is the part edge-label with the kind step-order.",
+      "today": "edge-default at 1.75 px on a step path with the radius 8; triangle arrowheads in edge-internal, and in status-success into End; the lines of the picked step edge-active at 2.25 px; no other state painted. base holds these numbers, so the built-in look does not move."
+    },
     "edge": {
       "path": {
         "json": "The name of a form, or { kind: <form> } with the fields of that form.",
@@ -1914,7 +1945,13 @@
             "fields": {
               "base": { "type": "choice", "values": ["step", "bezier"], "required": true },
               "wobble": { "type": "length", "unit": "px", "min": 0, "max": 3, "default": 1 },
-              "pressure": { "type": "number", "min": 0, "max": 1, "default": 0.5 }
+              "pressure": {
+                "type": "number",
+                "min": 0,
+                "max": 1,
+                "default": 0.5,
+                "note": "As for a mark (effects.mark.sketch). An edge defaults to 0.5, a mark to 0."
+              }
             },
             "note": "Seeded by the edge id."
           }
@@ -1962,7 +1999,25 @@
           "reduced": "Off.",
           "left_out": "No glow."
         },
-        "arrow": { "type": "choice", "values": ["triangle", "block", "drawn", "none"] },
+        "arrow": {
+          "type": "one-of",
+          "forms": {
+            "shape": { "type": "choice", "values": ["triangle", "block", "drawn", "none"] },
+            "colored": {
+              "type": "object",
+              "fields": {
+                "shape": { "type": "choice", "values": ["triangle", "block", "drawn", "none"], "required": true },
+                "color": { "type": "token-color", "left_out": "The color of the line." },
+                "end_color": {
+                  "type": "token-color",
+                  "left_out": "The color of the other arrowheads.",
+                  "note": "The arrowhead that points into End. Read on step-order only."
+                }
+              }
+            }
+          },
+          "note": "The name of a shape, drawn in the color of the line, or an object that gives the arrowhead a color of its own. The value is one field: a theme that names a shape drops the arrowhead colors of base with it."
+        },
         "crisp": { "type": "boolean", "note": "Draws the edge without smoothing." }
       }
     },
@@ -2043,13 +2098,12 @@
     },
     "host": "Node sizes, Step frame padding, the grid snap and saved positions are never a theme value.",
     "host_edges": {
-      "note": "Lines of the canvas that are no kind of their own. A theme sets nothing for them: each is drawn in the idle paint of the kind it follows, with the path, the dash and the arrowhead color the host gives it.",
-      "follows": { "step-order": "handoff", "anchor": "handoff" },
+      "note": "Lines of the canvas that are no kind of their own. A theme sets nothing for them: each is drawn as the kind it follows, in the states the host gives it, with the dash the host gives it.",
+      "follows": { "anchor": "step-order" },
       "lines": {
-        "step-order": "The line of the step order (Start, Inputs, each step, End).",
-        "anchor": "Start and End tied to the first and the last step when every data wire is shown."
+        "anchor": "Start and End tied to the first and the last step when every data wire is shown. Today its dash is 5 4."
       },
-      "also": "The session graph, the flow of a project and the small flow pictures have no kinds of their own: each of their edges is drawn as the kind it stands for, and where the host gives such an edge a width, a dash, an opacity or a path of its own, that holds. Arrowhead sizes and the second line under a fan-out edge are the host's."
+      "also": "The talk and next-round lines of the session graph, the flow of a project and the small flow pictures have no kinds of their own: each of their edges is drawn as the kind it stands for, and where the host gives such an edge a width, a dash, an opacity or a path of its own, that holds. Arrowhead sizes and the second line under a fan-out edge are the host's."
     }
   },
   "terminal": {
@@ -2113,10 +2167,11 @@
         }
       },
       "marks": {
-        "number": { "part": "hero-numeral", "note": "The number of a line, as a figure or as a number word." },
-        "word": { "part": "hero-word", "note": "The word of a line that names the state: running." }
+        "number": { "part": "hero-numeral", "note": "The number of the first line, as a figure or as a number word." },
+        "word": { "part": "hero-word", "note": "The word of the first line that names the state: running." }
       },
-      "rule": "A catalog text of the hero marks its number and its state word, and the host wraps each in its part with the status of the line. A text that marks neither is set whole in the part of its line. With display steps a theme sets the number, the word and the second line at sizes of their own."
+      "marked_lines": ["first"],
+      "rule": "A catalog text of the first line marks its number and its state word, and the host wraps each in its part with the status of the line; a text that marks neither is set whole in hero-value. A text of the second line is set whole in hero-line, its number and its words included: no mark is read there, so the line keeps one size. With display steps a theme sets the number, the word and the second line at sizes of their own."
     }
   },
   "annotations": {

@@ -8,6 +8,7 @@ import {
   THEME_ANNOTATION_ANCHORS,
   THEME_CONTRACT_VERSION,
   THEME_DRAWN_ICONS,
+  THEME_EDGE_ALL,
   THEME_EDGE_STATE_ORDER,
   THEME_EFFECT_FLAGS,
   THEME_GUARDED_SURFACE_ANCHORS,
@@ -23,6 +24,7 @@ import {
   THEME_SLOT_DEFAULTS,
   THEME_SLOT_NAMES,
   THEME_STATUSES,
+  THEME_STEP_ORDER_STATES,
   THEME_TOKEN_VARS,
   THEME_TOUCHES,
 } from './themeContract.generated';
@@ -257,11 +259,17 @@ describe('the theme contract', () => {
       expect(own.includes('first'), `${name}: first and last together`).toBe(own.includes('last'));
     }
     expect(names(record(parts['nav-item'], 'nav-item')['states'], 'nav-item')).toContain('attention');
-    // The critical zone lies inside the low zone.
+    // The critical zone lies inside the low zone, and the good stretch of a gauge above it.
     const low = record(slots['meter.low-zone'], 'low');
     const critical = record(slots['meter.critical-zone'], 'critical');
+    const good = record(slots['meter.good-zone'], 'good');
     expect(Number(critical['default'])).toBeLessThanOrEqual(Number(low['default']));
     expect(Number(critical['max'])).toBeLessThanOrEqual(Number(low['max']));
+    expect(Number(good['default'])).toBeGreaterThanOrEqual(Number(low['max']));
+    expect(record(parts['meter-zone'], 'meter-zone')['kinds']).toEqual(['low', 'critical', 'good']);
+    // galley rings its lowest numeral, set at 128 px.
+    expect(flagsOf('meter-numeral')).toContain('markable');
+    expect(THEME_PART_DISPLAY_MAX['meter-numeral']).toBe(128);
 
     const graph = section('graph');
     const kinds = names(graph['edge_kinds'], 'edge_kinds');
@@ -274,6 +282,26 @@ describe('the theme contract', () => {
     // A running edge keeps its color whether or not the person has picked it.
     expect(THEME_EDGE_STATE_ORDER.indexOf('selected')).toBeLessThan(THEME_EDGE_STATE_ORDER.indexOf('running'));
     for (const kind of Object.values(THEME_HOST_EDGES)) expect(kinds).toContain(kind);
+
+    // The step order line is a kind a theme paints, in the states the host has for it on each canvas.
+    const stepOrder = record(graph['step_order'], 'step_order');
+    expect(stepOrder['kind']).toBe('step-order');
+    expect(kinds).toContain(stepOrder['kind']);
+    expect(THEME_STEP_ORDER_STATES).toEqual(stepOrder['states']);
+    for (const given of Object.values(THEME_STEP_ORDER_STATES)) {
+      for (const state of given) expect(edgeStates).toContain(state);
+    }
+    expect(THEME_STEP_ORDER_STATES['flow-editor']).toEqual(['idle', 'hover']);
+    expect(THEME_STEP_ORDER_STATES['session-graph']).toEqual(['idle', 'ran', 'running', 'failed', 'selected']);
+    expect(THEME_HOST_EDGES).toEqual({ anchor: 'step-order' });
+    // One entry holds for every kind, and no kind takes its name.
+    expect(THEME_EDGE_ALL).toBe(record(graph['edge_all'], 'edge_all')['key']);
+    expect(kinds).not.toContain(THEME_EDGE_ALL);
+    // An arrowhead is a shape in the color of the line, or the same shapes with a color of its own.
+    const arrow = record(record(record(record(graph['edge'], 'edge')['paint'], 'paint')['arrow'], 'arrow')['forms'], 'forms');
+    const colored = record(record(arrow['colored'], 'colored')['fields'], 'fields');
+    expect(record(colored['shape'], 'shape')['values']).toEqual(record(arrow['shape'], 'shape')['values']);
+    expect(record(colored['color'], 'color')['left_out']).toBe('The color of the line.');
   });
 
   it('has every effect, property and token name flags that one part carries together', () => {
@@ -469,8 +497,14 @@ describe('the theme contract', () => {
     for (const token of [...names(avatars['colors'], 'avatars'), avatars['foreground']]) {
       expect(colorTokens).toContain(token);
     }
-    for (const surface of Object.values(record(record(section('assets')['backdrop'], 'backdrop')['surfaces'], 'surfaces'))) {
+    const backdrop = record(section('assets')['backdrop'], 'backdrop');
+    for (const surface of Object.values(record(backdrop['surfaces'], 'surfaces'))) {
       expect(colorTokens).toContain(surface);
+    }
+    // What keeps text readable over a backdrop is set per mode: kiln's smoke passes to 0.82 in light, 0.52 in dark.
+    expect(typeof section('descriptor')['per_mode']).toBe('string');
+    for (const field of ['opacity', 'dim']) {
+      expect(record(record(backdrop['fields'], 'fields')[field], field)['per_mode'], field).toBe(true);
     }
   });
 
@@ -562,6 +596,9 @@ describe('the theme contract', () => {
     for (const place of [...Object.values(record(hero['lines'], 'lines')), ...Object.values(record(hero['marks'], 'marks'))]) {
       expect(flagsOf(text(record(place, 'hero')['part'], 'hero part'))).toContain('text');
     }
+    // A number or a word is set apart in the first line only: the second line keeps one size.
+    expect(hero['marked_lines']).toEqual(['first']);
+    for (const line of names(hero['marked_lines'], 'marked_lines')) expect(lines).toContain(line);
     expect(slots[text(section('annotations')['slot'], 'slot')]).toBeDefined();
     expect(slots[text(section('annotations')['max_per_view'], 'max_per_view')]).toBeDefined();
     expect(parts[text(section('annotations')['part'], 'part')]).toBeDefined();

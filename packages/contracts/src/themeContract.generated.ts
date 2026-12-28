@@ -472,24 +472,24 @@ export const THEME_PART_TONES: { readonly [P in keyof ThemePartTones]: readonly 
 
 /** The kinds of each part that has any. */
 export interface ThemePartKinds {
-  readonly 'meter-zone': 'low' | 'critical';
+  readonly 'meter-zone': 'low' | 'critical' | 'good';
   readonly 'port-pill': 'text' | 'json' | 'asset' | 'workspace' | 'any';
   readonly 'node-card': 'agent' | 'input' | 'loop' | 'gate' | 'start' | 'end' | 'subflow';
   readonly 'node-header': 'agent' | 'input' | 'loop' | 'gate' | 'start' | 'end' | 'subflow';
   readonly 'port': 'input' | 'output';
-  readonly 'edge-label': 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back';
+  readonly 'edge-label': 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back' | 'step-order';
   readonly 'chat-bubble': 'agent' | 'user' | 'system';
   readonly 'diff-line': 'added' | 'removed' | 'context';
 }
 
 /** The kinds of each part, in the contract's order. */
 export const THEME_PART_KINDS: { readonly [P in keyof ThemePartKinds]: readonly ThemePartKinds[P][] } = {
-  'meter-zone': ['low', 'critical'],
+  'meter-zone': ['low', 'critical', 'good'],
   'port-pill': ['text', 'json', 'asset', 'workspace', 'any'],
   'node-card': ['agent', 'input', 'loop', 'gate', 'start', 'end', 'subflow'],
   'node-header': ['agent', 'input', 'loop', 'gate', 'start', 'end', 'subflow'],
   'port': ['input', 'output'],
-  'edge-label': ['handoff', 'talk', 'loop', 'conditional', 'data', 'next-round', 'internal', 'router-on', 'router-back'],
+  'edge-label': ['handoff', 'talk', 'loop', 'conditional', 'data', 'next-round', 'internal', 'router-on', 'router-back', 'step-order'],
   'chat-bubble': ['agent', 'user', 'system'],
   'diff-line': ['added', 'removed', 'context'],
 };
@@ -642,7 +642,7 @@ export type ThemePartStatus<P extends ThemePartName> = P extends keyof ThemePart
 export const THEME_PART_DISPLAY_MAX: Readonly<Partial<Record<ThemePartName, number>>> = {
   'page-title': 96,
   'stat-value': 96,
-  'meter-numeral': 96,
+  'meter-numeral': 128,
   'hero-value': 200,
   'hero-numeral': 200,
   'hero-word': 200,
@@ -708,7 +708,7 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'progress': ['surface', 'animated'],
   'meter': ['surface', 'text', 'markable'],
   'meter-fill': ['surface', 'glow', 'animated'],
-  'meter-numeral': ['text', 'display'],
+  'meter-numeral': ['text', 'display', 'markable'],
   'meter-zone': ['surface'],
   'meter-needle': ['surface'],
   'meter-scale': ['text'],
@@ -785,6 +785,7 @@ export interface ThemeSlotValues {
   readonly 'meter.quota': 'bar' | 'gauge' | 'ring' | 'numeral';
   readonly 'meter.low-zone': number;
   readonly 'meter.critical-zone': number;
+  readonly 'meter.good-zone': number;
   readonly 'meter.turns': 'bar' | 'segments';
   readonly 'status.glyph': 'dot' | 'mark' | 'lamp' | 'block';
   readonly 'status.label': 'auto' | 'always';
@@ -812,9 +813,9 @@ export const THEME_SLOT_NAMES: readonly ThemeSlotName[] = [
   'nav.model', 'nav.side', 'dock.labels', 'node.card', 'node.ports', 'graph.loop.route', 'palette.model',
   'palette.side', 'hud.position', 'hud.align', 'toast.corner', 'inspector.side', 'dialog.placement', 'page.width',
   'home.layout', 'hero.art', 'home.sessions', 'tiles.columns', 'meter.quota', 'meter.low-zone', 'meter.critical-zone',
-  'meter.turns', 'status.glyph', 'status.label', 'group.header', 'command.model', 'kbd.hints', 'list.hotkeys',
-  'question.layout', 'question.art', 'avatar.model', 'brand.model', 'stop.model', 'voice.hero', 'voice.output',
-  'annotations', 'annotations.max-per-view', 'glass.max',
+  'meter.good-zone', 'meter.turns', 'status.glyph', 'status.label', 'group.header', 'command.model', 'kbd.hints',
+  'list.hotkeys', 'question.layout', 'question.art', 'avatar.model', 'brand.model', 'stop.model', 'voice.hero',
+  'voice.output', 'annotations', 'annotations.max-per-view', 'glass.max',
 ];
 
 /** The built-in value of each slot. */
@@ -840,6 +841,7 @@ export const THEME_SLOT_DEFAULTS: ThemeSlotValues = {
   'meter.quota': 'bar',
   'meter.low-zone': 0.2,
   'meter.critical-zone': 0.05,
+  'meter.good-zone': 1,
   'meter.turns': 'bar',
   'status.glyph': 'dot',
   'status.label': 'auto',
@@ -907,7 +909,8 @@ export const THEME_SLOT_CHOICES: { readonly [S in ThemeChoiceSlotName]: readonly
 };
 
 /** A slot that takes a number inside bounds. */
-export type ThemeNumberSlotName = 'meter.low-zone' | 'meter.critical-zone' | 'annotations.max-per-view' | 'glass.max';
+export type ThemeNumberSlotName =
+  | 'meter.low-zone' | 'meter.critical-zone' | 'meter.good-zone' | 'annotations.max-per-view' | 'glass.max';
 
 /** The bounds of a number slot. */
 export interface ThemeSlotRange {
@@ -920,6 +923,7 @@ export interface ThemeSlotRange {
 export const THEME_SLOT_RANGES: Readonly<Record<ThemeNumberSlotName, ThemeSlotRange>> = {
   'meter.low-zone': { min: 0.05, max: 0.5, integer: false },
   'meter.critical-zone': { min: 0, max: 0.3, integer: false },
+  'meter.good-zone': { min: 0.2, max: 1, integer: false },
   'annotations.max-per-view': { min: 1, max: 3, integer: true },
   'glass.max': { min: 1, max: 8, integer: true },
 };
@@ -1033,7 +1037,8 @@ export const THEME_SOUND_SLOTS: readonly ThemeSoundSlot[] = ['notify'];
 
 /** A kind of edge a theme paints. */
 export type ThemeEdgeKind =
-  | 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back';
+  | 'handoff' | 'talk' | 'loop' | 'conditional' | 'data' | 'next-round' | 'internal' | 'router-on' | 'router-back'
+  | 'step-order';
 
 /** A state of an edge a theme paints. */
 export type ThemeEdgeState = 'idle' | 'ran' | 'running' | 'failed' | 'hover' | 'selected';
@@ -1043,16 +1048,24 @@ export const THEME_EDGE_STATE_ORDER: readonly ThemeEdgeState[] = [
   'idle', 'ran', 'hover', 'selected', 'running', 'failed',
 ];
 
-/** Lines of the canvas that are no kind of their own, each with the kind whose idle paint it takes. */
+/** The entry of `graph.edges` that holds for every kind, under the kinds of the same theme. */
+export const THEME_EDGE_ALL = 'all' as const;
+
+/** The states the host gives the step order line, per canvas. */
+export const THEME_STEP_ORDER_STATES: Readonly<Record<string, readonly ThemeEdgeState[]>> = {
+  'flow-editor': ['idle', 'hover'],
+  'session-graph': ['idle', 'ran', 'running', 'failed', 'selected'],
+};
+
+/** Lines of the canvas that are no kind of their own, each with the kind it is drawn as. */
 export const THEME_HOST_EDGES: Readonly<Record<string, ThemeEdgeKind>> = {
-  'step-order': 'handoff',
-  'anchor': 'handoff',
+  'anchor': 'step-order',
 };
 
 /** A shape an edge path can take. */
 export type ThemeEdgePath = 'step' | 'smooth' | 'bezier' | 'straight' | 'cable' | 'sketch';
 
-/** An arrowhead. */
+/** The shape of an arrowhead. Named alone it takes the color of the line. */
 export type ThemeEdgeArrow = 'triangle' | 'block' | 'drawn' | 'none';
 
 /** The shape of a port inside its 14 px target. */
