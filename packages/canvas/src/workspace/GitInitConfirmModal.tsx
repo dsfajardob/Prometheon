@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { GitInitPreview, LinkedFolder } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
 import {
-  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, getLocale, translate, useI18n,
+  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, getLocale, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -107,6 +107,7 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
               {proposal.map((line) => (
                 <label key={line} className="flex cursor-pointer items-center gap-2">
                   <input
+                    {...part('checkbox')}
                     type="checkbox"
                     checked={!unchecked.has(line)}
                     disabled={saving}
@@ -123,7 +124,7 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
           {error?.missingIdentity === true ? (
             <div className="space-y-1">
               <p className="text-muted-foreground">{tr('gitInit.identity')}</p>
-              <pre data-testid="git-init-identity-commands" className="select-all rounded-md bg-muted p-2 font-mono text-2xs">{IDENTITY_COMMANDS}</pre>
+              <pre {...part('code')} data-testid="git-init-identity-commands" className="select-all rounded-md bg-muted p-2 font-mono text-2xs">{IDENTITY_COMMANDS}</pre>
             </div>
           ) : null}
         </div>

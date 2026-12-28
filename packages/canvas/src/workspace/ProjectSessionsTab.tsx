@@ -24,6 +24,7 @@ import {
   PageContainer,
   SectionHeading,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -186,12 +187,12 @@ export function ProjectSessionsTab(
       <li key={session.id} data-testid={`project-session-row-${session.id}`} className={`flex flex-wrap items-center justify-between gap-3 py-3 pr-4 ${insideIndent(session)}${isTopSession(session) ? '' : ' bg-muted/50'}`}>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <button type="button" data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-mid font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
+            <button type="button" {...part('link')} data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-mid font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
             <Badge tone={getSessionStatusTone(session.status)} testId={`project-session-status-${session.id}`}>{formatSessionStatusLabel(session.status)}</Badge>
             {session.yolo_enabled ? <Badge tone="warning">YOLO</Badge> : null}
             {session.archived_at_utc_ms != null ? <span data-testid={`project-session-archived-${session.id}`} className="text-2xs text-muted-foreground">{translate(getLocale(), 'session.archivedBadge')}</span> : null}
             {session.spec_id != null ? (
-              <span data-testid={`project-session-spec-badge-${session.id}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
+              <span {...part('chip')} data-testid={`project-session-spec-badge-${session.id}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                 <Icon name="file-text" className="size-3 text-muted-foreground" aria-hidden="true" />
                 <span className="truncate">{linkedSpec?.title ?? session.spec_id}</span>
                 {session.spec_version != null ? <span className="tabular-nums text-muted-foreground">{`v${String(session.spec_version)}`}</span> : null}
@@ -228,7 +229,7 @@ export function ProjectSessionsTab(
             <div className="flex items-center gap-2">
               {spec003Client !== undefined ? (
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-                  <input type="checkbox" className="size-3.5 accent-primary" data-testid="project-sessions-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('sessions'); }} />
+                  <input {...part('checkbox')} type="checkbox" className="size-3.5 accent-primary" data-testid="project-sessions-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('sessions'); }} />
                   {translate(getLocale(), 'shell.sidebar.showArchived')}
                 </label>
               ) : null}
@@ -243,7 +244,7 @@ export function ProjectSessionsTab(
         />
 
         {projectSessions.length === 0 ? (
-          <Empty data-testid="project-sessions-empty" className="border border-border bg-card shadow-card">
+          <Empty data-testid="project-sessions-empty" artSlot="empty.sessions" className="border border-border bg-card shadow-card">
             <EmptyHeader>
               <EmptyMedia variant="icon"><Icon name="message-square" className="size-4" aria-hidden="true" /></EmptyMedia>
               <EmptyTitle>{tr('projectSessions.emptyTitle', { project: project.name })}</EmptyTitle>
@@ -257,10 +258,10 @@ export function ProjectSessionsTab(
                 {groupBySpec ? (
                   <div className="flex items-center gap-2 px-1 text-xs font-semibold text-foreground">
                     <span>{group.label}</span>
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium tabular-nums text-secondary-foreground">{group.items.length}</span>
+                    <span {...part('badge', { variant: 'secondary' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium tabular-nums text-secondary-foreground">{group.items.length}</span>
                   </div>
                 ) : null}
-                <ul data-testid={!groupBySpec ? 'project-sessions-list' : undefined} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
+                <ul {...part('card')} data-testid={!groupBySpec ? 'project-sessions-list' : undefined} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
                   {withRowsInside(group.items, sessionsInside, openTrees).map(renderSessionRow)}
                 </ul>
               </div>

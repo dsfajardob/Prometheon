@@ -13,7 +13,7 @@ import {
 import type { LibraryApiClient, OverridesApiClient, Spec002ApiClient } from '@prometheon/domain';
 import { ModelControl, OutputPathField, formatOverrideLayerLabel } from '@prometheon/nodes';
 import type { ModelControlChange } from '@prometheon/nodes';
-import { Badge, Button, ErrorBanner, Icon, Input, PageContainer, PageHeader, cn, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Icon, Input, PageContainer, PageHeader, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { resolveApiBaseUrl } from '../origin';
 import { linkedFolderToInput } from './shared';
@@ -319,6 +319,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
           />
         </div>
         <select
+          {...part('field')}
           id={`override-context-${targetKey}`} data-testid={`override-context-select-${targetKey}`} value={contextMode}
           onChange={(e: ChangeEvent<HTMLSelectElement>): void => { onChangeContextMode(e.currentTarget.value === 'resume' ? 'resume' : 'fresh'); }}
           className={cn(
@@ -353,9 +354,9 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
         {envNames.length > 0 ? (
           <div className="flex flex-wrap gap-1 pt-0.5">
             {envNames.map((name) => (
-              <span key={name} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-foreground">
+              <span key={name} {...part('chip')} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-foreground">
                 <span>{name}</span>
-                <button type="button" aria-label={t('agentDialogs.env.remove', { name })} onClick={(): void => { onChangeEnvNames(envNames.filter((n) => n !== name)); }} className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:text-foreground">
+                <button {...part('button', { variant: 'ghost', size: 'icon-sm' })} type="button" aria-label={t('agentDialogs.env.remove', { name })} onClick={(): void => { onChangeEnvNames(envNames.filter((n) => n !== name)); }} className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:text-foreground">
                   <Icon name="x" className="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
               </span>
@@ -365,9 +366,10 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
       </div>
 
       {showBrainWriteGrant ? (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+        <div {...part('well')} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
           <label htmlFor={`override-brain-write-${targetKey}`} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
             <input
+              {...part('checkbox')}
               id={`override-brain-write-${targetKey}`} type="checkbox" data-testid={`override-brain-write-toggle-${targetKey}`}
               checked={brainWrite} onChange={(e): void => { onChangeBrainWrite(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
             />
@@ -382,9 +384,10 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
       ) : null}
 
       {showKnowledgeGrant ? (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+        <div {...part('well')} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
           <label htmlFor={`override-knowledge-enabled-${targetKey}`} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
             <input
+              {...part('checkbox')}
               id={`override-knowledge-enabled-${targetKey}`} type="checkbox" data-testid={`override-knowledge-enabled-toggle-${targetKey}`}
               checked={knowledgeEnabled} onChange={(e): void => { onChangeKnowledgeEnabled(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
             />
@@ -400,10 +403,11 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
 
       <div className="flex flex-wrap items-center gap-1.5 md:col-span-2" data-testid={`override-library-row-${targetKey}`}>
         {attachedItems.map(({ item, layer }) => (
-          <span key={item.id} data-testid={`override-lib-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-foreground">
+          <span key={item.id} {...part('chip')} data-testid={`override-lib-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-foreground">
             <span className="max-w-36 truncate">{item.name}</span>
             <span className="text-3xs text-muted-foreground">{formatOverrideLayerLabel(layer)}</span>
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               type="button" aria-label={t('agentCard.detach', { name: item.name })} data-testid={`override-lib-detach-${targetKey}-${item.id}`}
               onClick={(): void => { onDetachLibraryItem(item.id); }}
               className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -413,10 +417,10 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
           </span>
         ))}
         {removedItems.map((item) => (
-          <span key={`removed-${item.id}`} data-testid={`override-lib-removed-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground line-through opacity-75">
+          <span key={`removed-${item.id}`} {...part('chip')} data-testid={`override-lib-removed-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground line-through opacity-75">
             <span className="max-w-36 truncate">{item.name}</span>
             {onRestoreLibraryItem !== undefined ? (
-              <button type="button" aria-label={t('agentCard.restore', { name: item.name })} data-testid={`override-lib-restore-${targetKey}-${item.id}`} onClick={(): void => { onRestoreLibraryItem(item.id); }} className="ml-0.5 cursor-pointer font-medium text-primary no-underline hover:underline">
+              <button {...part('link')} type="button" aria-label={t('agentCard.restore', { name: item.name })} data-testid={`override-lib-restore-${targetKey}-${item.id}`} onClick={(): void => { onRestoreLibraryItem(item.id); }} className="ml-0.5 cursor-pointer font-medium text-primary no-underline hover:underline">
                 {t('flows.deleted.restore')}
               </button>
             ) : null}
@@ -591,7 +595,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
 
     return (
       <article
-        key={agent.id} data-testid={`project-override-row-${agent.id}`}
+        key={agent.id} {...part('card', { state: dropTargetKey === agent.id ? 'attention' : undefined })} data-testid={`project-override-row-${agent.id}`}
         {...makeDropProps(agent.id, (id) => handleAttachAgent(agent.id, id))}
         className={cn('flex flex-col gap-3 rounded-lg border bg-card p-4 text-card-foreground shadow-card transition-colors', dropTargetKey === agent.id ? 'border-primary ring-2 ring-primary/25' : 'border-border')}
       >
@@ -605,6 +609,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-1.5">
               <button
+                {...part('switch', { state: effectiveEnabled ? 'checked' : undefined })}
                 type="button" role="switch" aria-checked={effectiveEnabled} data-testid={`override-enabled-toggle-${agent.id}`}
                 onClick={(): void => { void savePatch(agent.id, { enabled: !effectiveEnabled }); }}
                 className={cn('inline-flex h-7 cursor-pointer items-center rounded-md border px-2.5 text-xs font-medium transition-colors', effectiveEnabled ? 'border-status-success/40 bg-status-success/10 text-foreground' : 'border-border bg-muted text-muted-foreground')}
@@ -708,6 +713,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
         <div className={cn('grid gap-5', showLibraryPanel && enabledLibraryItems.length > 0 ? 'xl:grid-cols-[minmax(0,1fr)_18rem] xl:items-start' : '')}>
           <div className="flex min-w-0 flex-col gap-5">
             <article
+              {...part('card', { state: dropTargetKey === 'all-agents' ? 'attention' : undefined })}
               data-testid="project-overrides-all-agents-row" {...makeDropProps('all-agents', handleAttachAll)}
               className={cn('flex flex-col gap-3 rounded-lg border bg-card p-4 text-card-foreground shadow-card transition-colors', dropTargetKey === 'all-agents' ? 'border-primary ring-2 ring-primary/25' : 'border-border')}
             >
@@ -762,7 +768,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 <Badge tone="neutral" className="tabular-nums">{String(relevantAgents.length)}</Badge>
               </div>
               {relevantAgents.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border bg-muted/30 px-3.5 py-3 text-xs text-muted-foreground">
+                <p {...part('well')} className="rounded-lg border border-dashed border-border bg-muted/30 px-3.5 py-3 text-xs text-muted-foreground">
                   {t('projectOverrides.relevantEmpty')}
                 </p>
               ) : (
@@ -772,6 +778,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
 
             <div data-testid="project-overrides-other-agents-section" className="flex flex-col gap-3">
               <button
+                {...part('button', { variant: 'ghost', size: 'sm' })}
                 type="button" aria-expanded={showOtherAgents} data-testid="project-overrides-other-agents-toggle"
                 onClick={(): void => { setShowOtherAgents((prev) => !prev); }}
                 className="flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground"

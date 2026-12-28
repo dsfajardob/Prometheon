@@ -93,6 +93,7 @@ import {
   Icon,
   Input,
   PageContainer,
+  part,
   PageHeader,
   SectionHeading,
   agentAvatarSrc,
@@ -1755,6 +1756,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
             >
               <button
+                {...part('link')}
                 type="button"
                 onClick={handleCloseEditor}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -1911,11 +1913,13 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
 
   const viewToggle: ReactElement = (
     <div
+      {...part('toggle-group')}
       role="group"
       aria-label={t('agentsPage.viewMode')}
       className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
     >
       <button
+        {...part('toggle-item', { state: viewMode === 'list' ? 'pressed' : undefined })}
         type="button"
         data-testid="agents-view-list"
         aria-pressed={viewMode === 'list'}
@@ -1934,6 +1938,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         <span>{t('agentsPage.list')}</span>
       </button>
       <button
+        {...part('toggle-item', { state: viewMode === 'cards' ? 'pressed' : undefined })}
         type="button"
         data-testid="agents-view-cards"
         aria-pressed={viewMode === 'cards'}
@@ -2071,6 +2076,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 <div className="flex min-w-0 flex-wrap items-center gap-3">
                   {/* Scope filter (project context only) */}
                   <div
+                    {...part('tabs')}
                     role="tablist"
                     aria-label={t('agentsPage.filterScope')}
                     data-testid="agent-scope-filter-tabs"
@@ -2082,6 +2088,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                       return (
                         <button
                           key={option.id}
+                          {...part('tab', { state: isSelected ? 'selected' : undefined })}
                           type="button"
                           role="tab"
                           aria-selected={isSelected}
@@ -2139,6 +2146,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 return onOpenHarness !== undefined ? (
                   <button
                     key={entry.id}
+                    {...part('chip')}
                     type="button"
                     data-testid={`provider-pill-${entry.id}`}
                     aria-label={entry.installed ? (versionText !== null ? t('agentsPage.openHarnessVersion', { name: entry.displayName, version: versionText }) : t('agentsPage.openHarness', { name: entry.displayName })) : t('agentsPage.openHarnessMissing', { name: entry.displayName })}
@@ -2183,6 +2191,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               className="flex flex-wrap items-center gap-1"
             >
               <button
+                {...part('chip', { state: categoryFilter === 'All' ? 'pressed' : undefined })}
                 type="button"
                 data-testid="agents-category-filter-All"
                 aria-pressed={categoryFilter === 'All'}
@@ -2203,6 +2212,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 return (
                   <button
                     key={cat}
+                    {...part('chip', { state: isSelected ? 'pressed' : undefined })}
                     type="button"
                     data-testid={`agents-category-filter-${cat}`}
                     aria-pressed={isSelected}
@@ -2420,6 +2430,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           }}
         >
           <div
+            {...part('dialog', { state: 'open' })}
             role="dialog"
             aria-modal="true"
             aria-labelledby="agent-import-modal-title"
@@ -2436,6 +2447,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 </h3>
               </div>
               <button
+                {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                 type="button"
                 aria-label={t('agentDialogs.import.close')}
                 data-testid="agent-import-close"
@@ -2469,6 +2481,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   <span>{t('agentDialogs.import.choose')}</span>
                 </label>
                 <input
+                  {...part('field')}
                   id="agent-import-file-input"
                   data-testid="agent-import-file-input"
                   type="file"
@@ -2497,6 +2510,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   {t('agentDialogs.import.label')}
                 </label>
                 <textarea
+                  {...part('field')}
                   id="agent-import-json-textarea"
                   name="agent-import-json"
                   data-testid="agent-import-json-textarea"

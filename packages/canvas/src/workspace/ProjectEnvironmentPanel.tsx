@@ -6,7 +6,7 @@ import type {
 } from '@prometheon/contracts';
 import { Spec002ApiError, createEnvironmentApiClient, findSecretPatternMatches, useAgentRosterStore } from '@prometheon/domain';
 import type { EnvironmentApiClient } from '@prometheon/domain';
-import { Button, FIELD_CLASS, FieldErrorText, Icon, Input, Panel, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, FIELD_CLASS, FieldErrorText, Icon, Input, Panel, cn, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 
@@ -69,7 +69,7 @@ function patternProblem(pattern: string, listed: readonly string[]): string | nu
 
 /** `*` is any run of characters, the whole name, case ignored. */
 function nameMatches(pattern: string, name: string): boolean {
-  return new RegExp(`^${pattern.split('*').map((part) => part.replace(/[^A-Za-z0-9_]/g, '\\$&')).join('.*')}$`, 'i').test(name);
+  return new RegExp(`^${pattern.split('*').map((segment) => segment.replace(/[^A-Za-z0-9_]/g, '\\$&')).join('.*')}$`, 'i').test(name);
 }
 
 function NameList(props: {
@@ -96,9 +96,9 @@ function NameList(props: {
       <div className="flex min-h-7 flex-wrap items-center gap-1.5">
         <span className="w-20 shrink-0 text-xs text-muted-foreground">{label}</span>
         {names.map((name) => (
-          <span key={name} className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-1.5 font-mono text-2xs text-secondary-foreground">
+          <span key={name} {...part('chip')} className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-1.5 font-mono text-2xs text-secondary-foreground">
             {name}
-            <button type="button" disabled={disabled} aria-label={t('env.removeFrom', { name, list: label.toLowerCase() })} data-testid={`${id}-remove-${name}`} onClick={(): void => { onChange(names.filter((n) => n !== name)); }} className={QUIET_CONTROL}>
+            <button {...part('button', { variant: 'ghost', size: 'icon-sm' })} type="button" disabled={disabled} aria-label={t('env.removeFrom', { name, list: label.toLowerCase() })} data-testid={`${id}-remove-${name}`} onClick={(): void => { onChange(names.filter((n) => n !== name)); }} className={QUIET_CONTROL}>
               <Icon name="x" className="size-3" aria-hidden="true" />
             </button>
           </span>
@@ -235,6 +235,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
       <div className="space-y-3">
         <label className="flex cursor-pointer items-start gap-2 text-xs">
           <input
+            {...part('checkbox')}
             type="checkbox" checked={policy.strict_mode === true} disabled={saving} data-testid="env-strict" className="mt-0.5 size-3.5 accent-primary"
             onChange={(e): void => { edit({ ...policy, strict_mode: e.target.checked }); }}
           />
@@ -258,6 +259,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
               return (
                 <label key={`${b.harnessId}:${b.name}`} className="flex cursor-pointer items-start gap-2 text-xs">
                   <input
+                    {...part('checkbox')}
                     type="checkbox" checked={on} disabled={saving} data-testid={`env-billing-${b.name}`} className="mt-0.5 size-3.5 accent-primary"
                     onChange={(e): void => { edit({ ...policy, billing_opt_in: e.target.checked ? [...ticked, b.name] : ticked.filter((n) => n.toUpperCase() !== b.name.toUpperCase()) }); }}
                   />
@@ -273,6 +275,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
             {stale.map((name) => (
               <label key={`stale:${name}`} className="flex cursor-pointer items-start gap-2 text-xs">
                 <input
+                  {...part('checkbox')}
                   type="checkbox" checked disabled={saving} data-testid={`env-billing-stale-${name}`} className="mt-0.5 size-3.5 accent-primary"
                   onChange={(): void => { edit({ ...policy, billing_opt_in: ticked.filter((n) => n !== name) }); }}
                 />
@@ -285,7 +288,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
             <FieldErrorText testId="env-billing-error" message={fields['billing_opt_in']} />
           </fieldset>
         ) : null}
-        <button type="button" aria-expanded={more} aria-controls="env-more-names" data-testid="env-more" onClick={(): void => { setMore(!more); }} className={cn(QUIET_CONTROL, 'text-xs')}>
+        <button {...part('button', { variant: 'ghost', size: 'xs' })} type="button" aria-expanded={more} aria-controls="env-more-names" data-testid="env-more" onClick={(): void => { setMore(!more); }} className={cn(QUIET_CONTROL, 'text-xs')}>
           {t(more ? 'env.hideMore' : 'env.more')}
           {innerCount > 0 ? <span className="tabular-nums">{` · ${formatNumber(innerCount, locale)}`}</span> : null}
         </button>
@@ -297,6 +300,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
             {agentIds.map((id) => group(id, roster.find((a) => a.id === id)?.name ?? id, { kind: 'agent', id }))}
             {addable.length > 0 ? (
               <select
+                {...part('field')}
                 aria-label={t('env.giveAgent')} value="" data-testid="env-add-agent" className={cn(FIELD_CLASS, 'h-7 w-56')}
                 onChange={(e): void => { const id = e.currentTarget.value; if (id.length > 0) setOpened([...opened, id]); }}
               >
@@ -375,7 +379,7 @@ export function StartupWarningStrip(props: {
   }, [client]);
   if (dismissed || warnings.length === 0) return null;
   return (
-    <div role="status" data-testid="startup-warning-strip" className="flex items-center gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs text-foreground">
+    <div role="status" {...part('alert', { tone: 'warning' })} data-testid="startup-warning-strip" className="flex items-center gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs text-foreground">
       <span className="min-w-0 flex-1 truncate">
         {warnings.map((w) => (
           <span key={`${w.kind}:${w.path ?? ''}`} className="mr-2">

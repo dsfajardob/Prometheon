@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -33,7 +33,7 @@ export function FolderPreflightPanel(props: FolderPreflightPanelProps): ReactEle
   const countBy = (st: FolderPreflightStatus): number => report?.checks.filter((c) => c.status === st).length ?? 0;
 
   return (
-    <div data-testid="folder-preflight-panel" className="mt-3 rounded-lg border border-border bg-card p-3.5 text-card-foreground">
+    <div {...part('panel')} data-testid="folder-preflight-panel" className="mt-3 rounded-lg border border-border bg-card p-3.5 text-card-foreground">
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-2.5">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -61,7 +61,7 @@ export function FolderPreflightPanel(props: FolderPreflightPanelProps): ReactEle
           {PREFLIGHT_CATEGORIES.map((category) => {
             const items = grouped.get(category) ?? [];
             return (
-              <div key={category} data-testid={`preflight-category-${category}`} className="rounded-md border border-border bg-muted/40 p-2.5">
+              <div key={category} {...part('well')} data-testid={`preflight-category-${category}`} className="rounded-md border border-border bg-muted/40 p-2.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div><h5 className="text-xs font-semibold text-foreground">{categoryName(category)}</h5><p className="text-2xs text-muted-foreground">{categoryHint(category)}</p></div>
                   <span className="tabular-nums text-2xs font-medium text-muted-foreground">{String(items.length)}</span>

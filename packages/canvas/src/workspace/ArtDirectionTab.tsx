@@ -27,6 +27,7 @@ import {
   Textarea,
   formatNumber,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -365,7 +366,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                       return (
                         <li key={swatch.key} data-testid={`art-palette-row-${String(idx)}`} className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span data-testid={`art-palette-swatch-${String(idx)}`} aria-hidden="true" className="size-7 shrink-0 rounded-sm border border-border bg-muted" style={isValidHexColor(swatch.hex) ? { backgroundColor: swatch.hex } : undefined} />
+                            <span {...part('well')} data-testid={`art-palette-swatch-${String(idx)}`} aria-hidden="true" className="size-7 shrink-0 rounded-sm border border-border bg-muted" style={isValidHexColor(swatch.hex) ? { backgroundColor: swatch.hex } : undefined} />
                             <Input value={swatch.hex} placeholder={COPY.swatchHexPlaceholder} disabled={isBusy} ariaLabel={COPY.swatchHexAria(idx + 1)} ariaInvalid={hexErr !== undefined} className="w-28 font-mono tabular-nums" onChange={(e): void => { const v = e.target.value; editDraft((p) => ({ ...p, palette: p.palette.map((c, i) => (i === idx ? { ...c, hex: v } : c)) })); }} testId={`art-palette-hex-${String(idx)}`} />
                             <Input value={swatch.name} placeholder={COPY.swatchNamePlaceholder} disabled={isBusy} ariaLabel={COPY.swatchNameAria(idx + 1)} ariaInvalid={nameErr !== undefined} className="min-w-36 flex-1" onChange={(e): void => { const v = e.target.value; editDraft((p) => ({ ...p, palette: p.palette.map((c, i) => (i === idx ? { ...c, name: v } : c)) })); }} testId={`art-palette-name-${String(idx)}`} />
                             <OrderRemoveControls busy={isBusy} isFirst={idx === 0} isLast={idx === draft.palette.length - 1} upAria={COPY.swatchUpAria(idx + 1)} downAria={COPY.swatchDownAria(idx + 1)} removeAria={COPY.swatchRemoveAria(idx + 1)} upTestId={`art-palette-up-${String(idx)}`} downTestId={`art-palette-down-${String(idx)}`} removeTestId={`art-palette-remove-${String(idx)}`} onUp={(): void => { editDraft((p) => ({ ...p, palette: moveItem(p.palette, idx, -1) })); }} onDown={(): void => { editDraft((p) => ({ ...p, palette: moveItem(p.palette, idx, 1) })); }} onRemove={(): void => { editDraft((p) => ({ ...p, palette: p.palette.filter((_, i) => i !== idx) })); }} />
@@ -432,8 +433,8 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                     {draft.references.map((ref, idx) => {
                       const noteErr = fieldErrorMap[`references[${String(idx)}].note`];
                       return (
-                        <li key={ref.id} data-testid={`art-reference-row-${ref.id}`} className="flex flex-wrap items-start gap-3 rounded-lg border border-border bg-card p-2.5">
-                          <img src={client.referenceContentUrl(project.id, ref.id)} alt={ref.filename || COPY.referenceAltFallback} data-testid={`art-reference-img-${ref.id}`} className="size-16 shrink-0 rounded-sm border border-border bg-muted object-cover" />
+                        <li key={ref.id} {...part('card')} data-testid={`art-reference-row-${ref.id}`} className="flex flex-wrap items-start gap-3 rounded-lg border border-border bg-card p-2.5">
+                          <img {...part('well')} src={client.referenceContentUrl(project.id, ref.id)} alt={ref.filename || COPY.referenceAltFallback} data-testid={`art-reference-img-${ref.id}`} className="size-16 shrink-0 rounded-sm border border-border bg-muted object-cover" />
                           <div className="min-w-48 flex-1 space-y-1.5">
                             <p className="truncate text-xs font-medium text-foreground">{ref.filename}</p>
                             <Input value={ref.note} placeholder={COPY.referenceNotePlaceholder} disabled={isBusy} ariaLabel={COPY.referenceNoteAria(idx + 1)} ariaInvalid={noteErr !== undefined} onChange={(e): void => { const v = e.target.value; editDraft((p) => ({ ...p, references: p.references.map((item, i) => (i === idx ? { ...item, note: v } : item)) })); }} testId={`art-reference-note-${ref.id}`} />

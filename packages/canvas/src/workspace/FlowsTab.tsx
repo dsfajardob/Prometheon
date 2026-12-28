@@ -26,6 +26,7 @@ import {
   Panel,
   SectionHeading,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -434,6 +435,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         ) : (
           <>
             <div
+              {...part('card')}
               role="group"
               aria-label={t('flowsTab.aria')}
               data-testid="base-flow-selector-grid"
@@ -449,6 +451,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                 return (
                   <button
                     key={flowView.template.id}
+                    {...part('row', { state: isSelected ? 'selected' : undefined })}
                     type="button"
                     aria-pressed={isSelected}
                     data-testid={`flow-selector-card-${flowView.template.id}`}
@@ -529,6 +532,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           {t('flowsTab.brief')}
                         </label>
                         <textarea
+                          {...part('field')}
                           id="single-agent-brief"
                           name="brief"
                           rows={3}
@@ -650,7 +654,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                                     {project.linked_folders.find((f) => f.id === b.folderId)?.label ?? b.folderId}
                                   </span>
                                 ) : null}
-                                <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                                <code {...part('code')} className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
                                   {b.branch}
                                 </code>
                               </span>
