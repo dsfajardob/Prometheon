@@ -271,6 +271,16 @@ describe('the plugin notices start on Cancel and arm late (§4.3)', () => {
     expect([client.install, client.applyUpdate].map((call) => vi.mocked(call).mock.calls.length)).toEqual([0, 0]);
   });
 
+  it('after "Look at it" the review shows with the focus on Cancel, not on Install in its place', async () => {
+    showInstall();
+    fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: 'https://example.test/n.git' } });
+    const look = screen.getByTestId('plugin-install-preview-button');
+    look.focus();
+    fireEvent.click(look);
+    await screen.findByTestId('plugin-install-confirm');
+    expect(document.activeElement).toBe(screen.getByTestId('plugin-install-cancel'));
+  });
+
   it('a double click on "Look at it" installs nothing: Install shows in its place and waits', async () => {
     vi.useFakeTimers();
     const client = fakePlugins();
