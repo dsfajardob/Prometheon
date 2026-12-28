@@ -53,6 +53,7 @@ import {
   Button,
   DrawerShell,
   DropdownMenuItem,
+  Icon,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -80,27 +81,6 @@ import type {
   NodeTypes,
   Viewport,
 } from '@xyflow/react';
-import {
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  CornerUpLeft,
-  Cpu,
-  Diamond,
-  List as ListIcon,
-  Maximize2,
-  MessageCircle,
-  Minus,
-  Network,
-  PauseCircle,
-  Play,
-  Plus,
-  Repeat,
-  RotateCcw,
-  SlidersHorizontal,
-  Square,
-  User,
-} from 'lucide-react';
 import {
   formatDurationCompact,
   formatTokensCompact,
@@ -169,7 +149,7 @@ function PauseChecklist(props: { readonly session: Session }): ReactElement {
   return (
     <Popover>
       <PopoverTrigger testId="graph-pauses" ariaLabel={tr('graph.pauses.choose')} variant="ghost">
-        <PauseCircle className="size-3" />
+        <Icon name="pause-circle" className="size-3" />
         <span className="tabular-nums">{targets.length > 0 || stepMode ? tr('graph.pauses.count', { n: stepMode ? tr('graph.pauses.everyStepShort') : targets.length }) : tr('graph.pauses')}</span>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-64 space-y-2 p-2.5">
@@ -212,7 +192,7 @@ function HeldPauses(props: { readonly session: Session }): ReactElement | null {
       {held.map((h) => (
         <div key={h.breakpoint_id} data-testid={`graph-held-${h.breakpoint_id}`} className="flex items-center justify-between gap-2 rounded-md bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">
           <span className="flex min-w-0 items-center gap-2">
-            <PauseCircle aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />
+            <Icon name="pause-circle" aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />
             <span className="truncate">{t('session.stand.pausedBefore', { step: labelOf(h) })}</span>
           </span>
           <Button variant="ghost" size="sm" testId={`graph-held-inspect-${h.breakpoint_id}`} onClick={() => { setOpenId(h.breakpoint_id); }}>{t('graph.inspect')}</Button>
@@ -553,12 +533,12 @@ const GraphTerminalNode: ComponentType<NodeProps<GraphTerminalFlowNode>> =
         />
         {isStart ? (
           <>
-            <Play className="h-3 w-3 text-muted-foreground" />
+            <Icon name="play" className="h-3 w-3 text-muted-foreground" />
             <span>{t('inspector.kind.Start')}</span>
           </>
         ) : (
           <>
-            <Square className="h-3 w-3 text-status-success" />
+            <Icon name="square" className="h-3 w-3 text-status-success" />
             <span>{t('inspector.kind.End')}</span>
           </>
         )}
@@ -607,7 +587,7 @@ function getTurnHeatBorder(
 
 function renderAgentStatusIndicator(status: TurnStatus): ReactElement {
   if (status === 'Done') {
-    return <CheckCircle2 className="h-3 w-3 shrink-0 text-status-success" />;
+    return <Icon name="check-circle-2" className="h-3 w-3 shrink-0 text-status-success" />;
   }
   return (
     <span
@@ -767,7 +747,7 @@ function getAgentButtonSurfaceClass(params: {
 function renderTurnHeaderIcon(status: TurnStatus): ReactElement {
   switch (status) {
     case 'Done':
-      return <CheckCircle2 className="h-3.5 w-3.5 text-status-success" />;
+      return <Icon name="check-circle-2" className="h-3.5 w-3.5 text-status-success" />;
     case 'Running':
       return <span className="h-2 w-2 rounded-full bg-status-running" />;
     case 'WaitingForYou':
@@ -914,7 +894,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           {working !== undefined ? renderActiveCards(working, `${turn.id}-${agentKey}`) : null}
           {queueAhead?.[agentKey] !== undefined ? (
             <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-4xs text-muted-foreground">
-              <Clock className="h-2.5 w-2.5 shrink-0" />
+              <Icon name="clock" className="h-2.5 w-2.5 shrink-0" />
               <span className="truncate tabular-nums">{t('graph.queue', { n: queueAhead[agentKey] })}</span>
             </div>
           ) : null}
@@ -939,7 +919,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               className="mt-1.5 flex flex-wrap items-center gap-1"
             >
               <span className="inline-flex shrink-0 items-center gap-0.5 text-4xs font-medium text-status-accent">
-                <MessageCircle className="h-2.5 w-2.5 shrink-0" />
+                <Icon name="message-circle" className="h-2.5 w-2.5 shrink-0" />
                 {!isLoopVariant ? <span>{t('graph.canTalk')}</span> : null}
               </span>
               {execConsultTargets.map((target) => {
@@ -1077,13 +1057,13 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
 
         {data.autoGate === true && !data.needsYou ? (
           <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2.5 flex items-center gap-2 rounded-md bg-status-warning/10 px-2.5 py-2 text-2xs text-status-warning">
-            <Diamond aria-hidden="true" className="h-3.5 w-3.5 fill-status-warning/25" />
+            <Icon name="diamond" aria-hidden="true" className="h-3.5 w-3.5 fill-status-warning/25" />
             <span>{t('graph.autoGate')}</span>
           </div>
         ) : turn.human_gate || data.needsYou ? (
           <div data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-2xs text-secondary-foreground">
             <div className="flex items-center gap-2">
-              <User className="h-3.5 w-3.5 text-status-warning" />
+              <Icon name="user" className="h-3.5 w-3.5 text-status-warning" />
               <span>{t(data.needsYou ? 'palette.needsYou' : 'graph.waitsForYou')}</span>
             </div>
             {data.needsYou ? (
@@ -1096,10 +1076,10 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           <div className="mt-2.5 rounded-lg border border-dashed border-border-strong bg-muted/50 p-2.5">
             <div className="mb-2 flex items-center justify-between gap-2 text-3xs">
               <div className="flex items-center gap-1.5 font-medium text-card-foreground">
-                <Repeat className="h-3 w-3 text-status-warning" />
+                <Icon name="repeat" className="h-3 w-3 text-status-warning" />
                 <span>{turn.loop_label}</span>
                 {turn.status === 'Done' ? (
-                  <CheckCircle2 className="h-3 w-3 text-status-success" />
+                  <Icon name="check-circle-2" className="h-3 w-3 text-status-success" />
                 ) : null}
               </div>
               <span className="text-4xs tabular-nums text-muted-foreground">
@@ -1113,8 +1093,8 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 data-testid={`session-graph-loop-router-${turn.id}`}
                 className="flex shrink-0 items-center gap-0.5 rounded-md bg-card px-1.5 py-1 text-3xs font-medium text-card-foreground shadow-card"
               >
-                <Repeat className="h-2.5 w-2.5 text-muted-foreground" />
-                <Play className="h-2.5 w-2.5 text-foreground" />
+                <Icon name="repeat" className="h-2.5 w-2.5 text-muted-foreground" />
+                <Icon name="play" className="h-2.5 w-2.5 text-foreground" />
                 <span className="ml-0.5">{t('inspector.kind.Router')}</span>
               </div>
               {workers.length > 0 ? (
@@ -1226,7 +1206,7 @@ function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement
           {card.code}{card.max_iterations > 1 ? ` ${String(card.iteration)}/${String(card.max_iterations)}` : ''}
           {card.sent_back_count > 0 ? (
             <span data-testid={`graph-card-sent-back-${card.code}`} className="inline-flex items-center text-status-warning">
-              <CornerUpLeft aria-label={trNow('board.sendBack.done')} className="h-2.5 w-2.5" />
+              <Icon name="corner-up-left" aria-label={trNow('board.sendBack.done')} className="h-2.5 w-2.5" />
               {String(card.sent_back_count)}
             </span>
           ) : null}
@@ -2055,7 +2035,7 @@ function SessionGraphCanvasInner(props: {
           onClick={handleResetLayout}
           className={HUD_BUTTON_CLASS}
         >
-          <RotateCcw className="size-3" />
+          <Icon name="rotate-ccw" className="size-3" />
           {t('graph.tidy')}
         </button>
         <button
@@ -2074,7 +2054,7 @@ function SessionGraphCanvasInner(props: {
           }}
           className={HUD_BUTTON_CLASS}
         >
-          <Maximize2 className="size-3" />
+          <Icon name="maximize-2" className="size-3" />
           {t('flowGraph.toolbar.fit')}
         </button>
         <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
@@ -2090,7 +2070,7 @@ function SessionGraphCanvasInner(props: {
           }}
           className={HUD_ICON_BUTTON_CLASS}
         >
-          <Minus className="size-3" />
+          <Icon name="minus" className="size-3" />
         </button>
         <button
           type="button"
@@ -2119,7 +2099,7 @@ function SessionGraphCanvasInner(props: {
           }}
           className={HUD_ICON_BUTTON_CLASS}
         >
-          <Plus className="size-3" />
+          <Icon name="plus" className="size-3" />
         </button>
         <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
         <Popover>
@@ -2128,7 +2108,7 @@ function SessionGraphCanvasInner(props: {
             ariaLabel={t('graph.viewOptions')}
             variant="ghost"
           >
-            <SlidersHorizontal className="size-3" />
+            <Icon name="sliders-horizontal" className="size-3" />
             {t('graph.view')}
           </PopoverTrigger>
           <PopoverContent align="end" className="w-56 p-2.5">
@@ -2740,7 +2720,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               viewMode === 'graph' ? SEGMENT_ACTIVE_CLASS : SEGMENT_INACTIVE_CLASS
             }
           >
-            <Network className="size-3" />
+            <Icon name="network" className="size-3" />
             {tr('session.view.graph')}
           </button>
           <button
@@ -2753,7 +2733,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               viewMode === 'list' ? SEGMENT_ACTIVE_CLASS : SEGMENT_INACTIVE_CLASS
             }
           >
-            <ListIcon className="size-3" />
+            <Icon name="list" className="size-3" />
             {tr('ui.dataFieldType.list')}
           </button>
         </div>
@@ -2972,11 +2952,11 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
 
                 <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1 font-mono text-foreground">
-                    <Cpu className="size-3 text-muted-foreground" />
+                    <Icon name="cpu" className="size-3 text-muted-foreground" />
                     {resolvedSelectedAgent.model_label}
                   </span>
                   <span className="inline-flex items-center gap-1 tabular-nums">
-                    <Clock className="size-3 text-muted-foreground" />
+                    <Icon name="clock" className="size-3 text-muted-foreground" />
                     {resolvedSelectedAgent.duration_ms > 0
                       ? formatDurationCompact(resolvedSelectedAgent.duration_ms)
                       : '—'}
@@ -3012,7 +2992,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 {resolvedSelectedAgent.consult_targets.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     <span className="inline-flex items-center gap-1 text-2xs font-medium text-status-accent">
-                      <MessageCircle className="size-3" />
+                      <Icon name="message-circle" className="size-3" />
                       {`${tr('graph.canTalk')}:`}
                     </span>
                     {resolvedSelectedAgent.consult_targets.map((target) => {
@@ -3032,7 +3012,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                           className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-status-accent/14 px-2 py-0.5 text-2xs font-medium text-status-accent transition-colors hover:bg-status-accent/22"
                         >
                           <span>{target}</span>
-                          <ArrowRight className="size-2.5" />
+                          <Icon name="arrow-right" className="size-2.5" />
                           <span className="opacity-85">{match.turn.title}</span>
                         </button>
                       ) : (

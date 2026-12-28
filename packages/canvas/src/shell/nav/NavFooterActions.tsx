@@ -1,6 +1,5 @@
 import type { ReactElement } from 'react';
-import { Button, Protected, Tooltip, TooltipContent, TooltipTrigger, useI18n } from '@prometheon/ui';
-import { OctagonX } from 'lucide-react';
+import { Button, Icon, Protected, Tooltip, TooltipContent, TooltipTrigger, useI18n } from '@prometheon/ui';
 import { SidebarFooter } from '../../SidebarFooter';
 import type { NavSectionProps } from './navPageMeta';
 import type { StopEverything } from './useStopEverything';
@@ -38,7 +37,7 @@ export function NavStopButton(props: NavFooterActionsProps): ReactElement {
             ariaLabel={t('shell.sidebar.stopEverything')} ariaBusy={stop.stopping} disabled={stop.stopping} onClick={stop.stop}
             className="relative text-status-error hover:bg-status-error/12 hover:text-status-error"
           >
-            <OctagonX aria-hidden="true" />
+            <Icon name="octagon-x" aria-hidden="true" />
             {compact && stop.error !== null ? (
               <span data-testid="sidebar-stop-everything-error-dot" aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-status-error" />
             ) : null}

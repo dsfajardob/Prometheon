@@ -6,17 +6,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
-import {
-  CheckCircle2,
-  Maximize2,
-  Minus,
-  Pause,
-  Play,
-  Plus,
-  Square,
-  User,
-} from 'lucide-react';
-import { Button, SectionHeading, useI18n } from '@prometheon/ui';
+import { Button, Icon, SectionHeading, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
 import { formatBoardColumnLabel, formatClockTime, formatSubRunState, formatSubRunTitle } from './sessionFormatters';
@@ -269,12 +259,12 @@ export function ReplayView(props: SessionViewProps): ReactElement {
         >
           {isPlaying ? (
             <>
-              <Pause />
+              <Icon name="pause" />
               {tr('session.pause')}
             </>
           ) : (
             <>
-              <Play />
+              <Icon name="play" />
               {tr('replay.play')}
             </>
           )}
@@ -412,7 +402,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               }}
               className={HUD_BUTTON_CLASS}
             >
-              <Maximize2 className="size-3" />
+              <Icon name="maximize-2" className="size-3" />
               {tr('flowGraph.toolbar.fit')}
             </button>
             <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
@@ -424,7 +414,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               }}
               className={HUD_ICON_BUTTON_CLASS}
             >
-              <Minus className="size-3" />
+              <Icon name="minus" className="size-3" />
             </button>
             <span className="min-w-9 text-center text-2xs tabular-nums text-muted-foreground">
               {`${String(Math.round(zoomScale * 100))}%`}
@@ -437,7 +427,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               }}
               className={HUD_ICON_BUTTON_CLASS}
             >
-              <Plus className="size-3" />
+              <Icon name="plus" className="size-3" />
             </button>
           </div>
 
@@ -449,7 +439,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             className="flex flex-wrap items-center gap-3 pt-12"
           >
             <div className="flex h-8 w-14 items-center justify-center rounded-lg border border-border bg-card text-3xs text-muted-foreground shadow-card">
-              <Play className="mr-1 h-2.5 w-2.5" />
+              <Icon name="play" className="mr-1 h-2.5 w-2.5" />
             </div>
 
             {snapshot.turns.map((entry, idx) => (
@@ -463,7 +453,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                       {entry.turn.title}
                     </span>
                     {entry.state === 'done' ? (
-                      <CheckCircle2 className="h-3 w-3 text-status-success" />
+                      <Icon name="check-circle-2" className="h-3 w-3 text-status-success" />
                     ) : entry.state === 'active' ? (
                       <span className="h-2 w-2 rounded-full bg-status-warning" />
                     ) : (
@@ -473,7 +463,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
 
                   {entry.turn.human_gate ? (
                     <div className="mt-2 flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-3xs text-muted-foreground">
-                      <User className="h-3 w-3" />
+                      <Icon name="user" className="h-3 w-3" />
                       <span>{tr('newSession.humanGate')}</span>
                     </div>
                   ) : (
@@ -511,7 +501,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                   <>
                     <span className="h-px w-4 bg-border-strong" />
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-card">
-                      <Square className="h-3 w-3" />
+                      <Icon name="square" className="h-3 w-3" />
                     </div>
                   </>
                 ) : null}

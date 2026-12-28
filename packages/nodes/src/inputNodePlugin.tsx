@@ -15,19 +15,8 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { getLocale, translate, useI18n } from '@prometheon/ui';
+import { Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
-import {
-  Ban,
-  Braces,
-  Code2,
-  FileText,
-  Film,
-  GitBranch,
-  Image,
-  Inbox,
-  Package,
-} from 'lucide-react';
 import { joinClassNames } from './classNames';
 import { parseContractJson } from './jsonValue';
 import { NodeCardShell } from './NodeCardShell';
@@ -139,35 +128,35 @@ function renderMediaIcon(mediaKind: FlowInputMediaKind): ReactElement {
   switch (mediaKind) {
     case 'Workspace':
       return (
-        <GitBranch
+        <Icon name="git-branch"
           className="h-3.5 w-3.5 shrink-0 text-status-warning"
           aria-hidden="true"
         />
       );
     case 'Text':
       return (
-        <FileText
+        <Icon name="file-text"
           className="h-3.5 w-3.5 shrink-0 text-status-running"
           aria-hidden="true"
         />
       );
     case 'Code':
       return (
-        <Code2
+        <Icon name="code-2"
           className="h-3.5 w-3.5 shrink-0 text-status-accent"
           aria-hidden="true"
         />
       );
     case 'Image':
       return (
-        <Image
+        <Icon name="image"
           className="h-3.5 w-3.5 shrink-0 text-status-success"
           aria-hidden="true"
         />
       );
     case 'Video':
       return (
-        <Film
+        <Icon name="film"
           className="h-3.5 w-3.5 shrink-0 text-status-success"
           aria-hidden="true"
         />
@@ -255,35 +244,35 @@ function renderModeIcon(mode: InputModeTag): ReactElement {
   switch (mode) {
     case 'Text':
       return (
-        <FileText
+        <Icon name="file-text"
           className="h-3.5 w-3.5 shrink-0 text-status-running"
           aria-hidden="true"
         />
       );
     case 'Json':
       return (
-        <Braces
+        <Icon name="braces"
           className="h-3.5 w-3.5 shrink-0 text-status-accent"
           aria-hidden="true"
         />
       );
     case 'Workspace':
       return (
-        <GitBranch
+        <Icon name="git-branch"
           className="h-3.5 w-3.5 shrink-0 text-status-warning"
           aria-hidden="true"
         />
       );
     case 'Asset':
       return (
-        <Package
+        <Icon name="package"
           className="h-3.5 w-3.5 shrink-0 text-status-success"
           aria-hidden="true"
         />
       );
     case 'Skip':
       return (
-        <Ban
+        <Icon name="ban"
           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
@@ -395,7 +384,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
         kindLabel={t('nodes.slot.input')}
         kindBadgeTone="info"
         accentClass={INPUT_ACCENT_CLASS}
-        icon={<Inbox className="h-3 w-3" aria-hidden="true" />}
+        icon={<Icon name="inbox" className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         inputs={ports.inputs}

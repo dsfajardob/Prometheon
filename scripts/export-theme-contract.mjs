@@ -167,8 +167,9 @@ function sourceFiles(dir, found) {
 }
 
 /**
- * Reads the named imports from `lucide-react` in every non-test source file of
- * `packages/<pkg>/src`. Answers how many files import it and the identifiers they import.
+ * Reads `<Icon name="...">` usages (and any remaining `lucide-react` imports outside `Icon.tsx`)
+ * in every non-test source file of `packages/<pkg>/src`. Answers how many files draw icons and the
+ * names/identifiers they use.
  */
 export function scanIcons(root = ROOT) {
   const identifiers = new Set();
@@ -183,10 +184,12 @@ export function scanIcons(root = ROOT) {
       continue; // a package without a src folder
     }
     for (const file of sources) {
+      const rel = relative(root, file).replaceAll('\\', '/');
+      if (rel === 'packages/ui/src/theming/Icon.tsx') continue;
       const text = readFileSync(file, 'utf8');
-      let imports = false;
+      let found = false;
       for (const match of text.matchAll(/import\s+(type\s+)?\{([^}]*)\}\s*from\s*['"]lucide-react['"]/g)) {
-        imports = true;
+        found = true;
         if (match[1] !== undefined) continue; // `import type { … }` holds no icon
         for (const part of (match[2] ?? '').split(',')) {
           const name = part.trim().split(/\s+as\s+/)[0]?.trim() ?? '';
@@ -194,7 +197,17 @@ export function scanIcons(root = ROOT) {
           identifiers.add(name);
         }
       }
-      if (imports) files += 1;
+      for (const match of text.matchAll(/<Icon\b[^>]*\bname=(?:['"]([a-z0-9-]+)['"]|\{([^}]*)\})/g)) {
+        found = true;
+        if (match[1] !== undefined) {
+          identifiers.add(match[1]);
+        } else if (match[2] !== undefined) {
+          for (const lit of match[2].matchAll(/['"]([a-z0-9-]+)['"]/g)) {
+            if (lit[1] !== undefined) identifiers.add(lit[1]);
+          }
+        }
+      }
+      if (found) files += 1;
     }
   }
   return { files, identifiers: [...identifiers].sort(byName) };

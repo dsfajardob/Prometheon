@@ -61,8 +61,9 @@ import {
   Button,
   ErrorBanner,
   FolderPickerModal,
-  isDialogOpen,
+  Icon,
   formatNumber,
+  isDialogOpen,
   isEditableElementFocused,
   toast,
   translate,
@@ -71,7 +72,6 @@ import {
 } from '@prometheon/ui';
 import { SubflowCardContext } from '@prometheon/nodes';
 import type { SubflowCardInfo } from '@prometheon/nodes';
-import { ArrowLeft, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { BuilderModalSheet } from '../builder';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
@@ -825,7 +825,7 @@ export function DedicatedFlowGraphView(
             <span className="text-xs text-muted-foreground">{t('flowGraph.draftSync')}</span>
           </div>
           <Button variant="secondary" size="sm" testId="builder-back-to-builder-btn" onClick={handleBackToBuilder}>
-            <ArrowLeft aria-hidden="true" />
+            <Icon name="arrow-left" aria-hidden="true" />
             <span>{t('flowGraph.backToBuilder')}</span>
           </Button>
         </div>
@@ -951,9 +951,9 @@ export function DedicatedFlowGraphView(
               }
             >
               {(paletteSide === 'right' ? !isPaletteCollapsed : isPaletteCollapsed) ? (
-                <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                <Icon name="chevron-right" className="h-3 w-3" aria-hidden="true" />
               ) : (
-                <ChevronLeft className="h-3 w-3" aria-hidden="true" />
+                <Icon name="chevron-left" className="h-3 w-3" aria-hidden="true" />
               )}
             </button>
           ) : null}
@@ -1043,7 +1043,7 @@ export function DedicatedFlowGraphView(
                 onClick={(): void => { setIsBuilderSheetOpen(true); }}
                 className="bg-popover/90 shadow-pop backdrop-blur-md"
               >
-                <Sparkles className="size-3.5" aria-hidden="true" />
+                <Icon name="sparkles" className="size-3.5" aria-hidden="true" />
                 <span>{t('flowGraph.askBuilder')}</span>
               </Button>
             </div>

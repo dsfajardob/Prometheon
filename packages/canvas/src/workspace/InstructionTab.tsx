@@ -11,6 +11,7 @@ import {
   Badge,
   Button,
   ErrorBanner,
+  Icon,
   PageContainer,
   Panel,
   PromptTextarea,
@@ -20,12 +21,6 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { BadgeTone, Locale, MessageKey, MessageParams } from '@prometheon/ui';
-import {
-  CheckCircle2,
-  Layers,
-  RotateCcw,
-  Save,
-} from 'lucide-react';
 import { ContextFilesSection } from './ContextFilesSection';
 import type { ContextFilesSectionProps } from './ContextFilesSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
@@ -258,7 +253,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                 </Badge>
               ) : savedFeedback ? (
                 <Badge tone="success" testId="instruction-saved-badge">
-                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  <Icon name="check-circle-2" className="h-3 w-3" aria-hidden="true" />
                   <span>{tr('instructionTab.saved')}</span>
                 </Badge>
               ) : undefined
@@ -327,7 +322,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                 onClick={handleResetToDefault}
                 testId="reset-instruction-button"
               >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="rotate-ccw" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{tr('instructionTab.reset')}</span>
               </Button>
 
@@ -338,7 +333,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                     data-testid="instruction-saved-feedback"
                     className="inline-flex items-center gap-1.5 text-xs text-status-success"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Icon name="check-circle-2" className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{tr('instructionTab.savedFeedback')}</span>
                   </span>
                 ) : null}
@@ -350,7 +345,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                   disabled={isBusy || !isDirty}
                   testId="save-instruction-button"
                 >
-                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon name="save" className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{isBusy ? tr('instructionTab.saving') : tr('instructionTab.save')}</span>
                 </Button>
               </div>
@@ -371,7 +366,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
               {previewLayers.map((layer) => (
                 <div key={layer.code} data-testid={`composition-layer-${String(layer.index)}`} className={layer.dimmed ? 'space-y-2 opacity-70' : 'space-y-2'}>
                   <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground"><Layers className="h-3.5 w-3.5" aria-hidden="true" /><span>{layer.title}</span></span>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground"><Icon name="layers" className="h-3.5 w-3.5" aria-hidden="true" /><span>{layer.title}</span></span>
                     <Badge tone={layer.statusTone} className="tabular-nums">{layer.statusText}</Badge>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">

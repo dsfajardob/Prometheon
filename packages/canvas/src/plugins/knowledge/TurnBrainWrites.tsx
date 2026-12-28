@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, Panel, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
-import { RotateCcw } from 'lucide-react';
+import { Badge, Button, ErrorBanner, Icon, Panel, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import {
   EMPTY_BRAIN_ENTRIES, extractActionError, formatBrainTimestamp, formatBrainValue, formatBrainWriter,
   isNewestActiveWrite, parseBrainHistory,
@@ -95,7 +94,7 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
                 </div>
                 {canUndo ? (
                   <Button variant="outline" size="xs" disabled={busySeq !== null} testId={`turn-brain-write-undo-${String(entry.seq)}`} onClick={(): void => { void handleUndo(entry.name, entry.seq); }}>
-                    <RotateCcw aria-hidden="true" />
+                    <Icon name="rotate-ccw" aria-hidden="true" />
                     {translate(locale, 'brain.undo')}
                   </Button>
                 ) : null}

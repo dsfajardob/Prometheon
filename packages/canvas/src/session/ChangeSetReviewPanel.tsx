@@ -6,9 +6,8 @@ import type {
 import { createChangeSetsApiClient, singleKeyShortcutsEnabled, useProjectStore } from '@prometheon/domain';
 import type { ChangeSetsApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
-import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { AlertTriangle, ChevronDown, ChevronRight, GitCommitHorizontal } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -158,7 +157,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
     return (
       <li key={record.id} data-testid={`change-set-${record.id}`} className="space-y-0.5">
         <div className={`flex min-w-0 items-center gap-2 ${quiet}`}>
-          <GitCommitHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="git-commit-horizontal" className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate font-medium text-foreground">{labelOf(record.folder_id)}</span>
           <span className="tabular-nums">{count(files, 'settings.storage.count.file')}</span>
           <span className="tabular-nums">
@@ -172,7 +171,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
         </div>
         {secrets > 0 ? (
           <p data-testid={`change-set-secrets-${record.id}`} className="flex items-center gap-1.5 pl-5 text-xs text-status-warning">
-            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon name="alert-triangle" className="size-3.5 shrink-0" aria-hidden="true" />
             {count(secrets, 'changeSets.secrets', { branch: record.branch })}
           </p>
         ) : null}
@@ -202,7 +201,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
                   }}
                   className="flex items-center gap-1 rounded-sm px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
-                  {shown ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
+                  {shown ? <Icon name="chevron-down" className="size-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="size-3.5" aria-hidden="true" />}
                   <span className="tabular-nums">{count(earlier.length, 'changeSets.earlier')}</span>
                 </button>
                 {shown ? <ul className="space-y-1">{earlier.map(line)}</ul> : null}

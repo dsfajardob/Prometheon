@@ -1,9 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CopySpecToProjectResponse, LinkedFolder, ProjectSpecSummary, SessionId, SessionStatus, SpecCardColumnCounts, SpecProgressReport } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, NativeSelect, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Icon, NativeSelect, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, NativeSelectOption } from '@prometheon/ui';
-import { CheckCircle2, Copy, ExternalLink, RefreshCw } from 'lucide-react';
 import { formatUtcTimestamp } from './shared';
 import { formatSessionStatusLabel } from '../session/sessionFormatters';
 
@@ -42,7 +41,7 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
     <div data-testid="spec-progress-panel" className="space-y-4">
       {report?.suggest_done ? (
         <div role="status" data-testid="spec-suggest-done-banner" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-success/30 bg-status-success/10 px-3 py-2.5 text-xs text-foreground">
-          <div className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 shrink-0 text-status-success" aria-hidden="true" /><span className="font-medium">{t('specProgress.allDone')}</span></div>
+          <div className="flex items-center gap-2"><Icon name="check-circle-2" className="h-4 w-4 shrink-0 text-status-success" aria-hidden="true" /><span className="font-medium">{t('specProgress.allDone')}</span></div>
           <Button type="button" variant="secondary" size="xs" disabled={markingDone || spec.status === 'Done'} testId="spec-mark-done-button" onClick={onMarkDone}>
             <span>{spec.status === 'Done' ? t('specProgress.marked') : markingDone ? t('specProgress.updating') : t('specProgress.markDone')}</span>
           </Button>
@@ -54,7 +53,7 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
           {report !== null ? t('specProgress.summary', { sessions: report.linked_sessions.length, done: report.done_cards, total: report.total_cards }) : t('specProgress.notLoaded')}
         </div>
         <Button type="button" variant="ghost" size="xs" disabled={loading} testId="spec-progress-refresh-button" onClick={onRefresh}>
-          <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /><span>{loading ? t('specProgress.refreshing') : t('preflight.refresh')}</span>
+          <Icon name="refresh-cw" className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /><span>{loading ? t('specProgress.refreshing') : t('preflight.refresh')}</span>
         </Button>
       </div>
       {report !== null ? (
@@ -74,7 +73,7 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
                 {report.linked_sessions.map((ses) => (
                   <li key={ses.session_id} data-testid={`spec-linked-session-${ses.session_id}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
                     <div className="flex min-w-0 items-center gap-2">
-                      <button type="button" data-testid={`spec-linked-session-open-${ses.session_id}`} onClick={(): void => { onOpenSession(ses.session_id); }} className="inline-flex cursor-pointer items-center gap-1 truncate font-medium text-foreground transition-colors hover:text-primary"><span className="truncate">{ses.title}</span><ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" /></button>
+                      <button type="button" data-testid={`spec-linked-session-open-${ses.session_id}`} onClick={(): void => { onOpenSession(ses.session_id); }} className="inline-flex cursor-pointer items-center gap-1 truncate font-medium text-foreground transition-colors hover:text-primary"><span className="truncate">{ses.title}</span><Icon name="external-link" className="h-3 w-3 shrink-0" aria-hidden="true" /></button>
                       <Badge tone={SESSION_TONE[ses.status]}>{formatSessionStatusLabel(ses.status)}</Badge>
                       {ses.spec_version != null ? <span className="tabular-nums text-2xs text-muted-foreground">{`v${String(ses.spec_version)}`}</span> : null}
                     </div>
@@ -90,7 +89,7 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-48 flex-1"><NativeSelect id="spec-copy-folder-select" label={t('specProgress.targetFolder')} value={folderId} options={folderOpts} disabled={copying || writable.length === 0} testId="spec-copy-folder-select" onChange={setChosenId} /></div>
           <Button type="button" variant="secondary" size="sm" disabled={copying || writable.length === 0} testId="spec-progress-copy-button" onClick={(): void => { onCopyToProject(folderId.length > 0 ? folderId : undefined); }}>
-            <Copy className="h-3.5 w-3.5" aria-hidden="true" /><span>{copying ? t('specProgress.copying') : t('specProgress.copy', { version: selectedVersion })}</span>
+            <Icon name="copy" className="h-3.5 w-3.5" aria-hidden="true" /><span>{copying ? t('specProgress.copying') : t('specProgress.copy', { version: selectedVersion })}</span>
           </Button>
         </div>
         {writable.length === 0 ? <p className="mt-1.5 text-2xs text-muted-foreground">{t('specProgress.noWritable')}</p> : null}

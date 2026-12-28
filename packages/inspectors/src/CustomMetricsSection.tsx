@@ -4,8 +4,7 @@ import type {
   CustomAgentReportedToolCall,
   InvocationRecord,
 } from '@prometheon/contracts';
-import { Badge, Button, Panel, formatDurationShort, formatNumber as formatLocaleNumber, getLocale, translate, useI18n } from '@prometheon/ui';
-import { AlertTriangle, Terminal } from 'lucide-react';
+import { Badge, Button, Icon, Panel, formatDurationShort, formatNumber as formatLocaleNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 
 export interface PluginTraceEntry {
   readonly label: string;
@@ -65,7 +64,7 @@ function renderIncompleteMetrics(
         data-testid="custom-metrics-incomplete-banner"
         className="flex items-start gap-2 rounded-md border border-status-warning/35 bg-status-warning/12 px-2.5 py-2 text-xs text-foreground"
       >
-        <AlertTriangle
+        <Icon name="alert-triangle"
           aria-hidden="true"
           className="mt-0.5 size-3.5 shrink-0 text-status-warning"
         />
@@ -255,7 +254,7 @@ export function CustomMetricsSection(
             onClick={onViewStderrLogs}
             testId="custom-metrics-view-logs"
           >
-            <Terminal aria-hidden="true" />
+            <Icon name="terminal" aria-hidden="true" />
             <span>{t('trialMetrics.viewStderr')}</span>
           </Button>
         ) : undefined

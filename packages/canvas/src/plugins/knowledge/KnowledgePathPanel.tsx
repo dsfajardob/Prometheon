@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps, PluginSurfaceScope, Value } from '@prometheon/contracts';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Panel, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, Panel, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey): string => translate(getLocale(), key);
-import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { extractActionError, formatBrainTimestamp } from './BrainHistoryDrawer';
 
 export interface KnowledgeTraceQuery { readonly query: string; readonly result_count: number; }
@@ -187,7 +186,7 @@ function WriteRow(p: {
       </div>
       {!p.undone ? (
         <Button variant="outline" size="xs" disabled={p.busy} testId={`knowledge-path-undo-${p.kind}-${key}`} onClick={p.onUndo}>
-          <RotateCcw aria-hidden="true" />{t('brain.undo')}
+          <Icon name="rotate-ccw" aria-hidden="true" />{t('brain.undo')}
         </Button>
       ) : null}
     </li>
@@ -259,7 +258,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
             const desc = describeFallback(fb);
             return (
               <Alert key={`${fb.kind}-${String(idx)}`} variant="warning" testId={`knowledge-path-fallback-${String(idx)}`}>
-                <AlertTitle className="flex items-center gap-1.5"><AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />{desc.title}</AlertTitle>
+                <AlertTitle className="flex items-center gap-1.5"><Icon name="alert-triangle" aria-hidden="true" className="size-3.5 shrink-0" />{desc.title}</AlertTitle>
                 <AlertDescription>{desc.detail}</AlertDescription>
               </Alert>
             );

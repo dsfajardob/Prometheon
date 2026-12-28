@@ -11,8 +11,7 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
-import { getLocale, translate, useI18n } from '@prometheon/ui';
-import { Play } from 'lucide-react';
+import { Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 
 function StartNodeCard(props: NodeCardProps): ReactElement {
@@ -33,7 +32,7 @@ function StartNodeCard(props: NodeCardProps): ReactElement {
           : 'border-border hover:border-border-strong',
       )}
     >
-      <Play
+      <Icon name="play"
         className={joinClassNames(
           'h-3 w-3 shrink-0',
           isSucceeded ? 'text-status-success' : 'text-muted-foreground',

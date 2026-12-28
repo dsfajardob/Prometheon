@@ -5,8 +5,7 @@ import type {
   ThemePartStatus,
   ThemePartVariant,
 } from '@prometheon/contracts';
-import { part, useI18n } from '@prometheon/ui';
-import { Pencil, Plus } from 'lucide-react';
+import { Icon, part, useI18n } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 
 export type TurnGroupTone = 'slate' | 'violet';
@@ -376,7 +375,7 @@ export function TurnGroupContainer(
                   }}
                   className="nodrag nopan inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-accent-foreground hover:opacity-100"
                 >
-                  <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
+                  <Icon name="pencil" className="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
               ) : null}
             </>
@@ -407,7 +406,7 @@ export function TurnGroupContainer(
             }}
             className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
           >
-            <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <Icon name="plus" className="h-3 w-3 shrink-0" aria-hidden="true" />
           </button>
         ) : null}
       </div>

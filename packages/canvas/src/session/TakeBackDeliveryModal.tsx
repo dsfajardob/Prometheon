@@ -3,8 +3,7 @@ import type { ReactElement } from 'react';
 import type { DeliveryRecord, LinkedFolder, Session, TakeBackBlocked, TakeBackPreview } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
 import type { RefusalText } from '@prometheon/domain';
-import { AlertTriangle, ArrowLeft } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatRefusal } from './sessionFormatters';
 
@@ -119,7 +118,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
           ) : (
             <>
               <Button variant="ghost" size="xs" disabled={busy} onClick={() => { choose(null); }} className="self-start">
-                <ArrowLeft />
+                <Icon name="arrow-left" />
                 {tr('takeBack.all')}
               </Button>
               {preview === null ? (error === null ? <p className="text-muted-foreground">{tr('takeBack.working')}</p> : null) : (
@@ -152,7 +151,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
                   ) : null}
                   {blocked !== null ? (
                     <div role="status" data-testid="take-back-blocked" className="flex gap-2 rounded-md bg-status-warning/10 px-3 py-2 text-status-warning">
-                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                      <Icon name="alert-triangle" className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                       <div className="min-w-0">
                         <p>{blockedText(blocked).text}</p>
                         {blockedText(blocked).files.map((f) => <p key={f} className="truncate font-mono">{f}</p>)}

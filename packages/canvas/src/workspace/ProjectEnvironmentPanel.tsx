@@ -6,9 +6,8 @@ import type {
 } from '@prometheon/contracts';
 import { Spec002ApiError, createEnvironmentApiClient, findSecretPatternMatches, useAgentRosterStore } from '@prometheon/domain';
 import type { EnvironmentApiClient } from '@prometheon/domain';
-import { Button, FIELD_CLASS, FieldErrorText, Input, Panel, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, FIELD_CLASS, FieldErrorText, Icon, Input, Panel, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
-import { X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 
 /** Said in place of whatever was typed or pasted: the text itself is never kept, shown or sent. */
@@ -100,7 +99,7 @@ function NameList(props: {
           <span key={name} className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-1.5 font-mono text-2xs text-secondary-foreground">
             {name}
             <button type="button" disabled={disabled} aria-label={t('env.removeFrom', { name, list: label.toLowerCase() })} data-testid={`${id}-remove-${name}`} onClick={(): void => { onChange(names.filter((n) => n !== name)); }} className={QUIET_CONTROL}>
-              <X className="size-3" aria-hidden="true" />
+              <Icon name="x" className="size-3" aria-hidden="true" />
             </button>
           </span>
         ))}

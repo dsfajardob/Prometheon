@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { validateEnvNames } from '@prometheon/contracts';
-import { Button, FieldErrorText, useI18n } from '@prometheon/ui';
-import { X } from 'lucide-react';
+import { Button, FieldErrorText, Icon, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
 
@@ -69,7 +68,7 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
                 }}
                 className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <X className="h-3 w-3" aria-hidden="true" />
+                <Icon name="x" className="h-3 w-3" aria-hidden="true" />
               </button>
             </span>
           ))}

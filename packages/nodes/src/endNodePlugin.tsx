@@ -10,8 +10,7 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
-import { getLocale, translate, useI18n } from '@prometheon/ui';
-import { Square } from 'lucide-react';
+import { Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 
 function EndNodeCard(props: NodeCardProps): ReactElement {
@@ -39,7 +38,7 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
         isConnectable={false}
         className="!pointer-events-none !h-2 !w-2 !min-h-0 !min-w-0 !border !border-status-success/60 !bg-card"
       />
-      <Square
+      <Icon name="square"
         className={joinClassNames(
           'h-3 w-3 shrink-0',
           isSucceeded ? 'text-status-success' : 'text-muted-foreground',

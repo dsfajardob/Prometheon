@@ -11,16 +11,8 @@ import type {
 } from '@prometheon/contracts';
 import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { Badge, Button, formatNumber, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, formatNumber, useI18n } from '@prometheon/ui';
 import { getOfflineBundledFlowTemplates } from '../offlineDefinitions';
-import {
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  FolderOpen,
-  Layers,
-  Sparkles,
-} from 'lucide-react';
 
 export interface FlowsDirectoryShelfProps {
   readonly savedFlows: readonly FlowSummary[];
@@ -188,7 +180,7 @@ export function FlowsDirectoryShelf(
       >
         <div className="flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 font-medium text-sidebar-foreground">
-            <Layers
+            <Icon name="layers"
               className="h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />
@@ -213,7 +205,7 @@ export function FlowsDirectoryShelf(
             testId="flows-shelf-toggle"
             ariaLabel={t('flowShelf.expand')}
           >
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            <Icon name="chevron-down" className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t('flowGraph.toolbar.catalog')}</span>
           </Button>
         </div>
@@ -254,7 +246,7 @@ export function FlowsDirectoryShelf(
               testId="flows-shelf-toggle"
               ariaLabel={t('flowShelf.collapseTitle')}
             >
-              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="chevron-up" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('flowShelf.collapse')}</span>
             </Button>
           </div>
@@ -312,7 +304,7 @@ export function FlowsDirectoryShelf(
                       }}
                       testId={`open-created-flow-${item.id}`}
                     >
-                      <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="folder-open" className="h-3 w-3" aria-hidden="true" />
                       <span>{t('flowShelf.open')}</span>
                     </Button>
                     <Button
@@ -327,7 +319,7 @@ export function FlowsDirectoryShelf(
                       }}
                       testId={`duplicate-created-flow-${item.id}`}
                     >
-                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="copy" className="h-3 w-3" aria-hidden="true" />
                       <span>{t('flowShelf.duplicate')}</span>
                     </Button>
                   </div>
@@ -342,7 +334,7 @@ export function FlowsDirectoryShelf(
       <div data-testid="flows-templates-section" className="space-y-2 pt-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Sparkles
+            <Icon name="sparkles"
               className="h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />

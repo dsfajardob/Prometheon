@@ -1,6 +1,5 @@
 import type { ReactElement } from 'react';
-import { Dialog, DialogContent, useI18n } from '@prometheon/ui';
-import { Puzzle } from 'lucide-react';
+import { Dialog, DialogContent, Icon, useI18n } from '@prometheon/ui';
 import { PluginSurfaceView } from '../../plugins/PluginSlotHost';
 import { navItemClassName } from './navPageMeta';
 import type { NavSectionProps } from './navPageMeta';
@@ -25,7 +24,7 @@ export function NavPluginPages(props: NavPluginPagesProps): ReactElement {
           onClick={(): void => { dialog.open(entry.manifest.plugin_id, surface.id); }}
           className={navItemClassName(props, false)}
         >
-          <Puzzle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <Icon name="puzzle" className="h-4 w-4 shrink-0" aria-hidden="true" />
           {!compact ? <span className="truncate">{surface.title}</span> : null}
         </button>
       ))}

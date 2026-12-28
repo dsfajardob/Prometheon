@@ -1023,7 +1023,7 @@ export type ThemeIconContext = 'default' | 'nav';
 export const THEME_ICON_CONTEXTS: readonly ThemeIconContext[] = ['default', 'nav'];
 
 /** The icons the host draws itself, which no `lucide-react` import shows. */
-export const THEME_DRAWN_ICONS: readonly ThemeIconName[] = ['monitor', 'moon', 'sun'];
+export const THEME_DRAWN_ICONS: readonly ThemeIconName[] = [];
 
 /** Other spellings of an icon name, each with the name it stands for. */
 export const THEME_ICON_ALIASES: Readonly<Record<string, ThemeIconName>> = {

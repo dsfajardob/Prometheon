@@ -127,6 +127,7 @@ describe('theme-lint on the repository (PARTS-07)', () => {
     expect(result.filesScanned).toBeGreaterThan(300);
     expect(result.durationMs).toBeLessThan(2000);
     expect(result.counts.usedParts).toBeGreaterThanOrEqual(52);
+    expect(result.counts.lucideFiles).toBe(0);
   });
 
   it('commits one baseline file per sweep area with valid existing paths and zero duplicates', () => {

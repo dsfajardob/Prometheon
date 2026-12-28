@@ -26,19 +26,19 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
-  dataFieldTypeLabel,
   DataFieldsEditor,
   DrawerShell,
   FieldErrorText,
+  Icon,
   Input,
   SectionHeading,
   Select,
   SelectItem,
+  dataFieldTypeLabel,
   formatNumber,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Trash2 } from 'lucide-react';
 import { formatFlowInterfaceFinding } from './subflowProblemWords';
 
 export interface FlowInterfaceEditorDrawerProps {
@@ -124,7 +124,7 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
                   {ALL_DATA_FIELD_TYPES.map((type) => <SelectItem key={type} value={type}>{dataFieldTypeLabel(type)}</SelectItem>)}
                 </Select>
                 <Button variant="ghost" size="icon-sm" ariaLabel={t('flowGraph.interface.removeReturn', { n })} onClick={(): void => { setReturns(returns.filter((_, at) => at !== idx)); }}>
-                  <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <Icon name="trash-2" className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 </Button>
               </div>
             );

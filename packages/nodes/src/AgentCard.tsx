@@ -23,16 +23,16 @@ import {
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  Icon,
   IdenticonAvatar,
   agentAvatarSrc,
-  useAgentAvatarUrls,
   exportAgentPerformanceCardPicture,
   formatDataFieldsMark,
   formatNumber,
+  useAgentAvatarUrls,
   useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
-import { Copy, Download, FlaskConical, Pencil, Plus, RotateCw, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
   findHarnessOverview,
   getAgentCategoryMeta,
@@ -217,7 +217,7 @@ function renderQuotaWindow(
           ) : null}
           <span>{`${String(roundedPercent)}%`}</span>
           {isCritical ? (
-            <TriangleAlert
+            <Icon name="alert-triangle"
               className="h-3 w-3 shrink-0 text-status-error"
               aria-hidden="true"
             />
@@ -504,7 +504,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   if (cliMissing) {
     capabilityPills.push(
       <Badge key="cli-missing" tone="warning" testId="cli-missing-badge">
-        <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <Icon name="alert-triangle" className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span>{t('agentCard.notInstalled')}</span>
       </Badge>,
     );
@@ -655,7 +655,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         setIsFlipped((prev) => !prev);
       }}
     >
-      <RotateCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <Icon name="rotate-cw" className="h-3 w-3 shrink-0" aria-hidden="true" />
       <span>{isFlipped ? t('agentCard.front') : t('agentCard.flip')}</span>
     </Button>
   ) : null;
@@ -675,7 +675,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             onEdit(agent);
           }}
         >
-          <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="pencil" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{t('agentCard.edit')}</span>
         </Button>
       ) : null}
@@ -687,7 +687,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           {installOffer !== undefined && onInstallUpdate !== undefined ? (
             <DropdownMenuItem testId={`agent-install-update-${agent.id}`} onSelect={(): void => { onInstallUpdate(agent); }}>
               <span>{t('agentCard.installUpdate')}</span>
-              <Download aria-hidden="true" />
+              <Icon name="download" aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
           {onRename !== undefined ? (
@@ -701,7 +701,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           {onTest !== undefined ? (
             <DropdownMenuItem testId={`agent-test-${agent.id}`} onSelect={(): void => { onTest(agent); }}>
               <span>{t('agentCard.test')}</span>
-              <FlaskConical aria-hidden="true" />
+              <Icon name="flask-conical" aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
           {onDuplicate !== undefined ? (
@@ -712,7 +712,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               }}
             >
               <span>{t('agentCard.duplicate')}</span>
-              <Copy aria-hidden="true" />
+              <Icon name="copy" aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
           {(onTest !== undefined || onDuplicate !== undefined) &&
@@ -728,7 +728,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               }}
             >
               <span>{t('retention.delete')}</span>
-              <Trash2 aria-hidden="true" />
+              <Icon name="trash-2" aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
         </ActionMenu>
@@ -842,7 +842,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               title={formatRuntimePill(t, agent.runtime, harnesses)}
               className="inline-flex min-w-0 items-center gap-1"
             >
-              <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <Icon name="terminal" className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{runtimeSummary}</span>
             </span>
             {categoryMeta !== null ? (
@@ -996,7 +996,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 });
               }}
             >
-              <Download className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <Icon name="download" className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{t('agentCard.saveAsPicture')}</span>
             </Button>
             <Button
@@ -1147,7 +1147,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                       }}
                       className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     >
-                      <X className="h-2.5 w-2.5" aria-hidden="true" />
+                      <Icon name="x" className="h-2.5 w-2.5" aria-hidden="true" />
                     </button>
                   ) : null}
                 </span>
@@ -1185,7 +1185,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   }}
                   className="h-6 px-2 text-2xs"
                 >
-                  <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <Icon name="plus" className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{t('agentCard.attach')}</span>
                 </Button>
               ) : null}

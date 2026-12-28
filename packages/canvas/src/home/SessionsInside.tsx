@@ -2,8 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
-import { useI18n } from '@prometheon/ui';
-import { ChevronRight } from 'lucide-react';
+import { Icon, useI18n } from '@prometheon/ui';
 import { formatSessionStatusDotClass } from '../session/sessionFormatters';
 
 /** The sessions inside one top session, every child right after its parent, and how many of them wait. */
@@ -108,7 +107,7 @@ export function SessionsInsideCount(props: {
       onClick={onToggle}
       className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-sm text-2xs tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
-      <ChevronRight aria-hidden="true" className={`size-3 transition-transform ${open ? 'rotate-90' : ''}`} />
+      <Icon name="chevron-right" aria-hidden="true" className={`size-3 transition-transform ${open ? 'rotate-90' : ''}`} />
       <span>{count}</span>
       {waiting}
     </button>

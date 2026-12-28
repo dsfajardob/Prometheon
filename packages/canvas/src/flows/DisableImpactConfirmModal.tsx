@@ -4,11 +4,10 @@ import type {
   DisabledImpactSeverity,
   DisabledNodeEffect,
 } from '@prometheon/contracts';
-import { Badge, Button, formatNumber, getLocale, translate } from '@prometheon/ui';
+import { Badge, Button, Icon, formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
-import { AlertTriangle, X } from 'lucide-react';
 
 export type DisableImpactConfirmModalMode = 'disable_node' | 'start_run';
 
@@ -125,7 +124,7 @@ export function DisableImpactConfirmModal(
       <div className="w-full max-w-lg rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2.5">
-            <AlertTriangle
+            <Icon name="alert-triangle"
               className={
                 hasBreakingEffect
                   ? 'mt-0.5 h-4 w-4 shrink-0 text-status-error'
@@ -152,7 +151,7 @@ export function DisableImpactConfirmModal(
             onClick={onCancel}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 

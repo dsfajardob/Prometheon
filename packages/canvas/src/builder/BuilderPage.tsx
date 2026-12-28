@@ -11,10 +11,20 @@ import {
 } from '@prometheon/domain';
 import type { BuilderApiClient, VersionsApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
-  ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn, getLocale, toast, translate, useI18n,
+  ActionMenu,
+  Badge,
+  Button,
+  DropdownMenuItem,
+  ErrorBanner,
+  Icon,
+  TokenChip,
+  cn,
+  getLocale,
+  toast,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
-import { Plus, RotateCcw, Send } from 'lucide-react';
 import { DedicatedFlowGraphView } from '../flows/DedicatedFlowGraphView';
 import { resolveApiBaseUrl } from '../origin';
 import { UndoBanner } from '../versions/UndoBanner';
@@ -116,7 +126,7 @@ function BuilderMessageCard(props: {
       {canRevert && message.step_id_before !== undefined && message.step_id_before !== null ? (
         <div className="pt-1">
           <Button variant="ghost" size="xs" testId={`builder-revert-btn-${message.id}`} onClick={(): void => { if (message.step_id_before != null) onRevert(message.step_id_before); }}>
-            <RotateCcw aria-hidden="true" />
+            <Icon name="rotate-ccw" aria-hidden="true" />
             <span>{t('builder.revert')}</span>
           </Button>
         </div>
@@ -337,7 +347,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">Builder</h2>
           <Button variant="primary" size="sm" testId="builder-new-chat-btn" onClick={(): void => { void handleStartNewChat(); }}>
-            <Plus aria-hidden="true" />
+            <Icon name="plus" aria-hidden="true" />
             <span>{t('builder.newChat')}</span>
           </Button>
         </div>
@@ -496,7 +506,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               className="min-h-[68px] flex-1 resize-none rounded-md border border-input bg-field px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             />
             <Button variant="primary" size="md" testId="builder-send-btn" disabled={isStreaming || composerBlocked || composerText.trim().length === 0} onClick={(): void => { void handleSend(); }}>
-              <Send aria-hidden="true" />
+              <Icon name="send" aria-hidden="true" />
               <span>{t('builder.send')}</span>
             </Button>
           </div>

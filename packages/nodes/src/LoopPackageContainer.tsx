@@ -16,6 +16,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   Badge,
+  Icon,
   NodeStatusBadge,
   QuotaStatusBadge,
   TokenChip,
@@ -27,7 +28,6 @@ import {
 } from '@prometheon/ui';
 import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
-import { ArrowLeftRight, Plus } from 'lucide-react';
 import { DEFAULT_PORT_SHAPE, resolveNodePartStatus } from './NodeCardShell';
 import { joinClassNames } from './classNames';
 import { loopEndConditionText } from './loopEndConditionText';
@@ -363,7 +363,7 @@ export function LoopPackageContainer(
         className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-border px-3"
       >
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-          <ArrowLeftRight
+          <Icon name="arrow-left-right"
             className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
@@ -470,7 +470,7 @@ export function LoopPackageContainer(
               }}
               className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border bg-secondary px-2 py-0.5 text-3xs font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
             >
-              <Plus className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <Icon name="plus" className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>{t('nodes.loop.agent')}</span>
             </button>
           ) : null}

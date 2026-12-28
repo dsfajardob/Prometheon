@@ -13,20 +13,10 @@ import type {
   NodeReplacementMessage,
   OutputKind,
 } from '@prometheon/contracts';
-import { Badge, Button, Input, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Input, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { replacementMessageText } from './nodeReplacementText';
 import type { ValidationErrorWords } from './nodeReplacementText';
-import {
-  AlertTriangle,
-  ArrowLeftRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Info,
-  Search,
-  ShieldAlert,
-} from 'lucide-react';
 
 export interface ReplacementLostConfigView {
   readonly field: string;
@@ -298,7 +288,7 @@ function NodeReplacementPanelBody(
           data-testid="replace-non-replaceable-notice"
           className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-3.5 text-xs text-card-foreground"
         >
-          <Info
+          <Icon name="info"
             className="mt-0.5 h-4 w-4 shrink-0 text-status-running"
             aria-hidden="true"
           />
@@ -328,7 +318,7 @@ function NodeReplacementPanelBody(
           className="flex items-center justify-between gap-2 rounded-lg bg-status-success/12 px-3 py-2 text-xs text-foreground"
         >
           <div className="flex items-center gap-2">
-            <CheckCircle2
+            <Icon name="check-circle-2"
               className="h-4 w-4 shrink-0 text-status-success"
               aria-hidden="true"
             />
@@ -354,7 +344,7 @@ function NodeReplacementPanelBody(
 
       <div className="space-y-2.5">
         <div className="relative">
-          <Search
+          <Icon name="search"
             className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
             aria-hidden="true"
           />
@@ -499,7 +489,7 @@ function NodeReplacementPanelBody(
                       });
                     }}
                   >
-                    <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                    <Icon name="arrow-left-right" className="h-3 w-3" aria-hidden="true" />
                     <span>{t('nodeReplace.replace')}</span>
                   </Button>
                 </div>
@@ -516,7 +506,7 @@ function NodeReplacementPanelBody(
                     className="space-y-1 rounded-lg bg-status-warning/12 p-2.5 text-2xs text-foreground"
                   >
                     <div className="flex items-center gap-1.5 font-semibold text-status-warning">
-                      <AlertTriangle
+                      <Icon name="alert-triangle"
                         className="h-3.5 w-3.5 shrink-0"
                         aria-hidden="true"
                       />
@@ -553,12 +543,12 @@ function NodeReplacementPanelBody(
         >
           <span className="flex items-center gap-2">
             {isIncompatibleOpen ? (
-              <ChevronDown
+              <Icon name="chevron-down"
                 className="h-3.5 w-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
             ) : (
-              <ChevronRight
+              <Icon name="chevron-right"
                 className="h-3.5 w-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
@@ -626,7 +616,7 @@ function NodeReplacementPanelBody(
 
                     <div className="space-y-1 rounded-lg bg-status-error/12 p-2.5 text-2xs text-foreground">
                       <div className="flex items-center gap-1.5 font-semibold text-status-error">
-                        <ShieldAlert
+                        <Icon name="shield-alert"
                           className="h-3.5 w-3.5 shrink-0"
                           aria-hidden="true"
                         />

@@ -47,16 +47,17 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
+  Icon,
   Kbd,
   Popover,
   PopoverContent,
   PopoverTrigger,
   TermHint,
   cn,
-  isDialogOpen,
-  isEditableElementFocused,
   formatNumber,
   getLocale,
+  isDialogOpen,
+  isEditableElementFocused,
   toast,
   translate,
   useI18n,
@@ -93,34 +94,6 @@ import type {
   ReactFlowInstance,
   Viewport,
 } from '@xyflow/react';
-import {
-  AlertTriangle,
-  ArrowDownRight,
-  ArrowRight,
-  ArrowUpRight,
-  Bot,
-  Check,
-  ChevronDown,
-  CornerDownRight,
-  Diamond,
-  Eye,
-  EyeOff,
-  FileInput,
-  Flame,
-  LayoutGrid,
-  List,
-  Maximize2,
-  MessageCircle,
-  MessageSquare,
-  Plus,
-  Repeat,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Trash2,
-  Undo2,
-  X,
-} from 'lucide-react';
 import { TalkLineSettingsPopover } from './flows/TalkLineSettingsPopover';
 import { FLOW_EDGE_RENDERERS, buildFlowEdgeRenderData } from './flows/FlowEdgeRenderers';
 import { BASE_GRAPH_SKIN, edgeLabelProps, edgePaint, toolbarPanelPosition, useGraphSkin } from './flows/graphSkin';
@@ -605,7 +578,7 @@ function AgentDataInputsFooter(
               : 'border-border-strong bg-background',
           )}
         >
-          {option.connected ? <Check className="h-2.5 w-2.5" /> : null}
+          {option.connected ? <Icon name="check" className="h-2.5 w-2.5" /> : null}
         </span>
         <span
           aria-hidden="true"
@@ -642,7 +615,7 @@ function AgentDataInputsFooter(
     >
       {singleInput !== undefined ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
-          <ArrowDownRight
+          <Icon name="arrow-down-right"
             className="h-2.5 w-2.5 shrink-0 text-status-running/80"
             aria-hidden="true"
           />
@@ -692,7 +665,7 @@ function AgentDataInputsFooter(
         >
           {inputs.length === 0 ? (
             <>
-              <ArrowDownRight
+              <Icon name="arrow-down-right"
                 className="h-2.5 w-2.5 shrink-0 text-status-running/80"
                 aria-hidden="true"
               />
@@ -701,7 +674,7 @@ function AgentDataInputsFooter(
           ) : showCountOnly ? (
             <span title={t('flowCanvas.dataInputsList', { names: inputNamesTooltip })}>{`⇥ ${String(inputs.length)}`}</span>
           ) : (
-            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+            <Icon name="plus" className="h-2.5 w-2.5" aria-hidden="true" />
           )}
         </PopoverTrigger>
         <PopoverContent
@@ -711,7 +684,7 @@ function AgentDataInputsFooter(
         >
           <div className="border-b border-border px-1.5 pb-1.5">
             <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
-              <ArrowDownRight
+              <Icon name="arrow-down-right"
                 className="h-3 w-3 shrink-0 text-status-running"
                 aria-hidden="true"
               />
@@ -801,7 +774,7 @@ function InputDataFeedsFooter(
       {feeds.length > 0 ? (
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
           <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-3xs leading-none tabular-nums text-muted-foreground">
-            <ArrowUpRight
+            <Icon name="arrow-up-right"
               className={cn(
                 'h-2.5 w-2.5 shrink-0',
                 isWorkspace
@@ -850,7 +823,7 @@ function InputDataFeedsFooter(
         >
           {feeds.length === 0 ? (
             <>
-              <ArrowUpRight
+              <Icon name="arrow-up-right"
                 className="h-2.5 w-2.5 shrink-0"
                 aria-hidden="true"
               />
@@ -859,7 +832,7 @@ function InputDataFeedsFooter(
           ) : extraCount > 0 ? (
             <span>{`+${String(extraCount)}`}</span>
           ) : (
-            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+            <Icon name="plus" className="h-2.5 w-2.5" aria-hidden="true" />
           )}
         </PopoverTrigger>
         <PopoverContent
@@ -869,7 +842,7 @@ function InputDataFeedsFooter(
         >
           <div className="border-b border-border px-1.5 pb-1.5">
             <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
-              <ArrowUpRight
+              <Icon name="arrow-up-right"
                 className={cn(
                   'h-3 w-3 shrink-0',
                   isWorkspace ? 'text-status-warning' : 'text-status-running',
@@ -920,7 +893,7 @@ function InputDataFeedsFooter(
                       )}
                     >
                       {option.connected ? (
-                        <Check className="h-2.5 w-2.5" />
+                        <Icon name="check" className="h-2.5 w-2.5" />
                       ) : null}
                     </span>
                     <span
@@ -1030,7 +1003,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 : 'border-border-strong bg-background',
             )}
           >
-            {checked ? <Check className="h-2.5 w-2.5" /> : null}
+            {checked ? <Icon name="check" className="h-2.5 w-2.5" /> : null}
           </span>
           <span
             aria-hidden="true"
@@ -1062,7 +1035,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           }}
           className="shrink-0 cursor-pointer rounded-sm p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          <Icon name="sliders-horizontal" className="h-3 w-3" aria-hidden="true" />
         </button>
       ) : null}
       </div>
@@ -1089,7 +1062,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
     >
       {partners.length > 0 && !compact ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
-          <MessageCircle
+          <Icon name="message-circle"
             className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
             aria-hidden="true"
           />
@@ -1165,7 +1138,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
         >
           {partners.length === 0 ? (
             <>
-              <MessageCircle
+              <Icon name="message-circle"
                 className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
                 aria-hidden="true"
               />
@@ -1176,7 +1149,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ) : overflowCount > 0 ? (
             <span>{`+${String(overflowCount)}`}</span>
           ) : (
-            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+            <Icon name="plus" className="h-2.5 w-2.5" aria-hidden="true" />
           )}
         </PopoverTrigger>
         <PopoverContent
@@ -1190,7 +1163,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           <div className="flex items-center justify-between gap-2 border-b border-border px-1.5 pb-1.5">
             <div className="min-w-0">
               <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
-                <MessageCircle
+                <Icon name="message-circle"
                   className="h-3 w-3 shrink-0 text-status-accent"
                   aria-hidden="true"
                 />
@@ -1794,7 +1767,7 @@ const PrometheonInputsGroupNode: ComponentType<
       />
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold leading-4 text-foreground">
-          <FileInput
+          <Icon name="file-input"
             className="h-3.5 w-3.5 shrink-0 text-status-running"
             aria-hidden="true"
           />
@@ -6383,7 +6356,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               }}
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <Icon name="plus" className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
               <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.quickAdd')}</span>
               <Kbd>/</Kbd>
             </button>
@@ -6406,7 +6379,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }}
                 className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-status-success hover:bg-status-success/20"
               >
-                <X className="h-3 w-3" aria-hidden="true" />
+                <Icon name="x" className="h-3 w-3" aria-hidden="true" />
               </button>
             </div>
           ) : null}
@@ -6462,7 +6435,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               onClick={handleTidyLayout}
               className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-2xs font-medium text-status-warning transition-colors hover:bg-status-warning/24"
             >
-              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              <Icon name="alert-triangle" className="h-3 w-3" aria-hidden="true" />
               <span>{t('flowCanvas.overlapTidy')}</span>
             </button>
           ) : null}
@@ -6480,7 +6453,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }}
                 className={HUD_ICON_BUTTON_CLASS}
               >
-                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="undo-2" className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
 
               <button
@@ -6490,7 +6463,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 onClick={handleTidyLayout}
                 className={HUD_BUTTON_CLASS}
               >
-                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <Icon name="sparkles" className="h-3 w-3" aria-hidden="true" />
                 <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.tidy')}</span>
               </button>
             </>
@@ -6503,7 +6476,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             onClick={handleFitView}
             className={HUD_BUTTON_CLASS}
           >
-            <Maximize2 className="h-3 w-3" aria-hidden="true" />
+            <Icon name="maximize-2" className="h-3 w-3" aria-hidden="true" />
             <span className="@max-4xl/canvas:sr-only">{t('flowGraph.toolbar.fit')}</span>
           </button>
 
@@ -6545,7 +6518,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       : HUD_SEGMENT_CLASS
                   }
                 >
-                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  <Icon name="arrow-right" className="h-3 w-3" aria-hidden="true" />
                   <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.output')}</span>
                 </button>
                 <button
@@ -6565,7 +6538,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       : HUD_SEGMENT_CLASS
                   }
                 >
-                  <MessageSquare
+                  <Icon name="message-square"
                     className={
                       edgeMode === 'Forward' &&
                       edgeInteraction === 'Conversation'
@@ -6590,7 +6563,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       : HUD_SEGMENT_CLASS
                   }
                 >
-                  <Repeat
+                  <Icon name="repeat"
                     className={
                       edgeMode === 'LoopBack'
                         ? 'h-3 w-3 text-status-warning'
@@ -6623,9 +6596,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   : null,
               )}
             >
-              <Eye className="h-3 w-3" aria-hidden="true" />
+              <Icon name="eye" className="h-3 w-3" aria-hidden="true" />
               <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.view')}</span>
-              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              <Icon name="chevron-down" className="h-3 w-3" aria-hidden="true" />
             </button>
             <PopoverContent
               align="end"
@@ -6637,7 +6610,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-popover-foreground"
               >
                 <span className="inline-flex items-center gap-2">
-                  <Flame
+                  <Icon name="flame"
                     className="h-3.5 w-3.5 text-muted-foreground"
                     aria-hidden="true"
                   />
@@ -6683,12 +6656,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                 >
                   {hideTalkLines ? (
-                    <Eye
+                    <Icon name="eye"
                       className="h-3.5 w-3.5 text-status-accent"
                       aria-hidden="true"
                     />
                   ) : (
-                    <EyeOff
+                    <Icon name="eye-off"
                       className="h-3.5 w-3.5 text-muted-foreground"
                       aria-hidden="true"
                     />
@@ -6720,7 +6693,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     : HUD_SEGMENT_CLASS
                 }
               >
-                <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                <Icon name="layout-grid" className="h-3 w-3" aria-hidden="true" />
                 <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.graph')}</span>
               </button>
               <button
@@ -6736,7 +6709,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     : HUD_SEGMENT_CLASS
                 }
               >
-                <List className="h-3 w-3" aria-hidden="true" />
+                <Icon name="list" className="h-3 w-3" aria-hidden="true" />
                 <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.list')}</span>
               </button>
             </div>
@@ -6768,7 +6741,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   handleEmptyOnboardingAdd('agent');
                 }}
               >
-                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="bot" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('flowCanvas.addAgent')}</span>
               </Button>
               <Button
@@ -6779,7 +6752,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   handleEmptyOnboardingAdd('input');
                 }}
               >
-                <FileInput className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="file-input" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('flowCanvas.addInput')}</span>
               </Button>
             </div>
@@ -6798,7 +6771,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           className="absolute z-40 w-72 overflow-hidden rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <div className="flex items-center gap-2 border-b border-border px-2.5 py-2">
-            <Search
+            <Icon name="search"
               className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
@@ -6852,7 +6825,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               }}
               className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             >
-              <X className="h-3 w-3" aria-hidden="true" />
+              <Icon name="x" className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
           <div
@@ -6889,22 +6862,22 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   >
                     {item.kind === 'node' ? (
                       item.nodeKind === 'Input' ? (
-                        <FileInput
+                        <Icon name="file-input"
                           className="h-3.5 w-3.5 shrink-0 text-status-running"
                           aria-hidden="true"
                         />
                       ) : item.nodeKind === 'Agent' ? (
-                        <Bot
+                        <Icon name="bot"
                           className="h-3.5 w-3.5 shrink-0 text-primary"
                           aria-hidden="true"
                         />
                       ) : item.nodeKind === 'LoopController' ? (
-                        <Repeat
+                        <Icon name="repeat"
                           className="h-3.5 w-3.5 shrink-0 text-status-warning"
                           aria-hidden="true"
                         />
                       ) : (
-                        <Diamond
+                        <Icon name="diamond"
                           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                           aria-hidden="true"
                         />
@@ -6962,7 +6935,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            <Icon name="arrow-right" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.output')}</span>
           </button>
 
@@ -6985,7 +6958,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <MessageSquare className="h-3 w-3" aria-hidden="true" />
+            <Icon name="message-square" className="h-3 w-3" aria-hidden="true" />
             <span>{t('glossary.talk-line.label')}</span>
           </button>
 
@@ -7008,7 +6981,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <CornerDownRight className="h-3 w-3" aria-hidden="true" />
+            <Icon name="corner-down-right" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.nextRound')}</span>
           </button>
 
@@ -7026,7 +6999,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <Repeat className="h-3 w-3" aria-hidden="true" />
+            <Icon name="repeat" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.loopBack')}</span>
           </button>
 
@@ -7039,7 +7012,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }}
             className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
           >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
+            <Icon name="trash-2" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.deleteEdge')}</span>
           </button>
         </div>

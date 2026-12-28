@@ -2,8 +2,7 @@ import type { ReactElement } from 'react';
 import type {
   FallbackEntry, HarnessId, HarnessModelDef, HarnessOverview, ModelCatalogOverridesFile,
 } from '@prometheon/contracts';
-import { Badge, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
-import { ArrowUp, X } from 'lucide-react';
+import { Badge, Icon, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
 
 /** The model id prefix that points an agent at the user's local model server (`local/<id>`). */
 export const LOCAL_MODEL_PREFIX = 'local/';
@@ -117,11 +116,11 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
                 <span className="ml-auto flex items-center gap-1">
                   {idx > 0 ? (
                     <button type="button" disabled={disabled} aria-label={t('fallback.earlier', { model: entry.model })} onClick={(): void => { move(idx); }} className="text-muted-foreground transition-colors hover:text-foreground">
-                      <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="arrow-up" className="h-3 w-3" aria-hidden="true" />
                     </button>
                   ) : null}
                   <button type="button" disabled={disabled} aria-label={t('fallback.remove', { model: entry.model })} onClick={(): void => { onChange(value.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground">
-                    <X className="h-3 w-3" aria-hidden="true" />
+                    <Icon name="x" className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </span>
               </li>

@@ -15,20 +15,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind, soleAgentWay } from '@prometheon/contracts';
-import {
-  AppWindow,
-  AudioLines,
-  Box,
-  Code2,
-  Database,
-  FileArchive,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  ScrollText,
-  Type as TypeIcon,
-} from 'lucide-react';
-import { Badge, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   createArtDirectionApiClient,
@@ -52,27 +39,27 @@ type AssetGroupMode = 'flow' | 'turn' | 'card' | 'way' | 'agent';
 function renderKindIcon(kind: AssetKind): ReactElement {
   switch (kind) {
     case 'Image':
-      return <ImageIcon className="h-4 w-4 text-status-success" />;
+      return <Icon name="image" className="h-4 w-4 text-status-success" />;
     case 'Model3d':
-      return <Box className="h-4 w-4 text-status-running" />;
+      return <Icon name="box" className="h-4 w-4 text-status-running" />;
     case 'Video':
-      return <Film className="h-4 w-4 text-status-warning" />;
+      return <Icon name="film" className="h-4 w-4 text-status-warning" />;
     case 'Code':
-      return <Code2 className="h-4 w-4 text-secondary-foreground" />;
+      return <Icon name="code-2" className="h-4 w-4 text-secondary-foreground" />;
     case 'Log':
-      return <ScrollText className="h-4 w-4 text-muted-foreground" />;
+      return <Icon name="scroll-text" className="h-4 w-4 text-muted-foreground" />;
     case 'Text':
-      return <FileText className="h-4 w-4 text-muted-foreground" />;
+      return <Icon name="file-text" className="h-4 w-4 text-muted-foreground" />;
     case 'Binary':
-      return <FileArchive className="h-4 w-4 text-muted-foreground" />;
+      return <Icon name="file-archive" className="h-4 w-4 text-muted-foreground" />;
     case 'Audio':
-      return <AudioLines className="h-4 w-4 text-status-warning" />;
+      return <Icon name="audio-lines" className="h-4 w-4 text-status-warning" />;
     case 'Font':
-      return <TypeIcon className="h-4 w-4 text-secondary-foreground" />;
+      return <Icon name="type" className="h-4 w-4 text-secondary-foreground" />;
     case 'Scene':
-      return <AppWindow className="h-4 w-4 text-status-accent" />;
+      return <Icon name="app-window" className="h-4 w-4 text-status-accent" />;
     case 'Data':
-      return <Database className="h-4 w-4 text-status-running" />;
+      return <Icon name="database" className="h-4 w-4 text-status-running" />;
     default: {
       const unreachable: never = kind;
       return unreachable;

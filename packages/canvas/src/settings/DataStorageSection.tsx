@@ -10,13 +10,39 @@ import {
 } from '@prometheon/domain';
 import { formatBytes } from '@prometheon/inspectors';
 import {
-  ActionMenu, Alert, AlertDescription, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle, AlertTitle, Button, Dialog, DialogContent, DialogDescription, DialogFooter,
-  DialogHeader, DialogTitle, DropdownMenuItem, FieldErrorText, FolderPickerModal, Input, NativeSelect,
-  SectionHeading, Separator, SettingRow, StatTile, formatNumber, getLocale, translate, useI18n,
+  ActionMenu,
+  Alert,
+  AlertDescription,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertTitle,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenuItem,
+  FieldErrorText,
+  FolderPickerModal,
+  Icon,
+  Input,
+  NativeSelect,
+  SectionHeading,
+  Separator,
+  SettingRow,
+  StatTile,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
-import { FolderOpen } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentlyDeletedPanel } from './RecentlyDeletedPanel';
 import { SettingsClientsContext } from './SettingsPage';
@@ -427,7 +453,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
               <div className="flex items-center gap-2">
                 <Input id="settings-backup-destination" value={backup.dest} disabled={backup.busy} testId="settings-backup-destination" placeholder={t('settings.storage.destinationDefault')} className="font-mono" onChange={(e): void => { const v = e.currentTarget.value; setBackup((b) => ({ ...b, dest: v })); }} />
                 {onBrowseDirectory !== undefined ? (
-                  <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-browse" onClick={(): void => { setBackup((b) => ({ ...b, picker: true })); }}><FolderOpen className="size-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span></Button>
+                  <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-browse" onClick={(): void => { setBackup((b) => ({ ...b, picker: true })); }}><Icon name="folder-open" className="size-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span></Button>
                 ) : null}
               </div>
               <p className="text-muted-foreground">{t('settings.storage.destinationHint')}</p>

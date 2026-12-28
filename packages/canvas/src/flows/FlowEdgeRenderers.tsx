@@ -9,7 +9,7 @@ import type {
 } from '@prometheon/contracts';
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath } from '@xyflow/react';
 import type { Edge, EdgeProps, EdgeTypes } from '@xyflow/react';
-import { Layers } from 'lucide-react';
+import { Icon } from '@prometheon/ui';
 import { BASE_GRAPH_SKIN, useGraphSkin } from './graphSkin';
 import type { GraphSkin } from './graphSkin';
 
@@ -150,7 +150,7 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
           data-testid={`edge-fan-out-pill-${edgeId}`}
           className="inline-flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-0.5 text-2xs font-medium leading-none text-foreground shadow-xs backdrop-blur-sm"
         >
-          <Layers className="h-3 w-3 shrink-0 text-status-accent" aria-hidden="true" />
+          <Icon name="layers" className="h-3 w-3 shrink-0 text-status-accent" aria-hidden="true" />
           <span>Fan-out · Cards</span>
         </span>
       ) : null}

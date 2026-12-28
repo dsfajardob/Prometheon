@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentProfile, FlowGraph, RecentlyDeletedItem } from '@prometheon/contracts';
 import { createVersionsApiClient, useAppSettingsStore, type VersionsApiClient } from '@prometheon/domain';
-import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button, DrawerShell, ErrorBanner, formatDateTime, translate, useI18n } from '@prometheon/ui';
-import { RotateCcw, Trash2 } from 'lucide-react';
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button, DrawerShell, ErrorBanner, Icon, formatDateTime, translate, useI18n } from '@prometheon/ui';
 
 export interface RecentlyDeletedDrawerProps {
   readonly apiBaseUrl: string;
@@ -69,8 +68,8 @@ export function RecentlyDeletedDrawer({ apiBaseUrl, versionsClient, onClose, onR
                       <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{formatDateTime(item.deleted_at_utc_ms, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}</span>
                     </div>
                     <div className="flex items-center justify-end gap-1.5">
-                      <Button variant="ghost" size="xs" disabled={isBusy} testId={`purge-deleted-${item.kind}-${item.id}`} onClick={(): void => { setConfirmPurgeItem(item); }}><Trash2 aria-hidden="true" /><span>{t('flows.deleted.purge')}</span></Button>
-                      <Button variant="secondary" size="xs" disabled={isBusy} testId={`restore-deleted-${item.kind}-${item.id}`} onClick={(): void => { void runAction(item, 'restore'); }}><RotateCcw aria-hidden="true" /><span>{isBusy ? t('flows.deleted.working') : t('flows.deleted.restore')}</span></Button>
+                      <Button variant="ghost" size="xs" disabled={isBusy} testId={`purge-deleted-${item.kind}-${item.id}`} onClick={(): void => { setConfirmPurgeItem(item); }}><Icon name="trash-2" aria-hidden="true" /><span>{t('flows.deleted.purge')}</span></Button>
+                      <Button variant="secondary" size="xs" disabled={isBusy} testId={`restore-deleted-${item.kind}-${item.id}`} onClick={(): void => { void runAction(item, 'restore'); }}><Icon name="rotate-ccw" aria-hidden="true" /><span>{isBusy ? t('flows.deleted.working') : t('flows.deleted.restore')}</span></Button>
                     </div>
                   </li>
                 );

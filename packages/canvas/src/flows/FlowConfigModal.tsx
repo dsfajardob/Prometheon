@@ -9,8 +9,7 @@ import type {
   ExportSecretWarning,
   HarnessConfigApiClient,
 } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, formatNumber, useI18n } from '@prometheon/ui';
-import { AlertTriangle, Check, Copy, Download, X } from 'lucide-react';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Icon, formatNumber, useI18n } from '@prometheon/ui';
 
 export interface FlowConfigModalProps {
   readonly isOpen: boolean;
@@ -275,7 +274,7 @@ export function FlowConfigModal(
                   onClick={handleExportJson}
                   testId="flow-config-export-json"
                 >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t('flows.config.export')}</span>
                 </Button>
                 <Button
@@ -286,9 +285,9 @@ export function FlowConfigModal(
                   testId="flow-config-copy-json"
                 >
                   {copied ? (
-                    <Check className="h-3.5 w-3.5 text-status-success" />
+                    <Icon name="check" className="h-3.5 w-3.5 text-status-success" />
                   ) : (
-                    <Copy className="h-3.5 w-3.5" />
+                    <Icon name="copy" className="h-3.5 w-3.5" />
                   )}
                   <span>{t(copied ? 'flows.config.copied' : 'flows.config.copy')}</span>
                 </Button>
@@ -301,7 +300,7 @@ export function FlowConfigModal(
               onClick={handleClose}
               className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <X className="h-4 w-4" aria-hidden="true" />
+              <Icon name="x" className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -310,7 +309,7 @@ export function FlowConfigModal(
           <div className="border-b border-border px-5 py-3">
             <Alert variant="warning" testId="flow-config-secret-warnings">
               <AlertTitle className="flex items-center gap-2">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <Icon name="alert-triangle" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{t('flows.config.secretTitle')}</span>
                 <Badge tone="warning" className="tabular-nums">
                   {warnings.length}

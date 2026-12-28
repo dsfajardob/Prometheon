@@ -13,13 +13,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  Icon,
   Input,
   formatNumber,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, UseI18nResult } from '@prometheon/ui';
 import { dollarsIn } from '../dashboard/consumptionWords';
-import { Pause, Play } from 'lucide-react';
 import { formatDateTimeStamp } from './sessionFormatters';
 
 /** The controls that cut work, so they ask first. */
@@ -141,7 +141,7 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
     <Alert testId="session-pause-banner" className="mx-4 mt-1">
       <div className="flex items-center justify-between gap-3">
         <AlertDescription className="flex min-w-0 items-center gap-2">
-          <Pause className="size-3.5 shrink-0 text-status-idle" aria-hidden="true" />
+          <Icon name="pause" className="size-3.5 shrink-0 text-status-idle" aria-hidden="true" />
           {session.status === 'Pausing' ? (
             <span>
               <span className="font-medium">{t('pause.pausing')} </span>
@@ -170,7 +170,7 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
               </Button>
             ) : null}
             <Button variant="primary" size="sm" testId="session-pause-resume" disabled={busy} onClick={onResume}>
-              <Play />
+              <Icon name="play" />
               {t('pause.resume')}
             </Button>
           </span>

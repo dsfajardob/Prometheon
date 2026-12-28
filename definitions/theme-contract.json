@@ -1803,15 +1803,14 @@
       "color": "The host draws every icon in its own svg element with currentColor."
     },
     "scan": {
-      "source": "lucide-react",
+      "source": "<Icon>",
       "command": "node scripts/export-theme-contract.mjs --scan-icons",
       "files": 139,
-      "identifiers": 139
+      "identifiers": 134
     },
     "drawn": {
-      "names": ["monitor", "moon", "sun"],
-      "file": "packages/ui/src/theme.tsx",
-      "note": "Icons the host draws itself, which the scan does not see: the theme toggle (sun for light, moon for dark, monitor for system). They are icon names like the others."
+      "names": [],
+      "note": "No icons are drawn outside <Icon>; ThemeToggle moved monitor, moon and sun to <Icon> in ICONS-01."
     },
     "names": [
       "activity", "alert-circle", "alert-triangle", "app-window", "archive", "archive-restore", "arrow-down",

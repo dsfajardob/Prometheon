@@ -2,8 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { HarnessCommandReport, HarnessId, HarnessOverview, PluginRegistry } from '@prometheon/contracts';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
-import { Button, ErrorBanner, PageContainer, PageHeader, Skeleton, getLocale, translate, useI18n } from '@prometheon/ui';
-import { ArrowLeft } from 'lucide-react';
+import { Button, ErrorBanner, Icon, PageContainer, PageHeader, Skeleton, getLocale, translate, useI18n } from '@prometheon/ui';
 import { HarnessScreenShell, extractDaemonError } from './HarnessScreenShell';
 
 export interface HarnessesPageProps {
@@ -66,7 +65,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
           title={t('harnessPage.title')}
           eyebrow={
             <Button variant="ghost" size="sm" onClick={onBack} testId="harness-back-to-agents" className="-ml-2.5">
-              <ArrowLeft aria-hidden="true" />
+              <Icon name="arrow-left" aria-hidden="true" />
               <span>{t('harnessScreen.back')}</span>
             </Button>
           }

@@ -12,8 +12,7 @@ import type {
   InvocationPreview,
   ProjectId,
 } from '@prometheon/contracts';
-import { Button, useI18n } from '@prometheon/ui';
-import { Code2, Terminal } from 'lucide-react';
+import { Button, Icon, useI18n } from '@prometheon/ui';
 import {
   buildPreviewAgentConfigJson,
   findHarnessOverview,
@@ -228,7 +227,7 @@ export function HarnessCommandsPanel(
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Terminal
+          <Icon name="terminal"
             className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
@@ -271,7 +270,7 @@ export function HarnessCommandsPanel(
               setIsCommandPreviewOpen((prev) => !prev);
             }}
           >
-            <Terminal
+            <Icon name="terminal"
               className="h-3.5 w-3.5 shrink-0"
               aria-hidden="true"
             />
@@ -289,7 +288,7 @@ export function HarnessCommandsPanel(
                 setIsConfigJsonOpen((prev) => !prev);
               }}
             >
-              <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <Icon name="code-2" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>
                 {t(isConfigJsonOpen ? 'agentDialogs.cmd.hideJson' : 'agentDialogs.cmd.viewJson')}
               </span>

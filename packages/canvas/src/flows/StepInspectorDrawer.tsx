@@ -37,24 +37,10 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type { FlowGraphStoreState, FlowStepPatch, OverridesApiClient } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, FieldErrorText, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, formatNumber, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FieldErrorText, Icon, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, formatNumber, getLocale, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
-import {
-  ArrowDownRight,
-  ArrowRight,
-  Bot,
-  ChevronLeft,
-  ChevronRight,
-  FileInput,
-  MessageCircle,
-  MessageSquareText,
-  Plus,
-  Power,
-  Repeat,
-  Trash2,
-} from 'lucide-react';
 import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
 import { QuestionPolicyField } from './FlowDefaultPinsDialog';
 import { stepNameRefusalText } from './validationWords';
@@ -748,7 +734,7 @@ export function StepInspectorDrawer(
             void handleToggleNodeEnabled(node, label);
           }}
         >
-          <Power className="h-3 w-3" aria-hidden="true" />
+          <Icon name="power" className="h-3 w-3" aria-hidden="true" />
           <span>{isChecking ? '...' : t(isEnabled ? 'stepInspector.disable' : 'stepInspector.enable')}</span>
         </Button>
       </div>
@@ -780,17 +766,17 @@ export function StepInspectorDrawer(
             }}
             className="h-7 gap-1 px-2 text-xs"
           >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t('flowGraph.toolbar.agent')}</span>
           </Button>
           {/* A flow's only step has nothing to move past and is not deleted here. */}
           {orderedSteps.length > 1 ? (
             <>
               <Button variant="ghost" size="sm" testId="step-inspector-move-earlier" ariaLabel={t('stepInspector.moveEarlier')} title={t('stepInspector.moveEarlier')} disabled={isFirstStep} onClick={(event): void => { moveStep(-1, event.currentTarget); }} className="h-7 w-7 p-0 text-muted-foreground">
-                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="chevron-left" className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
               <Button variant="ghost" size="sm" testId="step-inspector-move-later" ariaLabel={t('stepInspector.moveLater')} title={t('stepInspector.moveLater')} disabled={isLastStep} onClick={(event): void => { moveStep(1, event.currentTarget); }} className="h-7 w-7 p-0 text-muted-foreground">
-                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="chevron-right" className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             </>
           ) : null}
@@ -806,7 +792,7 @@ export function StepInspectorDrawer(
               }}
               className="h-7 w-7 p-0 text-muted-foreground hover:text-status-error"
             >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="trash-2" className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           ) : null}
         </div>
@@ -918,7 +904,7 @@ export function StepInspectorDrawer(
             <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
               <div className="flex items-start justify-between gap-2 py-1 pl-2">
                 <span className="flex min-w-0 items-center gap-2 py-1">
-                  <MessageSquareText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Icon name="message-square-text" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate text-2xs font-medium text-foreground">{t('stepInspector.whatYouAsked')}</span>
                 </span>
                 <StepTakesControl key={`${step.id}:${FLOW_INPUT_SOURCE}`} step={step} sources={[FLOW_INPUT_SOURCE]} declaredFields={null} label="what you asked for" testId="step-inspector-takes-input" />
@@ -940,12 +926,12 @@ export function StepInspectorDrawer(
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         {src.isStepOutput ? (
-                          <ArrowDownRight
+                          <Icon name="arrow-down-right"
                             className="h-3.5 w-3.5 shrink-0 text-status-running"
                             aria-hidden="true"
                           />
                         ) : (
-                          <FileInput
+                          <Icon name="file-input"
                             className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                             aria-hidden="true"
                           />
@@ -1107,7 +1093,7 @@ export function StepInspectorDrawer(
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-2">
-                        <Repeat
+                        <Icon name="repeat"
                           className="h-3.5 w-3.5 shrink-0 text-status-warning"
                           aria-hidden="true"
                         />
@@ -1120,7 +1106,7 @@ export function StepInspectorDrawer(
                           </span>
                         </span>
                       </span>
-                      <ArrowRight
+                      <Icon name="arrow-right"
                         className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                         aria-hidden="true"
                       />
@@ -1176,7 +1162,7 @@ export function StepInspectorDrawer(
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  <MessageCircle
+                  <Icon name="message-circle"
                     className="h-3 w-3 shrink-0 text-status-accent"
                     aria-hidden="true"
                   />
@@ -1265,7 +1251,7 @@ export function StepInspectorDrawer(
                         className={cn('flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left', memberDisabled ? 'opacity-60' : '')}
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <Icon name="bot" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                           <span className="min-w-0">
                             <span className="block truncate font-medium text-foreground">{memberTitle}</span>
                             <span className="block truncate text-2xs text-muted-foreground">
@@ -1275,7 +1261,7 @@ export function StepInspectorDrawer(
                         </span>
                         <span className="flex shrink-0 items-center gap-1.5 font-mono text-3xs text-muted-foreground">
                           <span>{`→ ${activeTask?.output_kind ?? outKind}`}</span>
-                          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                          <Icon name="arrow-right" className="h-3 w-3" aria-hidden="true" />
                         </span>
                       </button>
                       {!isInputMember ? renderNodeEnableControls(member, memberTitle) : null}

@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
-import { cn, useThemeSlot } from '@prometheon/ui';
+import { IconContext, cn, useThemeSlot } from '@prometheon/ui';
 
 export interface ShellLayoutProps {
   /** Leading keyboard-first skip link rendered before shell regions. */
@@ -67,7 +67,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
 
       {top != null ? (
         <div data-shell-region="top" className="shrink-0">
-          {top}
+          <IconContext context="nav">{top}</IconContext>
         </div>
       ) : null}
 
@@ -84,7 +84,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
               navSide === 'right' ? 'order-5' : 'order-1',
             )}
           >
-            {nav}
+            <IconContext context="nav">{nav}</IconContext>
           </div>
         ) : null}
 
@@ -122,7 +122,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
           data-shell-region="float-bottom"
           className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center"
         >
-          {floatBottom}
+          <IconContext context="nav">{floatBottom}</IconContext>
         </div>
       ) : null}
 

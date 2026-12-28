@@ -7,11 +7,24 @@ import type {
 import { findSecretPatternMatches, isFlowNodeDisabled } from '@prometheon/domain';
 import type { FlowSessionDefaultsPatch } from '@prometheon/domain';
 import {
-  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
-  DialogTitle, Field, FieldLabel, Input, Select, SelectItem, getLocale, translate, useI18n,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Field,
+  FieldLabel,
+  Icon,
+  Input,
+  Select,
+  SelectItem,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { Plus, Trash2 } from 'lucide-react';
 
 /** The words of who may ask the person, here and in the step inspector. */
 const ASKING_TEXT: { readonly mayAsk: MessageKey; readonly atOnce: MessageKey; readonly sameAsFlow: MessageKey } = {
@@ -293,7 +306,7 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
                       </Select>
                     </Field>
                     <Button variant="ghost" size="icon-sm" ariaLabel={t('flowPins.removePin', { name: row.name || String(idx + 1) })} testId={`default-pin-remove-${String(idx)}`} onClick={(): void => { setError(null); setDrafts((p) => p.filter((_, i) => i !== idx)); }}>
-                      <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                      <Icon name="trash-2" className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     </Button>
                   </div>
                 </div>
@@ -302,7 +315,7 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
           </div>
         )}
         <Button variant="secondary" size="sm" testId="default-pins-add-btn" onClick={handleAdd}>
-          <Plus className="size-3.5" aria-hidden="true" /><span>{t('flowPins.add')}</span>
+          <Icon name="plus" className="size-3.5" aria-hidden="true" /><span>{t('flowPins.add')}</span>
         </Button>
       </div>
       <DialogFooter>

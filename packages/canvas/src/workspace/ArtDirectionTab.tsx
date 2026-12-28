@@ -15,10 +15,22 @@ import {
 } from '@prometheon/domain';
 import type { ArtDirectionApiClient } from '@prometheon/domain';
 import {
-  Badge, Button, ErrorBanner, FieldErrorText, Input, PageContainer, Panel, SectionHeading, Textarea, formatNumber, getLocale, translate, useI18n,
+  Badge,
+  Button,
+  ErrorBanner,
+  FieldErrorText,
+  Icon,
+  Input,
+  PageContainer,
+  Panel,
+  SectionHeading,
+  Textarea,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { ArrowDown, ArrowUp, CheckCircle2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 
 // The client's own plain sentences, each worded in the language in force; the daemon's text is shown as sent.
@@ -193,9 +205,9 @@ interface OrderRemoveProps {
 function OrderRemoveControls(p: OrderRemoveProps): ReactElement {
   return (
     <div className="flex items-center gap-1">
-      <Button type="button" variant="ghost" size="icon-sm" disabled={p.busy || p.isFirst} ariaLabel={p.upAria} title={COPY.moveUp} onClick={p.onUp} testId={p.upTestId}><ArrowUp className="h-3.5 w-3.5" aria-hidden="true" /></Button>
-      <Button type="button" variant="ghost" size="icon-sm" disabled={p.busy || p.isLast} ariaLabel={p.downAria} title={COPY.moveDown} onClick={p.onDown} testId={p.downTestId}><ArrowDown className="h-3.5 w-3.5" aria-hidden="true" /></Button>
-      <Button type="button" variant="ghost" size="icon-sm" disabled={p.busy} ariaLabel={p.removeAria} title={COPY.remove} onClick={p.onRemove} testId={p.removeTestId}><Trash2 className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size="icon-sm" disabled={p.busy || p.isFirst} ariaLabel={p.upAria} title={COPY.moveUp} onClick={p.onUp} testId={p.upTestId}><Icon name="arrow-up" className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size="icon-sm" disabled={p.busy || p.isLast} ariaLabel={p.downAria} title={COPY.moveDown} onClick={p.onDown} testId={p.downTestId}><Icon name="arrow-down" className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+      <Button type="button" variant="ghost" size="icon-sm" disabled={p.busy} ariaLabel={p.removeAria} title={COPY.remove} onClick={p.onRemove} testId={p.removeTestId}><Icon name="trash-2" className="h-3.5 w-3.5" aria-hidden="true" /></Button>
     </div>
   );
 }
@@ -308,12 +320,12 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
               title={COPY.pageTitle}
               hint={
                 isDirty ? <Badge tone="warning" testId="art-direction-dirty-badge">{COPY.unsavedBadge}</Badge>
-                  : savedFlag ? <Badge tone="success" testId="art-direction-saved-badge"><CheckCircle2 className="h-3 w-3" aria-hidden="true" /><span>{COPY.savedBadge}</span></Badge>
+                  : savedFlag ? <Badge tone="success" testId="art-direction-saved-badge"><Icon name="check-circle-2" className="h-3 w-3" aria-hidden="true" /><span>{COPY.savedBadge}</span></Badge>
                   : undefined
               }
               actions={
                 <Button type="submit" variant="primary" size="sm" disabled={!canSave} testId="art-direction-save-button">
-                  <Save className="h-3.5 w-3.5" aria-hidden="true" /><span>{saving ? COPY.savingButton : COPY.saveButton}</span>
+                  <Icon name="save" className="h-3.5 w-3.5" aria-hidden="true" /><span>{saving ? COPY.savingButton : COPY.saveButton}</span>
                 </Button>
               }
             />
@@ -328,7 +340,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                 <p className="mt-0.5 text-xs text-foreground/90">{shownArtMessage(conflictMessage)}</p>
               </div>
               <Button type="button" variant="secondary" size="sm" disabled={loading} onClick={(): void => { void handleReload(); }} testId="art-direction-reload-button">
-                <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{COPY.reloadButton}</span>
+                <Icon name="refresh-cw" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{COPY.reloadButton}</span>
               </Button>
             </div>
           ) : null}
@@ -344,7 +356,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                 <FieldErrorText message={fieldErrorMap['style']} testId="art-style-error" />
               </Panel>
 
-              <Panel title={COPY.paletteTitle} headerRight={<><span data-testid="art-palette-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.palette.length, ART_PALETTE_MAX)}</span><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.palette.length >= ART_PALETTE_MAX} onClick={(): void => { editDraft((p) => ({ ...p, palette: [...p.palette, { key: makeKey('pal'), hex: DEFAULT_PALETTE_HEX, name: '' }] })); }} testId="art-palette-add"><Plus className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.addSwatch}</span></Button></>}>
+              <Panel title={COPY.paletteTitle} headerRight={<><span data-testid="art-palette-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.palette.length, ART_PALETTE_MAX)}</span><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.palette.length >= ART_PALETTE_MAX} onClick={(): void => { editDraft((p) => ({ ...p, palette: [...p.palette, { key: makeKey('pal'), hex: DEFAULT_PALETTE_HEX, name: '' }] })); }} testId="art-palette-add"><Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.addSwatch}</span></Button></>}>
                 {draft.palette.length === 0 ? <p className="text-xs text-muted-foreground">{COPY.paletteEmpty}</p> : (
                   <ul className="space-y-2.5" data-testid="art-palette-list">
                     {draft.palette.map((swatch, idx) => {
@@ -368,7 +380,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                 <FieldErrorText message={fieldErrorMap['palette']} testId="art-palette-error" />
               </Panel>
 
-              <Panel title={COPY.avoidTitle} headerRight={<><span data-testid="art-avoid-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.avoid.length, ART_AVOID_MAX)}</span><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.avoid.length >= ART_AVOID_MAX} onClick={(): void => { editDraft((p) => ({ ...p, avoid: [...p.avoid, { key: makeKey('avd'), text: '' }] })); }} testId="art-avoid-add"><Plus className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.addAvoid}</span></Button></>}>
+              <Panel title={COPY.avoidTitle} headerRight={<><span data-testid="art-avoid-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.avoid.length, ART_AVOID_MAX)}</span><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.avoid.length >= ART_AVOID_MAX} onClick={(): void => { editDraft((p) => ({ ...p, avoid: [...p.avoid, { key: makeKey('avd'), text: '' }] })); }} testId="art-avoid-add"><Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.addAvoid}</span></Button></>}>
                 {draft.avoid.length === 0 ? <p className="text-xs text-muted-foreground">{COPY.avoidEmpty}</p> : (
                   <ul className="space-y-2" data-testid="art-avoid-list">
                     {draft.avoid.map((row, idx) => {
@@ -377,7 +389,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                         <li key={row.key} className="space-y-1">
                           <div className="flex items-center gap-2">
                             <Input value={row.text} placeholder={COPY.avoidPlaceholder} disabled={isBusy} ariaLabel={COPY.avoidLineAria(idx + 1)} ariaInvalid={err !== undefined} className="flex-1" onChange={(e): void => { const v = e.target.value; editDraft((p) => ({ ...p, avoid: p.avoid.map((item, i) => (i === idx ? { ...item, text: v } : item)) })); }} testId={`art-avoid-input-${String(idx)}`} />
-                            <Button type="button" variant="ghost" size="icon-sm" disabled={isBusy} ariaLabel={COPY.avoidRemoveAria(idx + 1)} title={COPY.remove} onClick={(): void => { editDraft((p) => ({ ...p, avoid: p.avoid.filter((_, i) => i !== idx) })); }} testId={`art-avoid-remove-${String(idx)}`}><Trash2 className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+                            <Button type="button" variant="ghost" size="icon-sm" disabled={isBusy} ariaLabel={COPY.avoidRemoveAria(idx + 1)} title={COPY.remove} onClick={(): void => { editDraft((p) => ({ ...p, avoid: p.avoid.filter((_, i) => i !== idx) })); }} testId={`art-avoid-remove-${String(idx)}`}><Icon name="trash-2" className="h-3.5 w-3.5" aria-hidden="true" /></Button>
                           </div>
                           <FieldErrorText message={err} testId={`art-avoid-error-${String(idx)}`} />
                         </li>
@@ -388,7 +400,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                 <FieldErrorText message={fieldErrorMap['avoid']} testId="art-avoid-error" />
               </Panel>
 
-              <Panel title={COPY.sizesTitle} headerRight={<><span data-testid="art-sizes-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.sizes.length, ART_SIZES_MAX)}</span><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.sizes.length >= ART_SIZES_MAX} onClick={(): void => { editDraft((p) => ({ ...p, sizes: [...p.sizes, { key: makeKey('sz'), label: '', width: DEFAULT_SIZE_PX, height: DEFAULT_SIZE_PX }] })); }} testId="art-sizes-add"><Plus className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.addSize}</span></Button></>}>
+              <Panel title={COPY.sizesTitle} headerRight={<><span data-testid="art-sizes-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.sizes.length, ART_SIZES_MAX)}</span><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.sizes.length >= ART_SIZES_MAX} onClick={(): void => { editDraft((p) => ({ ...p, sizes: [...p.sizes, { key: makeKey('sz'), label: '', width: DEFAULT_SIZE_PX, height: DEFAULT_SIZE_PX }] })); }} testId="art-sizes-add"><Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.addSize}</span></Button></>}>
                 {draft.sizes.length === 0 ? <p className="text-xs text-muted-foreground">{COPY.sizesEmpty}</p> : (
                   <ul className="space-y-2.5" data-testid="art-sizes-list">
                     {draft.sizes.map((row, idx) => {
@@ -402,7 +414,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                             <span aria-hidden="true" className="text-xs text-muted-foreground">{COPY.sizeBy}</span>
                             <Input type="number" min={PICTURE_SIDE_MIN_PX} max={PICTURE_SIDE_MAX_PX} value={row.height} placeholder={COPY.sizeHeightPlaceholder} disabled={isBusy} ariaLabel={COPY.sizeHeightAria(idx + 1)} ariaInvalid={sizeErr !== undefined} className="w-24 tabular-nums" onChange={(e): void => { const v = e.target.value; editDraft((p) => ({ ...p, sizes: p.sizes.map((item, i) => (i === idx ? { ...item, height: v } : item)) })); }} testId={`art-size-height-${String(idx)}`} />
                             <span className="text-xs text-muted-foreground">{COPY.sizeUnit}</span>
-                            <Button type="button" variant="ghost" size="icon-sm" disabled={isBusy} ariaLabel={COPY.sizeRemoveAria(idx + 1)} title={COPY.remove} onClick={(): void => { editDraft((p) => ({ ...p, sizes: p.sizes.filter((_, i) => i !== idx) })); }} testId={`art-size-remove-${String(idx)}`}><Trash2 className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+                            <Button type="button" variant="ghost" size="icon-sm" disabled={isBusy} ariaLabel={COPY.sizeRemoveAria(idx + 1)} title={COPY.remove} onClick={(): void => { editDraft((p) => ({ ...p, sizes: p.sizes.filter((_, i) => i !== idx) })); }} testId={`art-size-remove-${String(idx)}`}><Icon name="trash-2" className="h-3.5 w-3.5" aria-hidden="true" /></Button>
                           </div>
                           <FieldErrorText message={labelErr} testId={`art-size-label-error-${String(idx)}`} />
                           <FieldErrorText message={sizeErr} testId={`art-size-dim-error-${String(idx)}`} />
@@ -414,7 +426,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
                 <FieldErrorText message={fieldErrorMap['sizes']} testId="art-sizes-error" />
               </Panel>
 
-              <Panel title={COPY.referencesTitle} headerRight={<><span data-testid="art-references-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.references.length, ART_REFERENCES_MAX)}</span><input ref={fileInputRef} type="file" accept={ART_REFERENCE_MIMES.join(',')} tabIndex={-1} aria-hidden="true" className="sr-only" data-testid="art-reference-file-input" onChange={(e): void => { void handleFileSelect(e); }} /><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.references.length >= ART_REFERENCES_MAX} onClick={(): void => { fileInputRef.current?.click(); }} testId="art-reference-upload-button"><Upload className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.uploadReference}</span></Button></>}>
+              <Panel title={COPY.referencesTitle} headerRight={<><span data-testid="art-references-count" className="text-xs tabular-nums text-muted-foreground">{COPY.countOf(draft.references.length, ART_REFERENCES_MAX)}</span><input ref={fileInputRef} type="file" accept={ART_REFERENCE_MIMES.join(',')} tabIndex={-1} aria-hidden="true" className="sr-only" data-testid="art-reference-file-input" onChange={(e): void => { void handleFileSelect(e); }} /><Button type="button" variant="secondary" size="sm" disabled={isBusy || draft.references.length >= ART_REFERENCES_MAX} onClick={(): void => { fileInputRef.current?.click(); }} testId="art-reference-upload-button"><Icon name="upload" className="h-3.5 w-3.5" aria-hidden="true" /><span>{COPY.uploadReference}</span></Button></>}>
                 {draft.references.length === 0 ? <p className="text-xs text-muted-foreground">{COPY.referencesEmpty}</p> : (
                   <ul className="space-y-3" data-testid="art-references-list">
                     {draft.references.map((ref, idx) => {

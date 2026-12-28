@@ -28,7 +28,6 @@ import {
 import type { AssetCatalogApiClient, MediaReviewApiClient, QuestionApiClient } from '@prometheon/domain';
 import type { SummaryRunInside } from '@prometheon/contracts';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { AlertTriangle, Archive, Copy, Download, FileText, Share2, X } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -39,6 +38,7 @@ import {
   AlertDialogTitle,
   Button,
   DropdownMenuItem,
+  Icon,
   SectionHeading,
   TextWithPictures,
   useAttachmentHost,
@@ -297,7 +297,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
         <figure data-testid={`${testIdPrefix}-open`} className="relative rounded-md border border-border bg-card p-2">
           <img src={contentUrl(shown.artifact_id)} alt={shown.name} className="max-h-[60vh] w-full object-contain" />
           <figcaption className="pt-1 text-2xs text-muted-foreground">{shown.name}</figcaption>
-          <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} ariaLabel={t('summary.closeScreenshot')} className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><X /></Button>
+          <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} ariaLabel={t('summary.closeScreenshot')} className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><Icon name="x" /></Button>
         </figure>
       ) : null}
     </div>
@@ -650,7 +650,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           ) : null}
           {uncheckedTurns.length > 0 || session.spec_unchecked === true ? (
             <p data-testid="summary-spec-unchecked" className="flex items-center gap-1.5 text-mid text-status-warning">
-              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon name="alert-triangle" className="size-3.5 shrink-0" aria-hidden="true" />
               {`${tr('summary.specUnchecked')}${uncheckedTurns.length > 0 ? `: ${uncheckedTurns.join(', ')}` : ''}.`}
             </p>
           ) : null}
@@ -671,7 +671,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
               );
             }}
           >
-            <Copy />
+            <Icon name="copy" />
             {tr('summary.copyMarkdown')}
           </Button>
           <ActionMenu
@@ -683,14 +683,14 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
               onSelect={handleSaveAsFile}
             >
               <span className="inline-flex items-center gap-2">
-                <Download />
+                <Icon name="download" />
                 {tr('summary.saveFile')}
               </span>
             </DropdownMenuItem>
             {exportSession !== undefined ? (
               <DropdownMenuItem testId="summary-export-session" onSelect={handleExportSession}>
                 <span className="inline-flex items-center gap-2">
-                  <Archive />
+                  <Icon name="archive" />
                   {tr('summary.exportZip')}
                 </span>
               </DropdownMenuItem>
@@ -700,14 +700,14 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
               onSelect={handleWriteAsText}
             >
               <span className="inline-flex items-center gap-2">
-                <FileText />
+                <Icon name="file-text" />
                 {tr('summary.writeText')}
               </span>
             </DropdownMenuItem>
             {previewReport !== undefined && writeReport !== undefined ? (
               <DropdownMenuItem testId="summary-shareable-report" onSelect={() => { setReportOpen(true); }}>
                 <span className="inline-flex items-center gap-2">
-                  <Share2 />
+                  <Icon name="share-2" />
                   {tr('summary.shareable')}
                 </span>
               </DropdownMenuItem>
@@ -728,7 +728,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       ) : null}
       {exportError !== null ? (
         <p data-testid="summary-export-error" role="alert" className="flex items-center gap-1.5 text-xs text-status-error">
-          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="alert-triangle" className="size-3.5 shrink-0" aria-hidden="true" />
           {exportError}
         </p>
       ) : null}

@@ -4,14 +4,13 @@ import { createDefaultPortsForKind, previewSubflowInput } from '@prometheon/cont
 import type {
   DataFieldDef, FlowContextSnapshot, FlowGraph, FlowId, FlowNode, NodeCardProps, NodeId, NodeKind, NodePlugin, NodePosition, PortSchema,
 } from '@prometheon/contracts';
-import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
-import { Workflow } from 'lucide-react';
+import { Badge, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
 
 const SUBFLOW_ACCENT_CLASS: string = 'border-primary/40 bg-primary/10 text-primary';
-const SUBFLOW_ICON: ReactElement = <Workflow className="size-3.5" aria-hidden="true" />;
+const SUBFLOW_ICON: ReactElement = <Icon name="workflow" className="size-3.5" aria-hidden="true" />;
 
 /** What the flow editor knows about the flow steps of the flow it shows; without it a card shows neither. */
 export interface SubflowCardInfo {

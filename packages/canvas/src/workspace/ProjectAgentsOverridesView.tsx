@@ -13,8 +13,7 @@ import {
 import type { LibraryApiClient, OverridesApiClient, Spec002ApiClient } from '@prometheon/domain';
 import { ModelControl, OutputPathField, formatOverrideLayerLabel } from '@prometheon/nodes';
 import type { ModelControlChange } from '@prometheon/nodes';
-import { Badge, Button, ErrorBanner, Input, PageContainer, PageHeader, cn, getLocale, translate, useI18n } from '@prometheon/ui';
-import { ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { Badge, Button, ErrorBanner, Icon, Input, PageContainer, PageHeader, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { resolveApiBaseUrl } from '../origin';
 import { linkedFolderToInput } from './shared';
@@ -161,7 +160,7 @@ function ProvenanceMeta(props: {
       <Badge variant="outline" testId={badgeTestId}>{formatOverrideLayerLabel(layer)}</Badge>
       {layer === boundLayer ? (
         <Button variant="link" size="xs" testId={resetTestId} onClick={onReset} className="h-auto px-0 py-0 text-2xs">
-          <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>{t('ui.setting.reset')}</span>
         </Button>
       ) : null}
@@ -357,7 +356,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
               <span key={name} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-foreground">
                 <span>{name}</span>
                 <button type="button" aria-label={t('agentDialogs.env.remove', { name })} onClick={(): void => { onChangeEnvNames(envNames.filter((n) => n !== name)); }} className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:text-foreground">
-                  <X className="h-2.5 w-2.5" aria-hidden="true" />
+                  <Icon name="x" className="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
               </span>
             ))}
@@ -409,7 +408,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
               onClick={(): void => { onDetachLibraryItem(item.id); }}
               className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground"
             >
-              <X className="h-2.5 w-2.5" aria-hidden="true" />
+              <Icon name="x" className="h-2.5 w-2.5" aria-hidden="true" />
             </button>
           </span>
         ))}
@@ -425,7 +424,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
         ))}
         {canAttach && pickedItem !== null ? (
           <Button variant="secondary" size="sm" testId={`override-attach-picked-${targetKey}`} onClick={(): void => { onAttachLibraryItem(pickedItem.id); }} className="h-6 px-2 text-2xs">
-            <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <Icon name="plus" className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{t('agentCard.attachNamed', { name: pickedItem.name })}</span>
           </Button>
         ) : null}
@@ -616,7 +615,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
             </div>
             {hasActivePatch(patch) ? (
               <Button variant="ghost" size="xs" testId={`override-reset-row-${agent.id}`} onClick={(): void => { void resetRow(agent.id); }}>
-                <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.resetAll')}</span>
+                <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.resetAll')}</span>
               </Button>
             ) : null}
           </div>
@@ -697,7 +696,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
               <p className="mt-0.5 text-xs text-foreground/90">{conflictMessage}</p>
             </div>
             <Button variant="secondary" size="sm" testId="project-overrides-reload-button" onClick={(): void => { void useOverridesStore.getState().loadProjectOverrides(resolvedClient, projectId); }}>
-              <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.reload')}</span>
+              <Icon name="refresh-cw" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.reload')}</span>
             </Button>
           </div>
         ) : null}
@@ -719,7 +718,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 </div>
                 {hasActivePatch(allAgentsPatch) ? (
                   <Button variant="ghost" size="xs" testId="project-overrides-all-agents-reset" onClick={(): void => { void resetRow(null); }}>
-                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.resetAll')}</span>
+                    <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.resetAll')}</span>
                   </Button>
                 ) : null}
               </div>
@@ -777,7 +776,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 onClick={(): void => { setShowOtherAgents((prev) => !prev); }}
                 className="flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground"
               >
-                {showOtherAgents ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                {showOtherAgents ? <Icon name="chevron-down" className="h-3.5 w-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="h-3.5 w-3.5" aria-hidden="true" />}
                 <span>{t('modelControl.layer.project_all_agents')}</span>
                 <Badge tone="neutral" className="tabular-nums">{String(otherAgents.length)}</Badge>
               </button>

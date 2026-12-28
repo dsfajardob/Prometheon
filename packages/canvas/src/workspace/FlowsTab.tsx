@@ -20,6 +20,7 @@ import {
   Badge,
   Button,
   ErrorBanner,
+  Icon,
   NativeSelect,
   PageContainer,
   Panel,
@@ -29,7 +30,6 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, NativeSelectOption } from '@prometheon/ui';
-import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
@@ -575,7 +575,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             disabled={!canRunSelectedFlow}
                             testId="run-single-agent-button"
                           >
-                            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                            <Icon name="play" className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>
                               {launching
                                 ? t('flowsTab.launching')
@@ -594,7 +594,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                       >
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-2">
-                            <CheckCircle2
+                            <Icon name="check-circle-2"
                               className="h-4 w-4 shrink-0 text-status-success"
                               aria-hidden="true"
                             />
@@ -622,7 +622,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                               testId="watch-launched-run-button"
                             >
                               <span>{t('flowsTab.watch')}</span>
-                              <ExternalLink
+                              <Icon name="external-link"
                                 className="h-3 w-3"
                                 aria-hidden="true"
                               />

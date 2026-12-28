@@ -7,9 +7,9 @@ import {
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  Icon,
   useI18n,
 } from '@prometheon/ui';
-import { Archive, FlaskConical, History, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentFormValues } from './shared';
 
 const SAMPLE_PROMPT_VARIABLES: Readonly<Record<string, string>> = {
@@ -134,14 +134,14 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
         <div className="flex flex-wrap items-center gap-1.5">
           {onOpenBuilder !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>
-              <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon name="sparkles" className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{t('agentForm.askBuilder')}</span>
             </Button>
           ) : null}
 
           {isEditing && onTestAgent !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>
-              <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon name="flask-conical" className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{t('agentForm.test')}</span>
             </Button>
           ) : null}
@@ -180,7 +180,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                 }}
               >
                 <span>{t('agentForm.versions')}</span>
-                <History aria-hidden="true" />
+                <Icon name="history" aria-hidden="true" />
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem
@@ -190,7 +190,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
             >
               <span>{t(isPromptLabOpen ? 'agentForm.hideLab' : 'agentForm.lab')}</span>
-              <FlaskConical aria-hidden="true" />
+              <Icon name="flask-conical" aria-hidden="true" />
             </DropdownMenuItem>
             <DropdownMenuItem
               testId="agent-editor-builder-btn"
@@ -199,7 +199,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
             >
               <span>{t('agentForm.roleTemplates')}</span>
-              <Sparkles aria-hidden="true" />
+              <Icon name="sparkles" aria-hidden="true" />
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -209,7 +209,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
             >
               <span>{t(values.archived ? 'agentForm.unarchive' : 'agentForm.archive')}</span>
-              <Archive aria-hidden="true" />
+              <Icon name="archive" aria-hidden="true" />
             </DropdownMenuItem>
             {isEditing && onDelete !== undefined ? (
               <DropdownMenuItem
@@ -220,7 +220,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                 }}
               >
                 <span>{t('agentForm.delete')}</span>
-                <Trash2 aria-hidden="true" />
+                <Icon name="trash-2" aria-hidden="true" />
               </DropdownMenuItem>
             ) : null}
           </ActionMenu>

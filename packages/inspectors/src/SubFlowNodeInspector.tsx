@@ -5,9 +5,8 @@ import type {
   EntityVersionSummary, FolderAccessMode, InspectorPanelProps, LinkedFolder, NodeKind, OutputKind, SessionGuardLimits,
   SubFlowFolderAccess, SubFlowGiven, SubFlowYolo,
 } from '@prometheon/contracts';
-import { Button, DrawerShell, FIELD_CLASS, Input, NativeSelect, Textarea, ToggleGroup, ToggleGroupItem, cn, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, FIELD_CLASS, Icon, Input, NativeSelect, Textarea, ToggleGroup, ToggleGroupItem, cn, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { Plus, X } from 'lucide-react';
 
 type SubFlowFields = Extract<NodeKind, { SubFlow: unknown }>['SubFlow'];
 type FolderChoice = FolderAccessMode | 'none';
@@ -165,13 +164,13 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
                   <Input value={text} ariaLabel={t('subflowInspector.value')} placeholder={row.value.from === 'context' ? 'input' : 'text'} className="min-w-0 flex-1" testId={`subflow-given-value-${String(index)}`}
                     onChange={(e): void => { const v = e.currentTarget.value; changeGiven(index, { ...row, value: row.value.from === 'context' ? { from: 'context', source: v } : { from: 'text', text: v } }); }} />
                   <Button variant="ghost" size="icon-sm" ariaLabel={t('subflowInspector.removeValue')} testId={`subflow-given-remove-${String(index)}`}
-                    onClick={(): void => { setGiven(given.filter((_, i) => i !== index)); }}><X aria-hidden="true" /></Button>
+                    onClick={(): void => { setGiven(given.filter((_, i) => i !== index)); }}><Icon name="x" aria-hidden="true" /></Button>
                 </div>
               );
             })}
             <Button variant="secondary" size="sm" testId="subflow-given-add" disabled={given.length >= MAX_GIVEN_BINDINGS}
               onClick={(): void => { setGiven([...given, { name: '', value: { from: 'context', source: 'input' } }]); }}>
-              <Plus className="size-3" aria-hidden="true" />Add a value
+              <Icon name="plus" className="size-3" aria-hidden="true" />Add a value
             </Button>
           </Section>
 

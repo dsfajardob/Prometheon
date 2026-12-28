@@ -2,9 +2,8 @@ import type { ReactElement } from 'react';
 import type { FlowNode, FlowTurnDef, NodeId, TalkDirection, TalkLineStepOverride } from '@prometheon/contracts';
 import { findTalkLineBetween, useFlowGraphStore } from '@prometheon/domain';
 import type { TalkLinePatch } from '@prometheon/domain';
-import { Input, Textarea, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
+import { Icon, Input, Textarea, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { ChevronLeft } from 'lucide-react';
 
 const DIRECTION_OPTIONS: readonly { readonly value: TalkDirection; readonly label: MessageKey; readonly title: MessageKey }[] = [
   { value: 'two_way', label: 'talkLine.both', title: 'talkLine.bothTitle' },
@@ -75,7 +74,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
           }}
           className="cursor-pointer rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <Icon name="chevron-left" className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <span className="min-w-0 truncate font-semibold text-popover-foreground">
           {`${fromNode?.label ?? fromNodeId} · ${toNode?.label ?? toNodeId}`}

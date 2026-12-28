@@ -18,9 +18,8 @@ import {
   turnRoundFlowEngine,
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient, ImportFlowResult } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, formatNumber, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, formatNumber, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { ArrowUpRight, ShieldAlert, Upload, X } from 'lucide-react';
 import { validationErrorText } from './validationWords';
 
 export interface FlowImportModalProps {
@@ -120,7 +119,7 @@ function QuarantineChecklistContent(props: {
     <div data-testid="flow-import-quarantine-checklist" className="space-y-4">
       <Alert variant="warning">
         <AlertTitle className="flex items-center gap-2">
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="shield-alert" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{review.result.flow.name}</span>
           <Badge tone="warning">{t('flows.import.checklist')}</Badge>
         </AlertTitle>
@@ -137,7 +136,7 @@ function QuarantineChecklistContent(props: {
                   <Badge tone="neutral">{t('flows.import.disabled')}</Badge>
                 </div>
                 <Button variant="secondary" size="xs" onClick={onJumpToEditor} testId={`quarantine-jump-to-editor-${nodeId}`}>
-                  <span>{t('flows.import.jump')}</span><ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('flows.import.jump')}</span><Icon name="arrow-up-right" className="h-3 w-3" aria-hidden="true" />
                 </Button>
               </li>
             ))}
@@ -513,7 +512,7 @@ export function FlowImportModal(
             onClick={handleClose}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -618,7 +617,7 @@ export function FlowImportModal(
           ) : inQuarantineMode ? (
             <>
               <Button variant="secondary" size="md" onClick={handleClose} testId="quarantine-close"><span>{t('ui.common.close')}</span></Button>
-              <Button variant="primary" size="md" onClick={handleJumpToEditor} testId="quarantine-review-in-flow"><span>{t('flows.import.reviewInFlow')}</span><ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+              <Button variant="primary" size="md" onClick={handleJumpToEditor} testId="quarantine-review-in-flow"><span>{t('flows.import.reviewInFlow')}</span><Icon name="arrow-up-right" className="h-3.5 w-3.5" aria-hidden="true" /></Button>
             </>
           ) : (
             <>
@@ -640,7 +639,7 @@ export function FlowImportModal(
             }}
             testId="flow-import-submit"
           >
-            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            <Icon name="upload" className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
               {t(isSubmitting ? 'flows.import.importing' : isBundle ? 'flows.import.flows' : asTemplate ? 'flows.import.template' : 'flows.import.flow')}
             </span>

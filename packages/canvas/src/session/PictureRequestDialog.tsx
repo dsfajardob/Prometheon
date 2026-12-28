@@ -2,9 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import type { PictureRequest, WatchedFile } from '@prometheon/contracts';
 import type { PictureRequestApiClient } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Copy } from 'lucide-react';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -100,7 +99,7 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
                 {request.size != null ? `${String(request.size.width)} × ${String(request.size.height)} px` : tr('pictureRequest.anySize')}
               </span>
               <Button variant="ghost" size="xs" testId="picture-request-copy" onClick={copy}>
-                <Copy />
+                <Icon name="copy" />
                 {copied ? tr('output.copied') : tr('pictureRequest.copyPrompt')}
               </Button>
             </div>

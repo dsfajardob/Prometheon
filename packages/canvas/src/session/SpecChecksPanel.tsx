@@ -3,8 +3,7 @@ import type { ReactElement } from 'react';
 import type { OutputFinding, SessionId, SessionTurn, SpecCheckAttempt, TurnId } from '@prometheon/contracts';
 import { checkNotRun, specCheckWaits, useSessionStore } from '@prometheon/domain';
 import type { SpecCheckAnswer } from '@prometheon/domain';
-import { RotateCcw } from 'lucide-react';
-import { ActionMenu, Button, DropdownMenuItem, FIELD_CLASS, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, FIELD_CLASS, Icon, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatDateTimeStamp } from './sessionFormatters';
 
@@ -38,7 +37,7 @@ export function SpecCheckActions(props: SpecCheckActionsProps): ReactElement {
     <div className="space-y-2">
       <div className="flex items-center gap-1.5">
         <Button variant={variant} size="sm" testId={`${testId}-retry`} disabled={busy} onClick={() => { answer({ action: 'revise' }); }}>
-          <RotateCcw />
+          <Icon name="rotate-ccw" />
           {tr('ui.common.retry')}
         </Button>
         <ActionMenu ariaLabel={tr('specCheck.moreWays')} testId={`${testId}-menu`}>

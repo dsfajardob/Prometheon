@@ -12,9 +12,8 @@ import type {
 } from '@prometheon/contracts';
 import { PROJECT_MEASURES } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
-import { Button, Input, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Icon, Input, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Download, Plus, Trash2 } from 'lucide-react';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -230,7 +229,7 @@ function Tile(props: {
               {m.label}
             </Button>
           ))}
-          <Button variant="ghost" size="sm" testId={`dashboard-remove-${id}`} ariaLabel={tr('projectDash.remove', { title: view.tile.title })} onClick={props.onRemove}><Trash2 /></Button>
+          <Button variant="ghost" size="sm" testId={`dashboard-remove-${id}`} ariaLabel={tr('projectDash.remove', { title: view.tile.title })} onClick={props.onRemove}><Icon name="trash-2" /></Button>
         </div>
       </div>
       <TileBody view={view} bucket={props.bucket} />
@@ -268,7 +267,7 @@ function AddTileForm(props: { readonly onAdd: (title: string, source: string, pi
         </label>
       ) : <span />}
       <NativeSelect id="dashboard-add-mode" label={tr('projectDash.drawnAs')} testId="dashboard-add-mode" value={mode} onChange={(v) => { const m = MODES.find((x) => x.id === v); if (m !== undefined) setMode(m.id); }} options={MODES.map((m) => ({ value: m.id, label: m.label }))} />
-      <Button type="submit" testId="dashboard-add-submit" disabled={title.trim().length === 0 || (source === 'pin' && pin.trim().length === 0)}><Plus />{tr('projectDash.addTile')}</Button>
+      <Button type="submit" testId="dashboard-add-submit" disabled={title.trim().length === 0 || (source === 'pin' && pin.trim().length === 0)}><Icon name="plus" />{tr('projectDash.addTile')}</Button>
     </form>
   );
 }
@@ -332,7 +331,7 @@ export function ProjectDashboardTab(props: ProjectDashboardTabProps): ReactEleme
             onChange={(v) => { setFilter((f) => ({ ...f, bucket: v === 'week' ? 'week' : 'day' })); }} />
           {download !== undefined ? (
             <Button type="button" variant="ghost" size="sm" testId="dashboard-csv" onClick={downloadCsv}>
-              <Download className="size-3.5" aria-hidden="true" />CSV
+              <Icon name="download" className="size-3.5" aria-hidden="true" />CSV
             </Button>
           ) : null}
         </div>

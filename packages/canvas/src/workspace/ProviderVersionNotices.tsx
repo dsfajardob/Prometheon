@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { Icon } from '@prometheon/ui';
 
 export interface ProviderVersionNoticeEntry {
   readonly id: string;
@@ -26,7 +26,7 @@ export function ProviderVersionNotices(props: {
           data-testid={`provider-version-notice-${entry.id}`}
           className="flex items-start gap-1.5"
         >
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="alert-triangle" className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
             <span className="font-medium">{entry.displayName}</span>
             {`: ${entry.versionNotice}`}

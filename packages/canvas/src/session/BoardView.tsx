@@ -35,7 +35,6 @@ import {
 } from '@prometheon/domain';
 import type { CardMove, RefusalText } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { AlertTriangle, ArrowRight, Folder, Link2, Plus, RotateCcw, Search, Zap } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -54,6 +53,7 @@ import {
   DialogTitle,
   DropdownMenuItem,
   FIELD_CLASS,
+  Icon,
   getLocale,
   toast,
   translate,
@@ -617,7 +617,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Icon name="search" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={searchQuery}
@@ -684,14 +684,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
           ) : null}
           {canRedo && takenBackCards.length > 1 ? (
             <Button variant="ghost" size="sm" testId="board-backlog-all" disabled={backlogBusy !== null} onClick={() => { sendToBacklog('all'); }}>
-              <RotateCcw />
+              <Icon name="rotate-ccw" />
               {t('board.allTakenBackToBacklog', { backlog: t('board.column.backlog') })}
             </Button>
           ) : null}
         </div>
 
         <Button variant="secondary" testId="board-add-card-toggle" onClick={() => { setEditing({ card: null }); }}>
-          <Plus />
+          <Icon name="plus" />
           {t('board.addCard')}
         </Button>
       </div>
@@ -704,7 +704,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           className="flex items-center justify-between gap-3 rounded-md bg-status-error/10 px-3.5 py-2 text-xs text-status-error"
         >
           <div className="flex items-center gap-2">
-            <AlertTriangle className="size-3.5 shrink-0 text-status-error" />
+            <Icon name="alert-triangle" className="size-3.5 shrink-0 text-status-error" />
             <span>{bannerMessage}</span>
           </div>
           <button
@@ -766,7 +766,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
               }}
             >
               {t('board.goToCardTurn')}
-              <ArrowRight />
+              <Icon name="arrow-right" />
             </Button>
           ) : null}
         </div>
@@ -916,7 +916,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         ) : null}
                         {card.auto_approved === true ? (
                           <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title={t('board.autoApprovedHint')} className="gap-1">
-                            <Zap className="size-2.5" aria-hidden="true" />
+                            <Icon name="zap" className="size-2.5" aria-hidden="true" />
                             {t('board.autoApproved')}
                           </Badge>
                         ) : null}
@@ -956,12 +956,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         ))}
                         {severalFolders && card.folder_id ? (
                           <span data-testid={`board-card-folder-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-primary/14 font-medium text-foreground`}>
-                            <Folder className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
+                            <Icon name="folder" className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
                           </span>
                         ) : null}
                         {card.group_id ? (
                           <span data-testid={`board-card-group-id-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-status-accent/14 font-medium text-status-accent`}>
-                            <Link2 className="size-2.5" aria-hidden="true" />{card.group_id}
+                            <Icon name="link-2" className="size-2.5" aria-hidden="true" />{card.group_id}
                           </span>
                         ) : null}
                       </div>
@@ -1099,12 +1099,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           </div>
                         ) : canRedo && card.column === 'Done' && card.taken_back_delivery_id != null ? (
                           <Button variant="ghost" size="xs" testId={`board-backlog-${card.code}`} disabled={backlogBusy !== null} onClick={() => { sendToBacklog(card.id, [card.id]); }}>
-                            <RotateCcw />
+                            <Icon name="rotate-ccw" />
                             {t('board.backTo', { backlog: t('board.column.backlog') })}
                           </Button>
                         ) : card.column === 'Blocked' && reason === 'merge_blocked' ? (
                           <Button variant="ghost" size="xs" testId={`board-retry-merge-${card.code}`} disabled={mergeBusy === card.id} onClick={() => { retryMerge(card); }}>
-                            <RotateCcw />
+                            <Icon name="rotate-ccw" />
                             {t('board.retryMerge')}
                           </Button>
                         ) : (

@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
 import { useFlowGraphStore } from '@prometheon/domain';
-import { useI18n } from '@prometheon/ui';
-import { Check, Eye, Repeat, Trash2, X } from 'lucide-react';
+import { Icon, useI18n } from '@prometheon/ui';
 
 export interface FlowRoundsManagerPopoverProps {
   readonly isOpen: boolean;
@@ -108,7 +107,7 @@ export function FlowRoundsManagerPopover(
             onClick={onClose}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -198,7 +197,7 @@ export function FlowRoundsManagerPopover(
                             : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
                         }
                       >
-                        <Eye className="h-3 w-3" aria-hidden="true" />
+                        <Icon name="eye" className="h-3 w-3" aria-hidden="true" />
                         <span>
                           {t(isCanvasFocused ? 'flowRounds.focused' : 'flowRounds.focus')}
                         </span>
@@ -219,7 +218,7 @@ export function FlowRoundsManagerPopover(
                         title={t('flowRounds.delete', { title: round.title })}
                         className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
                       >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Icon name="trash-2" className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -263,7 +262,7 @@ export function FlowRoundsManagerPopover(
                               }
                             >
                               {isIncluded ? (
-                                <Check
+                                <Icon name="check"
                                   className="h-2.5 w-2.5 text-primary"
                                   aria-hidden="true"
                                 />
@@ -289,7 +288,7 @@ export function FlowRoundsManagerPopover(
                       }}
                       className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-0"
                     />
-                    <Repeat
+                    <Icon name="repeat"
                       className="h-3 w-3 text-muted-foreground"
                       aria-hidden="true"
                     />

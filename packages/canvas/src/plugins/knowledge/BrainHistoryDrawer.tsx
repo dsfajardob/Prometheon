@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react';
 import type { PluginToolResult, Value } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, getLocale, translate, useI18n } from '@prometheon/ui';
-import { RotateCcw } from 'lucide-react';
+import { Badge, Button, DrawerShell, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
 
 export interface BrainActor {
   readonly kind: 'agent' | 'user' | 'system';
@@ -201,7 +200,7 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
                       <span className="text-2xs text-muted-foreground tabular-nums">{formatBrainTimestamp(entry.written_at_utc_ms)}</span>
                       {canUndo ? (
                         <Button variant="outline" size="xs" disabled={busySeq !== null} testId={`brain-history-undo-${String(entry.seq)}`} onClick={(): void => { onUndo(entry.name, entry.seq); }}>
-                          <RotateCcw aria-hidden="true" />
+                          <Icon name="rotate-ccw" aria-hidden="true" />
                           {t('brain.undo')}
                         </Button>
                       ) : null}

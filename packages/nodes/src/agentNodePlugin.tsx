@@ -29,13 +29,13 @@ import {
   Field,
   FieldDescription,
   FieldLabel,
+  Icon,
   NodeStatusBadge,
   getLocale,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
-import { ArrowLeftRight, FolderOpen, Play, Terminal, User } from 'lucide-react';
 import { AssetWayBadges } from './AgentCard';
 import { PlanMeterRing } from './PlanMeterRing';
 import { flowNodeHarnessId } from '@prometheon/contracts';
@@ -300,11 +300,11 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       gateContent = (
         <div className="flex min-w-0 flex-col items-center gap-1">
           <div className="flex min-w-0 items-center justify-center gap-1.5">
-            <ArrowLeftRight
+            <Icon name="arrow-left-right"
               className="h-3 w-3 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
-            <Play
+            <Icon name="play"
               className="h-2.5 w-2.5 shrink-0 text-card-foreground"
               aria-hidden="true"
             />
@@ -358,7 +358,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
                 aria-hidden="true"
                 className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm bg-status-warning/12 text-status-warning"
               >
-                <User className="h-3 w-3" aria-hidden="true" />
+                <Icon name="user" className="h-3 w-3" aria-hidden="true" />
               </span>
               <span
                 data-testid="agent-node-gate-badge"
@@ -475,7 +475,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         kindLabel={t('modelControl.layer.agent')}
         kindBadgeTone="info"
         accentClass={AGENT_ACCENT_CLASS}
-        icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
+        icon={<Icon name="terminal" className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         disabled={isDisabled}
@@ -548,7 +548,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       kindLabel={t('modelControl.layer.agent')}
       kindBadgeTone="info"
       accentClass={outputStyle.className}
-      icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
+      icon={<Icon name="terminal" className="h-3 w-3" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
       disabled={isDisabled}
@@ -605,7 +605,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             title={t('nodes.agent.savesIn', { path: assetOutputPath })}
             className="flex min-w-0 items-center gap-1 text-2xs leading-4 text-muted-foreground"
           >
-            <FolderOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <Icon name="folder-open" className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="min-w-0 truncate font-mono">{assetOutputPath}</span>
           </p>
         ) : null}

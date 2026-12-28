@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react';
 import type { IdentityOverview, Project, ProjectId, Session } from '@prometheon/contracts';
-import { ActionMenu, Button, DropdownMenuItem, SectionHeading, useI18n } from '@prometheon/ui';
-import { Folder, FolderOpen, GitBranch, HardDrive } from 'lucide-react';
+import { ActionMenu, Button, DropdownMenuItem, Icon, SectionHeading, useI18n } from '@prometheon/ui';
 import { formatSessionStand } from '../session/sessionFormatters';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { getPrimaryFolder } from '../workspace/shared';
@@ -40,7 +39,7 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
       }
     >
       <div className="flex items-center gap-2">
-        <Folder
+        <Icon name="folder"
           className="size-4 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
@@ -64,12 +63,12 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
         >
           {hasGitBranch ? (
             <>
-              <GitBranch className="size-3" aria-hidden="true" />
+              <Icon name="git-branch" className="size-3" aria-hidden="true" />
               <span className="font-mono">{gitBranch}</span>
             </>
           ) : (
             <>
-              <HardDrive className="size-3" aria-hidden="true" />
+              <Icon name="hard-drive" className="size-3" aria-hidden="true" />
               <span>{t('shell.sidebar.nonGit')}</span>
             </>
           )}
@@ -164,7 +163,7 @@ export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
             }}
             testId="home-open-project-button"
           >
-            <FolderOpen aria-hidden="true" />
+            <Icon name="folder-open" aria-hidden="true" />
             <span>{t('home.projects.open')}</span>
           </Button>
         }
