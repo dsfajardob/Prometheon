@@ -2,7 +2,8 @@
   "version": 1,
   "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
   "changes": {
-    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts and the unit of a meter (meter-unit); the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), meter-numeral to 128 px (96). step-title stays at 54 px, the header of a Step. Nothing was renamed or removed."
+    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts and the unit of a meter (meter-unit); the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), meter-numeral to 128 px (96). step-title stays at 54 px, the header of a Step. Nothing was renamed or removed.",
+    "1.2": "CONTRACT-04. Added: the art section of theme.json (assets.art) and the json line of sounds (assets.sounds); the keys of theme.json (theme_file); the value type sprite and the id of a sprite; the grammar of a pack id (naming.pack_id); the texts of the manifest, a description of up to 500 characters; what pack_bytes counts; the tests of touches as data (touches.found_by), where annotations that name their anchors count as layout; at_most and at_least, which order the meter zones; follows, by which heading, display and note are set in sans and the terminal in mono when nothing sets them; the arcs of a path and the text a path is measured as, written back; how aliases are written and that a reference follows them; the parts command, command-input, menu-label, dialog-header and resize-handle, and a pair for each of the four that set text; the state open on button. The destructive confirmation is now marked in packages/ui/src/overlays/Dialog.tsx, the file that renders its <Protected>. Nothing was renamed or removed."
   },
   "naming": {
     "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
@@ -10,8 +11,41 @@
     "pack_names": {
       "pattern": "^[a-z][a-z0-9_-]*$",
       "max_bytes": 64,
-      "note": "The names a pack gives its own things: an asset, a drawing, a custom token. One pattern, where the name is written and where it is referred to."
+      "note": "The names a pack gives its own things: an asset, a drawing, a sprite, a custom token. One pattern, where the name is written and where it is referred to."
+    },
+    "pack_id": {
+      "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+      "device_names": "^(con|prn|aux|nul|com[0-9]|lpt[0-9])$",
+      "note": "The id of a theme pack (the manifest's id): 2 to 40 characters, a lowercase letter, then lowercase letters, digits, - or _ (kiln, ink_2). It is the folder name once installed, so an id that is a device name of Windows (device_names) is refused, and so is a reserved id (reserved_ids) unless the pack is the built-in one."
     }
+  },
+  "manifest": {
+    "file": "prometheon-theme.json",
+    "texts": {
+      "fields": ["name", "author", "version", "homepage", "license"],
+      "max_chars": 200,
+      "note": "The cap every kind of pack shares for the texts of its manifest."
+    },
+    "description": {
+      "max_chars": 500,
+      "note": "The description of the theme, which says more than a name: the built-in pack's tells what base is for in a few sentences."
+    },
+    "rule": "A text of the manifest is shown as text in the theme list and the notice. It is counted in characters, is not blank, holds no control character and nothing that looks like a credential (definitions/secret-patterns.json)."
+  },
+  "theme_file": {
+    "file": "theme.json",
+    "sections": {
+      "tokens": { "json": "tokens: { <block>: { <group>: { <key>: value } } }", "described": "token_blocks" },
+      "parts": { "json": "parts: { <part>: part style }", "described": "part_style" },
+      "slots": { "json": "slots: { <slot>: one of its values, or a number }", "described": "slots" },
+      "graph": { "json": "graph: { ... }", "described": "graph" },
+      "terminal": { "json": "terminal: { ... }", "described": "terminal" },
+      "art": { "json": "art: { <art slot>: art }", "described": "assets.art" },
+      "sprites": { "json": "sprites: { <id>: sprite }", "described": "assets.sprite" },
+      "annotations": { "json": "annotations: { anchors: [...] }", "described": "annotations" },
+      "sounds": { "json": "sounds: { <sound slot>: <asset id> }", "described": "assets.sounds" }
+    },
+    "note": "The keys of theme.json, each with the section of this file that describes it. Every key may be left out. A key this list lacks is reported and ignored."
   },
   "modes": ["light", "dark"],
   "layers": ["pm-guard", "theme", "base", "components", "utilities", "vendor", "host", "pm-pack", "pm-raw"],
@@ -23,12 +57,32 @@
       "fonts": "A token of the group font is set (a font value, with local families or faces, or a reference to a role), terminal.font is set, or the manifest lists an asset of the kind font. Weights, tracking, variation axes and type sizes are tokens only.",
       "icons": "The manifest names an icon set (icons).",
       "parts": "parts of theme.json holds at least one part.",
-      "layout": "slots of theme.json holds at least one slot, whatever the slot picks: the arrangement of the shell, an alternative, a voice, the margin notes.",
+      "layout": "slots of theme.json holds at least one slot, whatever the slot picks: the arrangement of the shell, an alternative, a voice, the margin notes. Or annotations of theme.json names its anchors (annotations.select), even as an empty list: which margin notes may show.",
       "graph": "graph of theme.json holds at least one field.",
       "terminal": "terminal of theme.json holds at least one field. A terminal color or terminal.scheme alone is tokens.",
       "images": "The manifest lists an asset of the kind image, or the pack has drawings (vectors.json).",
       "sounds": "The manifest lists an asset of the kind sound.",
       "raw_css": "The manifest names a raw CSS file (raw_css)."
+    },
+    "found_by": {
+      "rule": "The tests of names, as data. A touch is found when one of its terms holds. A term looks at the files as the author wrote them, before anything unknown or guarded is left out, so a name this core does not know counts as well.",
+      "terms": {
+        "theme": "A JSON pointer into theme.json, in which * stands for any key or index. It holds when the pointer reaches at least one value, whatever that value is, that no pointer of its except reaches as well.",
+        "manifest": "A field of the manifest. It holds when the manifest has it.",
+        "asset_kind": "A kind of asset. It holds when the manifest lists an asset of that kind."
+      },
+      "tests": {
+        "tokens": [{ "theme": "/tokens/*/*/*", "except": ["/tokens/*/custom/*"] }, { "theme": "/tokens/*/custom/*/*" }],
+        "fonts": [{ "theme": "/tokens/*/font/*" }, { "theme": "/terminal/font" }, { "asset_kind": "font" }],
+        "icons": [{ "manifest": "icons" }],
+        "parts": [{ "theme": "/parts/*" }],
+        "layout": [{ "theme": "/slots/*" }, { "theme": "/annotations/anchors" }],
+        "graph": [{ "theme": "/graph/*" }],
+        "terminal": [{ "theme": "/terminal/*" }],
+        "images": [{ "asset_kind": "image" }, { "manifest": "vectors" }],
+        "sounds": [{ "asset_kind": "sound" }],
+        "raw_css": [{ "manifest": "raw_css" }]
+      }
     }
   },
   "descriptor": {
@@ -52,7 +106,10 @@
     "items": "What each entry of a list is; min_items and max_items bound its length.",
     "surface": "The guarded surface that a slot, an anchor, an art slot or a part is drawn inside.",
     "guarded": "true on what is drawn inside a guarded surface: it does nothing until the guarded section lists it.",
-    "display_max": "The largest size in px a display part is set at; the host holds a display step to it."
+    "display_max": "The largest size in px a display part is set at; the host holds a display step to it.",
+    "at_most": "The slot named here, which this number slot may not be above. Both are read as the theme sets them, else as base sets them, else at their default. A theme that breaks the order is refused (invalid_value) at a slot it sets.",
+    "at_least": "The same, for the slot this number slot may not be under.",
+    "follows": "The font role whose family a font is set in when the theme and base both leave it out, whatever the theme makes that role: as if it were written {font.<role>}."
   },
   "defaults": {
     "tokens": "A token a theme leaves out keeps the value of base.",
@@ -298,7 +355,11 @@
       "json": "Text in the SVG path grammar.",
       "commands": "M L H V C S Q T A Z, in both cases.",
       "max_bytes": 8192,
-      "rule": "Every end point and control point lies inside the view box. Arc radii are at most the box's larger side; arc rotation is -360 to 360."
+      "max_bytes_note": "Held twice: on the text as written, and on the text the host writes back (written_back). A path is refused when either is longer.",
+      "rule": "Every end point and control point lies inside the view box, and so does the control point that S and T mirror. Arc radii are at most the box's larger side; arc rotation is -360 to 360. An arc lies inside the box as drawn (arcs).",
+      "arcs": "Each point where an arc is furthest left, right, up or down, and that lies within its sweep, is inside the box, give or take arc_slack units of the box. The arc is taken in its centre form (SVG 1.1, implementation notes F.6.5 and F.6.6), its radii first scaled up where they are too small to reach its end point, as a browser does. An arc with a radius of 0, or that ends where it starts, is drawn as a line or not at all: only its end point is checked.",
+      "arc_slack": 0.001,
+      "written_back": "The text the host writes from a checked path: each command with its own letter (an implicit repeat written out, a relative command in lower case), a space before every command but the first, the first number right after the letter and a space between numbers, arc flags as 0 or 1, and every number with at most four decimals (number.decimals), no trailing zero and a digit before the point (0.5, never .5). It can be longer than the text as written. The stylesheet and the generated pictures carry this text."
     },
     "view-box": {
       "json": "A list of four numbers: min_x, min_y, width, height.",
@@ -314,6 +375,11 @@
       "css": { "picture": "var(--asset-<id>)" }
     },
     "vector": { "json": "The id of a drawing in vectors.json.", "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
+    "sprite": {
+      "json": "The id of a sprite in sprites of theme.json.",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "max_bytes": 64
+    },
     "vector-color": {
       "json": "A color by name only, written bare with no braces and no alpha: the key of a color token (foreground), custom.<name>, current (the color of the text around it) or none.",
       "where": "In vectors.json: the fill and the stroke of a path.",
@@ -328,7 +394,7 @@
   "token_groups": {
     "color": { "note": "Colors. A color may refer to another color token." },
     "font": {
-      "note": "The five font roles. heading, display and note fall back to sans when a theme leaves them out; a theme may say the same in words, with {font.sans}."
+      "note": "The five font roles. heading, display and note follow sans (follows): base leaves them out, and a theme that leaves them out too sets them in the family of its sans. A theme may say the same in words, with {font.sans}."
     },
     "font-weight": {
       "note": "The weight each role uses for the four weight steps of the UI (font-normal, font-medium, font-semibold, font-bold). Any whole number, so a variable font's 540 is allowed."
@@ -486,9 +552,9 @@
     "font": {
       "sans": { "css": "--font-sans", "type": "font" },
       "mono": { "css": "--font-mono", "type": "font" },
-      "heading": { "css": "--font-heading", "type": "font" },
-      "display": { "css": "--font-display", "type": "font" },
-      "note": { "css": "--font-note", "type": "font" }
+      "heading": { "css": "--font-heading", "type": "font", "follows": "sans" },
+      "display": { "css": "--font-display", "type": "font", "follows": "sans" },
+      "note": { "css": "--font-note", "type": "font", "follows": "sans" }
     },
     "font-weight": {
       "sans-normal": { "css": "--font-sans-weight-normal", "type": "font-weight", "min": 100, "max": 900 },
@@ -782,12 +848,40 @@
       "states": ["hover", "focus", "disabled", "checked"],
       "flags": ["surface", "control", "text"]
     },
+    "menu-label": {
+      "group": "surfaces",
+      "flags": ["text", "label"],
+      "note": "The heading of a group of items: a label in an action menu, the heading of a group in a command list."
+    },
+    "command": {
+      "group": "surfaces",
+      "flags": ["surface", "text"],
+      "note": "A list to search, with its search row, its groups, its items (menu-item) and the line shown when nothing matches: the command palette, inside its dialog, and the pickers that search a list inside a popover."
+    },
+    "command-input": {
+      "group": "surfaces",
+      "states": ["focus"],
+      "flags": ["surface", "control", "text"],
+      "note": "The search row at the top of a command: its glyph and its field. Its state is focus while its field has the focus."
+    },
     "dialog": { "group": "surfaces", "states": ["open"], "flags": ["surface", "glass", "decorable"] },
+    "dialog-header": {
+      "group": "surfaces",
+      "flags": ["surface", "text", "heading"],
+      "note": "The top of a dialog, above a line: its title and the sentence under it. In a destructive confirmation it keeps what the guarded surface allows."
+    },
     "drawer": {
       "group": "surfaces",
       "variants": ["inline", "overlay"],
       "states": ["open"],
       "flags": ["surface", "glass", "decorable"]
+    },
+    "resize-handle": {
+      "group": "surfaces",
+      "variants": ["horizontal", "vertical"],
+      "states": ["hover", "active", "focus", "dragging"],
+      "flags": ["surface", "control"],
+      "note": "The bar that changes the size of a drawer, of the navigation or of a split pane (role separator). vertical is a bar that moves sideways, as its aria-orientation says. It is dragging while it is held. Its width and the area that takes the pointer are the host's."
     },
     "tooltip": { "group": "surfaces", "flags": ["surface", "text"] },
     "toast": {
@@ -800,9 +894,10 @@
       "group": "controls",
       "variants": ["primary", "secondary", "outline", "danger", "ghost", "link"],
       "sizes": ["xs", "sm", "md", "icon", "icon-sm"],
-      "states": ["hover", "active", "focus", "disabled", "pressed", "busy"],
+      "states": ["hover", "active", "focus", "disabled", "pressed", "open", "busy"],
       "flags": ["surface", "control", "text", "glow", "decorable", "animated"],
-      "only": { "glow": { "variant": ["primary"] } }
+      "only": { "glow": { "variant": ["primary"] } },
+      "note": "open: the button that opens a menu or a popover, while that is open (aria-expanded)."
     },
     "field": {
       "group": "controls",
@@ -1633,7 +1728,8 @@
       "max": 0.3,
       "default": 0.05,
       "param_of": "meter.quota",
-      "note": "The share left at or under which a meter is critical: it takes the state critical as well. 0 means no critical zone. A value above meter.low-zone is refused."
+      "at_most": "meter.low-zone",
+      "note": "The share left at or under which a meter is critical: it takes the state critical as well. 0 means no critical zone. A value above meter.low-zone is refused (at_most)."
     },
     "meter.good-zone": {
       "type": "number",
@@ -1641,7 +1737,8 @@
       "max": 1,
       "default": 1,
       "param_of": "meter.quota",
-      "note": "The share left from which the scale of a gauge is marked as good, up to full. 1 means no such stretch. A value under meter.low-zone is refused."
+      "at_least": "meter.low-zone",
+      "note": "The share left from which the scale of a gauge is marked as good, up to full. 1 means no such stretch. A value under meter.low-zone is refused (at_least)."
     },
     "meter.turns": { "values": ["bar", "segments"] },
     "status.glyph": { "values": ["dot", "mark", "lamp", "block"] },
@@ -1697,8 +1794,8 @@
     "scan": {
       "source": "lucide-react",
       "command": "node scripts/export-theme-contract.mjs --scan-icons",
-      "files": 138,
-      "identifiers": 136
+      "files": 139,
+      "identifiers": 139
     },
     "drawn": {
       "names": ["monitor", "moon", "sun"],
@@ -1743,6 +1840,7 @@
       "vectors_bytes": 1048576,
       "raw_css_bytes": 262144,
       "pack_bytes": 16777216,
+      "pack_bytes_note": "The sum of the bytes of every file of the pack, as they are read: the manifest, theme.json, icons.json, vectors.json, the raw CSS and every asset. An asset of a single-file pack counts as its decoded bytes, not its base64.",
       "compiled_bytes": 262144,
       "installed_themes": 64
     },
@@ -1769,6 +1867,25 @@
       },
       "sounds": { "notify": { "shows": "The notification sound, only where and when the app already plays one." } },
       "empty": "An empty slot shows what the built-in look shows."
+    },
+    "art": {
+      "json": "In theme.json, art: { <art slot>: art }: what fills each slot of slots.images. A slot this file lacks is reported and ignored.",
+      "forms": {
+        "picture": {
+          "key": "image",
+          "fields_of": "picture",
+          "backdrop_fields_of": "backdrop",
+          "note": "A picture takes the fields of picture; on a slot of backdrop.surfaces, those of backdrop as well."
+        },
+        "vector": { "key": "vector", "fields": { "vector": { "type": "vector", "required": true } } },
+        "sprite": { "key": "sprite", "fields": { "sprite": { "type": "sprite", "required": true } } }
+      },
+      "rule": "An art is an object that holds exactly one key of the forms (image, vector or sprite), which says its form, and the slot takes that form (takes). Every other field is a field of that form, or is reported and ignored.",
+      "guarded": "An art slot drawn inside a guarded surface does nothing until guarded.art lists it."
+    },
+    "sounds": {
+      "json": "In theme.json, sounds: { <sound slot>: <asset id> }: what plays in each slot of slots.sounds. A slot this file lacks is reported and ignored.",
+      "value": { "type": "asset", "kind": "sound" }
     },
     "picture": {
       "fields": {
@@ -1830,7 +1947,8 @@
       "reduced": "Still, and drawn at no more than reduced_max."
     },
     "sprite": {
-      "json": "In theme.json, sprites: { <id>: sprite }.",
+      "json": "In theme.json, sprites: { <id>: sprite }. A sprite is shown where an art names it (art).",
+      "id": { "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
       "fields": {
         "image": { "type": "asset", "kind": "image", "required": true, "per_mode": true, "formats": ["png", "webp"] },
         "frames": { "type": "integer", "min": 2, "max": 32, "required": true },
@@ -2133,7 +2251,8 @@
       "font": {
         "type": "font",
         "fallback": ["system-mono"],
-        "note": "Left out, the terminal uses font-mono. Its faces are written under the family theme-terminal."
+        "follows": "mono",
+        "note": "Left out, the terminal uses font-mono (follows). Its faces are written under the family theme-terminal."
       },
       "font_size": { "type": "length", "unit": "px", "min": 10, "max": 16 },
       "line_height": { "type": "number", "min": 1, "max": 1.8 },
@@ -2192,7 +2311,7 @@
     "font": "note",
     "part": "annotation",
     "select": {
-      "json": "In theme.json, annotations: { anchors: [...] }. Left out, every anchor may show.",
+      "json": "In theme.json, annotations: { anchors: [...] }. Left out, every anchor may show; an empty list shows none. A pack that names its anchors touches layout.",
       "type": "list",
       "items": "An anchor name of this section."
     },
@@ -2358,6 +2477,10 @@
     },
     { "part": "annotation", "text": "primary", "surface": "background", "floor": "text" },
     { "part": "board-column-title", "text": "foreground", "surface": "muted", "floor": "text" },
+    { "part": "menu-label", "text": "muted-foreground", "surface": "popover", "floor": "text" },
+    { "part": "command", "text": "popover-foreground", "surface": "popover", "floor": "text" },
+    { "part": "command-input", "text": "popover-foreground", "surface": "popover", "floor": "text" },
+    { "part": "dialog-header", "text": "card-foreground", "surface": "popover", "floor": "text" },
     { "text": "term-foreground", "surface": "term-background", "floor": "text" },
     { "signal": "status-idle", "surface": "background", "floor": "signal" },
     { "signal": "status-idle", "surface": "card", "floor": "signal" },
@@ -2453,9 +2576,10 @@
         "surface": "destructive-confirmation",
         "level": "guarded",
         "files": [
-          "packages/ui/src/ShadcnOverlays.tsx", "packages/canvas/src/settings/DeleteImpactDialog.tsx",
+          "packages/ui/src/overlays/Dialog.tsx", "packages/canvas/src/settings/DeleteImpactDialog.tsx",
           "packages/canvas/src/settings/ProjectRecordsChoice.tsx"
-        ]
+        ],
+        "note": "AlertDialogContent (overlays/AlertDialog.tsx) is marked where it renders: DialogContent in overlays/Dialog.tsx wraps the role alertdialog in <Protected>."
       },
       {
         "surface": "error",
@@ -2469,7 +2593,12 @@
         "level": "guarded",
         "files": ["packages/canvas/src/session/AnswerGatePanel.tsx", "packages/canvas/src/session/TurnGateBanner.tsx"]
       },
-      { "surface": "emergency-stop", "level": "guarded", "files": [] },
+      {
+        "surface": "emergency-stop",
+        "level": "guarded",
+        "files": [],
+        "note": "Stop everything is drawn by NavStopButton in packages/canvas/src/shell/nav/NavFooterActions.tsx, which renders no <Protected> yet. The task that wraps it lists the file."
+      },
       {
         "surface": "state-strip",
         "level": "guarded",
@@ -2492,6 +2621,14 @@
   },
   "reserved_ids": ["base", "default", "safe", "system", "light", "dark"],
   "aliases": {
+    "rule": "Each map goes from an old name to the name of today. A pack that writes an old name is read as if it wrote today's: the use is reported, and what the host keeps is written with today's name. An old name is never a name of today.",
+    "names": {
+      "tokens": "A whole token name on both sides, <group>.<key> (color.foreground), and both in one group: a token never moves to another group inside a version. In theme.json the old key is read in its own block and group: tokens.<block>.<group>.<old key>.",
+      "parts": "A part name on both sides: a key of parts of theme.json.",
+      "slots": "A slot name on both sides: a key of slots of theme.json.",
+      "icons": "An icon name on both sides: a key of an icon set of icons.json."
+    },
+    "references": "A reference that names an old token is read through its alias as well and written back with today's name, and the use is reported: {color.<old>} in a color or a token color, the bare color of a drawing (vector-color), {font.<old>} as a font role, and the key of a font role, a radius, an elevation or a motion token that a part style picks (text.font, radius, shadow, transition).",
     "tokens": {},
     "parts": {},
     "slots": {},

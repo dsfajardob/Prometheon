@@ -189,6 +189,24 @@ describe('the theme contract', () => {
     }
   });
 
+  it('writes an alias as the name it stands for: a whole token name, in one group', () => {
+    const aliases = section('aliases');
+    expect(Object.keys(record(aliases['names'], 'aliases.names'))).toEqual(['tokens', 'parts', 'slots', 'icons']);
+    for (const [from, to] of Object.entries(record(aliases['tokens'], 'aliases.tokens'))) {
+      const [group = '', key = ''] = text(to, from).split('.');
+      expect(from.split('.'), from).toHaveLength(2);
+      expect(from.split('.')[0], from).toBe(group);
+      expect(record(tokens[group], from)[key], from).toBeDefined();
+      expect(record(tokens[group], from)[from.split('.')[1] ?? ''], from).toBeUndefined();
+    }
+    for (const [map, current] of [['parts', parts], ['slots', slots]] as const) {
+      for (const [from, to] of Object.entries(record(aliases[map], `aliases.${map}`))) {
+        expect(current[text(to, from)], from).toBeDefined();
+        expect(current[from], from).toBeUndefined();
+      }
+    }
+  });
+
   it("holds one pattern for a pack's own names", () => {
     const valueTypes = section('value_types');
     const { pattern, max_bytes: maxBytes } = record(section('naming')['pack_names'], 'pack_names');
@@ -198,11 +216,38 @@ describe('the theme contract', () => {
       record(valueTypes['asset'], 'asset'),
       record(valueTypes['vector'], 'vector'),
       record(record(section('assets')['vectors'], 'vectors')['id'], 'drawing'),
+      record(valueTypes['sprite'], 'sprite'),
+      record(record(section('assets')['sprite'], 'sprite')['id'], 'sprite id'),
     ];
     for (const name of written) {
       expect(name['pattern']).toBe(pattern);
       expect(name['max_bytes']).toBe(maxBytes);
     }
+  });
+
+  it('gives the pack id and the texts of the manifest the caps of the wire', () => {
+    // CONTRACT-02 ruling: an underscore is allowed (ink_2), 2 to 40 characters.
+    const packId = record(section('naming')['pack_id'], 'pack_id');
+    const grammar = new RegExp(text(packId['pattern'], 'pack_id.pattern'));
+    const devices = new RegExp(text(packId['device_names'], 'pack_id.device_names'));
+    for (const id of ['kiln', 'ink_2', 'bored', 'galley', 'faceplate', 'bitfire', 'ab', 'a'.repeat(40)]) {
+      expect(grammar.test(id) && !devices.test(id), id).toBe(true);
+    }
+    for (const id of ['a', 'a'.repeat(41), '2ink', 'Ink', 'ink.2', '-ink']) expect(grammar.test(id), id).toBe(false);
+    for (const id of ['con', 'nul', 'com1', 'lpt9']) expect(grammar.test(id) && devices.test(id), id).toBe(true);
+    // The reserved ids are well formed, so they are refused as reserved, not as malformed.
+    for (const id of names(contract['reserved_ids'], 'reserved ids')) expect(grammar.test(id), id).toBe(true);
+    const rust = (file: string, pattern: RegExp): string =>
+      pattern.exec(readFileSync(join(ROOT, 'crates', 'flow-contracts', 'src', file), 'utf8'))?.[1] ?? '';
+    expect(packId['pattern']).toBe(rust('themes.rs', /THEME_PACK_ID_PATTERN: &str = "([^"]+)"/));
+
+    const manifest = section('manifest');
+    const texts = record(manifest['texts'], 'manifest.texts');
+    expect(String(texts['max_chars'])).toBe(rust('extensions.rs', /PACK_MANIFEST_TEXT_MAX_CHARS: usize = (\d+)/));
+    expect(record(manifest['description'], 'description')['max_chars']).toBe(500);
+    expect(names(texts['fields'], 'texts.fields')).not.toContain('description');
+    const limits = record(section('assets')['limits'], 'limits');
+    expect(text(limits['pack_bytes_note'], 'pack_bytes_note')).toContain('every file of the pack');
   });
 
   it('describes every part with names the contract knows', () => {
@@ -242,9 +287,16 @@ describe('the theme contract', () => {
       // v1.1: the hero's lines, the tile title, the switch and the gauge.
       'hero-numeral', 'hero-word', 'hero-line', 'session-tile-title', 'switch', 'switch-thumb', 'meter-zone',
       'meter-needle', 'meter-scale', 'meter-note', 'meter-unit',
+      // v1.2: what the overlay primitives draw (PARTS-04).
+      'command', 'command-input', 'menu-label', 'dialog-header', 'resize-handle',
     ]) {
       expect(parts[name], name).toBeDefined();
     }
+    // The bar that resizes says its direction as aria-orientation does, like a separator.
+    expect(THEME_PART_VARIANTS['resize-handle']).toEqual(THEME_PART_VARIANTS['separator']);
+    // An open menu's trigger is a button that says so with aria-expanded.
+    expect(names(record(parts['button'], 'button')['states'], 'button')).toContain('open');
+    expect(record(section('states')['open'], 'open')['aria']).toEqual(['expanded']);
   });
 
   it('orders the states that hold together, on parts and on edges', () => {
@@ -266,6 +318,21 @@ describe('the theme contract', () => {
     expect(Number(critical['default'])).toBeLessThanOrEqual(Number(low['default']));
     expect(Number(critical['max'])).toBeLessThanOrEqual(Number(low['max']));
     expect(Number(good['default'])).toBeGreaterThanOrEqual(Number(low['max']));
+    // The order is data: at_most and at_least name another number slot, and the defaults keep it.
+    expect([critical['at_most'], good['at_least']]).toEqual(['meter.low-zone', 'meter.low-zone']);
+    const order = [
+      ['at_most', (a: number, b: number): boolean => a <= b],
+      ['at_least', (a: number, b: number): boolean => a >= b],
+    ] as const;
+    for (const [name, value] of Object.entries(slots)) {
+      const slot = record(value, name);
+      for (const [key, holds] of order) {
+        if (slot[key] === undefined) continue;
+        const other = record(slots[text(slot[key], `${name}.${key}`)], `${name}.${key}`);
+        expect(other['values'], `${name}.${key}`).toBeUndefined();
+        expect(holds(Number(slot['default']), Number(other['default'])), `${name}.${key}`).toBe(true);
+      }
+    }
     expect(record(parts['meter-zone'], 'meter-zone')['kinds']).toEqual(['low', 'critical', 'good']);
     // galley rings its lowest numeral, set at 128 px.
     expect(flagsOf('meter-numeral')).toContain('markable');
@@ -598,6 +665,95 @@ describe('the theme contract', () => {
     }
     // One place says what a protected surface takes; no effect says it again.
     expect(collect(effects, 'never_in')).toEqual([]);
+  });
+
+  it('holds as data the rules a pack reader would otherwise read from prose', () => {
+    // How each touch is found: the same ten names, each with at least one term of a known kind.
+    const touches = section('touches');
+    const foundBy = record(touches['found_by'], 'found_by');
+    const terms = Object.keys(record(foundBy['terms'], 'found_by.terms'));
+    const tests = record(foundBy['tests'], 'found_by.tests');
+    expect(Object.keys(tests)).toEqual(Object.keys(record(touches['names'], 'touches.names')));
+    expect(Object.keys(tests)).toEqual([...THEME_TOUCHES]);
+    const sections = Object.keys(record(section('theme_file')['sections'], 'theme_file.sections'));
+    const assetKinds = Object.keys(record(section('assets')['kinds'], 'assets.kinds'));
+    for (const [touch, value] of Object.entries(tests)) {
+      const found = list(value, touch).map((term) => record(term, touch));
+      expect(found.length, touch).toBeGreaterThan(0);
+      for (const term of found) {
+        const kind = Object.keys(term).filter((key) => key !== 'except');
+        expect(kind, touch).toHaveLength(1);
+        expect(terms, touch).toContain(kind[0]);
+        if (term['theme'] !== undefined) {
+          const pointer = text(term['theme'], touch);
+          expect(sections, touch).toContain(pointer.split('/')[1]);
+          for (const except of names(term['except'], touch)) expect(except.split('/')[1], touch).toBe(pointer.split('/')[1]);
+        }
+        if (term['asset_kind'] !== undefined) expect(assetKinds, touch).toContain(term['asset_kind']);
+      }
+    }
+    // Annotations that name their anchors are layout, as the slot that turns them on is.
+    expect(tests['layout']).toContainEqual({ theme: '/annotations/anchors' });
+
+    // A font role left out follows another, as sync-builtin-theme.mjs writes base (FOLLOWS_SANS).
+    const fonts = record(tokens['font'], 'font');
+    const follows = Object.entries(fonts).flatMap(([role, value]) => {
+      const to = record(value, role)['follows'];
+      if (to !== undefined) expect(fonts[text(to, role)], role).toBeDefined();
+      return to === undefined ? [] : [`${role}>${text(to, role)}`];
+    });
+    expect(follows).toEqual(['heading>sans', 'display>sans', 'note>sans']);
+    const script = readFileSync(join(ROOT, 'scripts', 'sync-builtin-theme.mjs'), 'utf8');
+    expect(/FOLLOWS_SANS = new Set\(\[([^\]]*)\]\)/.exec(script)?.[1]?.replaceAll(/['\s]/g, '')).toBe('heading,display,note');
+    const terminalFont = record(record(section('terminal')['fields'], 'terminal.fields')['font'], 'terminal.font');
+    expect(fonts[text(terminalFont['follows'], 'terminal.font')]).toBeDefined();
+
+    // A path is held to its cap twice, and an arc to the box as drawn.
+    const path = record(section('value_types')['path'], 'path');
+    for (const key of ['rule', 'arcs', 'written_back', 'max_bytes_note']) expect(typeof path[key], key).toBe('string');
+    expect(path['arc_slack']).toBe(0.001);
+  });
+
+  it('reads art, sprites and sounds from theme.json in forms the slots take', () => {
+    const assets = section('assets');
+    const sections = record(section('theme_file')['sections'], 'theme_file.sections');
+    for (const [key, value] of Object.entries(sections)) {
+      let described: unknown = contract;
+      for (const step of text(record(value, key)['described'], key).split('.')) described = record(described, key)[step];
+      expect(isRecord(described), key).toBe(true);
+    }
+    const art = record(assets['art'], 'art');
+    const forms = record(art['forms'], 'art.forms');
+    const takes = new Set(Object.values(artSlots).flatMap((slot) => names(record(slot, 'art slot')['takes'], 'takes')));
+    expect(Object.keys(forms).sort()).toEqual([...takes].sort());
+    const keys = Object.values(forms).map((form) => text(record(form, 'form')['key'], 'form.key'));
+    expect(keys).toEqual(['image', 'vector', 'sprite']);
+    const picture = record(forms['picture'], 'picture');
+    // A picture is the fields of picture, its image first; on a backdrop slot those of backdrop as well.
+    const fieldsOf = (key: string): readonly string[] =>
+      Object.keys(record(record(assets[text(picture[key], key)], key)['fields'], `${key}.fields`));
+    expect(fieldsOf('fields_of')[0]).toBe(picture['key']);
+    expect(fieldsOf('backdrop_fields_of').filter((field) => fieldsOf('fields_of').includes(field))).toEqual([]);
+    // The key that names a form is a field of that form.
+    for (const [name, value] of Object.entries(forms)) {
+      const form = record(value, name);
+      if (form['fields'] !== undefined) expect(record(form['fields'], name)[text(form['key'], name)], name).toBeDefined();
+    }
+    expect(record(assets['sounds'], 'sounds')['value']).toEqual({ type: 'asset', kind: 'sound' });
+    // The asset slots stay a list of slots: what fills them is described beside them, not inside.
+    for (const [name, slot] of Object.entries(artSlots)) expect(Array.isArray(record(slot, name)['takes']), name).toBe(true);
+  });
+
+  it('marks the destructive confirmation where Dialog renders it', () => {
+    // AlertDialogContent is DialogContent with role alertdialog: Dialog.tsx holds the <Protected>.
+    const destructive = list(section('protected')['surfaces'], 'surfaces')
+      .map((surface) => record(surface, 'surface'))
+      .find((surface) => surface['surface'] === 'destructive-confirmation');
+    const files = names(destructive?.['files'], 'destructive-confirmation');
+    expect(files).toContain('packages/ui/src/overlays/Dialog.tsx');
+    expect(files).not.toContain('packages/ui/src/ShadcnOverlays.tsx');
+    const dialog = readFileSync(join(ROOT, 'packages', 'ui', 'src', 'overlays', 'Dialog.tsx'), 'utf8');
+    expect(dialog).toMatch(/<Protected level="guarded"/);
   });
 
   it('names fifteen annotation anchors and the slots a voice sets', () => {
