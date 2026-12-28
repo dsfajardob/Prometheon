@@ -189,24 +189,28 @@ describe('control heights read the control-height tokens', () => {
   const shared = at(readJson('definitions/themes/base/theme.json'), 'tokens', 'shared');
   const base = at(shared, 'control');
 
-  it('follow Compact as h-6, h-7 and h-8 did, and never go under the contract floor', () => {
+  it('follow Compact and the root font size as h-6, h-7 and h-8 did, and never go under the contract floor', () => {
     expect(floor).toBe(18);
-    // Today's spacing units in px (the base pack's rem values at 16px): Comfortable and Compact.
-    const SPACING = [at(shared, 'density', 'comfortable'), at(shared, 'density', 'compact')].map((rem) => Number(rem) * 16);
-    expect(SPACING).toEqual([4, 3.2]);
+    // The base pack's spacing units (rem) at Comfortable and Compact; 4px at a 16px root.
+    const DENSITY = [at(shared, 'density', 'comfortable'), at(shared, 'density', 'compact')].map(Number);
+    expect(DENSITY.map((rem) => rem * 16)).toEqual([4, 3.2]);
     for (const size of HEIGHTS) {
       const token = at(base, `height-${size}`);
       expect(typeof token).toBe('number');
       for (const cls of [CONTROL_HEIGHT_CLASS[size], ...(size === 'xs' ? [] : [CONTROL_SQUARE_CLASS[size]])]) {
-        // Bracket form: it sorts after a caller's h-<number> and before h-auto, where h-8 sorted.
-        const m = /^(?:h|size)-\[max\((\d+)px,calc\(var\(--control-height-(\w+)\)\+\(var\(--spacing\)-0\.25rem\)\*(\d+)\)\)\]$/.exec(cls);
+        // Bracket form, so a caller's h-<number> or h-[length] never wins over it (see classNames.ts).
+        const m = /^(?:h|size)-\[max\((\d+)px,calc\(var\(--control-height-(\w+)\)\+\(var\(--spacing\)-4px\)\*(\d+)\)\)\]$/.exec(cls);
         expect(m, cls).not.toBeNull();
         const [, min, name, steps] = m ?? [];
         expect([Number(min), name]).toEqual([floor, size]);
-        // The token plus steps x (spacing - 0.25rem) equals the old h-<steps> at both densities.
-        for (const spacing of SPACING) {
-          const height = Math.max(Number(min), Number(token) + (spacing - 4) * Number(steps));
-          expect(height).toBeCloseTo(Number(steps) * spacing, 9);
+        // The token plus steps x (spacing - 4px) is the old h-<steps> at both densities and at a
+        // 14, 16 or 20px root; only where that drops under the floor (xs, Compact, 14px) is it 18px.
+        for (const root of [14, 16, 20]) {
+          for (const rem of DENSITY) {
+            const spacing = rem * root;
+            const height = Math.max(Number(min), Number(token) + (spacing - 4) * Number(steps));
+            expect(height, `${cls} at ${String(root)}px, ${String(rem)}rem`).toBeCloseTo(Math.max(Number(floor), Number(steps) * spacing), 9);
+          }
         }
       }
     }
