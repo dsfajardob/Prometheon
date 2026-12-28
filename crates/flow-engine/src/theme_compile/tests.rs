@@ -1,0 +1,677 @@
+use std::collections::BTreeSet;
+use std::error::Error;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::theme_pack::{ThemeCheckContext, check_theme_pack};
+use crate::theme_values::{Color, Decimal, Oklch};
+
+use super::*;
+
+type TestResult = Result<(), Box<dyn Error>>;
+type Files = Vec<(String, Vec<u8>, bool)>;
+
+const CONTRACT: &[u8] = include_bytes!("../../../../definitions/theme-contract.json");
+const BASE_THEME: &[u8] = include_bytes!("../../../../definitions/themes/base/theme.json");
+const MANIFEST: &str = "prometheon-theme.json";
+const REFRESH: &str = "refresh the golden files with the commands in the documentation of \
+                       src/bin/compile_theme.rs, run from the repository root";
+const GUARD: &str = ":not(:where([data-protected], [data-protected] *))";
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read_folder(folder: &Path) -> Result<Files, Box<dyn Error>> {
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let inside = path
+                    .strip_prefix(folder)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                files.push((inside, std::fs::read(&path)?, false));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// A pack of `tests/fixtures/themes/hostile/` (JSON written out, `$hex` or `$text`).
+fn hostile(name: &str) -> Result<Files, Box<dyn Error>> {
+    let pack: Value = serde_json::from_slice(&std::fs::read(
+        root().join("tests/fixtures/themes/hostile").join(name),
+    )?)?;
+    let mut files = Vec::new();
+    for (path, spec) in pack
+        .get("files")
+        .and_then(Value::as_object)
+        .ok_or("no files")?
+    {
+        let bytes = if let Some(hex) = spec.get("$hex").and_then(Value::as_str) {
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("00"), 16))
+                .collect::<Result<Vec<u8>, _>>()?
+        } else if let Some(text) = spec.get("$text").and_then(Value::as_str) {
+            text.as_bytes().to_vec()
+        } else {
+            serde_json::to_vec_pretty(spec)?
+        };
+        files.push((path.clone(), bytes, false));
+    }
+    Ok(files)
+}
+
+fn fixture(name: &str) -> Result<Files, Box<dyn Error>> {
+    read_folder(&root().join("tests/fixtures/themes").join(name))
+}
+
+fn base_pack() -> Result<Files, Box<dyn Error>> {
+    read_folder(&root().join("definitions/themes/base"))
+}
+
+/// The files with one JSON file changed.
+fn with_json(
+    mut files: Files,
+    file: &str,
+    edit: impl Fn(&mut Value),
+) -> Result<Files, Box<dyn Error>> {
+    for entry in &mut files {
+        if entry.0 == file {
+            let mut value: Value = serde_json::from_slice(&entry.1)?;
+            edit(&mut value);
+            entry.1 = serde_json::to_vec(&value)?;
+        }
+    }
+    Ok(files)
+}
+
+fn entries(files: &Files) -> Vec<ThemePackEntry<'_>> {
+    files
+        .iter()
+        .map(|(path, bytes, link)| ThemePackEntry {
+            path,
+            bytes,
+            link: *link,
+        })
+        .collect()
+}
+
+struct Fx {
+    contract: ThemeContract,
+    base: ThemePackTheme,
+}
+
+impl Fx {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            contract: ThemeContract::from_slice(CONTRACT)?,
+            base: serde_json::from_slice(BASE_THEME)?,
+        })
+    }
+
+    fn check(&self, files: &Files, builtin: bool) -> Result<CheckedThemePack, Box<dyn Error>> {
+        check_theme_pack(
+            &entries(files),
+            &ThemeCheckContext {
+                contract: &self.contract,
+                base: &self.base,
+                core_version: "0.1.0",
+                builtin,
+                installed: false,
+            },
+        )
+        .map_err(|refusal| format!("refused: {refusal:?}").into())
+    }
+
+    fn compile_with(
+        &self,
+        contract: &ThemeContract,
+        files: &Files,
+        scope: CompileScope,
+    ) -> Result<CompiledTheme, Box<dyn Error>> {
+        let checked = self.check(files, scope == CompileScope::Builtin)?;
+        Ok(compile_theme(&CompileInput {
+            contract,
+            base: &self.base,
+            pack: &checked,
+            files: &entries(files),
+            scope,
+        })?)
+    }
+
+    fn compile(&self, files: &Files, scope: CompileScope) -> Result<CompiledTheme, Box<dyn Error>> {
+        self.compile_with(&self.contract, files, scope)
+    }
+}
+
+/// The bodies of every rule whose selector is exactly `selector`.
+fn rules<'a>(css: &'a str, selector: &str) -> Vec<&'a str> {
+    let head = format!("\n{selector} {{\n");
+    css.match_indices(&head)
+        .filter_map(|(i, _)| {
+            let body = css.get(i + head.len()..)?;
+            body.get(..body.find("\n}")?)
+        })
+        .collect()
+}
+
+fn rule<'a>(css: &'a str, selector: &str) -> Result<&'a str, String> {
+    rules(css, selector)
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no rule {selector}"))
+}
+
+fn has(body: &str, property: &str, value: &str) -> bool {
+    body.lines()
+        .any(|l| l.trim() == format!("{property}: {value};"))
+}
+
+#[test]
+fn the_golden_files_pin_default_sentinel_and_extreme() -> TestResult {
+    let fx = Fx::new()?;
+    let golden = root().join("tests/fixtures/compiled-themes");
+    for (stem, files, scope) in [
+        ("default", base_pack()?, CompileScope::Builtin),
+        ("sentinel", fixture("sentinel")?, CompileScope::Root),
+        ("extreme", fixture("extreme")?, CompileScope::Root),
+    ] {
+        let compiled = fx.compile(&files, scope)?;
+        assert!(
+            compiled.skipped.is_empty(),
+            "{stem} left out {:?}",
+            compiled.skipped
+        );
+        let css = std::fs::read_to_string(golden.join(format!("{stem}.css")))?;
+        assert!(
+            css == compiled.pack.stylesheet,
+            "{stem}.css is stale: {REFRESH}"
+        );
+        let runtime = std::fs::read_to_string(golden.join(format!("{stem}.runtime.json")))?;
+        let written = serde_json::to_string_pretty(&compiled.pack.runtime)? + "\n";
+        assert!(
+            runtime == written,
+            "{stem}.runtime.json is stale: {REFRESH}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_fixtures_use_only_names_this_core_knows() -> TestResult {
+    let fx = Fx::new()?;
+    let sentinel = fx.check(&fixture("sentinel")?, false)?;
+    assert_eq!(
+        sentinel.report.unknown, 0,
+        "{:?}",
+        sentinel.report.unknown_names
+    );
+    assert!(sentinel.ignored.is_empty(), "{:?}", sentinel.ignored);
+    let extreme = fx.check(&fixture("extreme")?, false)?;
+    assert_eq!(
+        extreme.report.unknown, 0,
+        "{:?}",
+        extreme.report.unknown_names
+    );
+    // The guarded slots and anchor are checked, then left out: the runtime never names them.
+    let compiled = fx.compile(&fixture("extreme")?, CompileScope::Root)?;
+    for slot in ["question.layout", "question.art", "stop.model"] {
+        assert!(
+            extreme
+                .ignored
+                .contains(&format!("theme.json#/slots/{slot}")),
+            "{slot}"
+        );
+        assert!(!compiled.pack.runtime.slots.contains_key(slot), "{slot}");
+    }
+    Ok(())
+}
+
+fn collect_locals(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                if key == "local" {
+                    let names = v.as_array().into_iter().flatten().filter_map(Value::as_str);
+                    out.extend(names.map(str::to_owned));
+                } else {
+                    collect_locals(v, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_locals(v, out)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+/// The rules every compiled stylesheet keeps (spec §9.2): no address but the theme's own, no
+/// `@import`, no `!important`, no `<`, every part a part of the contract, no text of the
+/// author's but a checked local font family, and no decoration over a protected subtree.
+fn assert_safe(
+    fx: &Fx,
+    compiled: &CompiledTheme,
+    files: &Files,
+    scope: CompileScope,
+) -> TestResult {
+    let css = &compiled.pack.stylesheet;
+    for refused in ["@import", "!important", "<", "\\", "expression("] {
+        assert!(!css.contains(refused), "{refused} in the stylesheet");
+    }
+    let route = format!("url(\"/api/themes/{}/assets/", compiled.pack.id.0);
+    for (i, _) in css.match_indices("url(") {
+        let tail = css.get(i..).unwrap_or_default();
+        let ok = tail.starts_with(&route)
+            || (scope == CompileScope::Preview && tail.starts_with("url(\"data:"));
+        assert!(
+            ok,
+            "an address outside the theme's assets: {}",
+            tail.get(..40).unwrap_or(tail)
+        );
+    }
+    let checked = fx.check(files, scope == CompileScope::Builtin)?;
+    let mut allowed: BTreeSet<String> = [
+        "", "woff2", "locked", "guarded", "false", "wdth", "wght", "slnt", "opsz", "ital",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    allowed.insert(compiled.pack.id.0.clone());
+    for (name, part) in &fx.contract.parts {
+        allowed.insert(name.clone());
+        for values in [
+            &part.variants,
+            &part.sizes,
+            &part.tones,
+            &part.kinds,
+            &part.statuses,
+            &part.states,
+        ] {
+            allowed.extend(values.iter().cloned());
+        }
+    }
+    for families in fx.contract.value_types.font_fallbacks.values() {
+        allowed.extend(families.iter().cloned());
+    }
+    // The local families of the theme, and of the built-in pack it lies over.
+    for theme in [&checked.theme, &fx.base] {
+        collect_locals(
+            &Value::Object(theme.0.clone().into_iter().collect()),
+            &mut allowed,
+        );
+    }
+    for quoted in css.split('"').skip(1).step_by(2) {
+        let host = quoted.starts_with("/api/themes/")
+            || quoted.starts_with("data:")
+            || ["theme-", "asset-", "preview-", "builtin-"]
+                .iter()
+                .any(|p| quoted.starts_with(p));
+        assert!(
+            host || allowed.contains(quoted),
+            "author text in the stylesheet: {quoted}"
+        );
+    }
+    for (i, _) in css.match_indices("[data-part=\"") {
+        let tail = css.get(i + 12..).unwrap_or_default();
+        let part = tail.get(..tail.find('"').unwrap_or(0)).unwrap_or_default();
+        assert!(fx.contract.parts.contains_key(part), "{part} is no part");
+    }
+    for line in css
+        .lines()
+        .filter(|l| l.ends_with("::before {") || l.ends_with("::after {"))
+    {
+        assert!(
+            line.contains(":not(:where(:has([data-protected])))"),
+            "{line}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn every_compiled_stylesheet_holds_only_what_the_host_writes() -> TestResult {
+    let fx = Fx::new()?;
+    let cases = [
+        (base_pack()?, CompileScope::Builtin),
+        (fixture("sentinel")?, CompileScope::Root),
+        (fixture("sentinel")?, CompileScope::Preview),
+        (fixture("extreme")?, CompileScope::Root),
+        (fixture("extreme")?, CompileScope::Preview),
+        (hostile("_rich.json")?, CompileScope::Root),
+        (hostile("_rich.json")?, CompileScope::Preview),
+        (hostile("_valid.json")?, CompileScope::Root),
+    ];
+    for (files, scope) in cases {
+        let compiled = fx.compile(&files, scope)?;
+        assert_safe(&fx, &compiled, &files, scope)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn every_token_and_every_part_of_the_sentinel_reaches_the_stylesheet() -> TestResult {
+    let fx = Fx::new()?;
+    let compiled = fx.compile(&fixture("sentinel")?, CompileScope::Root)?;
+    let css = &compiled.pack.stylesheet;
+    let theme: Value = serde_json::from_slice(&std::fs::read(
+        root().join("tests/fixtures/themes/sentinel/theme.json"),
+    )?)?;
+    let root_selector = ":root[data-theme-pack=\"sentinel\"]";
+    for (mode, selector) in [
+        ("light", root_selector.to_owned()),
+        ("dark", format!("{root_selector}.dark")),
+    ] {
+        let body = rules(css, &selector)
+            .into_iter()
+            .find(|b| b.contains("--accent:"))
+            .ok_or("no token rule")?;
+        for (group, keys) in &fx.contract.tokens {
+            for (key, spec) in keys {
+                assert!(
+                    body.contains(&format!("  {}: ", spec.css)),
+                    "{group}.{key} in {mode}"
+                );
+            }
+        }
+        let colors = theme
+            .pointer(&format!("/tokens/{mode}/color"))
+            .and_then(Value::as_object);
+        for (key, value) in colors.ok_or("no colors")? {
+            let color = Color::parse(value.as_str().ok_or("color")?)?;
+            let var = &fx.contract.token("color", key).ok_or("token")?.css;
+            assert!(has(body, var, &color.to_string()), "{key} in {mode}");
+        }
+        assert!(has(body, "--x-sentinel-glow", "oklch(0.7 0.1234 200)"));
+        assert!(has(body, "--x-sentinel-lean", "0.0123"));
+        assert!(has(body, "--x-sentinel-thick", "2.01px"));
+        assert!(has(
+            body,
+            "--font-sans",
+            "\"theme-sans\", \"Sentinel Sans\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif"
+        ));
+        assert!(has(body, "--control-scale-compact", "0.8001"));
+        assert!(has(body, "color-scheme", mode));
+    }
+    for (name, part) in &fx.contract.parts {
+        let selector = format!("{root_selector} [data-part=\"{name}\"]{GUARD}");
+        // A part drawn only inside a guarded surface takes no part style (D-099).
+        let written = !rules(css, &selector).is_empty();
+        assert_eq!(written, !part.flags.contains("protected"), "{name}");
+    }
+    assert_eq!(
+        compiled.pack.preload_fonts,
+        vec!["sentinel-face".to_owned()]
+    );
+    Ok(())
+}
+
+#[test]
+fn part_rules_follow_the_contract_order_and_hold_display_sizes_to_the_part() -> TestResult {
+    let fx = Fx::new()?;
+    let css = fx
+        .compile(&fixture("sentinel")?, CompileScope::Root)?
+        .pack
+        .stylesheet;
+    let root = ":root[data-theme-pack=\"sentinel\"]";
+    let at = |s: &str| css.find(&format!("\n{s} {{")).ok_or(format!("no rule {s}"));
+    let button = format!("{root} [data-part=\"button\"]");
+    let primary = format!("{button}:where([data-variant=\"primary\"]){GUARD}");
+    let hover = format!(
+        "{button}:where([data-variant=\"primary\"]):where([data-state~=\"hover\"], :hover){GUARD}"
+    );
+    let disabled = format!(
+        "{button}:where([data-state~=\"disabled\"], :disabled, [aria-disabled]:not([aria-disabled=\"false\"])){GUARD}"
+    );
+    assert!(at(&primary)? < at(&hover)? && at(&hover)? < at(&disabled)?);
+    let title = rule(&css, &format!("{root} [data-part=\"page-title\"]{GUARD}"))?;
+    assert!(has(title, "font-size", "min(var(--text-display-1), 128px)"));
+    let step = rule(&css, &format!("{root} [data-part=\"step-title\"]{GUARD}"))?;
+    assert!(has(step, "font-size", "min(var(--text-display-1), 54px)"));
+    // heading-3 is 16.03 px in light and 19.03 px in dark, and font-min.heading 18.01 px:
+    // light sets the section heading in sans, dark in the heading face.
+    let light = rule(
+        &css,
+        &format!("{root}:not(.dark) [data-part=\"section-heading\"]{GUARD}"),
+    )?;
+    let dark = rule(
+        &css,
+        &format!("{root}.dark [data-part=\"section-heading\"]{GUARD}"),
+    )?;
+    assert!(has(light, "font-family", "var(--font-sans)"));
+    assert!(has(dark, "font-family", "var(--font-heading)"));
+    let badge = rule(&css, &format!("{root} [data-part=\"badge\"]{GUARD}"))?;
+    assert!(has(
+        badge,
+        "letter-spacing",
+        "calc(var(--x-sentinel-lean) * 1em)"
+    ));
+    let card_box = rule(&css, &format!("{root} :where([data-part=\"card\"])"))?;
+    assert!(has(card_box, "position", "relative") && has(card_box, "isolation", "isolate"));
+    let before = rule(
+        &css,
+        &format!("{root} [data-part=\"card\"]{GUARD}:not(:where(:has([data-protected])))::before"),
+    )?;
+    for (property, value) in [
+        ("z-index", "-1"),
+        ("pointer-events", "none"),
+        ("inset", "2px"),
+    ] {
+        assert!(has(before, property, value), "{property}");
+    }
+    let focus = css.find("[data-part]:focus-visible {").ok_or("focus")?;
+    let last_part_rule = css.rfind(&format!("{GUARD} {{")).ok_or("parts")?;
+    assert!(
+        last_part_rule < focus,
+        "the focus rule comes after every rule of the theme"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_built_in_scope_locks_and_guards_and_the_canvas_keeps_the_host_sizes() -> TestResult {
+    let fx = Fx::new()?;
+    let css = fx
+        .compile(&base_pack()?, CompileScope::Builtin)?
+        .pack
+        .stylesheet;
+    assert!(css.contains("@layer theme {\n:root, [data-protected=\"locked\"] {\n"));
+    assert!(css.contains("\n.dark, .dark [data-protected=\"locked\"] {\n"));
+    for selector in [
+        "[data-protected=\"guarded\"]",
+        ".dark [data-protected=\"guarded\"]",
+    ] {
+        let guarded = rule(&css, selector)?;
+        // Colors and radius are the theme's there; fonts, sizes and shadows are the host's.
+        assert!(!guarded.contains("--background:") && !guarded.contains("--radius-lg:"));
+        assert!(has(guarded, "--font-heading", "var(--font-sans)"));
+        assert!(has(guarded, "--text-sm", "14px") && guarded.contains("--elevation-card:"));
+    }
+    assert!(
+        !css.contains("focus-visible"),
+        "the built-in look keeps its own focus rings"
+    );
+
+    // A pack's density and heights reach the page, never the canvas (PARTS-02 review: 40 px
+    // at Comfortable, 40 × 0.6667 at Compact, 32 px on the canvas).
+    let files = with_json(hostile("_valid.json")?, "theme.json", |theme| {
+        *theme = json!({ "tokens": { "shared": {
+            "density": { "comfortable": 0.3, "compact": 0.2 },
+            "control": { "height-md": 40 }
+        } } });
+    })?;
+    let pack = fx.compile(&files, CompileScope::Root)?.pack.stylesheet;
+    let id = fx.check(&files, false)?.manifest.id.0;
+    let scope = format!(":root[data-theme-pack=\"{id}\"]");
+    let page = rules(&pack, &scope)
+        .into_iter()
+        .find(|b| b.contains("--spacing:"))
+        .ok_or("page")?;
+    assert!(
+        has(page, "--control-height-md", "40px") && has(page, "--control-scale-compact", "0.6667")
+    );
+    let canvas = rule(&pack, &format!("{scope} [data-part=\"graph-canvas\"]"))?;
+    for (property, value) in [
+        ("--control-height-md", "32px"),
+        ("--spacing", "0.25rem"),
+        ("--control-scale", "1"),
+        ("--text-sm", "14px"),
+    ] {
+        assert!(has(canvas, property, value), "{property}");
+    }
+    assert!(
+        !canvas.contains("--text-display-1"),
+        "a step a part picks keeps the theme's value"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_preview_is_scoped_to_its_subtree_and_carries_its_assets() -> TestResult {
+    let fx = Fx::new()?;
+    let compiled = fx.compile(&fixture("sentinel")?, CompileScope::Preview)?;
+    let css = &compiled.pack.stylesheet;
+    assert!(!css.contains(":root"), "a preview never styles the page");
+    assert!(css.contains("\n[data-theme-preview=\"sentinel\"].dark {\n"));
+    assert!(css.contains("font-family: \"preview-sentinel-sans\";"));
+    assert!(css.contains("url(\"data:font/woff2;base64,d09GMg"));
+    assert!(
+        compiled
+            .pack
+            .assets
+            .iter()
+            .all(|a| a.path.starts_with("data:"))
+    );
+    assert_eq!(base64(b"Man"), "TWFu");
+    assert_eq!(base64(b"Ma"), "TWE=");
+    assert_eq!(base64(b"M"), "TQ==");
+    Ok(())
+}
+
+#[test]
+fn a_one_mode_pack_writes_its_mode_whatever_the_page_says() -> TestResult {
+    let fx = Fx::new()?;
+    let files = with_json(hostile("_valid.json")?, MANIFEST, |manifest| {
+        manifest["modes"] = json!(["dark"]);
+    })?;
+    let compiled = fx.compile(&files, CompileScope::Root)?;
+    let css = &compiled.pack.stylesheet;
+    assert!(!css.contains(".dark"));
+    assert!(css.contains("  color-scheme: dark;\n") && !css.contains("color-scheme: light"));
+    let colors = compiled
+        .pack
+        .runtime
+        .terminal
+        .get("colors")
+        .and_then(Value::as_object);
+    assert_eq!(
+        colors.map(|c| c.keys().cloned().collect::<Vec<_>>()),
+        Some(vec!["dark".to_owned()])
+    );
+    Ok(())
+}
+
+#[test]
+fn the_terminal_gets_today_s_palette_as_hex() -> TestResult {
+    let fx = Fx::new()?;
+    let runtime = fx
+        .compile(&base_pack()?, CompileScope::Builtin)?
+        .pack
+        .runtime;
+    let colors = runtime.terminal.get("colors").ok_or("colors")?;
+    // `buildTerminalPalette` of XtermLogViewer.tsx, as written before the themes.
+    for (pointer, hex) in [
+        ("/light/background", "#f0f2f5"),
+        ("/light/foreground", "#111318"),
+        ("/light/selection", "#2563eb33"),
+        ("/light/ansi/1", "#be123c"),
+        ("/light/ansi/14", "#0284c7"),
+        ("/dark/background", "#0c0e13"),
+        ("/dark/foreground", "#f1f3f7"),
+        ("/dark/selection", "#38bdf83d"),
+        ("/dark/ansi/9", "#fda4af"),
+    ] {
+        assert_eq!(
+            colors.pointer(pointer).and_then(Value::as_str),
+            Some(hex),
+            "{pointer}"
+        );
+    }
+    let white = Oklch {
+        l: Decimal::ONE,
+        c: Decimal::ZERO,
+        h: Decimal::ZERO,
+        alpha: Decimal::ONE,
+    };
+    assert_eq!(hex_color(&white), "#ffffff");
+    Ok(())
+}
+
+#[test]
+fn the_runtime_holds_slots_notes_graph_art_and_sounds_written_back() -> TestResult {
+    let fx = Fx::new()?;
+    let runtime = fx
+        .compile(&hostile("_rich.json")?, CompileScope::Root)?
+        .pack
+        .runtime;
+    // Guarded entries (the question's art and anchor) and unknown names never reach the app.
+    assert!(!runtime.art.contains_key("question.art"));
+    let anchors = runtime.annotations.ok_or("anchors")?;
+    assert!(anchors.contains(&"home.live".to_owned()));
+    assert!(
+        !anchors
+            .iter()
+            .any(|a| a == "question.recommended" || a == "future.anchor")
+    );
+    assert_eq!(runtime.sounds.get("notify"), Some(&json!("chime")));
+    let sprite = runtime
+        .art
+        .get("empty.default")
+        .and_then(|a| a.pointer("/sprite/frames"));
+    assert_eq!(sprite, Some(&json!(4)));
+    assert_eq!(
+        runtime.graph.get("ports"),
+        Some(&json!({ "shape": "socket", "lit": "edge" }))
+    );
+    let series = runtime
+        .graph
+        .get("charts")
+        .and_then(|c| c.pointer("/series/0"));
+    assert_eq!(series, Some(&json!("var(--primary)")));
+    let font = runtime.terminal.get("font").and_then(Value::as_str);
+    assert!(
+        font.is_some_and(|f| f.starts_with("\"theme-terminal\", ")),
+        "{font:?}"
+    );
+    let icons = runtime.icons.get("default").ok_or("icons")?;
+    assert!(icons.get("grid").is_some() && icons.get("icons").is_some_and(Value::is_object));
+    Ok(())
+}
+
+#[test]
+fn a_stylesheet_over_the_cap_is_refused_and_the_hash_follows_the_pack() -> TestResult {
+    let fx = Fx::new()?;
+    let files = fixture("sentinel")?;
+    let mut small = fx.contract.clone();
+    small.assets.limits.compiled_bytes = 1024;
+    let refused = fx.compile_with(&small, &files, CompileScope::Root);
+    assert!(refused.is_err_and(|e| e.to_string().contains("over the 1024")));
+    let first = fx.compile(&files, CompileScope::Root)?.pack.compiled_hash;
+    assert_eq!(
+        first,
+        fx.compile(&files, CompileScope::Root)?.pack.compiled_hash
+    );
+    let other = fx
+        .compile(&fixture("extreme")?, CompileScope::Root)?
+        .pack
+        .compiled_hash;
+    assert_ne!(first, other);
+    Ok(())
+}

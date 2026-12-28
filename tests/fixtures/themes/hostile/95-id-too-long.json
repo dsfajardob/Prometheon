@@ -1,0 +1,12 @@
+{
+  "why": "An id past the 40 characters of naming.pack_id.",
+  "expect": {
+    "code": "unsafe_id",
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

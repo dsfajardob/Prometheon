@@ -28,9 +28,17 @@
 //!
 //! Pure: no I/O. The caller reads the pack's files and says which of them are links.
 //!
+//! What contract 1.2 added and the typed model (`theme_contract`) does not carry is read from
+//! the contract's JSON where it is used, never copied: the tests of `touches`, the order of
+//! number slots (`at_most`, `at_least`), the role a font follows, the parts a state opens an
+//! effect to (`or_state_parts`), the forms and outcomes of an art, what a sound slot takes, the
+//! caps of the manifest's texts, the grammar of a pack id (read by `pattern`), and the aliases
+//! a reference follows.
+//!
 //! The module is split by what it reads: `manifest`, `assets` and `images` (the files),
 //! `walk` and `values` (the typed values), `tokens`, `parts`, `graph`, `art` and `icons` (the
-//! sections), `across` (the rules across values), `clean`, `touches`, and `check` (the order).
+//! sections), `across` (the rules across values), `clean`, `touches`, `pattern`, and `check`
+//! (the order).
 
 mod across;
 mod art;
@@ -42,6 +50,7 @@ mod icons;
 mod images;
 mod manifest;
 mod parts;
+mod pattern;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -62,10 +71,6 @@ use crate::theme_contract::{FieldSpec, ThemeContract};
 use crate::theme_values::{AssetId, Bounds, ValueError, number_from_json};
 
 pub use check::check_theme_pack;
-
-/// The longest description of a theme, in characters. The other texts of a manifest keep the
-/// cap every pack kind shares; a description says more (the built-in pack's has 259).
-pub const THEME_DESCRIPTION_MAX_CHARS: usize = 500;
 
 /// One file of a pack as the caller read it: its path inside the pack with `/` between the
 /// parts, its bytes, and whether it is a link (a link is never followed: it is refused).
@@ -385,11 +390,13 @@ struct Notes {
     aliases: Vec<ThemeAliasUse>,
     drop: Vec<(String, Vec<Seg>)>,
     renames: Vec<(String, Vec<Seg>, String)>,
+    /// References that name an old token: the text at the path, and the text of today.
+    retargets: Vec<(String, Vec<Seg>, String, String)>,
     applied: BTreeMap<ThemePackTouch, u32>,
 }
 
 /// A point to go back to when a form of a one-of does not fit.
-type Mark = (usize, usize, usize, usize, usize);
+type Mark = (usize, usize, usize, usize, usize, usize);
 
 impl Notes {
     fn unknown(&mut self, at: &At) {
@@ -416,6 +423,17 @@ impl Notes {
             .push((at.file.clone(), at.segs.clone(), name.to_owned()));
     }
 
+    /// A reference that names an old token, read through its alias (`aliases.references`):
+    /// the use is reported, and the reference is written back with the name of today.
+    fn retarget(&mut self, at: &At, from: String, to: String) {
+        self.aliases.push(ThemeAliasUse {
+            path: at.text(),
+            name: to.clone(),
+        });
+        self.retargets
+            .push((at.file.clone(), at.segs.clone(), from, to));
+    }
+
     fn apply(&mut self, touch: ThemePackTouch) {
         *self.applied.entry(touch).or_insert(0) += 1;
     }
@@ -427,15 +445,17 @@ impl Notes {
             self.aliases.len(),
             self.drop.len(),
             self.renames.len(),
+            self.retargets.len(),
         )
     }
 
-    fn rewind(&mut self, (unknown, ignored, aliases, drop, renames): Mark) {
+    fn rewind(&mut self, (unknown, ignored, aliases, drop, renames, retargets): Mark) {
         self.unknown.truncate(unknown);
         self.ignored.truncate(ignored);
         self.aliases.truncate(aliases);
         self.drop.truncate(drop);
         self.renames.truncate(renames);
+        self.retargets.truncate(retargets);
     }
 }
 

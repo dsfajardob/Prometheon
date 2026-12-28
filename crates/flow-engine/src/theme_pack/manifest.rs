@@ -3,22 +3,24 @@
 use std::collections::BTreeSet;
 
 use flow_contracts::{
-    ExtensionCoreRange, THEME_MANIFEST_FILE, THEME_PACK_ID_MAX_CHARS, THEME_PACK_ID_MIN_CHARS,
-    THEME_PACK_SCHEMA_VERSION, ThemeAssetKind, ThemeBadAssetCause, ThemePackAsset,
-    ThemePackManifest, ThemePackMode, ThemePackRefusal, ThemePackTouch, ThemeSizeUnit,
+    ExtensionCoreRange, PACK_MANIFEST_TEXT_MAX_CHARS, THEME_MANIFEST_FILE, THEME_PACK_ID_MAX_CHARS,
+    THEME_PACK_ID_MIN_CHARS, THEME_PACK_SCHEMA_VERSION, ThemeAssetKind, ThemeBadAssetCause,
+    ThemePackAsset, ThemePackManifest, ThemePackMode, ThemePackRefusal, ThemePackTouch,
+    ThemeSizeUnit,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::extension_pack::{
-    NOT_A_VERSION, PackTextProblem, check_pack_core_range, check_pack_manifest_text,
-    check_pack_text, is_safe_pack_file_name, is_windows_device_name, parse_core_version,
-    parse_pack_json, parse_running_core_version,
+    NOT_A_VERSION, PackTextProblem, check_pack_core_range, check_pack_text, is_safe_pack_file_name,
+    is_windows_device_name, parse_core_version, parse_pack_json, parse_running_core_version,
 };
+use crate::theme_contract::ThemeContract;
 
+use super::pattern::Pattern;
 use super::{
-    At, Notes, R, THEME_DESCRIPTION_MAX_CHARS, ThemeCheckContext, ThemePackEntry, is_pack_name,
-    manifest_invalid, secret_in, too_large, unreadable,
+    At, Notes, R, ThemeCheckContext, ThemePackEntry, is_pack_name, manifest_invalid, secret_in,
+    too_large, unreadable,
 };
 
 /// The fields a manifest has, each with whether it is required and how its JSON is read.
@@ -50,12 +52,8 @@ pub(super) fn reads_as<T: DeserializeOwned>(value: &Value) -> bool {
     serde_json::from_value::<T>(value.clone()).is_ok()
 }
 
-pub(super) fn manifest_text(field: &str, text: &str, max_chars: Option<usize>) -> R<()> {
-    let checked = match max_chars {
-        Some(max) => check_pack_text(text, max),
-        None => check_pack_manifest_text(text),
-    };
-    checked.map_err(|problem| match problem {
+pub(super) fn manifest_text(c: &ThemeContract, field: &str, text: &str) -> R<()> {
+    check_pack_text(text, text_cap(c, field)).map_err(|problem| match problem {
         PackTextProblem::Secret { pattern_id } => ThemePackRefusal::SecretFound {
             location: field.to_owned(),
             pattern_id,
@@ -66,13 +64,54 @@ pub(super) fn manifest_text(field: &str, text: &str, max_chars: Option<usize>) -
     })
 }
 
-/// `^[a-z][a-z0-9_-]{1,39}$`, and not a device name of Windows.
+/// The core's own rule for the folder a pack is installed in: `^[a-z][a-z0-9_-]{1,39}$`, and
+/// not a device name of Windows. It stays under the contract's grammar ([`is_pack_id`]) as the
+/// bounds of the value parsers stay under its values: a contract narrows an id, never widens it.
 pub(super) fn is_safe_theme_id(id: &str) -> bool {
     let mut bytes = id.bytes();
     (THEME_PACK_ID_MIN_CHARS..=THEME_PACK_ID_MAX_CHARS).contains(&id.len())
         && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
         && !is_windows_device_name(id)
+}
+
+/// The grammar of a pack id is the contract's (`naming.pack_id`): its pattern, less its device
+/// names, over the core's own rule for a folder name. A pattern this reader cannot read (see
+/// `pattern`) leaves the core's rule alone to decide.
+pub(super) fn is_pack_id(c: &ThemeContract, id: &str) -> bool {
+    let rule = |key: &str| {
+        c.raw
+            .pointer("/naming/pack_id")
+            .and_then(|n| n.get(key))
+            .and_then(Value::as_str)
+            .and_then(Pattern::parse)
+    };
+    is_safe_theme_id(id)
+        && rule("pattern").is_none_or(|p| p.matches(id))
+        && !rule("device_names").is_some_and(|p| p.matches(id))
+}
+
+/// The cap of a text of the manifest, in characters (`manifest.texts`, `manifest.description`).
+/// A field the contract does not list, or a contract with no cap, keeps the cap every kind of
+/// pack shares.
+pub(super) fn text_cap(c: &ThemeContract, field: &str) -> usize {
+    let cap = |at: &str| {
+        c.raw
+            .pointer(at)
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    if field == "description" {
+        return cap("/manifest/description/max_chars").unwrap_or(PACK_MANIFEST_TEXT_MAX_CHARS);
+    }
+    let listed = c
+        .raw
+        .pointer("/manifest/texts/fields")
+        .and_then(Value::as_array)
+        .is_some_and(|fields| fields.iter().any(|f| f.as_str() == Some(field)));
+    cap("/manifest/texts/max_chars")
+        .filter(|_| listed)
+        .unwrap_or(PACK_MANIFEST_TEXT_MAX_CHARS)
 }
 
 pub(super) enum PackPath {
@@ -198,32 +237,26 @@ pub(super) fn read_manifest(
     }
 
     let id = manifest.id.0.as_str();
-    if !is_safe_theme_id(id) {
+    if !is_pack_id(c, id) {
         secret_in("id", id)?;
         return Err(ThemePackRefusal::UnsafeId { id: clip(id) });
     }
     if c.is_reserved_id(id) && !cx.builtin {
         return Err(ThemePackRefusal::BuiltinTheme { id: id.to_owned() });
     }
-    manifest_text("name", &manifest.name, None)?;
-    manifest_text("author", &manifest.author, None)?;
-    manifest_text("version", &manifest.version, None)?;
+    manifest_text(c, "name", &manifest.name)?;
+    manifest_text(c, "author", &manifest.author)?;
+    manifest_text(c, "version", &manifest.version)?;
     if parse_core_version(&manifest.version).is_none() {
         return Err(manifest_invalid("version", NOT_A_VERSION));
     }
-    if let Some(description) = &manifest.description {
-        manifest_text(
-            "description",
-            description,
-            Some(THEME_DESCRIPTION_MAX_CHARS),
-        )?;
-    }
     for (field, value) in [
+        ("description", &manifest.description),
         ("homepage", &manifest.homepage),
         ("license", &manifest.license),
     ] {
         if let Some(value) = value {
-            manifest_text(field, value, None)?;
+            manifest_text(c, field, value)?;
         }
     }
     check_pack_core_range(&manifest.core)

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "compile-theme"
+path = "src/bin/compile_theme.rs"
+
 [dependencies]
 async-trait.workspace = true
 blake3.workspace = true

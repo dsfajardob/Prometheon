@@ -10,17 +10,39 @@ use crate::theme_values::{Bounds, Color, Length, LengthUnit, RefGroup, number_fr
 
 use super::{AssetFacts, At, R, invalid, number_at, number_of, out_of_bounds};
 
-/// The slots whose values are held against another slot (the prose rules of the meter zones):
-/// the first may not be above the second, or under it.
-pub(super) const ZONE_RULES: [(&str, Zone, &str); 2] = [
-    ("meter.critical-zone", Zone::AtMost, "meter.low-zone"),
-    ("meter.good-zone", Zone::AtLeast, "meter.low-zone"),
-];
-
+/// Which way a number slot is held against another (`at_most`, `at_least` on a slot).
 #[derive(Clone, Copy)]
 pub(super) enum Zone {
     AtMost,
     AtLeast,
+}
+
+/// The number slots the contract holds against another slot, as it writes them on the slot
+/// (`at_most` and `at_least` name the other slot; the `at_most` of a token group is a map,
+/// read by [`Across::at_most`]).
+pub(super) fn slot_orders(c: &ThemeContract) -> Vec<(String, Zone, String)> {
+    let Some(slots) = c.raw.get("slots").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut orders = Vec::new();
+    for (name, slot) in slots {
+        for (key, zone) in [("at_most", Zone::AtMost), ("at_least", Zone::AtLeast)] {
+            if let Some(other) = slot.get(key).and_then(Value::as_str) {
+                orders.push((name.clone(), zone, other.to_owned()));
+            }
+        }
+    }
+    orders
+}
+
+/// The font role a role is set in when the theme and base both leave it out (`follows`).
+pub(super) fn follows(c: &ThemeContract, role: &str) -> Option<String> {
+    c.raw
+        .pointer("/tokens/font")
+        .and_then(|roles| roles.get(role))
+        .and_then(|spec| spec.get("follows"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 /// The blocks a mode reads, the mode's own first.
@@ -271,9 +293,10 @@ impl Across<'_> {
         Ok(())
     }
 
-    /// The meter zones: the critical zone is not above the low zone, the good zone not
-    /// under it. Each value is read as the slot check read it, so a number written as text
-    /// meets the rule, and one the rule cannot read is refused.
+    /// The order of number slots (`at_most`, `at_least`): the meter's critical zone is not
+    /// above its low zone, its good zone not under it. Each value is the theme's, else base's,
+    /// else the default, read as the slot check read it, so a number written as text meets the
+    /// rule, and one the rule cannot read is refused.
     pub(super) fn zones(&self) -> R<()> {
         let slots = At::root(self.file).field("slots");
         let value = |name: &str| -> R<(Option<At>, Option<f64>)> {
@@ -295,8 +318,8 @@ impl Across<'_> {
                 .and_then(number_of);
             Ok((None, base.or(default)))
         };
-        for (name, zone, other) in ZONE_RULES {
-            let ((path, v), (other_path, o)) = (value(name)?, value(other)?);
+        for (name, zone, other) in slot_orders(self.c) {
+            let ((path, v), (other_path, o)) = (value(&name)?, value(&other)?);
             let (Some(v), Some(o), Some(path)) = (v, o, path.or(other_path)) else {
                 continue;
             };
@@ -315,7 +338,8 @@ impl Across<'_> {
         Ok(())
     }
 
-    /// The role a font role is set in: its reference, or sans when nothing sets it.
+    /// The role a font role is set in: its reference, or the role it follows (`follows`) when
+    /// the theme and base both leave it out.
     pub(super) fn font_target(
         &self,
         mode: &str,
@@ -344,13 +368,12 @@ impl Across<'_> {
                     .unwrap_or_default();
                 (path, None, faces)
             }
-            None if role != "sans" => (None, Some("sans".to_owned()), Vec::new()),
-            None => (None, None, Vec::new()),
+            None => (None, follows(self.c, role), Vec::new()),
         }
     }
 
-    /// No font role refers to itself through other roles, counting the rule that a role left
-    /// out is set in sans; and a role's variation names only axes its font files declare.
+    /// No font role refers to itself through other roles, counting the role a role left out
+    /// follows; and a role's variation names only axes its font files declare.
     pub(super) fn fonts(&self, assets: &BTreeMap<String, AssetFacts>) -> R<()> {
         let Some(roles) = self.c.tokens.get("font") else {
             return Ok(());

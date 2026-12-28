@@ -3,13 +3,11 @@
 use flow_contracts::ThemePackTouch;
 use serde_json::{Map, Value};
 
-use super::walk::Walk;
+use super::walk::{ArtForm, ArtOutcome, Walk};
 use super::{At, R, invalid, is_pack_name, number_at, object, out_of_bounds, text};
 
 impl Walk<'_> {
-    /// What fills each art slot. The contract names the slots and what each takes but not the
-    /// section's JSON (a gap reported to the orchestrator); this reads `art: { <slot>: { image,
-    /// ...picture fields } | { vector } | { sprite } }`, the backdrop fields on a backdrop.
+    /// What fills each art slot (`art: { <art slot>: art }`, `assets.art`).
     pub(super) fn art(&mut self, art: &Map<String, Value>, at: &At) -> R<()> {
         let c = self.c;
         for (i, (name, v)) in art.iter().enumerate() {
@@ -18,7 +16,9 @@ impl Walk<'_> {
                 self.notes.unknown(&here);
                 continue;
             };
-            let kept = self.art_slot(name, &slot.takes, object(v, &here)?, &here)?;
+            let Some(kept) = self.art_slot(name, &slot.takes, object(v, &here)?, &here)? else {
+                continue;
+            };
             if slot.guarded && !c.guarded.art.contains(name) {
                 // A guarded surface keeps the built-in art: checked, then left out.
                 self.notes.ignore(&here);
@@ -29,58 +29,60 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// What fills one art slot, against what the slot takes.
+    /// What fills one art slot. Exactly one key of the contract's forms says its form, and the
+    /// slot takes that form; an art that breaks this meets the contract's outcome for it
+    /// (`assets.art.outcomes`): refused, or left out and reported (`None`).
     fn art_slot(
         &mut self,
         name: &str,
         takes: &[String],
         map: &Map<String, Value>,
         here: &At,
-    ) -> R<bool> {
+    ) -> R<Option<bool>> {
         let c = self.c;
         let extra = self.extra;
-        let forms: Vec<&str> = [
-            ("image", "picture"),
-            ("vector", "vector"),
-            ("sprite", "sprite"),
-        ]
-        .into_iter()
-        .filter(|(key, _)| map.contains_key(*key))
-        .map(|(_, form)| form)
-        .collect();
-        let [form] = forms.as_slice() else {
-            return Err(invalid(
-                here,
-                "Art is exactly one of a picture (image), a drawing (vector) or a sprite (sprite).",
-            ));
+        let outcomes = &extra.art_outcomes;
+        let present: Vec<&ArtForm> = extra
+            .art
+            .iter()
+            .filter(|form| map.contains_key(&form.key))
+            .collect();
+        let (form, outcome) = match present.as_slice() {
+            [form] if takes.contains(&form.name) => (Some(*form), None),
+            [_] => (None, Some(outcomes.form_not_taken)),
+            [] => (None, Some(outcomes.no_form)),
+            _ => (None, Some(outcomes.two_forms)),
         };
-        if !takes.iter().any(|t| t.as_str() == *form) {
-            return Err(invalid(
-                here,
-                "This art slot does not take this kind of art.",
-            ));
-        }
-        match *form {
-            "picture" if c.assets.backdrop_surfaces.contains_key(name) => {
-                self.fields(&extra.backdrop, &[], map, here)
-            }
-            "picture" => self.fields(&extra.picture, &[], map, here),
-            "vector" => self.fields(&extra.art_vector, &[], map, here),
-            _ => {
-                for (j, (key, x)) in map.iter().enumerate() {
-                    let at_k = here.key(key, j);
-                    if key != "sprite" {
-                        self.notes.unknown(&at_k);
-                    } else if !self.sprites.contains(text(x, &at_k)?) {
-                        return Err(invalid(
-                            &at_k,
-                            "It names a sprite theme.json does not give.",
-                        ));
-                    }
+        let Some(form) = form else {
+            match outcome {
+                Some(ArtOutcome::Refused) | None => {
+                    return Err(invalid(
+                        here,
+                        "Art holds exactly one key of its forms (image, vector or sprite), of a form this slot takes.",
+                    ));
                 }
-                Ok(true)
+                Some(ArtOutcome::Unknown) => self.notes.unknown(here),
+                Some(ArtOutcome::Ignored) => self.notes.ignore(here),
+            }
+            return Ok(None);
+        };
+        let fields = match &form.backdrop {
+            Some(backdrop) if c.assets.backdrop_surfaces.contains_key(name) => backdrop,
+            Some(_) | None => &form.fields,
+        };
+        // A field that names a sprite is checked here; the others by the walk of fields.
+        let mut rest = map.clone();
+        for key in &form.sprites {
+            let Some(x) = rest.remove(key) else { continue };
+            let at_k = here.field(key);
+            if !self.sprites.contains(text(&x, &at_k)?) {
+                return Err(invalid(
+                    &at_k,
+                    "It names a sprite theme.json does not give.",
+                ));
             }
         }
+        self.fields(fields, &[], &rest, here).map(Some)
     }
 
     pub(super) fn sprites(&mut self, sprites: &Map<String, Value>, at: &At) -> R<()> {
@@ -135,15 +137,24 @@ impl Walk<'_> {
             let anchors = v
                 .as_array()
                 .ok_or_else(|| invalid(&here, "It is a list of anchor names."))?;
+            let mut shown = 0;
             for (j, anchor) in anchors.iter().enumerate() {
                 let at_a = here.index(j);
                 match c.annotations.get(text(anchor, &at_a)?) {
                     Some(a) if a.guarded && !c.guarded.anchors.contains(text(anchor, &at_a)?) => {
                         self.notes.ignore(&at_a);
                     }
-                    Some(_) => self.notes.apply(ThemePackTouch::Layout),
+                    Some(_) => {
+                        shown += 1;
+                        self.notes.apply(ThemePackTouch::Layout);
+                    }
                     None => self.notes.unknown(&at_a),
                 }
+            }
+            if shown == 0 {
+                // A list that shows none of this core's margin notes still decides which
+                // show: none (`annotations.select`), so it applies as one entry.
+                self.notes.apply(ThemePackTouch::Layout);
             }
         }
         Ok(())
@@ -158,7 +169,11 @@ impl Walk<'_> {
                 self.notes.unknown(&here);
                 continue;
             }
-            let kept = self.value(&extra.sound, v, &here)?;
+            let Some(spec) = &extra.sound else {
+                self.notes.unknown(&here);
+                continue;
+            };
+            let kept = self.value(spec, v, &here)?;
             self.applied(kept, ThemePackTouch::Sounds, &here);
         }
         Ok(())

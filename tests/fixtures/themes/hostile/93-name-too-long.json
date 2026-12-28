@@ -1,0 +1,12 @@
+{
+  "why": "A name past the cap of manifest.texts (200 characters).",
+  "expect": {
+    "code": "invalid_manifest",
+    "field": "name"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN"
+    }
+  }
+}

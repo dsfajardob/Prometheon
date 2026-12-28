@@ -8,6 +8,8 @@ use flow_contracts::{THEME_MANIFEST_FILE, ThemeBadAssetCause, ThemeLayerCount, T
 use super::images::{Motion, motion};
 use super::*;
 
+mod contract_data;
+
 type TestResult = Result<(), Box<dyn Error>>;
 type Files = Vec<(String, Vec<u8>, bool)>;
 
