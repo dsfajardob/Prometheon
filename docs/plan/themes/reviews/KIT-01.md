@@ -111,3 +111,78 @@ GRAPH-01 copied the fixture out of the KIT-01 worktree at 18:31, while it was be
 - **`GAPS.md`:** the driver also relies on `home-running-*`, `home-continue-session-*`, `session-tab-*`, `open-created-flow-*`, `provider-pill-*`, `harness-command-run-*`, `usage-window-meter` and `home-commit-identity-label`, and will rely on the run drawer, inspector and chat ids. The ALTS and NAV tasks that redraw Home and the navigation must keep them.
 - **Effects:** kiln's checklist needs pictures at `full` and at `reduced`. The driver has no way to set `appearance.effects`; add `THEME_EFFECTS` when CONTRACT-02 lands, and record it in the manifest.
 - **Privacy note in `TASK-RULES.md`:** it names `03-harness` of three proposals. The live pages `html/03-harness.html` of all six hold the same folder path, and `05-live` of ink and ink_2 (pictures and pages) shows the account name in the toolbar.
+
+## Fix check (0e1f6de9)
+
+Checked 2026-12-27: the delta `git diff 2466ba9a 0e1f6de9` (7 files, +758 −253, all owned; `screens.mjs` is new), the forty pictures of `runA` and of `runB`, the sheet `sheet/kiln.html`, and dev's `capture.sh` at `ead9c5a3`. Nothing was run in a worktree or in the main checkout and no server was started. Probes ran on copies in the scratch folder.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| KIT-01 | `0e1f6de9` | **BLOCK**, one finding to fix (F1), three small ones for the same pass (F2 to F4) |
+
+The fourteen findings of the first round are closed, and the ten screens are now the ones the proposals draw. One defect of the kit shows only now that 05 has a terminal on screen: the kit's own id stand-ins recolor it. The fix is one filter, and the next check needs only 05.
+
+### The pictures against the proposals
+
+| Nº | What `runA` and `runB` show, dark and light | Against the table above |
+|---|---|---|
+| 01 | Home, "Nothing is waiting on you", Running now 4, in the pictures' order and with their long title | Right |
+| 02 | Agents, Cards, All; Host CLIs 5/6 with Hermes "Not installed" | Right |
+| 03 | Antigravity after Run on `/usage`: four meters in two groups (green, amber, red), `agy usage`, exit code 0 | Right |
+| 04 | "Trading desk", Idle, Valid, "5 nodes · 4 edges", the "Next round: Place order to Analyse" chip, a "next round" line on the canvas, Repeat until stopped, the data-folder line. Fit gives 79 % | Right. 79 % is what fits beside the palette with three steps, and the cards read; accepted in place of 85 % |
+| 05 | "Deploy check", Running with Cancel, the agent node selected, the drawer on Logs & Telemetry with Runtime Telemetry and a Live terminal of five lines, the data-folder line | Right screen and state. **The terminal's text has a made-up color** (F1) |
+| 06 | "Title screen art", Graph: Paint running, Write pending, the inspector open on Pixel Painter (Run tab: live activity, tokens, reasoning, answer so far, one tool call) | Right |
+| 07 | "Launch headline", turn 2 "Write" (Text) waiting after a finished turn: two choices, the first marked Default, then "Something else" and "You decide" | Right |
+| 08 | "Site launch", Board: Backlog 1, In progress 2, Done 1, Blocked 1 with its reason | Right |
+| 09 | The same session's Summary with Chat open: one message, one reply | Right |
+| 10 | Settings, Orchestrator, with the data-folder line | Right |
+
+**Four answers on 07 is what the designs draw.** The six pages `html/07-question.html` each hold exactly "eu-west-1" marked Default, "us-east-1", "Something else" and "You decide"; bitfire numbers them 1 to 4. Six was the state of the first round: four choices plus the app's two.
+
+The data-folder line reads "inside the Git repository at /Users/capture/work" on 04, 05 and 10 and is dismissed on the other seven.
+
+### To fix
+
+F1. **The id stand-ins recolor the terminal on 05** (`page-clock.mjs:147`, the walker of `STEADY_IDS`).
+   - xterm writes its palette into a `<style>` element inside the terminal, so inside the page body, and a color given as `rgb(…)` is written there with eight hex digits: the foreground of the built-in look is `#f1f3f7ff` (`@xterm/xterm` 5.5: `toColor(r, g, b, 255)`, `_screenElement.appendChild(_themeStyleElement)`).
+   - The walker takes every text node under the body, the text of that `<style>` included, and eight hex digits with a letter and a digit read as an id.
+   - The terminal's foreground therefore becomes the first stand-in, `#f788b4d2`: a pink at 82 %. Measured on 05: `rgb(205,114,151)` on dark and `rgb(245,155,191)` on light. That stand-in over the two backgrounds gives 206,114,152 and 246,155,191. It is the same stand-in as the id on 06 (`inv_f788b4d2…`). The lines are stored as `Stdout`, which the app draws in the palette's foreground.
+   - The other entries of that style (the red of error lines, the cyan of the app's own lines, the selection) take the next stand-ins.
+   - 05 is where kiln's "terminal solid black in both modes", the sixteen terminal colors of §B.5 and GRAPH-07 are judged, and on light the text can hardly be read. The defect is as old as `2466ba9a`; no terminal was on screen then. Two runs agree because the stand-ins are numbered in page order.
+   - Fix: the walker skips text inside `style`, `script`, `noscript` and `template`. Then retake 05 and confirm the text is the palette's foreground, `rgb(241,243,247)` on dark and `rgb(17,19,24)` on light (`XtermLogViewer.tsx:29-56`).
+
+Small ones, same pass:
+
+F2. **04's landmark does not prove the "next round" line** (`screens.mjs:55`). It waits for four or more `.react-flow__edge`. The canvas also draws the line into End as an edge (`VISUAL_END_EDGE_ID`, `FlowCanvas.tsx`), so four are there without the loop. Read from the code, not run. Wait for the line itself: the edge the seed names (`edge-next-round`, `seed.mjs:92`) or `timeline-next-round-connector`.
+
+F3. **A look that was asked for and is not shown still ends with exit 0** (`theme-screens.driver.mjs:124`, `:141`). `THEME_PACK` on a core without theme routes files the pictures under `builtin/`. `THEME_EFFECTS` that the core does not keep files them under `<pack>/` and removes the pictures that were there. Both leave a note, but the exit status is what `capture.sh` and the gate act on. Make both a failed run.
+
+F4. **`problems` are written as they come** (`:166-168`, `:409`) into `console.txt` and `manifest.json`, and `capture.sh` prints the first lines. An exception's stack, or a failing address of the dev server, can run through the home folder (Vite serves a workspace package from `/@fs/<absolute path>`). Pass them through the list the privacy check already has and write the label in place of the value.
+
+### What was checked and held
+
+- **Waits.** `waitFor` takes an expression and tests `Boolean(…) === true`; `settle` throws after 10 s; the seed's `settle` throws after 60 s; the tab wait of `openSession` throws. Every screen has its landmark with the counts of `content.json`, and the landmark is tested again after the page settles. A failed screen leaves no file, the pictures of an earlier run are removed once the look is known, any failure makes the exit code 1, and `capture.sh` passes it on.
+- **Look and privacy before every picture**, the twin included; a mismatch stops the run.
+- **Privacy guard.** Home folder, account name, checkout path, real Git name and email; a hit names what it was and never the value. The matchers were probed with made-up values, nine cases right. The seven files, both manifests, both `console.txt`, the logs and the sheet's JSON hold no account name and no real Git identity, and the only `/Users/` path in them is the stand-in `/Users/capture/work`.
+- **Identity.** `POST /api/git/identity/read` stops the run unless the global identity is the stand-in; a missing or other label on Home stops it too; the seed's own Git runs with the stand-in config and no system config.
+- **Fake CLIs.** The seed stops unless every CLI the app found lies under `<work>/bin`, Hermes shows as not installed and exactly five are found. Hermes is a failing stub in the seed and, before boot, in `capture.sh`. The `drive.log` of both runs names the five fakes it found, and 03 shows the binary at `/Users/capture/work/bin/agy`.
+- **Routes.** `notice.notice_hash` first; the installed pack is read from `manifest`.
+- **`--same`.** Run again here on `runA` and `runB`: 35 identical, 5 within the tolerance (at most 8 pixels, at most 2 of 255), exit 0. With `--levels 0 --pixels 0` it exits 1; a file on one side only, or no picture at all, exits 1; bad usage exits 2.
+- **Twin.** Both runs were taken with `THEME_PROPOSAL` on kiln: the twins are 1135, 979, 1061, 900, 927, 953, 1012, 900, 985 and 900 px, kiln's own heights.
+- **`THEME_EFFECTS`.** Only `full` or `reduced` (else exit 2); the folder and the manifest carry it when the core keeps it.
+- **The next-round connection** has the shape of the shipped one (`text` to `prompt`, `Forward`, `NextRound`).
+- Not run: the gate (the orchestrator's), any server or browser, and a pack through the theme routes, which do not exist yet.
+
+Notes, none blocking:
+
+1. The sheet links each proposal picture by a relative path from the scratch folder, which runs through the home folder: the account name is in `kiln.html` twenty times as markup, never as text on the page. Keep sheets in the scratch folder; never commit or publish one.
+2. `--same` on a folder that does not exist ends in a Node stack with exit 1, not in the usage line.
+3. A run that stops before the look is known leaves an earlier run's pictures in the pack folder. `console.txt` says FAILED and the exit code is 1.
+
+### For the orchestrator
+
+- The next check is small: F1's filter, 05 of one run in both modes, and `--same` over two runs.
+- §F.6 should name the tolerance (4 of 255 on at most 100 pixels) and `theme-compare.mjs --same` as the one tool.
+- The names `appearance.effects` and `data-effects` are the driver's guess; the spec has neither. Fix them in the driver when CONTRACT-02 names them.
+- The inspector on 06 asks `/api/invocations/<id>/prompt-parts` of a running invocation and gets 404, four times a run. That is the app's, for the gap log.
+- The driver also relies on three `localStorage` keys (`prometheon.theme.v1`, `prometheon.notifications.asked.v1`, `prometheon.flowWorkspaces.v1`) and on the test ids in `screens.mjs`. If one is renamed, the screen fails with its name in the message.
