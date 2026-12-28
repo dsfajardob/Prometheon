@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { STAND_IN, prepare, seedSessions } from '../../tests/fixtures/theme-screens/seed.mjs';
 import { SCREENS } from '../../tests/fixtures/theme-screens/screens.mjs';
 import { SHOWN_FOLDER, STEADY_IDS, pageClockSource } from '../../tests/fixtures/theme-screens/page-clock.mjs';
+import { ensureRevealed } from '../../tests/fixtures/theme-reach/nav-helpers.mjs';
 import { pictureSize } from '../theme-compare.mjs';
 
 const { CDP_PORT = '9317', VITE_PORT = '5917', DAEMON_PORT = '3917' } = process.env;
@@ -222,7 +223,13 @@ async function main() {
     await mouse('mouseReleased', at);
     await mouse('mouseMoved', REST, { button: 'none', clickCount: 0 });
   };
-  const clickId = (id) => click(id, `() => document.querySelector(${JSON.stringify(`[data-testid="${id}"]`)})`);
+  const clickRawId = (id, ms = 15000) => click(id, `() => document.querySelector(${JSON.stringify(`[data-testid="${id}"]`)})`, ms);
+  // NAV-03 #165: under topbar/dock/rail, sidebar-flow-* sits inside context-bar-flows-trigger or
+  // topbar-project-trigger, and overflowed nav-item-* sit inside *-more-trigger.
+  const clickId = async (id) => {
+    await ensureRevealed({ evaluate, clickRawId, waitFor }, id);
+    await clickRawId(id);
+  };
 
   /** Waits until nothing loads and nothing changes on the page, the fonts and pictures included; throws when it never does. */
   const settle = async (ms = 10000) => {

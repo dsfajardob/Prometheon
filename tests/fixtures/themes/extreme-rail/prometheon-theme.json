@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "extreme-rail",
+  "name": "Extreme Rail",
+  "description": "Extreme bounds with right-side rail navigation, banner cards, foot ports, cable edges, 3-column tiles, gauge quota, lamp status, and round stop.",
+  "version": "1.0.0",
+  "author": "Prometheon tests",
+  "core": {
+    "min": "0.1.0"
+  },
+  "contract": 1,
+  "modes": [
+    "light",
+    "dark"
+  ],
+  "theme": "theme.json",
+  "touches": [
+    "tokens",
+    "fonts",
+    "parts",
+    "layout",
+    "graph",
+    "terminal",
+    "images",
+    "sounds"
+  ],
+  "assets": [
+    {
+      "id": "extreme-sheet",
+      "kind": "image",
+      "file": "assets/extreme-sheet.png"
+    },
+    {
+      "id": "extreme-chime",
+      "kind": "sound",
+      "file": "assets/extreme-chime.wav"
+    }
+  ]
+}
