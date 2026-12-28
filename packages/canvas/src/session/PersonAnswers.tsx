@@ -19,7 +19,7 @@ export function PersonAnswers(props: { readonly questions: readonly UserQuestion
     <ul data-testid={props.testId} className="space-y-1.5">
       {answered.map((question) => (
         <li key={question.id} className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs">
-          <p className="whitespace-pre-wrap break-words text-[11px] text-muted-foreground">{question.prompt_text}</p>
+          <p className="whitespace-pre-wrap break-words text-2xs text-muted-foreground">{question.prompt_text}</p>
           <TextWithPictures text={question.answer ?? ''} pictureUrl={pictureUrl} className="mt-1 text-foreground" testId={`${props.testId}-${question.id}`} />
         </li>
       ))}

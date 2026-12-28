@@ -200,7 +200,7 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
             );
           })}
           {typed && hits.length === 0 && settingHits.length === 0 && entryGroups.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
-          {stale ? <p className="px-2 py-1 text-[11px] text-muted-foreground" data-testid="palette-index-stale">{t('palette.stale')}</p> : null}
+          {stale ? <p className="px-2 py-1 text-2xs text-muted-foreground" data-testid="palette-index-stale">{t('palette.stale')}</p> : null}
         </CommandList>
       </Command>
     </CommandDialog>

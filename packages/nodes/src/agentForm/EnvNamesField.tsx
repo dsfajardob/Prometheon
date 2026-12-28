@@ -59,7 +59,7 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
       {envNames.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
           {envNames.map((name, idx) => (
-            <span key={`${name}-${String(idx)}`} data-testid={`env-name-chip-${name}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground">
+            <span key={`${name}-${String(idx)}`} data-testid={`env-name-chip-${name}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 font-mono text-2xs text-secondary-foreground">
               <span>{name}</span>
               <button
                 type="button" disabled={submitting} aria-label={t('agentDialogs.env.remove', { name })} data-testid={`env-name-remove-${name}`}
@@ -91,7 +91,7 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
           {t('agentDialogs.env.add')}
         </Button>
       </div>
-      <p className="text-[11px] leading-4 text-muted-foreground">
+      <p className="text-2xs leading-4 text-muted-foreground">
         {t('agentDialogs.env.hint')}
       </p>
       <FieldErrorText id="agent-env-names-error" message={combinedError} />

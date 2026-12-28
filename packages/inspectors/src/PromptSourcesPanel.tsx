@@ -94,7 +94,7 @@ function renderSection(title: string, key: 'system' | 'main', parts: readonly Co
               {group.contents.map((content, contentIndex) => (
                 <pre
                   key={`${id}-${String(contentIndex)}`}
-                  className="max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground"
+                  className="max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-2xs leading-5 text-foreground"
                 >
                   {content}
                 </pre>

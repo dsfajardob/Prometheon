@@ -91,7 +91,7 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
       {attachments.length === 0 && uploading === 0 ? null : (
         <ul data-testid={`${testId}-chips`} className="flex flex-wrap gap-1">
           {attachments.map((file) => (
-            <li key={file.hash} data-testid={`attachment-chip-${file.hash}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-[11px] text-secondary-foreground">
+            <li key={file.hash} data-testid={`attachment-chip-${file.hash}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
               <span className="truncate" title={file.name}>{file.name}</span>
               <button
                 type="button"
@@ -106,10 +106,10 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
               </button>
             </li>
           ))}
-          {uploading > 0 ? <li role="status" className="py-0.5 text-[11px] text-muted-foreground">{t('ui.attachment.uploading')}</li> : null}
+          {uploading > 0 ? <li role="status" className="py-0.5 text-2xs text-muted-foreground">{t('ui.attachment.uploading')}</li> : null}
         </ul>
       )}
-      {notice === null ? null : <p role="alert" data-testid={`${testId}-notice`} className="text-[11px] text-status-warning">{notice}</p>}
+      {notice === null ? null : <p role="alert" data-testid={`${testId}-notice`} className="text-2xs text-status-warning">{notice}</p>}
     </div>
   );
 }

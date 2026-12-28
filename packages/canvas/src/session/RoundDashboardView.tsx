@@ -128,13 +128,13 @@ function PinCard(props: { readonly pin: SessionDashboardPin; readonly points: re
           <ul data-testid={`pin-list-${pin.pin_name}`} className="space-y-1 text-xs text-secondary-foreground">
             {recent.map((pt) => (
               <li key={`${pin.pin_name}-r${String(pt.round)}-${String(pt.recorded_at_utc_ms)}`} className="flex items-baseline justify-between gap-2 border-t border-border pt-1 first:border-t-0 first:pt-0">
-                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{`R${String(pt.round)}`}</span>
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">{`R${String(pt.round)}`}</span>
                 <span className="min-w-0 flex-1 truncate text-foreground">{formatPoint(pt, unit)}</span>
               </li>
             ))}
           </ul>
         )}
-        <p data-testid={`pin-changed-${pin.pin_name}`} className="text-[11px] tabular-nums text-muted-foreground">
+        <p data-testid={`pin-changed-${pin.pin_name}`} className="text-2xs tabular-nums text-muted-foreground">
           {changedMs !== null ? t('roundDash.changed', { when: formatDateTimeStamp(changedMs) }) : t('roundDash.pinned', { when: formatDateTimeStamp(pin.pinned_at_utc_ms) })}
         </p>
       </CardContent>

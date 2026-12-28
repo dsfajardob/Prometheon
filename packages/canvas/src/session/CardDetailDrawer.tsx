@@ -208,7 +208,7 @@ function TimelineTab(props: { readonly timeline: CardTimelineResponse | null; re
     <div className="space-y-3">
       {timeline.iterations.map((group) => (
         <section key={group.iteration} data-testid={`card-timeline-iteration-${String(group.iteration)}`} className="space-y-1">
-          <h3 className="text-[11px] font-medium tabular-nums text-muted-foreground">{tr('turn.iteration', { n: group.iteration })}</h3>
+          <h3 className="text-2xs font-medium tabular-nums text-muted-foreground">{tr('turn.iteration', { n: group.iteration })}</h3>
           <ol className="space-y-0.5 text-xs">
             {group.entries.flatMap((entry) => {
               const line = <TimelineLine key={entry.seq} entry={entry} onInspect={onInspect} />;
@@ -262,7 +262,7 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
           <ul data-testid="card-detail-diff-files" className="space-y-0.5">
             {diff.files.map((file) => (
               <li key={file.path} className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">{file.path}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">{file.path}</span>
                 <span className="shrink-0 tabular-nums text-status-success">{`+${String(file.insertions)}`}</span>
                 <span className="shrink-0 tabular-nums text-status-error">{`−${String(file.deletions)}`}</span>
               </li>
@@ -305,7 +305,7 @@ function ConversationTab(props: { readonly session: Session; readonly card: Sess
           <li key={message.id} data-testid={`card-detail-message-${message.id}`} className="flex items-start gap-2">
             <IdenticonAvatar seed={message.sender} name={name} size={20} />
             <span className="min-w-0 flex-1">
-              <span className="block text-[11px] text-muted-foreground">
+              <span className="block text-2xs text-muted-foreground">
                 <span className="font-medium text-secondary-foreground">{name}</span>
                 {` ${tr(message.kind === 'question' ? 'cardDetail.asked' : 'cardDetail.answered')} `}
                 {labelFor(conversation, message.recipient)}

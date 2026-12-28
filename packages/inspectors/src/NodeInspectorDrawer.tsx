@@ -253,7 +253,7 @@ function renderNodeKindMetadata(
         <p className="text-xs text-muted-foreground">
           {t('inspector.inputPayload')}
         </p>
-        <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground">
+        <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground">
           {JSON.stringify(kind.Input.value, null, 2)}
         </pre>
       </div>
@@ -340,7 +340,7 @@ function renderNodeKindMetadata(
               {policy.until_data.map((predicate, index) => (
                 <li
                   key={`predicate-${String(index)}`}
-                  className="rounded-sm bg-muted px-2 py-1 font-mono text-[11px] tabular-nums text-foreground"
+                  className="rounded-sm bg-muted px-2 py-1 font-mono text-2xs tabular-nums text-foreground"
                 >
                   #{String(index)}: {formatDataPredicate(predicate)}
                 </li>
@@ -401,7 +401,7 @@ function StuckDetailsNotice(props: { readonly stuck: StuckDetails }): ReactEleme
   return (
     <div data-testid="inspector-stuck-details" className="space-y-1.5 rounded-md bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground">
       <p className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] font-medium text-status-warning">{t('inspector.stuck')}</span>
+        <span className="text-2xs font-medium text-status-warning">{t('inspector.stuck')}</span>
         <span data-testid="inspector-stuck-reason">
           {t(stuck.reason === 'silence' ? 'inspector.stuckSilence' : 'inspector.stuckRepeat')}
         </span>
@@ -564,7 +564,7 @@ export function NodeInspectorDrawer(
       {sameAgentTurnCount >= 2 ? (
         <span
           data-testid="same-agent-multi-turn-badge"
-          className="inline-flex h-5 items-center rounded-sm bg-status-warning/14 px-1.5 text-[11px] font-medium tabular-nums text-status-warning"
+          className="inline-flex h-5 items-center rounded-sm bg-status-warning/14 px-1.5 text-2xs font-medium tabular-nums text-status-warning"
         >
           {t('inspector.sameAgent', { n: sameAgentTurnCount })}
         </span>
@@ -645,7 +645,7 @@ export function NodeInspectorDrawer(
               data-testid="inspector-break-reason"
               className="flex flex-wrap items-center gap-2 rounded-md bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground"
             >
-              <span className="text-[11px] font-medium text-status-warning">
+              <span className="text-2xs font-medium text-status-warning">
                 {t('inspector.breakReason')}
               </span>
               <span className="font-mono tabular-nums">
@@ -807,7 +807,7 @@ export function NodeInspectorDrawer(
                             data-testid={`inspector-turn-task-output-${task.turn_id}`}
                             value={task.output_kind ?? ''}
                             onChange={(e): void => { updateTask({ output_kind: TURN_TASK_OUTPUT_KINDS.find((k) => k === e.currentTarget.value) ?? null }); }}
-                            className={`${FIELD_CLASS} h-7 w-28 text-[11px]`}
+                            className={`${FIELD_CLASS} h-7 w-28 text-2xs`}
                           >
                             <option value="">{t('inspector.default')}</option>
                             {TURN_TASK_OUTPUT_KINDS.map((kind) => (<option key={kind} value={kind}>{kind}</option>))}
@@ -820,7 +820,7 @@ export function NodeInspectorDrawer(
                           value={task.task_prompt ?? ''}
                           placeholder={t('inspector.overrideTaskFor', { step: stepTitle })}
                           onChange={(e): void => { updateTask({ task_prompt: e.currentTarget.value.length > 0 ? e.currentTarget.value : null }); }}
-                          className={`${FIELD_CLASS} h-auto w-full py-1.5 font-mono text-[11px]`}
+                          className={`${FIELD_CLASS} h-auto w-full py-1.5 font-mono text-2xs`}
                         />
                       </div>
                     );
@@ -878,7 +878,7 @@ export function NodeInspectorDrawer(
               {outputsJson !== null ? (
                 <pre
                   data-testid="inspector-raw-outputs"
-                  className="max-h-64 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground"
+                  className="max-h-64 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground"
                 >
                   {outputsJson}
                 </pre>
@@ -907,7 +907,7 @@ export function NodeInspectorDrawer(
     >
       <div className="space-y-4">
         {treePath !== undefined && treePath.length > 0 ? (
-          <nav aria-label={t('inspector.treePath')} data-testid="inspector-tree-path" className="truncate text-[11px] text-muted-foreground">
+          <nav aria-label={t('inspector.treePath')} data-testid="inspector-tree-path" className="truncate text-2xs text-muted-foreground">
             {treePath.join(' › ')}
           </nav>
         ) : null}

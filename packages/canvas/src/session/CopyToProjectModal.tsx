@@ -112,7 +112,7 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-muted-foreground">{tr('copyDocs.subfolder')}</span>
                 <input type="text" data-testid="copy-to-project-subdir-input" disabled={busy} value={subdir} onChange={(e) => { const v = e.target.value; changed(() => setSubdir(v)); }} className={FIELD_CLASS} />
-                {target.length === 0 ? <span data-testid="copy-to-project-subdir-hint" className="text-[11px] text-muted-foreground">{tr('copyDocs.subfolderHint')}</span> : null}
+                {target.length === 0 ? <span data-testid="copy-to-project-subdir-hint" className="text-2xs text-muted-foreground">{tr('copyDocs.subfolderHint')}</span> : null}
               </label>
             </div>
           )}
@@ -142,7 +142,7 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
           {existing !== null ? (
             <div data-testid="copy-to-project-overwrite" className="space-y-1 rounded-md bg-status-warning/14 px-3 py-2 text-xs text-foreground">
               <p>{tr(existing.length === 1 ? 'copyDocs.exists.one' : 'copyDocs.exists.other', { n: existing.length })}</p>
-              <ul className="font-mono text-[11px] text-muted-foreground">{existing.map((p) => <li key={p} className="truncate">{p}</li>)}</ul>
+              <ul className="font-mono text-2xs text-muted-foreground">{existing.map((p) => <li key={p} className="truncate">{p}</li>)}</ul>
             </div>
           ) : null}
           {error !== null ? <p data-testid="copy-to-project-error" className="text-xs text-status-error">{error}</p> : null}

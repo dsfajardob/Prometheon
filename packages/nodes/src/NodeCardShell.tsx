@@ -330,12 +330,12 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {isDisabled ? (
-            <Badge tone="neutral" testId={`node-card-disabled-badge-${nodeId}`} className="px-1.5 py-0 text-[11px]">
+            <Badge tone="neutral" testId={`node-card-disabled-badge-${nodeId}`} className="px-1.5 py-0 text-2xs">
               Disabled
             </Badge>
           ) : null}
           {zoomTier !== 'far' && compactTokensLabel !== null ? (
-            <span className="font-mono text-[11px] leading-none tabular-nums text-muted-foreground">
+            <span className="font-mono text-2xs leading-none tabular-nums text-muted-foreground">
               {compactTokensLabel}
             </span>
           ) : null}
@@ -353,18 +353,18 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
       </header>
 
       {zoomTier === 'middle' ? (
-        <div data-testid={`node-middle-summary-${nodeId}`} className="min-w-0 text-[11px] leading-4 text-muted-foreground">
-          {middleSlot ?? <Badge tone={kindBadgeTone} className="px-1.5 py-0 text-[11px]">{kindLabel}</Badge>}
+        <div data-testid={`node-middle-summary-${nodeId}`} className="min-w-0 text-2xs leading-4 text-muted-foreground">
+          {middleSlot ?? <Badge tone={kindBadgeTone} className="px-1.5 py-0 text-2xs">{kindLabel}</Badge>}
         </div>
       ) : null}
 
       {zoomTier === 'near' ? (
         <>
-          <div className="min-w-0 text-[11px] leading-4 text-muted-foreground">{children}</div>
+          <div className="min-w-0 text-2xs leading-4 text-muted-foreground">{children}</div>
           {runtime !== undefined ? (
             <>
               {trimmedError.length > 0 ? (
-                <p data-testid={`node-error-${nodeId}`} title={trimmedError} className="w-full truncate font-mono text-[11px] leading-4 text-status-error">
+                <p data-testid={`node-error-${nodeId}`} title={trimmedError} className="w-full truncate font-mono text-2xs leading-4 text-status-error">
                   {trimmedError}
                 </p>
               ) : null}

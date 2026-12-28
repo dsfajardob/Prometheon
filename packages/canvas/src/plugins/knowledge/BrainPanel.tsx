@@ -148,7 +148,7 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
         <div className="overflow-x-auto rounded-lg border border-border">
           <table className="w-full border-collapse text-left text-xs" data-testid="brain-state-table">
             <thead>
-              <tr className="border-b border-border bg-muted/50 text-[11px] font-medium text-muted-foreground">
+              <tr className="border-b border-border bg-muted/50 text-2xs font-medium text-muted-foreground">
                 <th className="px-3 py-2">{t('brain.col.name')}</th>
                 <th className="px-3 py-2">{t('brain.col.value')}</th>
                 <th className="px-3 py-2">{t('brain.col.writer')}</th>
@@ -162,10 +162,10 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
                   <td className="px-3 py-2 align-top font-mono font-medium text-card-foreground">
                     <div className="flex items-center gap-1.5">
                       <span>{row.name}</span>
-                      <span className="text-[10px] font-normal text-muted-foreground tabular-nums">#{row.snapshot.seq}</span>
+                      <span className="text-3xs font-normal text-muted-foreground tabular-nums">#{row.snapshot.seq}</span>
                     </div>
                   </td>
-                  <td className="max-w-xs px-3 py-2 align-top font-mono text-[11px] text-foreground">
+                  <td className="max-w-xs px-3 py-2 align-top font-mono text-2xs text-foreground">
                     <span className="block truncate" title={formatBrainValue(row.snapshot.value)}>{formatBrainValue(row.snapshot.value)}</span>
                   </td>
                   <td className="px-3 py-2 align-top text-muted-foreground">{formatBrainWriter(row.snapshot.actor)}</td>

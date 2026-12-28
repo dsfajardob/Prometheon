@@ -88,7 +88,7 @@ export function ShortcutKeys(props: { readonly keys: readonly string[]; readonly
   return (
     <span className="flex gap-1">
       {props.keys.map((key, i) => (
-        <kbd key={`${key}-${String(i)}`} className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+        <kbd key={`${key}-${String(i)}`} className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
           {key === 'Mod' ? props.mod : key}
         </kbd>
       ))}

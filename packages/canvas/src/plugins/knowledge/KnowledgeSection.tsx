@@ -249,7 +249,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
             </div>
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
               <div className="flex flex-col gap-1.5" data-testid="knowledge-gaps-unresolved">
-                <span className="text-[11px] font-medium text-muted-foreground">{t('knowledge.unresolved')} <span className="tabular-nums">({formatNumber(status.unresolved_links.length, locale)})</span></span>
+                <span className="text-2xs font-medium text-muted-foreground">{t('knowledge.unresolved')} <span className="tabular-nums">({formatNumber(status.unresolved_links.length, locale)})</span></span>
                 {status.unresolved_links.length === 0 ? <p className="text-xs text-muted-foreground">{t('knowledge.none')}</p> : (
                   <ul className="flex flex-col gap-1 text-xs">
                     {status.unresolved_links.map((item) => (
@@ -263,7 +263,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
                 )}
               </div>
               <div className="flex flex-col gap-1.5" data-testid="knowledge-gaps-orphans">
-                <span className="text-[11px] font-medium text-muted-foreground">{t('knowledge.orphans')} <span className="tabular-nums">({formatNumber(status.orphan_notes.length, locale)})</span></span>
+                <span className="text-2xs font-medium text-muted-foreground">{t('knowledge.orphans')} <span className="tabular-nums">({formatNumber(status.orphan_notes.length, locale)})</span></span>
                 {status.orphan_notes.length === 0 ? <p className="text-xs text-muted-foreground">{t('knowledge.none')}</p> : (
                   <ul className="flex flex-col gap-1 text-xs">
                     {status.orphan_notes.map((item) => (
@@ -277,7 +277,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
                 )}
               </div>
               <div className="flex flex-col gap-1.5" data-testid="knowledge-gaps-stale">
-                <span className="text-[11px] font-medium text-muted-foreground">{t('knowledge.stale')} <span className="tabular-nums">({formatNumber(status.stale_notes.length, locale)})</span></span>
+                <span className="text-2xs font-medium text-muted-foreground">{t('knowledge.stale')} <span className="tabular-nums">({formatNumber(status.stale_notes.length, locale)})</span></span>
                 {status.stale_notes.length === 0 ? <p className="text-xs text-muted-foreground">{t('knowledge.none')}</p> : (
                   <ul className="flex flex-col gap-1 text-xs">
                     {status.stale_notes.map((item) => (
@@ -296,7 +296,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
             <section className="flex flex-col gap-2 border-t border-border pt-3" data-testid="knowledge-notes-list">
               <div className="flex items-baseline justify-between gap-2">
                 <h4 className="text-xs font-semibold tracking-tight text-card-foreground">{t('knowledge.notes')}</h4>
-                <span className="text-[11px] text-muted-foreground">{t('knowledge.selectNote')}</span>
+                <span className="text-2xs text-muted-foreground">{t('knowledge.selectNote')}</span>
               </div>
               <ul className="divide-y divide-border">
                 {status.notes.map((note) => (
@@ -304,9 +304,9 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
                     <button type="button" data-testid={`knowledge-note-row-${note.id}`} onClick={(): void => { setSelectedNoteId(note.id); }} className="flex w-full items-center justify-between gap-3 py-2 text-left text-xs transition-colors hover:bg-accent/50">
                       <div className="min-w-0 flex-1">
                         <span className="font-medium text-card-foreground">{note.title}</span>
-                        <span className="ml-2 font-mono text-[11px] text-muted-foreground">{note.path}</span>
+                        <span className="ml-2 font-mono text-2xs text-muted-foreground">{note.path}</span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
+                      <div className="flex shrink-0 items-center gap-3 text-2xs text-muted-foreground tabular-nums">
                         <span>{t('knowledge.out', { n: formatNumber(note.outgoing_links.length, locale) })}</span>
                         <span>{t('knowledge.inCount', { n: formatNumber(note.backlinks.length, locale) })}</span>
                         <Network aria-hidden="true" className="size-3.5 text-muted-foreground" />

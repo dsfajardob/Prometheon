@@ -82,12 +82,12 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
         </Button>
       </div>
       {fields.length === 0 ? (
-        <p className="text-[11px] leading-4 text-muted-foreground">{emptyHint ?? t('ui.dataFields.emptyHint')}</p>
+        <p className="text-2xs leading-4 text-muted-foreground">{emptyHint ?? t('ui.dataFields.emptyHint')}</p>
       ) : (
         <div className="space-y-2">
           <div
             aria-hidden="true"
-            className="grid grid-cols-[minmax(0,1fr)_8.5rem_auto_auto] gap-2 text-[11px] font-medium text-muted-foreground @xl:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto]"
+            className="grid grid-cols-[minmax(0,1fr)_8.5rem_auto_auto] gap-2 text-2xs font-medium text-muted-foreground @xl:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto]"
           >
             <span>{t('ui.dataFields.nameHeader')}</span>
             <span>{t('ui.dataFields.typeHeader')}</span>

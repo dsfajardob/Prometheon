@@ -55,15 +55,15 @@ export function PinToggle(props: { readonly pinned: boolean; readonly name: stri
     <button
       type="button" data-testid={props.testId} aria-pressed={props.pinned} aria-label={label} title={label} onClick={props.onToggle}
       className={props.pinned
-        ? 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded text-foreground transition-colors hover:bg-sidebar-accent'
-        : 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded text-muted-foreground opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100'}
+        ? 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-foreground transition-colors hover:bg-sidebar-accent'
+        : 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-muted-foreground opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100'}
     >
       <Pin className="h-3 w-3" aria-hidden="true" />
     </button>
   );
 }
 
-const ROW_LINK = 'flex h-6 w-full cursor-pointer items-center gap-2 rounded px-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground';
+const ROW_LINK = 'flex h-6 w-full cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-2xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground';
 
 /** An expanded project row: its sessions (those still going on first) and its triggers. */
 export function ProjectRowDetail(props: {
@@ -111,7 +111,7 @@ export function ProjectRowDetail(props: {
           <span className="truncate">{trigger.name}</span>
         </button>
       ))}
-      {total === 0 && triggers.length === 0 ? <p className="px-1.5 py-1 text-[11px] text-muted-foreground/70">{t('shell.sidebar.noSessions')}</p> : null}
+      {total === 0 && triggers.length === 0 ? <p className="px-1.5 py-1 text-2xs text-muted-foreground/70">{t('shell.sidebar.noSessions')}</p> : null}
     </div>
   );
 }
@@ -226,7 +226,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
   return (
     <>
       <div className="flex h-6 items-center justify-between pr-0.5 pl-2.5">
-        <span className="text-[11px] font-medium text-muted-foreground/80">{t('shell.sidebar.projects')}</span>
+        <span className="text-2xs font-medium text-muted-foreground/80">{t('shell.sidebar.projects')}</span>
         <button
           type="button"
           data-testid="sidebar-all-workspaces-button"
@@ -253,7 +253,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
               onQueryChange(event.target.value);
             }}
             placeholder={t('shell.sidebar.search')}
-            className="h-7 w-full rounded-md border border-input bg-field pr-2 pl-6 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+            className="h-7 w-full rounded-md border border-input bg-field pr-2 pl-6 text-2xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
           />
         </div>
       ) : null}
@@ -265,7 +265,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
           onClick={(): void => {
             onOpenProject(null);
           }}
-          className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
         >
           <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="truncate">{t('shell.sidebar.openFolder')}</span>
@@ -292,7 +292,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                 onClick={(): void => {
                   useNavigationStore.getState().toggleExpandedProject(workspaceProject.id);
                 }}
-                className="mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                className="mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >
                 {expanded ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
               </button>
@@ -322,7 +322,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                       }
                       aria-hidden="true"
                     />
-                    <span className={workspaceProject.archived_at_utc_ms != null ? 'truncate text-[13px] font-medium text-muted-foreground' : 'truncate text-[13px] font-medium text-sidebar-foreground'}>
+                    <span className={workspaceProject.archived_at_utc_ms != null ? 'truncate text-mid font-medium text-muted-foreground' : 'truncate text-mid font-medium text-sidebar-foreground'}>
                       {workspaceProject.name}
                     </span>
                   </span>
@@ -331,8 +331,8 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                     data-testid={`workspace-switcher-git-${workspaceProject.id}`}
                     className={
                       hasGitBranch
-                        ? 'inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-muted-foreground'
-                        : 'inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-muted-foreground/70'
+                        ? 'inline-flex shrink-0 items-center gap-1 font-mono text-3xs text-muted-foreground'
+                        : 'inline-flex shrink-0 items-center gap-1 font-mono text-3xs text-muted-foreground/70'
                     }
                   >
                     {hasGitBranch ? (
@@ -360,7 +360,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
                 <span
                   data-testid={`workspace-switcher-root-${workspaceProject.id}`}
                   title={workspaceProject.root_path}
-                  className="block max-w-full truncate pl-6 font-mono text-[10px] text-muted-foreground/70"
+                  className="block max-w-full truncate pl-6 font-mono text-3xs text-muted-foreground/70"
                 >
                   {workspaceProject.root_path}
                 </span>
@@ -389,7 +389,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
         );
       })}
       {projects.length > 0 && shownProjects.length === 0 && normalizedQuery.length > 0 ? (
-        <p className="px-2.5 py-1.5 text-[11px] text-muted-foreground">{t('shell.sidebar.noMatch', { query: query.trim() })}</p>
+        <p className="px-2.5 py-1.5 text-2xs text-muted-foreground">{t('shell.sidebar.noMatch', { query: query.trim() })}</p>
       ) : null}
     </>
   );

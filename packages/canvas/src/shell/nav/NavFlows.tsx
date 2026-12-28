@@ -54,15 +54,15 @@ export function NavAgentLibrary(props: NavAgentLibraryProps): ReactElement | nul
       onClick={handleOpenGlobalAgentLibrary}
       className={
         activePage === 'agents'
-          ? 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-[13px] text-sidebar-foreground transition-colors hover:bg-sidebar-accent'
-          : 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+          ? 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-sidebar-foreground transition-colors hover:bg-sidebar-accent'
+          : 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
       }
     >
       <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="truncate">{t('shell.sidebar.agentLibrary')}</span>
       <span
         data-testid="sidebar-global-agent-count"
-        className="ml-auto text-[11px] leading-none tabular-nums text-muted-foreground/70"
+        className="ml-auto text-2xs leading-none tabular-nums text-muted-foreground/70"
       >
         {String(globalAgentCount)}
       </span>
@@ -93,7 +93,7 @@ export function NavFlows(props: NavFlowsProps): ReactElement | null {
   return (
     <>
       {shownFlows.length > 0 ? (
-        <div className="flex h-6 items-center pt-3 pl-2.5 text-[11px] font-medium text-muted-foreground/80">{t('shell.page.flows')}</div>
+        <div className="flex h-6 items-center pt-3 pl-2.5 text-2xs font-medium text-muted-foreground/80">{t('shell.page.flows')}</div>
       ) : null}
       {shownFlows.map((flow) => (
         <div key={flow.id} data-archived={flow.archived_at_utc_ms != null ? 'true' : 'false'} className="group flex items-center gap-0.5">
@@ -105,8 +105,8 @@ export function NavFlows(props: NavFlowsProps): ReactElement | null {
             }}
             className={
               activePage === 'flows' && flow.id === activeFlowId
-                ? 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md bg-primary/14 px-2.5 text-left text-[12px] font-medium text-foreground'
-                : 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                ? 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md bg-primary/14 px-2.5 text-left text-xs font-medium text-foreground'
+                : 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
             }
           >
             <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -141,7 +141,7 @@ export function NavShowArchived(props: NavShowArchivedProps): ReactElement | nul
       data-testid="sidebar-show-archived"
       aria-pressed={showArchived}
       onClick={(): void => { useNavigationStore.getState().setShowArchived(!showArchived); }}
-      className="mt-2 flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+      className="mt-2 flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-2xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
     >
       <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       {t(showArchived ? 'shell.sidebar.hideArchived' : 'shell.sidebar.showArchived')}

@@ -60,7 +60,7 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
         </h3>
         <span
           data-testid={`project-git-badge-${project.id}`}
-          className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+          className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
         >
           {hasGitBranch ? (
             <>
@@ -88,7 +88,7 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
             }}
           >
             <span>{t(isDeleting ? 'home.projects.removing' : 'home.projects.remove')}</span>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               {t('home.projects.filesStay')}
             </span>
           </DropdownMenuItem>
@@ -98,7 +98,7 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
       <p
         data-testid={`project-root-badge-${project.id}`}
         title={project.root_path}
-        className="truncate font-mono text-[11px] text-muted-foreground"
+        className="truncate font-mono text-2xs text-muted-foreground"
       >
         {project.root_path}
       </p>
@@ -173,14 +173,14 @@ export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
       {loading ? (
         <p
           data-testid="projects-loading"
-          className="text-[13px] text-muted-foreground"
+          className="text-mid text-muted-foreground"
         >
           {t('home.projects.loading')}
         </p>
       ) : projects.length === 0 ? (
         <p
           data-testid="projects-empty-state"
-          className="text-[13px] text-muted-foreground"
+          className="text-mid text-muted-foreground"
         >
           {t('home.projects.empty')}
         </p>

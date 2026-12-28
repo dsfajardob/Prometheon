@@ -281,7 +281,7 @@ function NodeReplacementPanelBody(
             </span>
           </span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono text-[11px] tabular-nums text-foreground">
+          <span className="font-mono text-2xs tabular-nums text-foreground">
             {t('nodeReplace.counts', { up: incidentCounts.upstream, down: incidentCounts.downstream })}
           </span>
         </div>
@@ -345,7 +345,7 @@ function NodeReplacementPanelBody(
             onClick={(): void => {
               setConfirmation(null);
             }}
-            className="rounded-sm text-[11px] font-medium text-status-success underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+            className="rounded-sm text-2xs font-medium text-status-success underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
             {t('nodeReplace.dismiss')}
           </button>
@@ -479,7 +479,7 @@ function NodeReplacementPanelBody(
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="truncate text-[11px] text-muted-foreground">
+                    <p className="truncate text-2xs text-muted-foreground">
                       {shownSubtitle(candidate)}
                     </p>
                   </div>
@@ -504,7 +504,7 @@ function NodeReplacementPanelBody(
                   </Button>
                 </div>
 
-                <div className="flex items-center gap-1.5 text-[11px] text-status-running">
+                <div className="flex items-center gap-1.5 text-2xs text-status-running">
                   <span className="font-mono tabular-nums">
                     {t('nodeReplace.preserved', { up: candidate.preservedUpstreamCount, down: candidate.preservedDownstreamCount })}
                   </span>
@@ -513,7 +513,7 @@ function NodeReplacementPanelBody(
                 {candidate.lostConfigWarnings.length > 0 ? (
                   <div
                     data-testid={`replace-lost-config-${candidate.candidateId}`}
-                    className="space-y-1 rounded-lg bg-status-warning/12 p-2.5 text-[11px] text-foreground"
+                    className="space-y-1 rounded-lg bg-status-warning/12 p-2.5 text-2xs text-foreground"
                   >
                     <div className="flex items-center gap-1.5 font-semibold text-status-warning">
                       <AlertTriangle
@@ -608,7 +608,7 @@ function NodeReplacementPanelBody(
                             </Badge>
                           ) : null}
                         </div>
-                        <p className="truncate text-[11px] text-muted-foreground">
+                        <p className="truncate text-2xs text-muted-foreground">
                           {shownSubtitle(candidate)}
                         </p>
                       </div>
@@ -624,7 +624,7 @@ function NodeReplacementPanelBody(
                       </button>
                     </div>
 
-                    <div className="space-y-1 rounded-lg bg-status-error/12 p-2.5 text-[11px] text-foreground">
+                    <div className="space-y-1 rounded-lg bg-status-error/12 p-2.5 text-2xs text-foreground">
                       <div className="flex items-center gap-1.5 font-semibold text-status-error">
                         <ShieldAlert
                           className="h-3.5 w-3.5 shrink-0"

@@ -157,7 +157,7 @@ function PauseChecklist(props: { readonly session: Session }): ReactElement {
   };
   const section = (title: string, rows: readonly PauseRow[]): ReactElement | null => rows.length === 0 ? null : (
     <div className="space-y-0.5">
-      <div className="px-1.5 text-[11px] font-medium text-muted-foreground">{title}</div>
+      <div className="px-1.5 text-2xs font-medium text-muted-foreground">{title}</div>
       {rows.map((row) => (
         <label key={row.key} className={PAUSE_ROW_CLASS}>
           <input type="checkbox" data-testid={`graph-pause-${row.key}`} checked={targets.some((t) => sameTarget(t, row.target))} onChange={() => { toggle(row.target); }} className="size-3.5 accent-primary" />
@@ -173,7 +173,7 @@ function PauseChecklist(props: { readonly session: Session }): ReactElement {
         <span className="tabular-nums">{targets.length > 0 || stepMode ? tr('graph.pauses.count', { n: stepMode ? tr('graph.pauses.everyStepShort') : targets.length }) : tr('graph.pauses')}</span>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-64 space-y-2 p-2.5">
-        <p className="px-1.5 text-[11px] text-muted-foreground">{tr('graph.pauses.hint')}</p>
+        <p className="px-1.5 text-2xs text-muted-foreground">{tr('graph.pauses.hint')}</p>
         <label className={PAUSE_ROW_CLASS}>
           <input type="checkbox" data-testid="graph-pause-every-step" checked={stepMode} onChange={() => { set(targets, !stepMode); }} className="size-3.5 accent-primary" />
           <span>{tr('graph.pauses.everyStep')}</span>
@@ -357,7 +357,7 @@ const GRAPH_FIT_VIEW_OPTIONS: FitViewOptions = {
 
 const TURNS_PER_ROW = 4;
 const HUD_BUTTON_CLASS =
-  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const SEGMENT_ACTIVE_CLASS =
@@ -873,7 +873,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               data.onInspectAgent(turn.id, agentKey);
             }
           }}
-          className={`w-full cursor-pointer text-left text-[10px] transition-colors hover:bg-accent/70 ${offRound ? 'opacity-50' : ''} ${
+          className={`w-full cursor-pointer text-left text-3xs transition-colors hover:bg-accent/70 ${offRound ? 'opacity-50' : ''} ${
             isLoopVariant
               ? 'min-w-0 rounded-md px-2 py-1.5'
               : 'rounded-lg px-2.5 py-1.5'
@@ -899,7 +899,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               renderAgentStatusIndicator(exec.status)
             )}
           </div>
-          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[9px] text-muted-foreground">
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-4xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">
             {liveInvocationId !== undefined ? <LiveNodeBadge key={liveInvocationId} sessionId={turn.session_id} invocationId={liveInvocationId} cards={data.live?.cards ?? []} shownCardIds={working?.cards.slice(0, MAX_CARD_CHIPS).map((card) => card.id)} fallback={exec.model_label} /> : exec.model_label}
             {!isLoopVariant && exec.duration_ms > 0
@@ -909,17 +909,17 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={t('graph.agentInTurn', { agent: exec.agent_name, turn: turn.title })} testId={`graph-inside-${turn.id}-${agentKey}`} recordedCount={liveInvocationId === undefined ? consultInfo?.subAgentCount : null} /> : null}
           </div>
           {offRound ? (
-            <span data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-[9px] text-muted-foreground">{t('graph.noCardThisRound')}</span>
+            <span data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-4xs text-muted-foreground">{t('graph.noCardThisRound')}</span>
           ) : null}
           {working !== undefined ? renderActiveCards(working, `${turn.id}-${agentKey}`) : null}
           {queueAhead?.[agentKey] !== undefined ? (
-            <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-[9px] text-muted-foreground">
+            <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-4xs text-muted-foreground">
               <Clock className="h-2.5 w-2.5 shrink-0" />
               <span className="truncate tabular-nums">{t('graph.queue', { n: queueAhead[agentKey] })}</span>
             </div>
           ) : null}
           {hasConsultCounts || (agentInvocationId !== undefined && data.onInspectInvocation !== undefined) ? (
-            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[9px]">
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-4xs">
               {hasConsultCounts ? (
                 <span data-testid={`graph-agent-consult-counts-${turn.id}-${agentKey}`} className="inline-flex items-center gap-1 tabular-nums text-muted-foreground">
                   <span data-testid={`graph-agent-asked-count-${turn.id}-${agentKey}`}>{t('graph.asked', { n: consultInfo.asked })}</span>
@@ -928,7 +928,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 </span>
               ) : <span />}
               {agentInvocationId !== undefined && data.onInspectInvocation !== undefined ? (
-                <button type="button" data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { e.stopPropagation(); }} className="inline-flex cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-[9px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
+                <button type="button" data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { e.stopPropagation(); }} className="inline-flex cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
               ) : null}
             </div>
           ) : null}
@@ -938,7 +938,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               data-consult-active={isConsultActive ? 'true' : undefined}
               className="mt-1.5 flex flex-wrap items-center gap-1"
             >
-              <span className="inline-flex shrink-0 items-center gap-0.5 text-[9px] font-medium text-status-accent">
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-4xs font-medium text-status-accent">
                 <MessageCircle className="h-2.5 w-2.5 shrink-0" />
                 {!isLoopVariant ? <span>{t('graph.canTalk')}</span> : null}
               </span>
@@ -977,7 +977,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                         data.onJumpToConsultTarget?.(turn.id, target);
                       }
                     }}
-                    className={`inline-flex max-w-[132px] cursor-pointer items-center gap-1 rounded-full px-1.5 py-px text-[9px] font-medium transition-colors ${
+                    className={`inline-flex max-w-[132px] cursor-pointer items-center gap-1 rounded-full px-1.5 py-px text-4xs font-medium transition-colors ${
                       isTargetActive
                         ? 'bg-status-accent/20 text-status-accent ring-1 ring-status-accent'
                         : isMatchedTarget
@@ -1054,18 +1054,18 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           {data.waitingToResume ? (
             <span
               data-testid={`graph-waiting-${turn.id}`}
-              className="shrink-0 rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[10px] font-medium text-status-warning"
+              className="shrink-0 rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-3xs font-medium text-status-warning"
             >
               {t('board.waitingToResume')}
             </span>
           ) : (
-            <span className="shrink-0 text-[10px] text-muted-foreground">
+            <span className="shrink-0 text-3xs text-muted-foreground">
               {formatTurnStatusLabel(turn.status)}
             </span>
           )}
         </div>
 
-        <div className="mt-1 truncate text-[10px] tabular-nums text-muted-foreground">
+        <div className="mt-1 truncate text-3xs tabular-nums text-muted-foreground">
           {turn.agents.length > 0
             ? `${String(doneAgents)}/${String(turn.agents.length)}`
             : turn.output_spec.requirement}
@@ -1076,12 +1076,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
         </div>
 
         {data.autoGate === true && !data.needsYou ? (
-          <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2.5 flex items-center gap-2 rounded-md bg-status-warning/10 px-2.5 py-2 text-[11px] text-status-warning">
+          <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2.5 flex items-center gap-2 rounded-md bg-status-warning/10 px-2.5 py-2 text-2xs text-status-warning">
             <Diamond aria-hidden="true" className="h-3.5 w-3.5 fill-status-warning/25" />
             <span>{t('graph.autoGate')}</span>
           </div>
         ) : turn.human_gate || data.needsYou ? (
-          <div data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-[11px] text-secondary-foreground">
+          <div data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-2xs text-secondary-foreground">
             <div className="flex items-center gap-2">
               <User className="h-3.5 w-3.5 text-status-warning" />
               <span>{t(data.needsYou ? 'palette.needsYou' : 'graph.waitsForYou')}</span>
@@ -1094,7 +1094,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           </div>
         ) : hasLoop ? (
           <div className="mt-2.5 rounded-lg border border-dashed border-border-strong bg-muted/50 p-2.5">
-            <div className="mb-2 flex items-center justify-between gap-2 text-[10px]">
+            <div className="mb-2 flex items-center justify-between gap-2 text-3xs">
               <div className="flex items-center gap-1.5 font-medium text-card-foreground">
                 <Repeat className="h-3 w-3 text-status-warning" />
                 <span>{turn.loop_label}</span>
@@ -1102,7 +1102,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                   <CheckCircle2 className="h-3 w-3 text-status-success" />
                 ) : null}
               </div>
-              <span className="text-[9px] tabular-nums text-muted-foreground">
+              <span className="text-4xs tabular-nums text-muted-foreground">
                 {turn.status === 'Done'
                   ? t('graph.doneCount', { done: doneAgents, total: turn.agents.length })
                   : formatTurnStatusLabel(turn.status)}
@@ -1111,7 +1111,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             <div className="flex items-center gap-0.5">
               <div
                 data-testid={`session-graph-loop-router-${turn.id}`}
-                className="flex shrink-0 items-center gap-0.5 rounded-md bg-card px-1.5 py-1 text-[10px] font-medium text-card-foreground shadow-card"
+                className="flex shrink-0 items-center gap-0.5 rounded-md bg-card px-1.5 py-1 text-3xs font-medium text-card-foreground shadow-card"
               >
                 <Repeat className="h-2.5 w-2.5 text-muted-foreground" />
                 <Play className="h-2.5 w-2.5 text-foreground" />
@@ -1130,7 +1130,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                   </div>
                 </>
               ) : (
-                <span className="ml-2 text-[10px] text-muted-foreground">
+                <span className="ml-2 text-3xs text-muted-foreground">
                   {t('graph.noAgents')}
                 </span>
               )}
@@ -1166,7 +1166,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 data-testid={`graph-handover-chip-${chip.childSessionId}`}
                 title={t('graph.handedBack', { name: chip.label })}
                 onClick={(e) => { e.stopPropagation(); data.onOpenHandover?.(chip.childSessionId); }}
-                className="nodrag inline-flex h-5 max-w-full cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="nodrag inline-flex h-5 max-w-full cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 text-3xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <span aria-hidden="true">⇢</span>
                 <span className="truncate">{t('graph.handover', { name: chip.label })}</span>
@@ -1212,7 +1212,7 @@ function sentBackWords(times: number): string {
 function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement {
   const more = working.cards.length - MAX_CARD_CHIPS;
   return (
-    <div data-testid={`graph-agent-cards-${key}`} className="mt-1 flex flex-wrap items-center gap-1 text-[9px] text-muted-foreground">
+    <div data-testid={`graph-agent-cards-${key}`} className="mt-1 flex flex-wrap items-center gap-1 text-4xs text-muted-foreground">
       <span data-testid={`graph-agent-card-count-${key}`}>
         <span className="tabular-nums">{trNow(working.cards.length === 1 ? 'graph.cards.one' : 'plan.chainCards', { n: working.cards.length })}</span>
       </span>
@@ -2789,7 +2789,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         >
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="text-[11px] text-muted-foreground">
+              <tr className="text-2xs text-muted-foreground">
                 <th className="px-3 py-2 font-medium">{tr('glossary.turn.label')}</th>
                 <th className="px-3 py-2 font-medium">{tr('glossary.round.label')}</th>
                 <th className="px-3 py-2 font-medium">{tr('workspacePages.col.status')}</th>
@@ -2867,17 +2867,17 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   {inspectedTurn.title}
                 </span>
                 <span
-                  className={`rounded-sm px-1.5 py-0.5 text-[11px] font-medium ${getTurnStatusBadgeClass(inspectedTurn.status)}`}
+                  className={`rounded-sm px-1.5 py-0.5 text-2xs font-medium ${getTurnStatusBadgeClass(inspectedTurn.status)}`}
                 >
                   {formatTurnStatusLabel(inspectedTurn.status)}
                 </span>
                 {inspectedTurn.round > 0 ? (
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                  <span className="text-2xs tabular-nums text-muted-foreground">
                     {tr('session.round', { round: inspectedTurn.round })}
                   </span>
                 ) : null}
               </div>
-              <div className="text-[11px] tabular-nums text-muted-foreground">
+              <div className="text-2xs tabular-nums text-muted-foreground">
                 {formatTurnOutputExpectation(inspectedTurn.output_spec)}{' '}
                 &middot; {tr(inspectedTurn.outputs.length === 1 ? 'graph.outputs.one' : 'graph.outputs.other', { n: inspectedTurn.outputs.length })} &middot;{' '}
                 {tr(inspectedTurn.agents.length === 1 ? 'plans.count.agent.one' : 'plans.count.agent.other', { n: inspectedTurn.agents.length })}
@@ -2924,7 +2924,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     onClick={() => {
                       handleInspectAgent(inspectedTurn.id, agentKey);
                     }}
-                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
+                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-2xs font-medium transition-colors ${
                       isSelected
                         ? 'bg-primary/14 text-foreground'
                         : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
@@ -2951,26 +2951,26 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     <span className="text-xs font-semibold text-foreground">
                       {resolvedSelectedAgent.agent_name}
                     </span>
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
+                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs text-secondary-foreground">
                       {resolvedSelectedAgent.agent_role}
                     </span>
                     {selectedAgentTurnCount >= 2 ? (
                       <span
                         data-testid="session-graph-same-agent-badge"
-                        className="rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-status-warning"
+                        className="rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-status-warning"
                       >
                         {tr('graph.sameAgent', { n: selectedAgentTurnCount })}
                       </span>
                     ) : null}
                   </div>
                   <span
-                    className={`rounded-sm px-1.5 py-0.5 text-[11px] font-medium ${getTurnStatusBadgeClass(resolvedSelectedAgent.status)}`}
+                    className={`rounded-sm px-1.5 py-0.5 text-2xs font-medium ${getTurnStatusBadgeClass(resolvedSelectedAgent.status)}`}
                   >
                     {formatTurnStatusLabel(resolvedSelectedAgent.status)}
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1 font-mono text-foreground">
                     <Cpu className="size-3 text-muted-foreground" />
                     {resolvedSelectedAgent.model_label}
@@ -3004,14 +3004,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 {resolvedSelectedAgent.note !== null &&
                 resolvedSelectedAgent.note !== undefined &&
                 resolvedSelectedAgent.note.trim().length > 0 ? (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     {resolvedSelectedAgent.note}
                   </p>
                 ) : null}
 
                 {resolvedSelectedAgent.consult_targets.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-status-accent">
+                    <span className="inline-flex items-center gap-1 text-2xs font-medium text-status-accent">
                       <MessageCircle className="size-3" />
                       {`${tr('graph.canTalk')}:`}
                     </span>
@@ -3029,7 +3029,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                           onClick={() => {
                             handleJumpToConsultTarget(inspectedTurn.id, target);
                           }}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-status-accent/14 px-2 py-0.5 text-[11px] font-medium text-status-accent transition-colors hover:bg-status-accent/22"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-status-accent/14 px-2 py-0.5 text-2xs font-medium text-status-accent transition-colors hover:bg-status-accent/22"
                         >
                           <span>{target}</span>
                           <ArrowRight className="size-2.5" />
@@ -3039,7 +3039,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                         <span
                           key={target}
                           data-testid={`graph-consult-target-${target}`}
-                          className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground"
+                          className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 text-2xs text-muted-foreground"
                         >
                           {target}
                         </span>
@@ -3061,18 +3061,18 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                           <span className="font-medium text-foreground">
                             {output.label}
                           </span>
-                          <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[10px] text-secondary-foreground">
+                          <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">
                             {output.kind}
                           </span>
                         </div>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        <p className="mt-0.5 text-2xs text-muted-foreground">
                           {output.summary}
                         </p>
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     {tr('graph.noOutputs')}
                   </p>
                 )}
@@ -3090,11 +3090,11 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                       <span className="font-medium text-foreground">
                         {output.label}
                       </span>
-                      <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[10px] text-secondary-foreground">
+                      <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-3xs text-secondary-foreground">
                         {output.kind}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    <p className="mt-0.5 text-2xs text-muted-foreground">
                       {output.summary}
                     </p>
                   </li>

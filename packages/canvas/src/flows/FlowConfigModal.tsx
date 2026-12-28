@@ -245,7 +245,7 @@ export function FlowConfigModal(
               {t('flows.config.title')}
             </h2>
             {bundle !== null ? (
-              <p data-testid="flow-config-bundle-note" title={bundle.error ?? undefined} className="truncate text-[11px] tabular-nums text-muted-foreground">
+              <p data-testid="flow-config-bundle-note" title={bundle.error ?? undefined} className="truncate text-2xs tabular-nums text-muted-foreground">
                 {bundle.bundle !== null
                   ? t(bundle.bundle.flows.length === 2 ? 'flows.config.bundle.one' : 'flows.config.bundle.other', { count: formatNumber(bundle.bundle.flows.length - 1, locale) })
                   : t('flows.config.bundleFailed', { error: bundle.error ?? '' })}
@@ -253,7 +253,7 @@ export function FlowConfigModal(
             ) : configDocument !== null ? (
               <p
                 title={`${configDocument.file_path} → ${configDocument.engine_class}`}
-                className="truncate font-mono text-[11px] text-muted-foreground"
+                className="truncate font-mono text-2xs text-muted-foreground"
               >
                 {`${configDocument.file_path} → ${configDocument.engine_class}`}
               </p>
@@ -327,7 +327,7 @@ export function FlowConfigModal(
                       data-testid={`flow-config-secret-warning-${String(idx)}`}
                       className="flex flex-wrap items-center gap-1.5 text-xs"
                     >
-                      <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                      <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
                         {warning.location}
                       </code>
                       <Badge tone="warning">{warning.pattern_id}</Badge>
@@ -345,7 +345,7 @@ export function FlowConfigModal(
                         event.currentTarget.checked ? currentExportKey : null,
                       );
                     }}
-                    className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring"
+                    className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-ring"
                   />
                   <span>{t('flows.config.secretAck')}</span>
                 </label>
@@ -358,7 +358,7 @@ export function FlowConfigModal(
           {exportJson !== null ? (
             <pre
               data-testid="flow-config-json-content"
-              className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground"
+              className="font-mono text-2xs leading-relaxed whitespace-pre-wrap break-words text-foreground"
             >
               {exportJson}
             </pre>

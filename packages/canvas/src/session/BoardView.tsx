@@ -73,7 +73,7 @@ import { AllBoardsView, BoardScopeToggle, CardChildHistory, useNestedBoards } fr
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
 
-const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-[11px] leading-4 tabular-nums';
+const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-2xs leading-4 tabular-nums';
 
 /** Why a card moved, in the words a person uses; a new reason fails the build until it has words. */
 export function moveReasonWords(reason: CardMoveReason): string {
@@ -441,7 +441,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
     });
   };
   const backlogErrorLine = (key: string): ReactElement | null => (backlogError?.key === key ? (
-    <p role="alert" data-testid={`board-backlog-error-${key}`} className="mt-1.5 text-[11px] text-status-error">
+    <p role="alert" data-testid={`board-backlog-error-${key}`} className="mt-1.5 text-2xs text-status-error">
       {formatRefusal(backlogError.text)}
       {backlogError.text.detail !== null ? <span className="block text-muted-foreground">{backlogError.text.detail}</span> : null}
     </p>
@@ -713,7 +713,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
             onClick={() => {
               useSessionStore.getState().clearError();
             }}
-            className="shrink-0 text-[11px] font-medium text-status-error underline hover:opacity-80"
+            className="shrink-0 text-2xs font-medium text-status-error underline hover:opacity-80"
           >
             {t('ui.common.dismiss')}
           </button>
@@ -752,7 +752,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           data-testid="board-empty-state"
           className="flex flex-wrap items-center gap-x-3 gap-y-2"
         >
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('board.empty')}
           </p>
           {cardProducingTurn !== undefined ? (
@@ -850,7 +850,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums text-muted-foreground">
                           {selectGate !== null && card.column === 'Backlog' && card.chat_draft !== true ? (
                             <input
                               type="checkbox"
@@ -879,7 +879,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       {card.acceptance_criteria !== null &&
                       card.acceptance_criteria !== undefined &&
                       card.acceptance_criteria.trim().length > 0 ? (
-                        <details className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
+                        <details className="mt-1.5 text-2xs leading-snug text-muted-foreground">
                           <summary className="cursor-pointer tabular-nums">{acceptanceCount(card.acceptance_criteria)}</summary>
                           <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
                         </details>
@@ -887,13 +887,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       <CardChildHistory code={card.code} runs={nested.runsByCard.get(card.code)} open={focusedCode === card.code} />
 
                       {showMove ? (
-                        <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">
+                        <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-2xs leading-snug">
                           <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{moveReasonWords(reason)}</p>
                           {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
                           {reason === 'merge_blocked' ? <p className="text-muted-foreground">{t('board.mergeRetried')}</p> : null}
                         </div>
                       ) : reason !== null && lastMoveAddsSomething(reason, move?.comment ?? null) ? (
-                        <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
+                        <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-2xs leading-snug text-muted-foreground">
                           {moveReasonWords(reason)}{move?.comment != null ? ` · ${move.comment}` : ''}
                         </p>
                       ) : null}
@@ -976,7 +976,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       {loop !== null || age !== null || card.assigned_agent_name != null ? (
-                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
                           {/* A live line takes a row of its own: beside the loop it had room for one word. */}
                           <LiveActivityLine sessionId={session.id} invocationId={light.tone === 'running' ? runningInvocationOf(running, { cardId: card.id }) : null} widthClassName="basis-full" withAction={false}>
                             <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
@@ -1020,7 +1020,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       {card.pending_chat_return != null && card.column !== 'Backlog' && card.column !== 'Done' ? (
                         <div
                           data-testid={`board-chat-return-request-${card.code}`}
-                          className="mt-2 space-y-1.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-2.5 py-2 text-[11px] leading-snug"
+                          className="mt-2 space-y-1.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-2.5 py-2 text-2xs leading-snug"
                         >
                           <p className="font-medium text-foreground">
                             {t('board.chatReturn', { backlog: t('board.column.backlog') })}
@@ -1126,7 +1126,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           </ActionMenu>
                         ) : null}
                       </div>
-                      {mergeError?.cardId === card.id ? <p role="alert" data-testid={`board-retry-merge-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{mergeError.text}</p> : null}
+                      {mergeError?.cardId === card.id ? <p role="alert" data-testid={`board-retry-merge-error-${card.code}`} className="mt-1.5 text-2xs text-status-error">{mergeError.text}</p> : null}
                       {backlogErrorLine(card.id)}
                     </div>
                   );

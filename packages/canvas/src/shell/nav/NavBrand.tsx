@@ -18,7 +18,7 @@ export function NavBrand(props: NavSectionProps): ReactElement {
   return (
     <div className="flex min-w-0 items-center gap-2">
       {mark}
-      <span className="truncate text-[13px] font-semibold tracking-tight text-sidebar-foreground">
+      <span className="truncate text-mid font-semibold tracking-tight text-sidebar-foreground">
         Prometheon
       </span>
     </div>

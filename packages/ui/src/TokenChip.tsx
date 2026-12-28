@@ -35,7 +35,7 @@ export function TokenChip(props: TokenChipProps): ReactElement {
       {...part('token-chip')}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       title={breakdownTitle}
-      className="inline-flex items-center gap-1.5 rounded-sm bg-secondary/70 px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-muted-foreground"
+      className="inline-flex items-center gap-1.5 rounded-sm bg-secondary/70 px-2 py-0.5 font-mono text-2xs leading-4 tabular-nums text-muted-foreground"
     >
       {compact ? (
         <span className="font-semibold text-foreground">

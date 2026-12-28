@@ -17,7 +17,7 @@ function ModelList(props: { readonly title: string; readonly models: readonly st
     <div data-testid={props.testId} className="flex flex-col gap-1.5">
       <span className="text-xs font-medium text-foreground">{props.title} <span className="tabular-nums text-muted-foreground">{props.models.length}</span></span>
       {props.models.length === 0
-        ? <span className="text-[11px] text-muted-foreground">{t('localModels.noneListed')}</span>
+        ? <span className="text-2xs text-muted-foreground">{t('localModels.noneListed')}</span>
         : <ul className="flex flex-wrap gap-1.5">{props.models.map((id) => <li key={id}><Badge tone="neutral">{id}</Badge></li>)}</ul>}
     </div>
   );

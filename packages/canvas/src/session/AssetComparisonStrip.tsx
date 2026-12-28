@@ -118,7 +118,7 @@ function SideCell(props: {
           <img src={thumb} alt={record.relative_path} loading="lazy" className="h-full w-full object-cover" />
         ) : (
           <>
-            <span className="text-[11px]">{formatAssetKindLabel(record.file.kind)}</span>
+            <span className="text-2xs">{formatAssetKindLabel(record.file.kind)}</span>
             <a href={contentUrl} download={record.file.filename} data-testid={`${testId}-download`}>
               <Badge>{tr('handover.download')}</Badge>
             </a>
@@ -130,7 +130,7 @@ function SideCell(props: {
         <span data-testid={`${testId}-way`} className="text-muted-foreground">
           {asset.way !== null ? formatAssetWay(asset.way) : tr('assetCompare.noWay')}
         </span>
-        <span data-testid={`${testId}-figures`} className="text-[11px] tabular-nums text-muted-foreground" title={tr('assetCompare.figuresHint')}>
+        <span data-testid={`${testId}-figures`} className="text-2xs tabular-nums text-muted-foreground" title={tr('assetCompare.figuresHint')}>
           {figuresOf(asset)}
         </span>
       </div>
@@ -180,7 +180,7 @@ export function AssetComparisonStrip(props: AssetComparisonStripProps): ReactEle
         <p className="text-xs text-muted-foreground">{tr('assetCompare.none')}</p>
       ) : (
         <>
-          <p data-testid="asset-comparison-counts" className="text-[11px] tabular-nums text-muted-foreground">
+          <p data-testid="asset-comparison-counts" className="text-2xs tabular-nums text-muted-foreground">
             {tr('assetCompare.counts', { both, onlyLeft, left: left.title, onlyRight, right: right.title })}
           </p>
           {pairs.map((pair, i) => (

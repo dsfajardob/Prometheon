@@ -564,7 +564,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
           <div className="flex items-center gap-2.5">
             <span
               data-testid="toolbar-graph-counts"
-              className="font-mono text-[11px] tabular-nums text-muted-foreground"
+              className="font-mono text-2xs tabular-nums text-muted-foreground"
             >
               {`${count(nodeCount, 'flows.nodes.one', 'flows.nodes.other')} · ${count(edgeCount, 'flowGraph.toolbar.edges.one', 'flowGraph.toolbar.edges.other')}`}
             </span>

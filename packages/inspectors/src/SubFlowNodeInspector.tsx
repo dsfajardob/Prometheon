@@ -26,7 +26,7 @@ function Section(props: { readonly title: string; readonly hint?: string; readon
     <section data-testid={props.testId} className="space-y-2">
       <div className="space-y-0.5">
         <h3 className="text-xs font-medium text-foreground">{props.title}</h3>
-        {props.hint !== undefined ? <p className="text-[11px] text-muted-foreground">{props.hint}</p> : null}
+        {props.hint !== undefined ? <p className="text-2xs text-muted-foreground">{props.hint}</p> : null}
       </div>
       {props.children}
     </section>
@@ -145,7 +145,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
               value={template} rows={4} ariaLabel={t('subflowInspector.asked')} testId="subflow-inspector-input-template"
               onChange={(e): void => { update({ input_template: e.currentTarget.value.length > 0 ? e.currentTarget.value : null }); }}
             />
-            <p data-testid="subflow-inspector-input-count" className={cn('text-right text-[11px] tabular-nums', templateChars > SUBFLOW_INPUT_TEMPLATE_MAX_CHARS ? 'text-status-error' : 'text-muted-foreground')}>
+            <p data-testid="subflow-inspector-input-count" className={cn('text-right text-2xs tabular-nums', templateChars > SUBFLOW_INPUT_TEMPLATE_MAX_CHARS ? 'text-status-error' : 'text-muted-foreground')}>
               {`${String(templateChars)} / ${String(SUBFLOW_INPUT_TEMPLATE_MAX_CHARS)}`}
             </p>
           </Section>
@@ -208,7 +208,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
           <label className="flex cursor-pointer items-center justify-between gap-3">
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="font-medium text-foreground">{t('subflowInspector.skipSpec')}</span>
-              <span className="text-[11px] text-muted-foreground">{t('subflowInspector.skipSpecHint')}</span>
+              <span className="text-2xs text-muted-foreground">{t('subflowInspector.skipSpecHint')}</span>
             </span>
             <input type="checkbox" role="switch" checked={sub.skip_spec_if_card_is_spec === true} data-testid="subflow-inspector-skip-spec"
               onChange={(e): void => { update({ skip_spec_if_card_is_spec: e.currentTarget.checked ? true : null }); }} className="size-3.5 shrink-0 accent-primary" />
@@ -220,7 +220,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
                 const value = limits[f.key];
                 return (
                   <label key={f.key} className="space-y-1">
-                    <span className="block text-[11px] text-muted-foreground">{t(f.label)}</span>
+                    <span className="block text-2xs text-muted-foreground">{t(f.label)}</span>
                     <Input type="number" min={1} value={value == null ? '' : String(Math.round(value / f.scale))} ariaLabel={t('subflowInspector.limitInside', { name: t(f.label) })}
                       className="w-full font-mono tabular-nums" testId={`subflow-limit-${f.key}`}
                       onChange={(e): void => { setLimit(f.key, f.scale, e.currentTarget.value); }} />

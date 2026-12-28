@@ -40,7 +40,7 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
           <span className="text-xs font-semibold text-foreground">{t('flowGraph.validation.title')}</span>
           <Badge tone={errors.length > 0 ? 'danger' : 'neutral'} testId="validation-panel-error-count" className="tabular-nums">{count(errors.length, 'errors')}</Badge>
           <Badge tone={warnings.length > 0 ? 'warning' : 'neutral'} testId="validation-panel-warning-count" className="tabular-nums">{count(warnings.length, 'warnings')}</Badge>
-          {isValidating ? <span className="text-[10px] text-muted-foreground">{t('flowGraph.validation.checking')}</span> : null}
+          {isValidating ? <span className="text-3xs text-muted-foreground">{t('flowGraph.validation.checking')}</span> : null}
         </div>
         <button type="button" data-testid="flow-validation-panel-close" aria-label={t('flowGraph.validation.close')} onClick={onClose} className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -69,10 +69,10 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge tone={isErr ? 'danger' : 'warning'}>{t(isErr ? 'flowGraph.validation.error' : 'flowGraph.validation.warning')}</Badge>
-                        {target !== null ? <span className="truncate font-medium text-[11px] text-foreground">{target}</span> : null}
-                        <span className="font-mono text-[10px] text-muted-foreground">{d.code}</span>
+                        {target !== null ? <span className="truncate font-medium text-2xs text-foreground">{target}</span> : null}
+                        <span className="font-mono text-3xs text-muted-foreground">{d.code}</span>
                       </div>
-                      <span className="text-[11px] leading-4 text-foreground">{diagnosticText(d, findings, { nodes })}</span>
+                      <span className="text-2xs leading-4 text-foreground">{diagnosticText(d, findings, { nodes })}</span>
                     </div>
                   </button>
                 </li>

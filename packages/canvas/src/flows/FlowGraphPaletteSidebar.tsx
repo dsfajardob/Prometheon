@@ -490,21 +490,21 @@ export function FlowGraphPaletteSidebar(
                 <span className="truncate text-xs font-medium text-sidebar-foreground">
                   {agent.name}
                 </span>
-                <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
+                <span className="shrink-0 font-mono text-3xs text-muted-foreground">
                   {outputKind}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-1.5">
                 <p
                   title={runtimeSummary}
-                  className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/85"
+                  className="min-w-0 truncate font-mono text-3xs text-muted-foreground/85"
                 >
                   {runtimeSummary}
                 </p>
                 {usedTurnCount > 0 ? (
                   <span
                     data-testid={`palette-agent-turns-${agent.id}`}
-                    className="shrink-0 text-[9.5px] tabular-nums text-muted-foreground"
+                    className="shrink-0 text-3xs tabular-nums text-muted-foreground"
                   >
                     {usedTurnCount === 1
                       ? t('palette.inSteps.one', { n: usedTurnCount })
@@ -577,7 +577,7 @@ export function FlowGraphPaletteSidebar(
       <section aria-label={t('palette.nodesAria')} className="space-y-1">
         <div className="flex items-center justify-between px-2">
           <h2 className="text-xs font-medium text-muted-foreground">{t('palette.nodes')}</h2>
-          <span className="text-[11px] text-muted-foreground/70">
+          <span className="text-2xs text-muted-foreground/70">
             {t('palette.dragOrClick')}
           </span>
         </div>
@@ -607,7 +607,7 @@ export function FlowGraphPaletteSidebar(
                   <div className="truncate text-xs font-medium text-sidebar-foreground">
                     {t(option.label)}
                   </div>
-                  <div className="truncate text-[10px] text-muted-foreground">
+                  <div className="truncate text-3xs text-muted-foreground">
                     {t(option.subtitle)}
                   </div>
                 </div>
@@ -628,7 +628,7 @@ export function FlowGraphPaletteSidebar(
       >
         <div className="flex items-baseline gap-2 px-2">
           <h2 className="text-xs font-medium text-muted-foreground">{t('palette.agents')}</h2>
-          <span className="text-[11px] tabular-nums text-muted-foreground/70">
+          <span className="text-2xs tabular-nums text-muted-foreground/70">
             {String(availableAgents.length)}
           </span>
         </div>
@@ -654,7 +654,7 @@ export function FlowGraphPaletteSidebar(
         <div className="space-y-2 pb-2">
           {cliHarnesses.length > 0 ? (
             <div className="space-y-0.5">
-              <div className="px-2 pt-1 text-[11px] text-muted-foreground/80">
+              <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
                 {t('palette.cliHarnesses')}
               </div>
               <div>
@@ -665,7 +665,7 @@ export function FlowGraphPaletteSidebar(
 
           {roleAndCustomAgents.length > 0 ? (
             <div className="space-y-0.5">
-              <div className="px-2 pt-1 text-[11px] text-muted-foreground/80">
+              <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
                 {t('palette.roleAgents')}
               </div>
               <div>
@@ -676,7 +676,7 @@ export function FlowGraphPaletteSidebar(
 
           {pluginGroups.map((group) => (
             <div key={group.pluginId} data-testid={`palette-plugin-group-${group.pluginId}`} className="space-y-0.5">
-              <div className="truncate px-2 pt-1 text-[11px] text-muted-foreground/80">
+              <div className="truncate px-2 pt-1 text-2xs text-muted-foreground/80">
                 {group.title}
               </div>
               <div>
@@ -686,7 +686,7 @@ export function FlowGraphPaletteSidebar(
           ))}
 
           {filteredAgents.length === 0 ? (
-            <p className="px-2 py-2 text-[13px] text-muted-foreground">
+            <p className="px-2 py-2 text-mid text-muted-foreground">
               {availableAgents.length === 0
                 ? t('palette.noAgents')
                 : t('palette.noMatch', { query: searchQuery.trim() })}

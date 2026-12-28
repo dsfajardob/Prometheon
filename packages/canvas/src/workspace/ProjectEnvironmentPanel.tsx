@@ -97,7 +97,7 @@ function NameList(props: {
       <div className="flex min-h-7 flex-wrap items-center gap-1.5">
         <span className="w-20 shrink-0 text-xs text-muted-foreground">{label}</span>
         {names.map((name) => (
-          <span key={name} className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-1.5 font-mono text-[11px] text-secondary-foreground">
+          <span key={name} className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-1.5 font-mono text-2xs text-secondary-foreground">
             {name}
             <button type="button" disabled={disabled} aria-label={t('env.removeFrom', { name, list: label.toLowerCase() })} data-testid={`${id}-remove-${name}`} onClick={(): void => { onChange(names.filter((n) => n !== name)); }} className={QUIET_CONTROL}>
               <X className="size-3" aria-hidden="true" />
@@ -350,7 +350,7 @@ export function EnvironmentStartLine(props: {
   if (preview === null || (preview.held_back_count === 0 && known.length === 0)) return null;
   const byCli = [...new Set(known.map((c) => c.harness_id))].map((id) => ({ id, names: known.filter((c) => c.harness_id === id).map((c) => c.name) }));
   return (
-    <p data-testid="new-session-environment" className="text-[11px] text-muted-foreground">
+    <p data-testid="new-session-environment" className="text-2xs text-muted-foreground">
       {preview.strict_mode ? `${t('env.strict')}: ` : ''}
       <span className="tabular-nums">{formatNumber(preview.held_back_count, locale)}</span>
       {` ${t('env.ofYours')}`}

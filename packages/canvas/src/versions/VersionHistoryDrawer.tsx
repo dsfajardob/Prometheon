@@ -348,7 +348,7 @@ export function VersionHistoryDrawer(
                               {`v${String(ver.revision)}`}
                             </Badge>
                             {isLatest ? (
-                              <span className="text-[11px] font-medium text-status-running">
+                              <span className="text-2xs font-medium text-status-running">
                                 {t('versionHistory.current')}
                               </span>
                             ) : null}
@@ -356,13 +356,13 @@ export function VersionHistoryDrawer(
                             ver.restored_from !== null ? (
                               <span
                                 data-testid={`version-restored-from-${String(ver.revision)}`}
-                                className="text-[11px] tabular-nums text-status-accent"
+                                className="text-2xs tabular-nums text-status-accent"
                               >
                                 {t('versionHistory.restoredFrom', { n: ver.restored_from })}
                               </span>
                             ) : null}
                           </div>
-                          <time className="text-[11px] tabular-nums text-muted-foreground">
+                          <time className="text-2xs tabular-nums text-muted-foreground">
                             {formatVersionTimestamp(ver.saved_at_utc_ms)}
                           </time>
                         </div>
@@ -466,7 +466,7 @@ export function VersionHistoryDrawer(
                       className="rounded-lg border border-border bg-card p-2.5"
                     >
                       <div className="mb-2 flex items-center justify-between gap-2">
-                        <code className="truncate font-mono text-[11px] font-medium text-foreground">
+                        <code className="truncate font-mono text-2xs font-medium text-foreground">
                           {entry.field}
                         </code>
                       </div>
@@ -479,10 +479,10 @@ export function VersionHistoryDrawer(
                               : 'border-border bg-muted/30',
                           )}
                         >
-                          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          <div className="mb-1 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
                             {t('mediaCompare.before')}
                           </div>
-                          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                          <pre className="whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
                             {entry.before ?? '—'}
                           </pre>
                         </div>
@@ -494,10 +494,10 @@ export function VersionHistoryDrawer(
                               : 'border-border bg-muted/30',
                           )}
                         >
-                          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          <div className="mb-1 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
                             {t('mediaCompare.after')}
                           </div>
-                          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                          <pre className="whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
                             {entry.after ?? '—'}
                           </pre>
                         </div>

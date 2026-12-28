@@ -626,7 +626,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     const canBelow = onLoadLines !== undefined && last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
     return (
-      <div className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-[11px] leading-5">
+      <div className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-2xs leading-5">
         <div className={mode === 'unified' ? 'w-max min-w-full' : undefined}>
           {merged.map((m, i) => renderHunk(file, extra, merged, buckets, m, i))}
         </div>
@@ -661,13 +661,13 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             const heading = dir !== '' && (before === undefined || dirOf(before.path) !== dir) ? dir : null;
             const [mark, tone] = STATUS_MARK[file.status];
             return [
-              heading !== null ? <li key={`dir:${dir}`} className="truncate pt-2 font-mono text-[11px] text-muted-foreground"><bdi>{dir}</bdi>/</li> : null,
+              heading !== null ? <li key={`dir:${dir}`} className="truncate pt-2 font-mono text-2xs text-muted-foreground"><bdi>{dir}</bdi>/</li> : null,
               <li key={file.path}>
                 <Button variant="ghost" size="xs" className={current === file.path ? 'w-full bg-accent text-accent-foreground' : 'w-full'} title={file.path} onClick={(): void => { goTo(files.indexOf(file)); }}>
                   <span className="flex w-full min-w-0 items-center gap-2">
                     <span className={`font-mono ${tone}`} title={file.status}>{mark}</span>
                     <span className={`truncate text-left ${file.viewed ? 'text-muted-foreground' : ''}`}><bdi>{file.path.slice(slash + 1)}</bdi></span>
-                    <span className="ml-auto text-[11px]">{counts(file.insertions, file.deletions)}</span>
+                    <span className="ml-auto text-2xs">{counts(file.insertions, file.deletions)}</span>
                   </span>
                 </Button>
               </li>,
@@ -726,7 +726,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                   <Button variant="ghost" size="icon-sm" ariaLabel={t('cardDiff.copyPath', { path: listed.path })} onClick={(): void => { navigator.clipboard?.writeText(listed.path).catch(() => undefined); }}>
                     <Copy />
                   </Button>
-                  <span className="text-[11px]">{counts(listed.insertions, listed.deletions)}</span>
+                  <span className="text-2xs">{counts(listed.insertions, listed.deletions)}</span>
                   {!open && fileComments.length > 0 ? (
                     <span data-testid={`collapsed-comment-count-${listed.path}`} className="tabular-nums text-muted-foreground">
                       {t(fileComments.length === 1 ? 'cardDiff.comments.one' : 'cardDiff.comments.other', { count: fileComments.length })}

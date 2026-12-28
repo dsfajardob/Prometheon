@@ -121,13 +121,13 @@ export function SearchPage(props: SearchPageProps): ReactElement {
           </AlertDescription>
         </Alert>
       ) : null}
-      {error !== null ? <p role="alert" className="text-[13px] text-status-error">{error}</p> : null}
+      {error !== null ? <p role="alert" className="text-mid text-status-error">{error}</p> : null}
       <section aria-label={t('search.results')} className="flex min-h-0 flex-1 flex-col gap-2">
         <SectionHeading title={t('search.results')} count={shown === null ? undefined : shown.hits.length} />
         {shown === null ? (
-          <p className="text-[13px] text-muted-foreground">{q.trim().length > 0 && error === null ? t('search.searching') : t('search.prompt')}</p>
+          <p className="text-mid text-muted-foreground">{q.trim().length > 0 && error === null ? t('search.searching') : t('search.prompt')}</p>
         ) : shown.hits.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground" data-testid="search-no-results">{t('search.noResults')}</p>
+          <p className="text-mid text-muted-foreground" data-testid="search-no-results">{t('search.noResults')}</p>
         ) : (
           <VirtualList
             items={shown.hits} rowHeight={ROW_PX} ariaLabel={t('search.resultsList')} testId="search-results" className="h-[560px]"
@@ -141,14 +141,14 @@ export function SearchPage(props: SearchPageProps): ReactElement {
             renderRow={(hit, i): ReactElement => (
               <button
                 type="button" data-testid={`search-hit-${String(i)}`} onClick={(): void => { onOpenHit(hit); }}
-                className="flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 px-4 text-left text-[13px] transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 px-4 text-left text-mid transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <span className="flex items-baseline gap-2">
                   <span className="truncate font-medium text-foreground">{hit.title}</span>
                   <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatRelative(Math.min(hit.updated_at_utc_ms, now), now, locale)}</span>
                 </span>
                 <span className="text-xs"><SearchSnippet hit={hit} /></span>
-                <span className="truncate text-[11px] text-muted-foreground">{hit.location_label}</span>
+                <span className="truncate text-2xs text-muted-foreground">{hit.location_label}</span>
               </button>
             )}
           />

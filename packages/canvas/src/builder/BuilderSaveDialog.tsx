@@ -208,7 +208,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
 
           {conflicts.length > 0 ? (
             <section data-testid="builder-save-conflicts" className="space-y-2">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {t('builder.saveDialog.conflicts')}
               </h3>
               {conflicts.map((conflict) => {
@@ -222,7 +222,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
                         <span className="font-semibold text-foreground">{conflict.target_name}</span>
                       </div>
                       {conflict.expected_revision != null && conflict.current_revision != null ? (
-                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                        <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                           {`v${String(conflict.expected_revision)} -> v${String(conflict.current_revision)}`}
                         </span>
                       ) : null}
@@ -259,7 +259,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
 
           {permissions.length > 0 ? (
             <section data-testid="builder-save-permissions" className="space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
                 <ShieldAlert className="size-3.5 text-status-warning" aria-hidden="true" />
                 <span>{t('builder.saveDialog.permissions')}</span>
               </div>
@@ -277,14 +277,14 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
                         data-testid={`builder-permission-checkbox-${perm.id}`}
                         checked={checked}
                         onChange={(e): void => { togglePermission(perm.id, e.currentTarget.checked); }}
-                        className="mt-0.5 h-3.5 w-3.5 rounded border-input accent-primary"
+                        className="mt-0.5 h-3.5 w-3.5 rounded-sm border-input accent-primary"
                       />
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-foreground">{perm.target_name}</span>
                           <Badge tone="warning" variant="outline">{perm.permission}</Badge>
                         </div>
-                        <p className="text-[11px] text-muted-foreground">{perm.description}</p>
+                        <p className="text-2xs text-muted-foreground">{perm.description}</p>
                       </div>
                     </label>
                   );
@@ -295,10 +295,10 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
 
           {savePreview !== null && savePreview.json_diff.trim().length > 0 ? (
             <details className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground hover:text-foreground">
+              <summary className="cursor-pointer text-2xs font-medium text-muted-foreground hover:text-foreground">
                 {t('builder.saveDialog.diffPreview')}
               </summary>
-              <pre className="mt-2 max-h-40 overflow-auto font-mono text-[11px] text-foreground">{savePreview.json_diff}</pre>
+              <pre className="mt-2 max-h-40 overflow-auto font-mono text-2xs text-foreground">{savePreview.json_diff}</pre>
             </details>
           ) : null}
         </div>

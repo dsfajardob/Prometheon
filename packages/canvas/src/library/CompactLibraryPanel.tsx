@@ -98,7 +98,7 @@ export function CompactLibraryPanel(
     return (
       <p
         data-testid="agents-library-callout"
-        className={cn('text-[13px] text-muted-foreground', className)}
+        className={cn('text-mid text-muted-foreground', className)}
       >
         {t('agentsPage.libraryEmpty')}{' '}
         <button
@@ -192,7 +192,7 @@ export function CompactLibraryPanel(
           <h2 className="truncate text-xs font-semibold tracking-tight text-foreground">
             {t('compactLibrary.title')}
           </h2>
-          <span className="text-[11px] tabular-nums text-muted-foreground">
+          <span className="text-2xs tabular-nums text-muted-foreground">
             {String(enabledItems.length)}
           </span>
         </div>
@@ -200,7 +200,7 @@ export function CompactLibraryPanel(
           type="button"
           data-testid="agents-open-library-link"
           onClick={onOpenLibrary}
-          className="cursor-pointer text-[11px] text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
+          className="cursor-pointer text-2xs text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
         >
           {t('agentsPage.openLibrary')}
         </button>
@@ -248,7 +248,7 @@ export function CompactLibraryPanel(
           <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate font-medium">{t('settingsGeneral.capAll')}</span>
         </span>
-        <span className="shrink-0 text-[11px] tabular-nums">
+        <span className="shrink-0 text-2xs tabular-nums">
           {pickedItem !== null && agentCount > 0
             ? t('compactLibrary.attachTo', { n: agentCount })
             : t('compactLibrary.dropHere', { n: agentCount })}

@@ -133,7 +133,7 @@ function QuarantineChecklistContent(props: {
               <li key={nodeId} data-testid={`quarantine-code-node-${nodeId}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="truncate font-medium text-foreground">{getNodeLabel(review.result.flow, nodeId)}</span>
-                  <code className="truncate font-mono text-[11px] text-muted-foreground">{nodeId}</code>
+                  <code className="truncate font-mono text-2xs text-muted-foreground">{nodeId}</code>
                   <Badge tone="neutral">{t('flows.import.disabled')}</Badge>
                 </div>
                 <Button variant="secondary" size="xs" onClick={onJumpToEditor} testId={`quarantine-jump-to-editor-${nodeId}`}>
@@ -152,9 +152,9 @@ function QuarantineChecklistContent(props: {
               return (
                 <li key={nodeId} className="rounded-md border border-border bg-muted/40 px-3 py-2">
                   <label className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground">
-                    <input type="checkbox" data-testid={`quarantine-brain-write-checkbox-${nodeId}`} checked={granted} onChange={(e): void => { onToggleBrainWrite(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring" />
+                    <input type="checkbox" data-testid={`quarantine-brain-write-checkbox-${nodeId}`} checked={granted} onChange={(e): void => { onToggleBrainWrite(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-ring" />
                     <span className="font-medium">{getNodeLabel(review.result.flow, nodeId)}</span>
-                    <code className="font-mono text-[11px] text-muted-foreground">{nodeId}</code>
+                    <code className="font-mono text-2xs text-muted-foreground">{nodeId}</code>
                     <Badge tone={granted ? 'success' : 'neutral'}>{t(granted ? 'flows.import.brainWriteOn' : 'flows.import.brainWriteOff')}</Badge>
                   </label>
                 </li>
@@ -205,7 +205,7 @@ function BundleReviewContent(props: { readonly result: BundledFlowImportResponse
       {items.map((item) => (
         <li key={item.key} data-testid={`bundle-quarantine-item-${item.key}`} className="flex items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
           <span className="truncate font-medium text-foreground">{item.flow}</span>
-          <code className="truncate font-mono text-[11px] text-muted-foreground">{item.nodeId}</code>
+          <code className="truncate font-mono text-2xs text-muted-foreground">{item.nodeId}</code>
           <Badge tone="neutral">{badge}</Badge>
         </li>
       ))}
@@ -563,7 +563,7 @@ export function FlowImportModal(
                 className="min-w-0 flex-1 text-xs text-muted-foreground file:mr-3 file:h-8 file:cursor-pointer file:rounded-md file:border-0 file:bg-secondary file:px-3 file:text-xs file:font-medium file:text-secondary-foreground hover:file:bg-accent"
               />
               {selectedFileName !== null ? (
-                <span className="truncate font-mono text-[11px] text-foreground">
+                <span className="truncate font-mono text-2xs text-foreground">
                   {selectedFileName}
                 </span>
               ) : null}
@@ -604,7 +604,7 @@ export function FlowImportModal(
               onChange={(event): void => {
                 setAsTemplate(event.currentTarget.checked);
               }}
-              className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring"
+              className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-ring"
             />
             <span>{t('flows.import.asTemplate')}</span>
           </label>}

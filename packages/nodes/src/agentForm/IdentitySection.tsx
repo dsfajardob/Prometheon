@@ -122,7 +122,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
             />
             <p
               id="agent-name-hint"
-              className="text-[11px] leading-4 text-muted-foreground"
+              className="text-2xs leading-4 text-muted-foreground"
             >
               {t('agentForm.nameHint')}
             </p>
@@ -163,7 +163,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
                   : 'border-input hover:border-border-strong',
               )}
             />
-            <p className="text-[11px] leading-4 text-muted-foreground">
+            <p className="text-2xs leading-4 text-muted-foreground">
               {t('agentForm.roleHint')}
             </p>
             <FieldErrorText id="agent-role-error" message={roleError} />
@@ -201,7 +201,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               })}
             </div>
             {kindFixed ? (
-              <p data-testid="agent-kind-fixed-hint" className="text-[11px] leading-4 text-muted-foreground">
+              <p data-testid="agent-kind-fixed-hint" className="text-2xs leading-4 text-muted-foreground">
                 {t('agentForm.kindFixed')}
               </p>
             ) : null}
@@ -237,7 +237,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
                 );
               })}
             </div>
-            <div className="space-y-0.5 text-[11px] leading-4 text-muted-foreground">
+            <div className="space-y-0.5 text-2xs leading-4 text-muted-foreground">
               <p>{selectedCategoryMeta.description}</p>
               <p>{t('agentForm.categoryHint')}</p>
             </div>

@@ -402,7 +402,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
           />
           <p className="truncate text-xs text-muted-foreground">
             {`${t('flowsTab.lead')} `}
-            <span title={project.root_path} className="font-mono text-[11px]">
+            <span title={project.root_path} className="font-mono text-2xs">
               {project.root_path}
             </span>
           </p>
@@ -427,7 +427,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         ) : projectFlows.length === 0 ? (
           <p
             data-testid="flows-empty-state"
-            className="text-[13px] text-muted-foreground"
+            className="text-mid text-muted-foreground"
           >
             {t('flowsTab.empty')}
           </p>
@@ -461,7 +461,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                         : 'flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left text-card-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50'
                     }
                   >
-                    <span className="truncate text-[13px] font-medium">
+                    <span className="truncate text-mid font-medium">
                       {flowView.template.name}
                     </span>
 
@@ -563,7 +563,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           ) : !activeFlowView.ready_to_run ? (
                             <span
                               data-testid="single-agent-not-ready-hint"
-                              className="text-[11px] text-status-warning"
+                              className="text-2xs text-status-warning"
                             >
                               {t('flowsTab.notReady')}
                             </span>
@@ -606,7 +606,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             </Badge>
                             <code
                               data-testid="launched-run-id"
-                              className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                              className="font-mono text-2xs tabular-nums text-muted-foreground"
                             >
                               {displayedRun.run_id}
                             </code>
@@ -650,7 +650,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                                     {project.linked_folders.find((f) => f.id === b.folderId)?.label ?? b.folderId}
                                   </span>
                                 ) : null}
-                                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                                <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
                                   {b.branch}
                                 </code>
                               </span>

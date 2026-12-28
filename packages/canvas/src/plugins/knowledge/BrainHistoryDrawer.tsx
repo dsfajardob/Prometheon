@@ -176,10 +176,10 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
                         <Badge tone="warning">{t('brain.cleared')}</Badge>
                         <span className="font-mono text-muted-foreground tabular-nums">#{entry.seq}</span>
                       </div>
-                      <span className="text-[11px] text-muted-foreground tabular-nums">{formatBrainTimestamp(entry.written_at_utc_ms)}</span>
+                      <span className="text-2xs text-muted-foreground tabular-nums">{formatBrainTimestamp(entry.written_at_utc_ms)}</span>
                     </div>
-                    <p className="mt-2 font-mono text-[11px] text-foreground">{t('brain.scope', { scope: scopeLabel })}</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">{t('brain.actor', { actor: formatBrainWriter(entry.actor) })}</p>
+                    <p className="mt-2 font-mono text-2xs text-foreground">{t('brain.scope', { scope: scopeLabel })}</p>
+                    <p className="mt-1 text-2xs text-muted-foreground">{t('brain.actor', { actor: formatBrainWriter(entry.actor) })}</p>
                   </li>
                 );
               }
@@ -198,7 +198,7 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
                       )}
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-muted-foreground tabular-nums">{formatBrainTimestamp(entry.written_at_utc_ms)}</span>
+                      <span className="text-2xs text-muted-foreground tabular-nums">{formatBrainTimestamp(entry.written_at_utc_ms)}</span>
                       {canUndo ? (
                         <Button variant="outline" size="xs" disabled={busySeq !== null} testId={`brain-history-undo-${String(entry.seq)}`} onClick={(): void => { onUndo(entry.name, entry.seq); }}>
                           <RotateCcw aria-hidden="true" />
@@ -207,10 +207,10 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
                       ) : null}
                     </div>
                   </div>
-                  <pre className="mt-2 max-h-32 overflow-auto rounded-md border border-border bg-muted/50 px-2.5 py-2 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all">
+                  <pre className="mt-2 max-h-32 overflow-auto rounded-md border border-border bg-muted/50 px-2.5 py-2 font-mono text-2xs text-foreground whitespace-pre-wrap break-all">
                     {formatBrainValue(entry.value)}
                   </pre>
-                  <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                  <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-2xs">
                     <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">{t('brain.agent')}</dt><dd className="truncate font-mono text-foreground">{entry.actor.agent_id ?? entry.actor.kind}</dd></div>
                     <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">{t('brain.node')}</dt><dd className="truncate font-mono text-foreground">{entry.actor.node_id ?? '—'}</dd></div>
                     <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">{t('brain.session')}</dt><dd className="truncate font-mono text-foreground">{entry.actor.session_id ?? '—'}</dd></div>

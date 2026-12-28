@@ -49,7 +49,7 @@ export function RenameField(props: RenameFieldProps): ReactElement {
         onBlur={(): void => { if (!saving && error === null) onDone(); }}
         className="h-8 min-w-0 rounded-md border border-input bg-field px-2.5 text-sm font-semibold text-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
       />
-      {error !== null ? <span role="alert" data-testid={`${testId}-error`} className="text-[11px] text-status-error">{error}</span> : null}
+      {error !== null ? <span role="alert" data-testid={`${testId}-error`} className="text-2xs text-status-error">{error}</span> : null}
     </span>
   );
 }

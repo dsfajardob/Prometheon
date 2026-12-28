@@ -85,14 +85,14 @@ export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement
   useI18n();
   if (!folderHasGit(folder)) {
     return (
-      <p data-testid={`${testIdPrefix}-not-git${testIdSuffix}`} className="text-[11px] text-muted-foreground">
+      <p data-testid={`${testIdPrefix}-not-git${testIdSuffix}`} className="text-2xs text-muted-foreground">
         {tr('branchPicker.notGit')}
       </p>
     );
   }
   if (error !== undefined) {
     return (
-      <p data-testid={`${testIdPrefix}-error${testIdSuffix}`} className="flex items-center gap-2 text-[11px] text-muted-foreground">
+      <p data-testid={`${testIdPrefix}-error${testIdSuffix}`} className="flex items-center gap-2 text-2xs text-muted-foreground">
         <span className="min-w-0 truncate">{tr('branchPicker.unread', { error })}</span>
         {onRetry !== undefined ? (
           <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-retry${testIdSuffix}`} onClick={onRetry}>{tr('ui.common.retry')}</Button>
@@ -107,7 +107,7 @@ export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement
   };
   return (
     <Popover open={open} onOpenChange={setOpen} className={className}>
-      <PopoverTrigger variant="secondary" testId={`${testIdPrefix}-trigger${testIdSuffix}`} className="h-7 w-full min-w-[140px] justify-between border border-input bg-field font-mono text-[11px]">
+      <PopoverTrigger variant="secondary" testId={`${testIdPrefix}-trigger${testIdSuffix}`} className="h-7 w-full min-w-[140px] justify-between border border-input bg-field font-mono text-2xs">
         <span className="truncate">{value || (loading ? tr('branchPicker.loading') : (placeholder ?? tr('branchPicker.select')))}</span>
         <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       </PopoverTrigger>

@@ -88,7 +88,7 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
               ) : (
                 <span
                   data-testid="nav-home-attention-count"
-                  className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-[10px] leading-none font-medium tabular-nums text-status-warning"
+                  className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-status-warning"
                 >
                   {String(attentionCount)}
                 </span>

@@ -738,9 +738,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       onClick={() => { setSelectedReviewIndex(index); useSessionStore.getState().openCardDiff(session.id, card.id); }}
                       className={`flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left text-xs transition-colors ${selected ? 'bg-primary/10 text-foreground' : 'text-card-foreground hover:bg-muted/60'}`}
                     >
-                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{card.code}</span>
+                      <span className="font-mono text-2xs tabular-nums text-muted-foreground">{card.code}</span>
                       <span className="min-w-0 flex-1 truncate font-medium">{card.title}</span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">{t('turn.review')}</span>
+                      <span className="shrink-0 text-2xs text-muted-foreground">{t('turn.review')}</span>
                     </button>
                   </li>
                 );
@@ -925,7 +925,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               setCardsJsonDraft(e.target.value);
             }}
             placeholder='{"cards":[{"code":"C-1","title":"...","brief":"...","acceptance_criteria":"...","tags":["core"],"depends_on_codes":[],"size":"M"}]}'
-            className="w-full rounded-md border border-input bg-field px-3 py-2 font-mono text-[11px] text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+            className="w-full rounded-md border border-input bg-field px-3 py-2 font-mono text-2xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -964,7 +964,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <section className="space-y-1">
         <SectionHeading title={t('turn.outputs')} count={turn.outputs.length} />
         {turn.outputs.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('turn.noOutputs')}
           </p>
         ) : (
@@ -980,7 +980,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       {output.card_code}
                     </span>
                   ) : (
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                       {output.kind}
                     </span>
                   )}
@@ -988,7 +988,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     <div className="text-xs font-medium text-foreground">
                       {output.label}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 text-2xs text-muted-foreground">
                       {output.summary}
                     </div>
                   </div>
@@ -1007,7 +1007,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   {output.branch_or_path !== null &&
                   output.branch_or_path !== undefined ? (
                     <span
-                      className="max-w-56 truncate font-mono text-[11px] text-muted-foreground"
+                      className="max-w-56 truncate font-mono text-2xs text-muted-foreground"
                       title={output.branch_or_path}
                     >
                       {output.branch_or_path}
@@ -1015,7 +1015,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   ) : null}
                   {output.status_badge !== null &&
                   output.status_badge !== undefined ? (
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                       {output.status_badge}
                     </span>
                   ) : null}
@@ -1053,7 +1053,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {turn.card_progress != null ? (
         <section className="space-y-1">
           <SectionHeading title={t('palette.kind.card')} />
-          <p data-testid="turn-card-progress" className="text-[13px] tabular-nums text-foreground">
+          <p data-testid="turn-card-progress" className="text-mid tabular-nums text-foreground">
             {t(turn.card_progress.selected === 1 ? 'turn.cardProgress.one' : 'turn.cardProgress.other', { moved: turn.card_progress.moved_on, selected: turn.card_progress.selected })}
           </p>
         </section>
@@ -1061,7 +1061,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <section className="space-y-1">
         <SectionHeading title={t('shell.page.agents')} count={turn.agents.length} />
         {turn.agents.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {shownStatus === 'WaitingForYou'
               ? t('turn.noAgentRunsWaiting')
               : t('turn.noAgentRuns')}
@@ -1080,16 +1080,16 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     <span className="font-medium text-foreground">
                       {exec.agent_name}
                     </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {exec.model_label}
                     </span>
                     {exec.note !== null && exec.note !== undefined ? (
-                      <span className="truncate text-[11px] text-muted-foreground">
+                      <span className="truncate text-2xs text-muted-foreground">
                         {exec.note}
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex min-w-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                  <div className="flex min-w-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
                     <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
                       <span>
                         {exec.duration_ms > 0
@@ -1125,10 +1125,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 <button type="button" data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
                   <span className="flex min-w-0 items-center gap-3">
                     <span className="font-medium text-foreground">{agentLabel}</span>
-                    <span className="truncate font-mono text-[11px] text-muted-foreground">{inv.id}</span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{t('turn.iteration', { n: inv.iteration })}</span>
+                    <span className="truncate font-mono text-2xs text-muted-foreground">{inv.id}</span>
+                    <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{t('turn.iteration', { n: inv.iteration })}</span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                  <span className="flex shrink-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
                     <InvocationKpis kpis={inv.custom_kpis ?? []} />
                     <span>{invocationTokens(inv)}</span>
@@ -1146,7 +1146,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <SectionHeading title={t('turn.conversation')} />
         <PersonAnswers questions={turnQuestions} testId="turn-person-answers" />
         {turn.conversation.length === 0 && personAnswered(turnQuestions).length > 0 ? null : turn.conversation.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('turn.noConversation')}
           </p>
         ) : (
@@ -1156,7 +1156,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 key={item.id}
                 className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"
               >
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <div className="flex items-center justify-between text-2xs text-muted-foreground">
                   <span className="font-medium text-secondary-foreground">
                     {item.speaker} ({item.role})
                   </span>
@@ -1206,14 +1206,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <section className="space-y-2">
         <SectionHeading title={t('turn.activity')} />
         {turn.activity.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('turn.noActivity')}
           </p>
         ) : (
           <div className="space-y-1.5 text-xs">
             {turn.activity.map((entry) => (
               <div key={entry.id} className="flex items-baseline gap-4">
-                <span className="w-20 shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                <span className="w-20 shrink-0 text-2xs tabular-nums text-muted-foreground">
                   {formatRelativeTime(
                     entry.timestamp_utc_ms,
                     Math.max(renderClockMs, session.updated_at_utc_ms),
@@ -1243,7 +1243,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.markdown')}</span>
-              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`} />
+              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-2xs`} />
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
               <input type="checkbox" data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
@@ -1319,7 +1319,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
     return (
       <div
         data-testid="session-view-turn"
-        className="mx-auto max-w-4xl px-6 py-10 text-center text-[13px] text-muted-foreground"
+        className="mx-auto max-w-4xl px-6 py-10 text-center text-mid text-muted-foreground"
       >
         {translateText('turn.empty')}
       </div>

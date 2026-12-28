@@ -93,7 +93,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): ReactElement {
             const top = (first + i) * rowHeight;
             if (slot.kind === 'month') {
               return (
-                <div key={`m-${slot.month}`} role="presentation" style={{ top, height: rowHeight }} className="absolute inset-x-0 flex items-end border-b border-border bg-muted/40 px-4 pb-1 text-[11px] font-semibold text-muted-foreground">
+                <div key={`m-${slot.month}`} role="presentation" style={{ top, height: rowHeight }} className="absolute inset-x-0 flex items-end border-b border-border bg-muted/40 px-4 pb-1 text-2xs font-semibold text-muted-foreground">
                   {monthLabel(slot.month, locale)}
                 </div>
               );

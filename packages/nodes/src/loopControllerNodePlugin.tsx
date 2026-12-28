@@ -28,7 +28,7 @@ const LOOP_ACCENT_CLASS: string =
   'border-status-accent/40 bg-status-accent/12 text-status-accent';
 
 const COMPACT_MONO_INPUT_CLASS: string =
-  'w-full rounded border border-input bg-muted px-2 py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
+  'w-full rounded-sm border border-input bg-muted px-2 py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
 
 const POLICY_NUM_INPUT_CLASS: string =
   'w-full rounded-md border border-input bg-muted px-2.5 py-1.5 font-mono text-xs tabular-nums text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
@@ -205,7 +205,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-3xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.pred.port')}
             </label>
@@ -227,7 +227,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`pred-pointer-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-3xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.pred.pointer')}
             </label>
@@ -259,7 +259,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
-                className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+                className="block text-3xs font-medium uppercase tracking-wider text-muted-foreground"
               >
                 {t('nodes.pred.port')}
               </label>
@@ -281,7 +281,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`pred-expected-${nodeId}-${String(rowIndex)}`}
-                className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+                className="block text-3xs font-medium uppercase tracking-wider text-muted-foreground"
               >
                 {t('nodes.pred.expected')}
               </label>
@@ -311,7 +311,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
             </div>
           </div>
           {expectedError !== null ? (
-            <p role="alert" className="text-[10px] text-status-error">
+            <p role="alert" className="text-3xs text-status-error">
               {expectedError}
             </p>
           ) : null}
@@ -326,7 +326,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-3xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.pred.port')}
             </label>
@@ -348,7 +348,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`pred-pointer-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-3xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.pred.pointer')}
             </label>
@@ -371,7 +371,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`pred-min-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-3xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.pred.min')}
             </label>
@@ -414,7 +414,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               onUpdate(convertPredicateKind(predicate, parsedKind));
             }
           }}
-          className="rounded border border-input bg-muted px-2 py-1 text-xs text-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
+          className="rounded-sm border border-input bg-muted px-2 py-1 text-xs text-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
         >
           {PREDICATE_KINDS.map((option) => (
             <option key={option} value={option}>
@@ -555,7 +555,7 @@ function LoopControllerNodeConfigEditor(
       <div className="space-y-1">
         <label
           htmlFor={`loop-label-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+          className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
         >
           {t('nodes.nodeLabel')}
         </label>
@@ -577,7 +577,7 @@ function LoopControllerNodeConfigEditor(
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-iterations-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
           >
             {t('nodes.loopEdit.maxIterations')}
           </label>
@@ -599,7 +599,7 @@ function LoopControllerNodeConfigEditor(
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-duration-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
           >
             {t('nodes.loopEdit.maxDuration')}
           </label>
@@ -627,7 +627,7 @@ function LoopControllerNodeConfigEditor(
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-loop-tokens-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
           >
             {t('nodes.loopEdit.maxLoopTokens')}
           </label>
@@ -655,7 +655,7 @@ function LoopControllerNodeConfigEditor(
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-run-tokens-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
           >
             {t('nodes.loopEdit.maxRunTokens')}
           </label>
@@ -694,7 +694,7 @@ function LoopControllerNodeConfigEditor(
               break_on_quota_warning: event.target.checked,
             });
           }}
-          className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary focus:ring-ring"
+          className="h-3.5 w-3.5 rounded-sm border-input bg-muted accent-primary focus:ring-ring"
         />
         <span>{t('nodes.loopEdit.quotaBreak')}</span>
       </label>
@@ -718,7 +718,7 @@ function LoopControllerNodeConfigEditor(
                   : null,
               });
             }}
-            className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary focus:ring-ring"
+            className="h-3.5 w-3.5 rounded-sm border-input bg-muted accent-primary focus:ring-ring"
           />
           <span>
             {endCondition.hasExitWhen && !endCondition.isCheckerApproval
@@ -731,7 +731,7 @@ function LoopControllerNodeConfigEditor(
         endCondition.exitWhen !== null ? (
           <p
             data-testid="loop-exit-when-custom"
-            className="pl-5.5 font-mono text-[11px] text-muted-foreground"
+            className="pl-5.5 font-mono text-2xs text-muted-foreground"
           >
             {t('nodes.loopEdit.endsWhen', { condition: endCondition.exitWhen })}
           </p>
@@ -740,7 +740,7 @@ function LoopControllerNodeConfigEditor(
 
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium uppercase tracking-wider tabular-nums text-muted-foreground">
+          <span className="text-2xs font-medium uppercase tracking-wider tabular-nums text-muted-foreground">
             {t('nodes.loopEdit.predicates', { count: currentPolicy.until_data.length })}
           </span>
           <Button

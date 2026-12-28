@@ -49,7 +49,7 @@ export function FlowChoiceList(props: FlowChoiceListProps): ReactElement {
                 )}>
                 <span className="min-w-0">
                   <span className="block truncate text-xs font-medium text-foreground">{choice.name}</span>
-                  {refused ? <span className="block text-[11px] leading-4 text-muted-foreground">{choice.reason}</span> : null}
+                  {refused ? <span className="block text-2xs leading-4 text-muted-foreground">{choice.reason}</span> : null}
                 </span>
                 {choice.order != null ? <Badge tone="neutral" className="tabular-nums">{String(choice.order)}</Badge> : null}
               </button>

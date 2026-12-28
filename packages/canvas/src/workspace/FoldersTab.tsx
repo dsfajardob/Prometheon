@@ -626,7 +626,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   {hasPrimaryGitBranch ? (
                     <span
                       data-testid="primary-git-branch-pill"
-                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                      className="inline-flex items-center gap-1 text-2xs text-muted-foreground"
                     >
                       <GitBranch className="h-3 w-3" aria-hidden="true" />
                       <span className="font-mono">{primaryGitBranch}</span>
@@ -634,7 +634,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   ) : (
                     <span
                       data-testid="primary-git-branch-pill"
-                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                      className="inline-flex items-center gap-1 text-2xs text-muted-foreground"
                     >
                       <HardDrive className="h-3 w-3" aria-hidden="true" />
                       <span>{tr('folders.nonGitWorkspace')}</span>
@@ -702,7 +702,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p
                   id="folders-subdir-hint"
-                  className="text-[11px] leading-4 text-muted-foreground"
+                  className="text-2xs leading-4 text-muted-foreground"
                 >
                   {tr('folders.subdirHint')}{' '}
                   <span className="font-mono break-all text-foreground">
@@ -714,7 +714,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   <span
                     role="status"
                     data-testid="subdir-saved-feedback"
-                    className="inline-flex items-center gap-1 text-[11px] text-status-success"
+                    className="inline-flex items-center gap-1 text-2xs text-status-success"
                   >
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     <span>{tr('folders.subdirSaved')}</span>
@@ -848,7 +848,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           }
         >
           {displayedFolders.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-mid text-muted-foreground">
               {tr('folders.none')}
             </p>
           ) : (
@@ -907,7 +907,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                             <GitBranch className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.target', { branch: targetBranch })}</span>
                           </Badge>
                         ) : hasFolderGit ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                          <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
                             <GitBranch
                               className="h-3 w-3"
                               aria-hidden="true"
@@ -930,33 +930,33 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                       <p
                         title={folder.path}
-                        className="font-mono text-[11px] text-muted-foreground break-all"
+                        className="font-mono text-2xs text-muted-foreground break-all"
                       >
                         {folder.path}
                       </p>
                       {folderUsage === null ? null : <FolderUsageLine projectId={project.id} folderId={folder.id} row={folderUsage.get(folder.id)} />}
 
                       {checkCmd !== null && checkCmd.trim().length > 0 ? (
-                        <p data-testid={`linked-folder-check-cmd-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <p data-testid={`linked-folder-check-cmd-${folder.id}`} className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
                           <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.check')}</span><code className="font-mono text-foreground">{checkCmd}</code>
                         </p>
                       ) : null}
 
                       {junitPath !== null && junitPath.trim().length > 0 ? (
-                        <p data-testid={`linked-folder-junit-path-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <p data-testid={`linked-folder-junit-path-${folder.id}`} className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
                           <span>JUnit:</span><code className="font-mono text-foreground">{junitPath}</code>
                         </p>
                       ) : null}
 
                       {previewCmd.length > 0 || previewPath.length > 0 ? (
-                        <p data-testid={`linked-folder-preview-cmd-${folder.id}`} className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <p data-testid={`linked-folder-preview-cmd-${folder.id}`} className="inline-flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                           <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.preview')}</span>
                           {previewCmd.length > 0 ? <code className="font-mono text-foreground">{previewCmd}</code> : null}
                           {previewPath.length > 0 ? <code className="font-mono text-foreground">{previewPath}</code> : null}
                         </p>
                       ) : null}
                       {needsPreviewAccept ? (
-                        <div data-testid={`linked-folder-proposed-preview-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-[11px]">
+                        <div data-testid={`linked-folder-proposed-preview-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-2xs">
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <span className="font-medium text-status-warning">{proposedPreviewCmd.length > 0 ? tr('folders.proposedPreview') : tr('folders.acceptBefore')}</span>
                             <code className="block font-mono text-foreground break-all">{pendingPreviewCmd}</code>
@@ -986,7 +986,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         </Button>
                       ) : null}
                       {isRemoving ? (
-                        <span className="text-[11px] text-muted-foreground">
+                        <span className="text-2xs text-muted-foreground">
                           {tr('folders.removing')}
                         </span>
                       ) : (
@@ -1285,7 +1285,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 {dialogDraft.ignoredFilesToCopy.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5 pt-1" data-testid="ignored-files-list">
                     {dialogDraft.ignoredFilesToCopy.map((relPath, idx) => (
-                      <span key={relPath} data-testid={`ignored-file-item-${String(idx)}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted px-2 py-0.5 font-mono text-[11px] text-foreground">
+                      <span key={relPath} data-testid={`ignored-file-item-${String(idx)}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted px-2 py-0.5 font-mono text-2xs text-foreground">
                         <span>{relPath}</span>
                         <button type="button" aria-label={tr('folders.removePath', { path: relPath })} data-testid={`ignored-file-remove-${String(idx)}`} onClick={(): void => setDialogDraft((p) => ({ ...p, ignoredFilesToCopy: p.ignoredFilesToCopy.filter((item) => item !== relPath) }))} className="text-muted-foreground hover:text-foreground"><X className="h-3 w-3" aria-hidden="true" /></button>
                       </span>

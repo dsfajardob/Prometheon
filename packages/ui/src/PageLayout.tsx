@@ -102,7 +102,7 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
           {meta}
         </div>
         {description !== undefined ? (
-          <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 max-w-2xl text-mid leading-relaxed text-muted-foreground">
             {description}
           </p>
         ) : null}
@@ -236,7 +236,7 @@ export function StatTile(props: StatTileProps): ReactElement {
         {value}
       </span>
       {hint !== undefined ? (
-        <span className="truncate text-[11px] leading-4 tabular-nums text-muted-foreground">
+        <span className="truncate text-2xs leading-4 tabular-nums text-muted-foreground">
           {hint}
         </span>
       ) : null}

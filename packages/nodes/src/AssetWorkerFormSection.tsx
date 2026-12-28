@@ -110,7 +110,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
         ) : null}
       </div>
       {folderHost === undefined ? (
-        <p className="text-[11px] leading-4 text-muted-foreground">{t('assetWorker.openFromProject')}</p>
+        <p className="text-2xs leading-4 text-muted-foreground">{t('assetWorker.openFromProject')}</p>
       ) : null}
       <FieldErrorText id="asset-watch-folder-error" testId="asset-watch-folder-error" message={watchRefusal ?? problemOf(`${FIELD}.watch_folder`)} />
     </div>

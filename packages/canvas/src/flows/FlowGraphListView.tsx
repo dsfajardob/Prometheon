@@ -372,7 +372,7 @@ function ListNodeTurnTasks(props: {
       {items.map((entry) => {
         const title = turnTitleById.get(entry.turnId) ?? entry.turnId;
         return (
-          <Badge key={`${node.id}-${entry.turnId}`} tone="accent" title={entry.taskPrompt ?? title} className="px-1.5 py-0 text-[10px]">
+          <Badge key={`${node.id}-${entry.turnId}`} tone="accent" title={entry.taskPrompt ?? title} className="px-1.5 py-0">
             {entry.outputKind !== null ? `${title} · ${entry.outputKind}` : title}
           </Badge>
         );
@@ -389,17 +389,17 @@ function ListEdgeConditionBadges(props: { readonly edge: FlowEdge }): ReactEleme
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1">
       {trimmedWhen.length > 0 ? (
-        <Badge tone="accent" testId={`flow-list-edge-when-${edge.id}`} className="px-1.5 py-0 font-mono text-[10px]">
+        <Badge tone="accent" testId={`flow-list-edge-when-${edge.id}`} className="px-1.5 py-0 font-mono">
           {`when: ${trimmedWhen}`}
         </Badge>
       ) : null}
       {presentation.isDefault ? (
-        <Badge tone="neutral" testId={`flow-list-edge-default-${edge.id}`} className="px-1.5 py-0 font-mono text-[10px]">
+        <Badge tone="neutral" testId={`flow-list-edge-default-${edge.id}`} className="px-1.5 py-0 font-mono">
           default
         </Badge>
       ) : null}
       {presentation.isFanOut ? (
-        <Badge tone="warning" testId={`flow-list-edge-fanout-${edge.id}`} className="px-1.5 py-0 font-mono text-[10px]">
+        <Badge tone="warning" testId={`flow-list-edge-fanout-${edge.id}`} className="px-1.5 py-0 font-mono">
           fan_out
         </Badge>
       ) : null}
@@ -686,7 +686,7 @@ export function FlowGraphListView(
               className="w-full border-collapse text-left text-xs"
             >
               <thead>
-                <tr className="text-[11px] font-medium text-muted-foreground">
+                <tr className="text-2xs font-medium text-muted-foreground">
                   <th className="px-4 pt-3 pb-2 font-medium">{t('flowList.col.node')}</th>
                   <th className="px-4 pt-3 pb-2 font-medium">{t('flowList.col.kind')}</th>
                   <th className="px-4 pt-3 pb-2 font-medium">{t('flowCanvas.output')}</th>
@@ -773,13 +773,13 @@ export function FlowGraphListView(
                           </button>
                         )}
                         {isDisabled ? (
-                          <Badge tone="neutral" testId={`flow-list-node-disabled-${node.id}`} className="ml-1.5 px-1.5 py-0 text-[10px]">
+                          <Badge tone="neutral" testId={`flow-list-node-disabled-${node.id}`} className="ml-1.5 px-1.5 py-0">
                             {t('flowCanvas.disabled')}
                           </Badge>
                         ) : null}
                         <div
                           title={node.id}
-                          className="max-w-44 truncate font-mono text-[10px] text-muted-foreground"
+                          className="max-w-44 truncate font-mono text-3xs text-muted-foreground"
                         >
                           {node.id}
                         </div>
@@ -788,7 +788,7 @@ export function FlowGraphListView(
                             <div
                               data-testid={`flow-list-node-takes-${node.id}`}
                               title={`${t('stepInspector.takes')}: ${takesSummary}`}
-                              className="max-w-md truncate text-[11px] text-muted-foreground"
+                              className="max-w-md truncate text-2xs text-muted-foreground"
                             >
                               <span className="font-medium text-foreground/80">
                                 {t('stepInspector.takes')}
@@ -798,7 +798,7 @@ export function FlowGraphListView(
                             <div
                               data-testid={`flow-list-node-returns-${node.id}`}
                               title={`${t('flowList.returns')}: ${returnsSummary}`}
-                              className="max-w-md truncate text-[11px] text-muted-foreground"
+                              className="max-w-md truncate text-2xs text-muted-foreground"
                             >
                               <span className="font-medium text-foreground/80">
                                 {t('flowList.returns')}
@@ -810,19 +810,19 @@ export function FlowGraphListView(
                       </td>
                       <td className="px-4 py-2.5">
                         <span
-                          className={`inline-flex items-center whitespace-nowrap rounded-sm px-1.5 py-0.5 text-[11px] font-medium ${kindBadge.className}`}
+                          className={`inline-flex items-center whitespace-nowrap rounded-sm px-1.5 py-0.5 text-2xs font-medium ${kindBadge.className}`}
                         >
                           {kindBadge.label}
                         </span>
                         {routerField !== null ? (
-                          <div data-testid={`flow-list-router-meta-${node.id}`} className="mt-1 font-mono text-[10px] tabular-nums text-muted-foreground">
+                          <div data-testid={`flow-list-router-meta-${node.id}`} className="mt-1 font-mono text-3xs tabular-nums text-muted-foreground">
                             {`${routerField} · ${t(routerRoutes === 1 ? 'flowList.branches.one' : 'flowList.branches.other', { n: formatNumber(routerRoutes, locale) })}`}
                           </div>
                         ) : null}
                       </td>
                       <td className="px-4 py-2.5">
                         <span
-                          className={`inline-flex items-center rounded-sm border-transparent px-1.5 py-0.5 font-mono text-[10px] font-medium ${outputStyle.className}`}
+                          className={`inline-flex items-center rounded-sm border-transparent px-1.5 py-0.5 font-mono text-3xs font-medium ${outputStyle.className}`}
                         >
                           {outputStyle.label}
                         </span>
@@ -881,7 +881,7 @@ export function FlowGraphListView(
                               onClick={(): void => {
                                 quickConnectNewAgent(node.id, defaultAgent);
                               }}
-                              className="inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                              className="inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                             >
                               <Plus className="h-3 w-3" aria-hidden="true" />
                               <span>{t('flowList.connectNext')}</span>
@@ -904,7 +904,7 @@ export function FlowGraphListView(
                                   },
                                 });
                               }}
-                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                             >
                               <Trash2 className="h-3 w-3" aria-hidden="true" />
                               <span>{t('flowList.remove')}</span>
@@ -988,7 +988,7 @@ export function FlowGraphListView(
                   type="button"
                   data-testid="flow-list-connect-submit"
                   onClick={handleCreateManualConnection}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <Plus className="h-3 w-3" aria-hidden="true" />
                   <span>{t('flowList.connect')}</span>
@@ -997,7 +997,7 @@ export function FlowGraphListView(
             ) : null}
           </div>
           {edges.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-mid text-muted-foreground">
               {t('flowList.noConnections')}
             </p>
           ) : (
@@ -1007,7 +1007,7 @@ export function FlowGraphListView(
                 className="w-full border-collapse text-left text-xs"
               >
                 <thead>
-                  <tr className="text-[11px] font-medium text-muted-foreground">
+                  <tr className="text-2xs font-medium text-muted-foreground">
                     <th className="px-4 pt-3 pb-2 font-medium">{t('flowList.col.source')}</th>
                     <th className="px-4 pt-3 pb-2 font-medium">{t('flowList.col.target')}</th>
                     <th className="px-4 pt-3 pb-2 font-medium">{t('flowList.col.type')}</th>
@@ -1034,7 +1034,7 @@ export function FlowGraphListView(
                           <span className="font-medium text-card-foreground">
                             {sourceLabel}
                           </span>
-                          <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
+                          <span className="ml-1.5 font-mono text-3xs text-muted-foreground">
                             {edge.source_port}
                           </span>
                         </td>
@@ -1047,7 +1047,7 @@ export function FlowGraphListView(
                             <span className="font-medium text-card-foreground">
                               {targetLabel}
                             </span>
-                            <span className="font-mono text-[10px] text-muted-foreground">
+                            <span className="font-mono text-3xs text-muted-foreground">
                               {edge.target_port}
                             </span>
                           </span>
@@ -1085,7 +1085,7 @@ export function FlowGraphListView(
                             onClick={(): void => {
                               removeEdge(edge.id);
                             }}
-                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
                             <Trash2 className="h-3 w-3" aria-hidden="true" />
                             <span>{t('flowList.delete')}</span>

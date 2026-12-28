@@ -328,7 +328,7 @@ export function ToggleGroupItem(props: ToggleGroupItemProps): ReactElement {
 
   const sizeClass =
     size === 'xs'
-      ? `${CONTROL_HEIGHT_CLASS.xs} px-2 text-[11px]`
+      ? `${CONTROL_HEIGHT_CLASS.xs} px-2 text-2xs`
       : size === 'sm'
         ? `${CONTROL_HEIGHT_CLASS.sm} px-2.5 text-xs`
         : `${CONTROL_HEIGHT_CLASS.md} px-3 text-xs`;
@@ -454,7 +454,7 @@ export function FieldDescription(props: FieldDescriptionProps): ReactElement {
   return (
     <p
       {...(props.id !== undefined ? { id: props.id } : {})}
-      className={cn('text-[11px] leading-4 text-muted-foreground', props.className)}
+      className={cn('text-2xs leading-4 text-muted-foreground', props.className)}
     >
       {props.children}
     </p>

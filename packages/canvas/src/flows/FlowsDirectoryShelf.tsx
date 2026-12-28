@@ -261,7 +261,7 @@ export function FlowsDirectoryShelf(
         </div>
 
         {createdItems.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('flowShelf.emptyBefore')}{' '}
             <span className="font-medium text-foreground">{`+ ${t('flowShelf.newFlow')}`}</span>{' '}
             {t('flowShelf.emptyAfter')}
@@ -294,7 +294,7 @@ export function FlowsDirectoryShelf(
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="text-[11px] tabular-nums text-muted-foreground">
+                    <p className="text-2xs tabular-nums text-muted-foreground">
                       {`${nodesText(item.nodeCount)} · ${edgesText(item.edgeCount)} · ${plural(item.turnCount, 'flowShelf.turns.one', 'flowShelf.turns.other')}`}
                     </p>
                   </div>
@@ -377,7 +377,7 @@ export function FlowsDirectoryShelf(
                     ) : null}
                   </div>
 
-                  <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="line-clamp-2 text-2xs leading-relaxed text-muted-foreground">
                     {tpl.description}
                   </p>
 
@@ -386,7 +386,7 @@ export function FlowsDirectoryShelf(
                       {orderedTurns.map((turn) => (
                         <span
                           key={turn.id}
-                          className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground"
+                          className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground"
                         >
                           {turn.title}
                         </span>
@@ -401,7 +401,7 @@ export function FlowsDirectoryShelf(
                         return (
                           <span
                             key={kind}
-                            className={`inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-none ${style.className}`}
+                            className={`inline-flex items-center rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-none ${style.className}`}
                           >
                             {style.label}
                           </span>
@@ -412,7 +412,7 @@ export function FlowsDirectoryShelf(
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                  <span className="text-2xs tabular-nums text-muted-foreground">
                     {`${nodesText(tpl.nodes.length)} · ${edgesText(tpl.edges.length)}`}
                   </span>
                   <Button

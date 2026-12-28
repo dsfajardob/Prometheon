@@ -486,16 +486,16 @@ const QUICK_ADD_NODE_OPTIONS: readonly (QuickAddItem & { readonly label: Message
 ];
 
 const HUD_BUTTON_CLASS =
-  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40';
+  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40';
 
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent';
 
 const HUD_SEGMENT_CLASS =
-  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground';
+  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground';
 
 const HUD_SEGMENT_ACTIVE_CLASS =
-  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm bg-card px-1.5 text-[11px] font-medium text-foreground shadow-card';
+  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm bg-card px-1.5 text-2xs font-medium text-foreground shadow-card';
 
 function isFlowCanvasHeatMode(value: string): value is FlowCanvasHeatMode {
   return value === 'none' || value === 'tokens' || value === 'iterations';
@@ -589,7 +589,7 @@ function AgentDataInputsFooter(
           .toggleWirelessDataLink(option.nodeId, nodeId);
       }}
       className={cn(
-        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-2xs transition-colors',
         option.connected
           ? 'bg-status-running/12 text-popover-foreground hover:bg-status-running/18'
           : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
@@ -599,7 +599,7 @@ function AgentDataInputsFooter(
         <span
           aria-hidden="true"
           className={cn(
-            'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+            'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border transition-colors',
             option.connected
               ? 'border-status-running bg-status-running text-primary-foreground'
               : 'border-border-strong bg-background',
@@ -615,11 +615,11 @@ function AgentDataInputsFooter(
         <span className="min-w-0 truncate font-medium">{option.label}</span>
       </span>
       <span className="flex shrink-0 items-center gap-1">
-        <span className="rounded border border-border bg-secondary px-1 py-0 font-mono text-[9px] text-secondary-foreground">
+        <span className="rounded-sm border border-border bg-secondary px-1 py-0 font-mono text-4xs text-secondary-foreground">
           {option.dataKindLabel}
         </span>
         {option.turnBadge !== null ? (
-          <span className="text-[9px] text-muted-foreground">
+          <span className="text-4xs text-muted-foreground">
             {option.turnBadge}
           </span>
         ) : null}
@@ -661,7 +661,7 @@ function AgentDataInputsFooter(
                 `${t('flowCanvas.dataInput', { label: singleInput.label, kind: singleInput.dataKindLabel })} → ${nodeLabel}`,
               );
             }}
-            className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 font-mono text-3xs leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <span className="min-w-0 truncate">
               {singleInput.isStepOutput === true
@@ -686,8 +686,8 @@ function AgentDataInputsFooter(
           ariaLabel={t('flowCanvas.configureInputs', { node: nodeLabel })}
           className={
             inputs.length === 0 || showCountOnly
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {inputs.length === 0 ? (
@@ -710,28 +710,28 @@ function AgentDataInputsFooter(
           className="z-50 w-64 rounded-xl p-2"
         >
           <div className="border-b border-border px-1.5 pb-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
+            <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
               <ArrowDownRight
                 className="h-3 w-3 shrink-0 text-status-running"
                 aria-hidden="true"
               />
               <span className="truncate">{t('flowCanvas.dataInputs')}</span>
             </div>
-            <div className="truncate text-[10px] text-muted-foreground">
+            <div className="truncate text-3xs text-muted-foreground">
               {t('flowCanvas.inputsFeeding', { node: nodeLabel })}
             </div>
           </div>
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
-              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+              <div className="px-2 py-3 text-center text-2xs text-muted-foreground">
                 {t('flowCanvas.noUpstream')}
               </div>
             ) : (
               <>
                 {flowInputCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.flowInputs')}
                     </div>
                     {flowInputCandidates.map(renderCandidateRow)}
@@ -739,7 +739,7 @@ function AgentDataInputsFooter(
                 ) : null}
                 {upstreamOutputCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.upstreamOutputs')}
                     </div>
                     {upstreamOutputCandidates.map(renderCandidateRow)}
@@ -800,7 +800,7 @@ function InputDataFeedsFooter(
     >
       {feeds.length > 0 ? (
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[9.5px] leading-none tabular-nums text-muted-foreground">
+          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-3xs leading-none tabular-nums text-muted-foreground">
             <ArrowUpRight
               className={cn(
                 'h-2.5 w-2.5 shrink-0',
@@ -824,7 +824,7 @@ function InputDataFeedsFooter(
                   `${nodeLabel} → ${firstConsumer.label} (${t(feeds.length === 1 ? 'flowCanvas.feedsNodes.one' : 'flowCanvas.feedsNodes.other', { n: num(feeds.length) })})`,
                 );
               }}
-              className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+              className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-3xs leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
             >
               <span className="min-w-0 truncate">{firstConsumer.label}</span>
             </button>
@@ -844,8 +844,8 @@ function InputDataFeedsFooter(
           ariaLabel={t('flowCanvas.configureFeeds', { node: nodeLabel })}
           className={
             feeds.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {feeds.length === 0 ? (
@@ -868,7 +868,7 @@ function InputDataFeedsFooter(
           className="z-50 w-64 rounded-xl p-2"
         >
           <div className="border-b border-border px-1.5 pb-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
+            <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
               <ArrowUpRight
                 className={cn(
                   'h-3 w-3 shrink-0',
@@ -878,14 +878,14 @@ function InputDataFeedsFooter(
               />
               <span className="truncate">{t('flowCanvas.nodeFeeds', { node: nodeLabel })}</span>
             </div>
-            <div className="truncate text-[10px] text-muted-foreground">
+            <div className="truncate text-3xs text-muted-foreground">
               {t('flowCanvas.toggleFeeds')}
             </div>
           </div>
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-0.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
-              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+              <div className="px-2 py-3 text-center text-2xs text-muted-foreground">
                 {t('flowCanvas.noTargets')}
               </div>
             ) : (
@@ -903,7 +903,7 @@ function InputDataFeedsFooter(
                       .toggleWirelessDataLink(nodeId, option.nodeId);
                   }}
                   className={cn(
-                    'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+                    'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-2xs transition-colors',
                     option.connected
                       ? 'bg-status-running/12 text-popover-foreground hover:bg-status-running/18'
                       : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
@@ -913,7 +913,7 @@ function InputDataFeedsFooter(
                     <span
                       aria-hidden="true"
                       className={cn(
-                        'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+                        'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border transition-colors',
                         option.connected
                           ? 'border-status-running bg-status-running text-primary-foreground'
                           : 'border-border-strong bg-background',
@@ -933,7 +933,7 @@ function InputDataFeedsFooter(
                     </span>
                   </span>
                   {option.turnBadge !== null ? (
-                    <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0 text-[9px] text-muted-foreground">
+                    <span className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 py-0 text-4xs text-muted-foreground">
                       {option.turnBadge}
                     </span>
                   ) : null}
@@ -1014,7 +1014,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
             .toggleNodeConsultPartner(nodeId, option.agentName, option.agentId);
         }}
         className={cn(
-          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-2xs transition-colors',
           checked
             ? 'bg-status-accent/12 text-popover-foreground hover:bg-status-accent/18'
             : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
@@ -1024,7 +1024,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           <span
             aria-hidden="true"
             className={cn(
-              'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+              'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border transition-colors',
               checked
                 ? 'border-status-accent bg-status-accent text-primary-foreground'
                 : 'border-border-strong bg-background',
@@ -1042,11 +1042,11 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           </span>
         </span>
         {option.turnBadge !== null ? (
-          <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.2 text-[9px] font-medium text-muted-foreground">
+          <span className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 py-0.2 text-4xs font-medium text-muted-foreground">
             {option.turnBadge}
           </span>
         ) : (
-          <span className="shrink-0 text-[9px] text-muted-foreground">
+          <span className="shrink-0 text-4xs text-muted-foreground">
             {option.roleLabel}
           </span>
         )}
@@ -1060,7 +1060,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
             event.stopPropagation();
             setSettingsPeerId(peerNodeId);
           }}
-          className="shrink-0 cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="shrink-0 cursor-pointer rounded-sm p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
         </button>
@@ -1101,7 +1101,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
               {idx > 0 ? (
                 <span
                   aria-hidden="true"
-                  className="pr-0.5 text-[9px] text-muted-foreground/60"
+                  className="pr-0.5 text-4xs text-muted-foreground/60"
                 >
                   ,
                 </span>
@@ -1125,7 +1125,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                   );
                 }}
                 className={cn(
-                  'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none transition-colors',
+                  'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-3xs leading-none transition-colors',
                   visiblePartners.length === 1 ? 'max-w-[116px]' : 'max-w-[58px]',
                   partner.highlighted
                     ? 'bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
@@ -1152,15 +1152,15 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ariaLabel={t('flowCanvas.configureTalk', { node: nodeLabel })}
           className={
             partners.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
               : compact
                 ? cn(
-                    '!border-0 !shadow-none h-[15px] gap-0.5 rounded px-1 text-[9.5px] font-normal leading-none tabular-nums',
+                    '!border-0 !shadow-none h-[15px] gap-0.5 px-1 text-3xs font-normal leading-none tabular-nums',
                     hasHighlightedPartner
                       ? '!bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
                       : '!bg-transparent text-status-accent/90 hover:!bg-status-accent/12 hover:text-status-accent',
                   )
-                : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
+                : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
           }
         >
           {partners.length === 0 ? (
@@ -1189,7 +1189,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ) : (<>
           <div className="flex items-center justify-between gap-2 border-b border-border px-1.5 pb-1.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
+              <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
                 <MessageCircle
                   className="h-3 w-3 shrink-0 text-status-accent"
                   aria-hidden="true"
@@ -1197,7 +1197,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 {/* Not truncated: the hint opens below the word and would be clipped. */}
                 <span>{t('flowCanvas.canTalk.before')} <TermHint term="talk-line">{t('flowCanvas.canTalk.word')}</TermHint> {t('flowCanvas.canTalk.after')}</span>
               </div>
-              <div className="truncate text-[10px] text-muted-foreground">
+              <div className="truncate text-3xs text-muted-foreground">
                 {t('flowCanvas.peers', { node: nodeLabel })}
               </div>
             </div>
@@ -1211,7 +1211,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                     .getState()
                     .clearNodeConsultPartners(nodeId);
                 }}
-                className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 {t('flowCanvas.clear')}
               </button>
@@ -1220,14 +1220,14 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
-              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+              <div className="px-2 py-3 text-center text-2xs text-muted-foreground">
                 {t('flowCanvas.noPeers')}
               </div>
             ) : (
               <>
                 {inFlowCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.inThisFlow')}
                     </div>
                     {inFlowCandidates.map(renderCandidateRow)}
@@ -1235,7 +1235,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 ) : null}
                 {rosterCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.roster')}
                     </div>
                     {rosterCandidates.map(renderCandidateRow)}
@@ -1376,7 +1376,7 @@ const PrometheonCanvasNode: ComponentType<
     >
       {alsoInTitles.length > 0 ? (
         <div className="pointer-events-none absolute -top-2.5 left-2 z-20 max-w-[172px]">
-          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={t('flowCanvas.alsoActive', { titles: alsoInTitles.join(', ') })} className="max-w-full truncate px-1.5 py-0 text-[10px]">
+          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={t('flowCanvas.alsoActive', { titles: alsoInTitles.join(', ') })} className="max-w-full truncate px-1.5 py-0">
             {t('flowCanvas.alsoIn', { titles: alsoInTitles.join(', ') })}
           </Badge>
         </div>
@@ -1503,9 +1503,9 @@ function StepOutputEditorPopover(
         <PopoverTrigger
           testId={`step-output-trigger-${turn.id}`}
           ariaLabel={t('flowCanvas.configureOutput', { step: turn.title })}
-          className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 rounded px-1.5 font-mono text-[10px] font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
+          className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 px-1.5 font-mono text-3xs font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
         >
-          <span className="font-sans text-[9.5px] font-normal text-muted-foreground">
+          <span className="font-sans text-3xs font-normal text-muted-foreground">
             {t('flowCanvas.out')}
           </span>
           <span
@@ -1531,10 +1531,10 @@ function StepOutputEditorPopover(
         >
           <div className="flex items-start justify-between gap-2 border-b border-border pb-1.5">
             <div className="min-w-0">
-              <div className="truncate text-[11px] font-semibold text-popover-foreground">
+              <div className="truncate text-2xs font-semibold text-popover-foreground">
                 {t('flowCanvas.stepOutput', { step: turn.title })}
               </div>
-              <div className="text-[10px] text-muted-foreground">
+              <div className="text-3xs text-muted-foreground">
                 {t('flowCanvas.outputHint')}
               </div>
             </div>
@@ -1546,7 +1546,7 @@ function StepOutputEditorPopover(
                   onOpenChange?.(turn.id, false);
                   onOpenStepPanel(turn.id);
                 }}
-                className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium text-primary transition-colors hover:bg-primary/12"
+                className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-3xs font-medium text-primary transition-colors hover:bg-primary/12"
               >
                 Panel →
               </button>
@@ -1556,7 +1556,7 @@ function StepOutputEditorPopover(
           <div className="space-y-1">
             <label
               htmlFor={`step-output-name-${turn.id}`}
-              className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+              className="block text-3xs font-semibold uppercase tracking-wider text-muted-foreground"
             >
               {t('flowCanvas.outputName')}
             </label>
@@ -1580,12 +1580,12 @@ function StepOutputEditorPopover(
                 }
               }}
               placeholder="e.g. spec, cards, implementation"
-              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
+              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-2xs text-foreground focus:border-ring focus:outline-none"
             />
           </div>
 
           <div className="space-y-1">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
               {t('flowCanvas.outputType')}
             </div>
             <div className="flex flex-wrap gap-1">
@@ -1607,7 +1607,7 @@ function StepOutputEditorPopover(
                       });
                     }}
                     className={cn(
-                      'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium transition-colors',
+                      'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-3xs font-medium transition-colors',
                       selected
                         ? 'border-primary bg-primary/15 text-primary'
                         : 'border-border bg-secondary text-secondary-foreground hover:border-border-strong hover:bg-accent',
@@ -1624,11 +1624,11 @@ function StepOutputEditorPopover(
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`step-conv-turns-${turn.id}`}
-                className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground"
               >
                 {t('flowCanvas.conversationTurns')}
               </label>
-              <span className="text-[9.5px] text-muted-foreground">
+              <span className="text-3xs text-muted-foreground">
                 Multi-agent talk
               </span>
             </div>
@@ -1653,7 +1653,7 @@ function StepOutputEditorPopover(
               onKeyDown={(event): void => {
                 event.stopPropagation();
               }}
-              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-[11px] tabular-nums text-foreground focus:border-ring focus:outline-none"
+              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-2xs tabular-nums text-foreground focus:border-ring focus:outline-none"
             />
           </div>
         </PopoverContent>
@@ -1744,8 +1744,8 @@ const PrometheonTurnGroupNode: ComponentType<
           title={t('flowCanvas.yoloGate')}
           className="pointer-events-none absolute top-1/2 -right-3 flex -translate-y-1/2 flex-col items-center gap-0.5"
         >
-          <span aria-hidden="true" className="size-3 rotate-45 rounded-[2px] border border-status-warning bg-status-warning/25" />
-          <span className="rounded-sm bg-popover/90 px-1 text-[9px] font-medium text-status-warning">{t('flowCanvas.auto')}</span>
+          <span aria-hidden="true" className="size-3 rotate-45 rounded-xs border border-status-warning bg-status-warning/25" />
+          <span className="rounded-sm bg-popover/90 px-1 text-4xs font-medium text-status-warning">{t('flowCanvas.auto')}</span>
         </span>
       ) : null}
       {resolvedConsultNames.length > 0 ? (
@@ -1800,7 +1800,7 @@ const PrometheonInputsGroupNode: ComponentType<
           />
           <span>{t('flowCanvas.inputs')}</span>
         </span>
-        <span className="font-mono text-[10px] leading-4 tabular-nums text-muted-foreground">
+        <span className="font-mono text-3xs leading-4 tabular-nums text-muted-foreground">
           {t(inputCount === 1 ? 'flowCanvas.sources.one' : 'flowCanvas.sources.other', { n: num(inputCount) })}
         </span>
       </div>
@@ -1826,7 +1826,7 @@ const PrometheonVisualLoopRouterNode: ComponentType<
     <div
       data-testid={`visual-loop-router-${data.loopNodeId}`}
       data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
-      className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-border-strong bg-card px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-card-foreground shadow-xs transition-colors hover:border-primary/60 hover:bg-accent"
+      className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-border-strong bg-card px-2.5 py-1 text-2xs font-medium whitespace-nowrap text-card-foreground shadow-xs transition-colors hover:border-primary/60 hover:bg-accent"
     >
       <Handle
         type="target"
@@ -6392,7 +6392,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           {activeFlowCheckLabel !== null ? (
             <div
               data-testid="flow-canvas-check-chip"
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-status-success/14 pr-1 pl-2.5 text-[11px] font-medium text-status-success backdrop-blur-md"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-status-success/14 pr-1 pl-2.5 text-2xs font-medium text-status-success backdrop-blur-md"
             >
               <span>{activeFlowCheckLabel}</span>
               <button
@@ -6418,7 +6418,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <span
-            className="inline-flex h-6 items-center gap-1.5 px-1.5 text-[11px]"
+            className="inline-flex h-6 items-center gap-1.5 px-1.5 text-2xs"
             title={
               graphValidationErrorCount === 0
                 ? t('flowCanvas.validTitle')
@@ -6460,7 +6460,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               type="button"
               data-testid="flow-canvas-fix-overlap"
               onClick={handleTidyLayout}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-[11px] font-medium text-status-warning transition-colors hover:bg-status-warning/24"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-2xs font-medium text-status-warning transition-colors hover:bg-status-warning/24"
             >
               <AlertTriangle className="h-3 w-3" aria-hidden="true" />
               <span>{t('flowCanvas.overlapTidy')}</span>
@@ -6512,7 +6512,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             data-testid="flow-canvas-zoom-reset"
             title={t('flowCanvas.resetZoom')}
             onClick={handleZoomReset}
-            className="inline-flex h-6 min-w-11 cursor-pointer items-center justify-center rounded-md px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            className="inline-flex h-6 min-w-11 cursor-pointer items-center justify-center rounded-md px-1.5 text-2xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
             {`${String(zoomPercent)}%`}
           </button>
@@ -6850,7 +6850,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               onClick={(): void => {
                 setQuickAddState(null);
               }}
-              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             >
               <X className="h-3 w-3" aria-hidden="true" />
             </button>
@@ -6919,7 +6919,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       <div className="truncate text-xs font-medium text-popover-foreground">
                         {item.label}
                       </div>
-                      <div className="truncate text-[10px] text-muted-foreground">
+                      <div className="truncate text-3xs text-muted-foreground">
                         {item.subtitle}
                       </div>
                     </div>
@@ -6958,8 +6958,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               (selectedEdge.interaction === undefined ||
                 selectedEdge.interaction === null ||
                 selectedEdge.interaction === 'OutputHandoff')
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-primary/15 px-2 text-[11px] font-semibold text-primary'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-primary/15 px-2 text-2xs font-semibold text-primary'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -6981,8 +6981,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={
               selectedEdge.kind === 'Forward' &&
               selectedEdge.interaction === 'Conversation'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-accent/15 px-2 text-[11px] font-semibold text-status-accent'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-accent/15 px-2 text-2xs font-semibold text-status-accent'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <MessageSquare className="h-3 w-3" aria-hidden="true" />
@@ -7004,8 +7004,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={
               selectedEdge.kind === 'Forward' &&
               selectedEdge.interaction === 'NextRound'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 text-[11px] font-semibold text-secondary-foreground'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 text-2xs font-semibold text-secondary-foreground'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <CornerDownRight className="h-3 w-3" aria-hidden="true" />
@@ -7022,8 +7022,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }}
             className={
               selectedEdge.kind === 'LoopBack'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/15 px-2 text-[11px] font-semibold text-status-warning'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/15 px-2 text-2xs font-semibold text-status-warning'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <Repeat className="h-3 w-3" aria-hidden="true" />
@@ -7037,7 +7037,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               removeEdge(selectedEdge.id);
               setSelectedEdgeId(null);
             }}
-            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
+            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.deleteEdge')}</span>

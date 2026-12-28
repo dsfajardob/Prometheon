@@ -197,7 +197,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           {meta !== null && instance !== null ? (
             <span data-testid={`${testIdPrefix}-status`} className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${meta.dot}`} /><span>{meta.label}</span>
-              {instance.port != null ? <span className="font-mono text-[11px] tabular-nums">:{String(instance.port)}</span> : null}
+              {instance.port != null ? <span className="font-mono text-2xs tabular-nums">:{String(instance.port)}</span> : null}
             </span>
           ) : null}
         </div>
@@ -209,7 +209,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
         </div>
       </div>
       {needsAccept ? (
-        <div data-testid={`${testIdPrefix}-accept-banner`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-[11px]">
+        <div data-testid={`${testIdPrefix}-accept-banner`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-2xs">
           <div className="min-w-0 flex-1 space-y-0.5">
             <span className="font-medium text-status-warning">{tr(proposedCmd.length > 0 ? 'preview.acceptProposed' : 'preview.acceptInFolders')}</span>
             <code className="block font-mono text-foreground break-all">{pendingCmd}</code>
@@ -217,7 +217,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           {client?.acceptFolderPreview !== undefined ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-accept-command`} disabled={busy} onClick={() => { const accept = client.acceptFolderPreview; if (accept !== undefined) void runAction(async () => { const u = await accept(folder.id); setFolderOverrides((p) => ({ ...p, [u.id]: u })); onFolderUpdated?.(u); }); }}>{tr('preview.accept')}</Button> : null}
         </div>
       ) : (
-        <p className="truncate text-[11px] text-muted-foreground">
+        <p className="truncate text-2xs text-muted-foreground">
           {previewCmd.length > 0
             ? <>{`${tr('preview.command')} `}<code className="font-mono text-foreground">{previewCmd}</code>{previewPath.length > 0 ? <> · <code className="font-mono text-foreground">{previewPath}</code></> : null}</>
             : <>{`${tr('preview.directOpen')} `}<code className="font-mono text-foreground">{previewPath || folder.path}</code></>}
@@ -225,7 +225,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
       )}
       {error !== null ? <p role="alert" data-testid={`${testIdPrefix}-error`} className="text-status-error">{error}</p> : null}
       {activeInstanceId !== null && logsOpen ? (
-        <pre data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : tr('preview.waitingOutput')}</pre>
+        <pre data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : tr('preview.waitingOutput')}</pre>
       ) : null}
       <div data-testid={`${testIdPrefix}-comment-box`} onPaste={handleCommentPaste} className="space-y-1.5">
         <form onSubmit={(e) => { void handleCommentSubmit(e); }} className="space-y-1.5">
@@ -233,7 +233,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {attachments.map((att, idx) => (
-                <span key={`${att.hash}-${String(idx)}`} data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-[11px] text-secondary-foreground">
+                <span key={`${att.hash}-${String(idx)}`} data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-2xs text-secondary-foreground">
                   <Image className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="font-medium text-foreground">{att.name}</span>
                   <span className="tabular-nums text-muted-foreground">{att.sizeBytes < 1024 ? `${String(att.sizeBytes)} B` : `${(att.sizeBytes / 1024).toFixed(1)} KB`}</span>
                   <span className="font-mono text-muted-foreground">{att.assetUrl.slice(0, 24)}</span>
@@ -243,7 +243,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
             </div>
           ) : null}
           <div className="flex items-center justify-between gap-2">
-            {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-[11px] text-status-success">{tr('preview.noteAdded')}</span> : <span className="text-[11px] text-muted-foreground">{tr('preview.pasteHint')}</span>}
+            {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-2xs text-status-success">{tr('preview.noteAdded')}</span> : <span className="text-2xs text-muted-foreground">{tr('preview.pasteHint')}</span>}
             <Button type="submit" variant="secondary" size="xs" testId={`${testIdPrefix}-comment-submit`} disabled={commentBusy || (commentDraft.trim().length === 0 && attachments.length === 0)}>{tr('preview.addNote')}</Button>
           </div>
         </form>

@@ -205,7 +205,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
         ) : lineChanged ? (
           <span className="text-muted-foreground">{t('inlineComment.lineChanged')}</span>
         ) : (
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
             {formatLineRange(comment.start_line, comment.end_line)}
           </span>
         )}
@@ -264,7 +264,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
       {(lineChanged || showQuote === true) && comment.line_text.length > 0 ? (
         <pre
           data-testid={`comment-quote-${comment.id}`}
-          className="mt-1.5 overflow-x-auto whitespace-pre rounded bg-muted px-2 py-1 font-mono text-[11px] leading-5 text-muted-foreground"
+          className="mt-1.5 overflow-x-auto whitespace-pre rounded-sm bg-muted px-2 py-1 font-mono text-2xs leading-5 text-muted-foreground"
         >
           {comment.line_text}
         </pre>
@@ -288,7 +288,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
 
       {answer !== null ? (
         <div data-testid={`comment-answer-${comment.id}`} className="mt-2 border-t border-border pt-1.5">
-          <span className="text-[11px] text-muted-foreground">{t('inlineComment.developer')}</span>
+          <span className="text-2xs text-muted-foreground">{t('inlineComment.developer')}</span>
           <TextWithPictures text={answer} pictureUrl={pictureUrl} className="mt-0.5 text-foreground" />
         </div>
       ) : null}

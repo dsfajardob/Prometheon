@@ -35,7 +35,7 @@ export function DropdownMenuLabel(props: DialogSectionProps): ReactElement {
   return (
     <div
       className={cn(
-        'px-2 py-1 text-[11px] font-semibold text-muted-foreground',
+        'px-2 py-1 text-2xs font-semibold text-muted-foreground',
         props.className,
       )}
     >

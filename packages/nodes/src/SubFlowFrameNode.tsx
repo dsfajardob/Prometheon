@@ -135,7 +135,7 @@ function LiveParts(props: { readonly frameId: string; readonly live: SubFlowFram
           {live.cards.map((card) => (
             <button
               key={card.code} type="button" aria-pressed={card.selected} data-testid={`subflow-frame-card-${frameId}-${card.code}`} onClick={stopped(() => { live.onSelectCard(card.code); })}
-              className={joinClassNames('nodrag nopan inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-mono text-[11px] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', card.selected ? 'bg-primary/14 text-foreground' : 'bg-secondary text-secondary-foreground hover:bg-accent')}
+              className={joinClassNames('nodrag nopan inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-mono text-2xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', card.selected ? 'bg-primary/14 text-foreground' : 'bg-secondary text-secondary-foreground hover:bg-accent')}
             >
               <Light light={card.light} />
               {card.code}
@@ -174,7 +174,7 @@ function FrameBox(props: { readonly frameId: string; readonly box: SubFlowFrameB
       className={joinClassNames('pointer-events-none absolute rounded-xl', box.loop ? 'border border-dashed border-border' : 'bg-muted/50')}
     >
       {box.loop ? null : (
-        <span className="flex items-center gap-1.5 truncate px-3 pt-2 text-[11px] font-medium text-muted-foreground">
+        <span className="flex items-center gap-1.5 truncate px-3 pt-2 text-2xs font-medium text-muted-foreground">
           {box.light === undefined ? null : <Light light={box.light} testId={`subflow-frame-light-${frameId}-${box.id}`} />}
           {box.title}
         </span>
@@ -208,20 +208,20 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
         <span className={joinClassNames('flex min-w-0 items-center gap-1.5 font-semibold text-foreground', far ? 'text-3xl leading-10' : 'text-xs leading-5')}>
           {live === undefined ? <Workflow className="size-3.5 shrink-0 text-primary" aria-hidden="true" /> : <Light light={live.light} testId={`subflow-frame-light-${frameId}`} />}
           <span className="truncate" title={title}>{title}</span>
-          <Badge tone="neutral" testId={`subflow-frame-version-${frameId}`} className="px-1.5 py-0 font-mono text-[11px] tabular-nums">
+          <Badge tone="neutral" testId={`subflow-frame-version-${frameId}`} className="px-1.5 py-0 font-mono text-2xs tabular-nums">
             {subflowVersionLabel(props.pinnedVersion)}
           </Badge>
           {props.needs.length > 0 && !far ? (
-            <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-[11px]">{tr('nodes.subflow.needs', { list: props.needs.join(', ') })}</Badge>
+            <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-2xs">{tr('nodes.subflow.needs', { list: props.needs.join(', ') })}</Badge>
           ) : null}
-          {live?.atWork != null ? <Badge tone="info" testId={`subflow-frame-at-work-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">{`${String(live.atWork)} at work`}</Badge> : null}
+          {live?.atWork != null ? <Badge tone="info" testId={`subflow-frame-at-work-${frameId}`} className="px-1.5 py-0 text-2xs tabular-nums">{`${String(live.atWork)} at work`}</Badge> : null}
           {live?.assetCount != null && live.assetCount > 0 ? (
-            <Badge tone="neutral" testId={`subflow-frame-assets-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">
+            <Badge tone="neutral" testId={`subflow-frame-assets-${frameId}`} className="px-1.5 py-0 text-2xs tabular-nums">
               {tr(live.assetCount === 1 ? 'nodes.subflow.assets.one' : 'nodes.subflow.assets.other', { count: live.assetCount })}
             </Badge>
           ) : null}
         </span>
-        {far ? null : <span data-testid={`subflow-frame-interface-${frameId}`} className="block truncate text-[11px] leading-4 text-muted-foreground">{live === undefined ? interfaceLine(props) : live.summary}</span>}
+        {far ? null : <span data-testid={`subflow-frame-interface-${frameId}`} className="block truncate text-2xs leading-4 text-muted-foreground">{live === undefined ? interfaceLine(props) : live.summary}</span>}
       </button>
     </div>
   );
@@ -235,7 +235,7 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
         {handles}
         {header}
         {live === undefined ? null : <LiveParts frameId={frameId} live={{ ...live, nodes: [] }} />}
-        {props.alsoIn !== null ? <p className="px-3 pb-1 text-[11px] text-muted-foreground">{props.alsoIn}</p> : null}
+        {props.alsoIn !== null ? <p className="px-3 pb-1 text-2xs text-muted-foreground">{props.alsoIn}</p> : null}
         <div data-testid={`subflow-frame-preview-${frameId}`} className="px-2.5 pb-2.5 [&_svg]:h-12">{props.preview}</div>
       </div>
     );

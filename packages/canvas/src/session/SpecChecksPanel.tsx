@@ -85,7 +85,7 @@ function FindingGroups(props: { readonly findings: readonly OutputFinding[]; rea
     <div data-testid={props.testId} className="space-y-1.5">
       {byDocument(props.findings).map(([doc, items]) => (
         <div key={doc}>
-          <p className="font-mono text-[11px] text-muted-foreground">{doc}</p>
+          <p className="font-mono text-2xs text-muted-foreground">{doc}</p>
           <ul className="ml-3 list-disc text-foreground">
             {items.map((f, i) => <li key={i}>{f.message}</li>)}
           </ul>

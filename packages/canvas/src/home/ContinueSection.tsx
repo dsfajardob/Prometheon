@@ -40,7 +40,7 @@ export function ContinueRow(props: ContinueRowProps): ReactElement {
           onClick={(): void => {
             onOpenSession(session.id);
           }}
-          className="min-w-0 max-w-[60%] shrink-0 cursor-pointer truncate rounded-sm text-left text-[13px] font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="min-w-0 max-w-[60%] shrink-0 cursor-pointer truncate rounded-sm text-left text-mid font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {session.title}
         </button>
@@ -131,7 +131,7 @@ export function ContinueSection(props: ContinueSectionProps): ReactElement | nul
             role="alert"
             data-testid="home-continue-error"
             title={errorMessage}
-            className="text-[13px] text-muted-foreground"
+            className="text-mid text-muted-foreground"
           >
             {t('home.continue.offline')}
           </p>
@@ -159,7 +159,7 @@ export function ContinueSection(props: ContinueSectionProps): ReactElement | nul
             renderRow={(session): ReactElement => (
               <button
                 type="button" data-testid={`home-history-row-${session.id}`} onClick={(): void => { onOpenSession(session.id); }}
-                className="flex h-full w-full cursor-pointer items-center gap-3 px-4 text-left text-[13px] transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="flex h-full w-full cursor-pointer items-center gap-3 px-4 text-left text-mid transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${getSessionStatusLightClass(session.status)}`} />
                 <span className="min-w-0 truncate font-medium text-card-foreground">{session.title}</span>

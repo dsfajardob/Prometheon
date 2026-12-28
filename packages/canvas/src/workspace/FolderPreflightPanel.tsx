@@ -43,7 +43,7 @@ export function FolderPreflightPanel(props: FolderPreflightPanelProps): ReactEle
             {report !== null ? <Badge tone={statusTone(report.overall_status)} testId="preflight-overall-status">{statusWord(report.overall_status)}</Badge> : null}
           </div>
           {report !== null ? (
-            <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
               <span className="font-mono break-all">{report.path}</span>
               <span className="tabular-nums" data-testid="preflight-counts">{tr('preflight.counts', { pass: countBy('Pass'), warn: countBy('Warn'), fail: countBy('Fail') })}</span>
             </div>
@@ -64,17 +64,17 @@ export function FolderPreflightPanel(props: FolderPreflightPanelProps): ReactEle
             return (
               <div key={category} data-testid={`preflight-category-${category}`} className="rounded-md border border-border bg-muted/40 p-2.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <div><h5 className="text-xs font-semibold text-foreground">{categoryName(category)}</h5><p className="text-[11px] text-muted-foreground">{categoryHint(category)}</p></div>
-                  <span className="tabular-nums text-[11px] font-medium text-muted-foreground">{String(items.length)}</span>
+                  <div><h5 className="text-xs font-semibold text-foreground">{categoryName(category)}</h5><p className="text-2xs text-muted-foreground">{categoryHint(category)}</p></div>
+                  <span className="tabular-nums text-2xs font-medium text-muted-foreground">{String(items.length)}</span>
                 </div>
-                {items.length === 0 ? <p className="text-[11px] text-muted-foreground">{tr('preflight.noChecks')}</p> : (
+                {items.length === 0 ? <p className="text-2xs text-muted-foreground">{tr('preflight.noChecks')}</p> : (
                   <ul className="space-y-2">
                     {items.map((check) => (
                       <li key={check.id} data-testid={`preflight-check-${check.id}`} className="flex items-start gap-2 text-xs">
                         <StatusIcon status={check.status} />
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5"><Badge tone={statusTone(check.status)} testId={`preflight-check-status-${check.id}`}>{statusWord(check.status)}</Badge><span className="text-xs text-foreground">{check.summary}</span></div>
-                          {check.remediation !== undefined && check.remediation !== null && check.remediation.trim().length > 0 ? <p className="text-[11px] text-muted-foreground">{check.remediation}</p> : null}
+                          {check.remediation !== undefined && check.remediation !== null && check.remediation.trim().length > 0 ? <p className="text-2xs text-muted-foreground">{check.remediation}</p> : null}
                         </div>
                       </li>
                     ))}

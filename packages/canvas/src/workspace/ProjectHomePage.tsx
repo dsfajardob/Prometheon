@@ -277,7 +277,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
           meta={
             <span
               data-testid="project-count-badge"
-              className="text-[13px] tabular-nums text-muted-foreground"
+              className="text-mid tabular-nums text-muted-foreground"
             >
               {t(sortedProjects.length === 1 ? 'projectHome.saved.one' : 'projectHome.saved.other', { n: formatNumber(sortedProjects.length, locale) })}
             </span>
@@ -415,7 +415,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   </div>
                   <p
                     id="new-project-root-path-hint"
-                    className="text-[11px] leading-4 text-muted-foreground"
+                    className="text-2xs leading-4 text-muted-foreground"
                   >
                     {t('projectHome.rootHint')}
                   </p>
@@ -490,7 +490,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   />
                   <p
                     id="new-project-subdir-hint"
-                    className="text-[11px] leading-4 text-muted-foreground"
+                    className="text-2xs leading-4 text-muted-foreground"
                   >
                     {t('projectHome.subdirHint.before')}{' '}
                     <code className="font-mono text-foreground">.</code> {t('projectHome.subdirHint.or')}{' '}
@@ -550,7 +550,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
             ) : sortedProjects.length === 0 ? (
               <p
                 data-testid="projects-empty-state"
-                className="text-[13px] text-muted-foreground"
+                className="text-mid text-muted-foreground"
               >
                 {t('projectHome.empty')}
               </p>
@@ -604,7 +604,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                             <span
                               data-testid={`project-root-badge-${project.id}`}
                               title={project.root_path}
-                              className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground"
+                              className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-2xs text-muted-foreground"
                             >
                               <Folder
                                 className="h-3 w-3 shrink-0"
@@ -617,7 +617,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
                             <span
                               data-testid={`project-git-badge-${project.id}`}
-                              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                              className="inline-flex items-center gap-1 text-2xs text-muted-foreground"
                             >
                               {hasGitBranch ? (
                                 <>
@@ -647,7 +647,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
                             <span
                               data-testid={`project-updated-${project.id}`}
-                              className="inline-flex items-center gap-1 text-[11px] tabular-nums text-muted-foreground"
+                              className="inline-flex items-center gap-1 text-2xs tabular-nums text-muted-foreground"
                             >
                               <Clock
                                 className="h-3 w-3 shrink-0 text-muted-foreground"
@@ -676,7 +676,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                             />
                           </Button>
                           {isDeleting ? (
-                            <span className="px-2 text-[11px] text-muted-foreground">
+                            <span className="px-2 text-2xs text-muted-foreground">
                               {t('home.projects.removing')}
                             </span>
                           ) : (

@@ -16,7 +16,7 @@ export function CopyCommands(props: { readonly commands: readonly string[]; read
     <ul data-testid={props.testId} className="space-y-1">
       {props.commands.map((cmd) => (
         <li key={cmd} className="flex items-center gap-1.5">
-          <code className="min-w-0 flex-1 select-all truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground" title={cmd}>{cmd}</code>
+          <code className="min-w-0 flex-1 select-all truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground" title={cmd}>{cmd}</code>
           <Button variant="ghost" size="xs" ariaLabel={t('settings.storage.copyLabel', { label: cmd })} onClick={(): void => { void navigator.clipboard?.writeText(cmd).catch((): void => undefined); }}>{t('settings.storage.copy')}</Button>
         </li>
       ))}
@@ -131,7 +131,7 @@ export function CommitIdentityChip(props: {
         </p>
         <CopyCommands commands={global.commands ?? []} testId="home-commit-identity-commands" />
         <div className="flex items-center justify-between gap-2 pt-1">
-          <span className="text-[11px] text-muted-foreground">{t('home.identity.neverChanges')}</span>
+          <span className="text-2xs text-muted-foreground">{t('home.identity.neverChanges')}</span>
           <Button variant="secondary" size="xs" disabled={checking} testId="home-commit-identity-check" onClick={onCheckAgain}>
             <RefreshCw aria-hidden="true" /><span>{t(checking ? 'home.identity.checking' : 'settings.defaults.checkAgain')}</span>
           </Button>
@@ -147,7 +147,7 @@ export function ProjectIdentityNote(props: { readonly projectId: ProjectId; read
   const { t } = useI18n();
   if (shown.length === 0) return null;
   return (
-    <ul data-testid={`project-identity-${props.projectId}`} className="space-y-0.5 text-[11px] text-muted-foreground">
+    <ul data-testid={`project-identity-${props.projectId}`} className="space-y-0.5 text-2xs text-muted-foreground">
       {shown.map((f) => (
         <li key={f.folder_id} className="flex min-w-0 items-center gap-1">
           <AlertTriangle className="size-3 shrink-0 text-status-warning" aria-hidden="true" />
@@ -177,7 +177,7 @@ export function FolderCommitsCell(props: { readonly folder: LinkedFolder; readon
   const reading = identity?.reading ?? null;
   const { t } = useI18n();
   return (
-    <div data-testid={`linked-folder-commits-${folder.id}`} className="w-60 shrink-0 space-y-0.5 text-[11px]">
+    <div data-testid={`linked-folder-commits-${folder.id}`} className="w-60 shrink-0 space-y-0.5 text-2xs">
       <p className="font-medium text-muted-foreground">{t('home.identity.commits')}</p>
       {folder.is_git_repo !== true ? (
         <p className="text-muted-foreground">{t('home.identity.notGit')}</p>

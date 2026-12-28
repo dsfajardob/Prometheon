@@ -297,7 +297,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('settings.entry.orchestrator-model')}</h2>
-        <span className="inline-flex items-center gap-1 text-[11px] text-status-success">
+        <span className="inline-flex items-center gap-1 text-2xs text-status-success">
           <ShieldCheck
             className="h-3.5 w-3.5 shrink-0"
             aria-hidden="true"
@@ -323,7 +323,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
             describedById={showNote ? 'agent-provider-fallback-note' : undefined}
           />
           {showNote ? (
-            <p id="agent-provider-fallback-note" data-testid="agent-provider-fallback-note" className="text-[11px] leading-snug text-status-warning">
+            <p id="agent-provider-fallback-note" data-testid="agent-provider-fallback-note" className="text-2xs leading-snug text-status-warning">
               {providerNote}
             </p>
           ) : null}
@@ -453,7 +453,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                     />
                   </div>
                   {win.reset_note.trim().length > 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-2xs text-muted-foreground">
                       {win.reset_note}
                     </p>
                   ) : null}

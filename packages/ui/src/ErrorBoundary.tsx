@@ -124,7 +124,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       >
         <details className="w-full max-w-lg text-left text-xs text-muted-foreground">
           <summary className="cursor-pointer">{translate(locale, 'ui.error.details')}</summary>
-          <pre {...part('code')} className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground">
+          <pre {...part('code')} className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs whitespace-pre-wrap text-foreground">
             {details}
           </pre>
           <Button

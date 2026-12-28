@@ -186,12 +186,12 @@ export function ProjectSessionsTab(
       <li key={session.id} data-testid={`project-session-row-${session.id}`} className={`flex flex-wrap items-center justify-between gap-3 py-3 pr-4 ${insideIndent(session)}${isTopSession(session) ? '' : ' bg-muted/50'}`}>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <button type="button" data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-[13px] font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
+            <button type="button" data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-mid font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
             <Badge tone={getSessionStatusTone(session.status)} testId={`project-session-status-${session.id}`}>{formatSessionStatusLabel(session.status)}</Badge>
             {session.yolo_enabled ? <Badge tone="warning">YOLO</Badge> : null}
-            {session.archived_at_utc_ms != null ? <span data-testid={`project-session-archived-${session.id}`} className="text-[11px] text-muted-foreground">{translate(getLocale(), 'session.archivedBadge')}</span> : null}
+            {session.archived_at_utc_ms != null ? <span data-testid={`project-session-archived-${session.id}`} className="text-2xs text-muted-foreground">{translate(getLocale(), 'session.archivedBadge')}</span> : null}
             {session.spec_id != null ? (
-              <span data-testid={`project-session-spec-badge-${session.id}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
+              <span data-testid={`project-session-spec-badge-${session.id}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                 <FileText className="size-3 text-muted-foreground" aria-hidden="true" />
                 <span className="truncate">{linkedSpec?.title ?? session.spec_id}</span>
                 {session.spec_version != null ? <span className="tabular-nums text-muted-foreground">{`v${String(session.spec_version)}`}</span> : null}
@@ -199,7 +199,7 @@ export function ProjectSessionsTab(
             ) : null}
             <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={() => { toggleTree(session.id); }} testId={`project-session-inside-${session.id}`} />
           </div>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
             <span data-testid={`project-session-stand-${session.id}`}>{rounds ?? formatSessionStand(session)}</span>
             <span aria-hidden="true">·</span>
             <span>{tr('projectSessions.turns', { done: doneTurns, total: session.turns.length })}</span>
@@ -257,7 +257,7 @@ export function ProjectSessionsTab(
                 {groupBySpec ? (
                   <div className="flex items-center gap-2 px-1 text-xs font-semibold text-foreground">
                     <span>{group.label}</span>
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-secondary-foreground">{group.items.length}</span>
+                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium tabular-nums text-secondary-foreground">{group.items.length}</span>
                   </div>
                 ) : null}
                 <ul data-testid={!groupBySpec ? 'project-sessions-list' : undefined} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">

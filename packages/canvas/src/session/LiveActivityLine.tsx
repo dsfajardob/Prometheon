@@ -49,7 +49,7 @@ export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
   return (
     <span
       data-testid={`live-activity-${live.invocationId}`}
-      className={`min-w-0 ${widthClassName} truncate text-[11px] tabular-nums text-muted-foreground`}
+      className={`min-w-0 ${widthClassName} truncate text-2xs tabular-nums text-muted-foreground`}
       {...(action === null ? {} : { title: action })}
     >
       {parts.filter((part) => part !== null).join(' · ')}

@@ -259,7 +259,7 @@ export function BaseFlowSlotNode(
             <span
               data-testid={`base-flow-step-badge-${slot.slot_key}`}
               className={joinClassNames(
-                'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-sm px-1.5 text-[11px] font-semibold tabular-nums',
+                'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-sm px-1.5 text-2xs font-semibold tabular-nums',
                 isLoopMember
                   ? 'bg-status-accent/14 text-status-accent'
                   : 'bg-secondary text-secondary-foreground',
@@ -329,7 +329,7 @@ export function BaseFlowSlotNode(
           </div>
         </div>
 
-        <p className="text-[11px] leading-4 text-muted-foreground">
+        <p className="text-2xs leading-4 text-muted-foreground">
           {slot.description}
         </p>
 
@@ -338,7 +338,7 @@ export function BaseFlowSlotNode(
             <span
               data-testid={`base-flow-required-output-${slot.slot_key}`}
               className={joinClassNames(
-                'inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap',
+                'inline-flex items-center rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap',
                 requiredBadgeStyle.className,
               )}
             >
@@ -347,7 +347,7 @@ export function BaseFlowSlotNode(
           ) : (
             <span
               data-testid={`base-flow-required-output-${slot.slot_key}`}
-              className="inline-flex items-center rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium leading-4 text-secondary-foreground"
+              className="inline-flex items-center rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium leading-4 text-secondary-foreground"
             >
               {t('nodes.slot.anyOutput')}
             </span>
@@ -402,7 +402,7 @@ export function BaseFlowSlotNode(
         ) : displayIssues.length === 0 ? (
           <p
             data-testid={`base-flow-slot-empty-${slot.slot_key}`}
-            className="text-[11px] leading-4 text-muted-foreground"
+            className="text-2xs leading-4 text-muted-foreground"
           >
             {t('nodes.slot.empty')}
           </p>
@@ -418,7 +418,7 @@ export function BaseFlowSlotNode(
               <li
                 key={issue.key}
                 className={joinClassNames(
-                  'flex items-start gap-1.5 text-[11px] leading-4',
+                  'flex items-start gap-1.5 text-2xs leading-4',
                   issue.severity === 'error'
                     ? 'text-status-error'
                     : 'text-status-warning',
@@ -532,7 +532,7 @@ export function BaseFlowTerminalNode(
             {title}
           </h3>
           {subtitle !== undefined && subtitle.trim().length > 0 ? (
-            <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+            <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
               {subtitle}
             </p>
           ) : null}
@@ -542,7 +542,7 @@ export function BaseFlowTerminalNode(
       {detail !== undefined && detail.trim().length > 0 ? (
         <p
           title={detail}
-          className="truncate font-mono text-[11px] text-muted-foreground"
+          className="truncate font-mono text-2xs text-muted-foreground"
         >
           {detail}
         </p>

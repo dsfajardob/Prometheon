@@ -95,7 +95,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
   };
 
   if (sortedTemplates.length === 0) {
-    return <p className="text-[13px] text-muted-foreground">{emptyText ?? t('flows.gallery.empty')}</p>;
+    return <p className="text-mid text-muted-foreground">{emptyText ?? t('flows.gallery.empty')}</p>;
   }
 
   return (
@@ -167,7 +167,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                 </div>
               ) : null}
               <div className="flex items-center justify-between gap-2">
-                <p title={configPath} className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">
+                <p title={configPath} className="min-w-0 truncate text-2xs tabular-nums text-muted-foreground">
                   {formatTemplateMeta(tpl, t, locale)}
                   {fromPlugin !== undefined ? <span data-testid={`flow-template-source-${tpl.id}`}> · {t('flows.gallery.fromPlugin', { name: fromPlugin })}</span> : null}
                 </p>

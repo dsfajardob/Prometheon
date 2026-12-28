@@ -64,9 +64,9 @@ export function RecentlyDeletedDrawer({ apiBaseUrl, versionsClient, onClose, onR
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5"><span className="truncate text-xs font-semibold text-card-foreground">{item.name}</span><Badge tone="neutral" variant="outline">{t(item.kind === 'agent' ? 'flowGraph.toolbar.agent' : 'glossary.flow.label')}</Badge></div>
-                        <p className="truncate font-mono text-[11px] text-muted-foreground">{item.id}</p>
+                        <p className="truncate font-mono text-2xs text-muted-foreground">{item.id}</p>
                       </div>
-                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatDateTime(item.deleted_at_utc_ms, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}</span>
+                      <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{formatDateTime(item.deleted_at_utc_ms, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}</span>
                     </div>
                     <div className="flex items-center justify-end gap-1.5">
                       <Button variant="ghost" size="xs" disabled={isBusy} testId={`purge-deleted-${item.kind}-${item.id}`} onClick={(): void => { setConfirmPurgeItem(item); }}><Trash2 aria-hidden="true" /><span>{t('flows.deleted.purge')}</span></Button>

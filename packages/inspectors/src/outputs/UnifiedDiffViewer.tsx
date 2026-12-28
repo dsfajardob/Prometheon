@@ -119,7 +119,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
     <div className="space-y-2">
       <div
         data-testid={`diff-stat-${testIdSuffix}`}
-        className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
+        className="flex flex-wrap items-center gap-2 font-mono text-2xs tabular-nums"
       >
         <Badge tone="neutral" className="tabular-nums">
           {t(summary.filesChanged === 1 ? 'cardDiff.files.one' : 'cardDiff.files.other', { count: summary.filesChanged })}
@@ -139,7 +139,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
       </div>
       <pre
         data-testid={`diff-preview-${testIdSuffix}`}
-        className="max-h-96 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5"
+        className="max-h-96 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs leading-5"
       >
         {previewLines.map((line, index) => (
           <DiffLineRow key={`${testIdSuffix}-line-${String(index)}`} className={getDiffLineClass(line)}>
@@ -148,7 +148,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
         ))}
       </pre>
       {truncated ? (
-        <p className="text-[11px] tabular-nums text-muted-foreground">
+        <p className="text-2xs tabular-nums text-muted-foreground">
           Showing first {String(MAX_DIFF_PREVIEW_LINES)} of {String(allLines.length)} lines.
         </p>
       ) : null}

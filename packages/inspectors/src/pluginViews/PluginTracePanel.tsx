@@ -42,7 +42,7 @@ export function PluginTracePanel(props: PluginTracePanelProps): ReactElement | n
             const steps = toSteps(t.content);
             return (
               <div key={t.path} className="space-y-1">
-                <p className="text-[11px] text-muted-foreground">{t.path}</p>
+                <p className="text-2xs text-muted-foreground">{t.path}</p>
                 <PluginViewBody data={steps !== null ? { kind: 'trace', steps } : { kind: 'text', text: JSON.stringify(t.content, null, 2) }} />
               </div>
             );

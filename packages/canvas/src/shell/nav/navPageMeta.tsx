@@ -135,6 +135,6 @@ export function navItemClassName(layout: NavSectionProps, active: boolean): stri
       : `relative flex h-8 ${width} cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`;
   }
   return active
-    ? `relative flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md bg-primary/14 px-2.5 text-[13px] font-medium text-foreground transition-colors [&>svg]:text-primary`
-    : `relative flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`;
+    ? `relative flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md bg-primary/14 px-2.5 text-mid font-medium text-foreground transition-colors [&>svg]:text-primary`
+    : `relative flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`;
 }

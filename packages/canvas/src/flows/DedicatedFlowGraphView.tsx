@@ -994,7 +994,7 @@ export function DedicatedFlowGraphView(
                     </nav>
                   ) : null}
                   {foldedCount > 0 ? (
-                    <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-[11px] text-muted-foreground shadow-pop backdrop-blur-md">
+                    <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-2xs text-muted-foreground shadow-pop backdrop-blur-md">
                       {t(foldedCount === 1 ? 'flowGraph.folded.one' : 'flowGraph.folded.other', { limit: formatNumber(EXPANDED_PIPELINE_AUTO_FOLD_NODES, locale), count: formatNumber(foldedCount, locale) })}
                     </p>
                   ) : null}

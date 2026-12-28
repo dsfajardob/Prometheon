@@ -60,8 +60,8 @@ function heldBackWords(reason: EnvAudit['held_back'][number]['reason']): string 
   }
 }
 
-const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
-const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-2xs leading-5 text-foreground';
+const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
 
 type DetailLoadState =
   | { readonly kind: 'idle' }
@@ -183,8 +183,8 @@ function BlobPayloadNotice(props: {
           <a href={href} download data-testid={`${testId}-download`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
         </div>
       </div>
-      {open && preview.kind === 'loading' ? <p className="font-mono text-[11px] text-muted-foreground">{t('invocation.blob.loading')}</p> : null}
-      {open && preview.kind === 'error' ? <p className="text-[11px] text-status-error">{preview.message}</p> : null}
+      {open && preview.kind === 'loading' ? <p className="font-mono text-2xs text-muted-foreground">{t('invocation.blob.loading')}</p> : null}
+      {open && preview.kind === 'error' ? <p className="text-2xs text-status-error">{preview.message}</p> : null}
       {open && preview.kind === 'loaded' ? <pre data-testid={`${testId}-preview`} className={cn(CODE_WELL, 'max-h-60 break-words')}>{preview.content}</pre> : null}
     </div>
   );
@@ -258,7 +258,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge tone={originTone} testId={`${partId}-origin`}>{originLabel}</Badge>
                 {sourceLabel !== null ? <Badge tone="neutral" testId={`${partId}-source`}>{sourceLabel}</Badge> : null}
-                {part.size_bytes != null ? <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">{formatBytes(part.size_bytes)}</span> : null}
+                {part.size_bytes != null ? <span className="ml-auto font-mono text-2xs tabular-nums text-muted-foreground">{formatBytes(part.size_bytes)}</span> : null}
               </div>
               <pre className={CODE_WELL}>{part.content}</pre>
               {partBlob !== null ? <BlobPayloadNotice blob={partBlob} label={sourceLabel ?? originLabel} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`${partId}-truncation`} /> : null}
@@ -385,7 +385,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                       {validations.map((val, idx) => (
                         <div key={`val-${String(val.attempt)}-${String(idx)}`} data-testid={`output-validation-${String(idx)}`} className="space-y-1 rounded-md bg-muted/40 p-2">
                           <div className="flex flex-wrap items-center gap-1.5"><Badge tone={val.passed ? 'success' : 'danger'}>{t(val.passed ? 'invocation.passed' : 'invocation.checkFailed')}</Badge><span className="font-mono tabular-nums text-muted-foreground">{t('invocation.attempt', { n: val.attempt })}</span><span className="font-mono text-foreground">{`${val.expected_kind} → ${val.delivered_kind ?? t('invocation.noneLower')}`}</span></div>
-                          {val.errors.map((f, fIdx) => <p key={`finding-${String(fIdx)}`} className={cn('text-[11px]', f.severity === 'error' ? 'text-status-error' : 'text-status-warning')}>{f.path != null ? `${f.path}: ${f.message}` : f.message}</p>)}
+                          {val.errors.map((f, fIdx) => <p key={`finding-${String(fIdx)}`} className={cn('text-2xs', f.severity === 'error' ? 'text-status-error' : 'text-status-warning')}>{f.path != null ? `${f.path}: ${f.message}` : f.message}</p>)}
                         </div>
                       ))}
                     </div>
@@ -402,7 +402,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                         <li key={art.id} data-testid={`invocation-artifact-${art.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-2">
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5"><span className="truncate font-mono font-medium text-foreground">{art.name}</span><Badge tone="neutral">{art.type}</Badge><span className="font-mono tabular-nums text-muted-foreground">{formatBytes(art.size_bytes)}</span></div>
-                            <p className="truncate font-mono text-[11px] text-muted-foreground">{art.relative_path}</p>
+                            <p className="truncate font-mono text-2xs text-muted-foreground">{art.relative_path}</p>
                           </div>
                           <a href={buildAssetUrl(apiBaseUrl, art.blake3_hash)} download={art.name} data-testid={`invocation-artifact-download-${art.id}`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
                         </li>

@@ -375,23 +375,23 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                     <Badge tone={layer.statusTone} className="tabular-nums">{layer.statusText}</Badge>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[11px] text-muted-foreground">{layer.code}</span>
+                    <span className="font-mono text-2xs text-muted-foreground">{layer.code}</span>
                     {layer.sources.map((src, idx) => (
                       <Badge key={`${src}-${String(idx)}`} tone={layer.index === 4 && hasSkills ? 'accent' : 'neutral'} className="tabular-nums" testId={layer.index === 4 && hasSkills ? `composition-layer-4-source-${String(idx)}` : `composition-layer-${String(layer.index)}-source`}>{src}</Badge>
                     ))}
                   </div>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">{layer.body}</p>
+                  <p className="text-2xs leading-relaxed text-muted-foreground">{layer.body}</p>
                 </div>
               ))}
             </div>
-            <div data-testid="instruction-composition-summary" className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[11px] tabular-nums text-muted-foreground">
+            <div data-testid="instruction-composition-summary" className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-2xs tabular-nums text-muted-foreground">
               <span>{tr('instructionTab.layers', { n: composedPreview.parts.length })}</span>
               <span>{isEffectivelyEmpty ? tr('instructionTab.layer2Omitted') : tr('instructionTab.layer2Included', { n: estimatedTokens })}</span>
             </div>
 
             <div
               data-testid="instruction-context-files-note"
-              className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[11px] text-muted-foreground"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-2xs text-muted-foreground"
             >
               <span>
                 {tr('instructionTab.docsFolder')}{' '}

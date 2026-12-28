@@ -179,11 +179,11 @@ function WriteRow(p: {
         <div className="flex items-center gap-1.5">
           <Badge tone={p.kind === 'state' ? 'neutral' : 'info'}>{t(p.kind === 'state' ? 'knowledgePath.state' : 'knowledgePath.note')}</Badge>
           <span className="truncate font-mono text-card-foreground">{p.label}</span>
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">#{key}</span>
+          <span className="font-mono text-2xs text-muted-foreground tabular-nums">#{key}</span>
           {p.undone ? <Badge tone="warning" testId={`knowledge-path-${p.kind}-undone-${key}`}>{t('brain.undone')}</Badge> : null}
         </div>
-        {p.note !== undefined ? <p className="mt-0.5 text-[11px] text-muted-foreground">{p.note}</p> : null}
-        {p.atMs !== undefined ? <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">{formatBrainTimestamp(p.atMs)}</p> : null}
+        {p.note !== undefined ? <p className="mt-0.5 text-2xs text-muted-foreground">{p.note}</p> : null}
+        {p.atMs !== undefined ? <p className="mt-0.5 text-2xs text-muted-foreground tabular-nums">{formatBrainTimestamp(p.atMs)}</p> : null}
       </div>
       {!p.undone ? (
         <Button variant="outline" size="xs" disabled={p.busy} testId={`knowledge-path-undo-${p.kind}-${key}`} onClick={p.onUndo}>
@@ -278,7 +278,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                   {trace.queries.map((q, idx) => (
                     <li key={`${q.query}-${String(idx)}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
                       <span className="truncate font-mono text-foreground">{q.query}</span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.hits', { n: n(q.result_count) })}</span>
+                      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">{t('knowledgePath.hits', { n: n(q.result_count) })}</span>
                     </li>
                   ))}
                 </ol>
@@ -291,8 +291,8 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                 <ul className="flex flex-col gap-1">
                   {trace.entry_points_offered.map((ep, idx) => (
                     <li key={`${ep.id}-${String(idx)}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
-                      <div className="min-w-0 flex-1"><span className="font-mono text-card-foreground">{ep.location}</span><span className="ml-2 text-[11px] text-muted-foreground">{ep.how_reached}</span></div>
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{formatNumber(ep.score, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
+                      <div className="min-w-0 flex-1"><span className="font-mono text-card-foreground">{ep.location}</span><span className="ml-2 text-2xs text-muted-foreground">{ep.how_reached}</span></div>
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">{formatNumber(ep.score, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
                     </li>
                   ))}
                 </ul>
@@ -309,11 +309,11 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                         <div className="min-w-0 flex-1 truncate">
                           <span className="mr-1.5 font-mono text-muted-foreground tabular-nums">{String(s.step)}.</span>
                           <span className="font-medium text-card-foreground">{s.title}</span>
-                          <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{s.path}{s.section !== undefined ? `#${s.section}` : ''}</span>
+                          <span className="ml-1.5 font-mono text-2xs text-muted-foreground">{s.path}{s.section !== undefined ? `#${s.section}` : ''}</span>
                         </div>
-                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.tok', { n: n(s.tokens_cost) })}</span>
+                        <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">{t('knowledgePath.tok', { n: n(s.tokens_cost) })}</span>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                         {s.via_note !== null ? (
                           <><span>{t('knowledgePath.from')}</span><span className="font-mono text-foreground">{s.via_note}</span>{s.is_backlink ? <Badge tone="info">{t('knowledgePath.backlink')}</Badge> : null}{s.via_link !== null ? <span className="font-mono text-foreground">{t('knowledgePath.via', { link: s.via_link })}</span> : null}</>
                         ) : s.via_link !== null ? <span className="font-mono text-foreground">{t('knowledgePath.via', { link: s.via_link })}</span> : <span>{t('knowledgePath.entryPoint')}</span>}
@@ -329,7 +329,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                 <h4 className="font-semibold text-card-foreground">{t('knowledgePath.unfollowed')}</h4>
                 <ul className="flex flex-col gap-1">
                   {trace.links_offered_not_followed.map((l) => (
-                    <li key={`${l.from_note}->${l.to_note}`} className="truncate text-[11px] text-muted-foreground">
+                    <li key={`${l.from_note}->${l.to_note}`} className="truncate text-2xs text-muted-foreground">
                       <span className="font-mono text-foreground">{l.from_note}</span> → <span className="font-mono text-foreground">{l.to_path}</span> ({l.label})
                     </li>
                   ))}
@@ -348,18 +348,18 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
               <section className="flex flex-col gap-2 border-t border-border pt-2.5" data-testid="knowledge-path-pinned">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="font-semibold text-card-foreground">{t('knowledgePath.pinned')}</h4>
-                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.estTok', { used: n(trace.pinned_context.tokens_used), budget: n(trace.pinned_context.budget_tokens) })}</span>
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">{t('knowledgePath.estTok', { used: n(trace.pinned_context.tokens_used), budget: n(trace.pinned_context.budget_tokens) })}</span>
                 </div>
-                <pre data-testid="knowledge-path-pinned-pack" className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-foreground">{trace.pinned_context.pack}</pre>
+                <pre data-testid="knowledge-path-pinned-pack" className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-2xs whitespace-pre-wrap break-words text-foreground">{trace.pinned_context.pack}</pre>
                 {trace.pinned_context.parts.length > 0 ? (
                   <ul className="flex flex-col gap-1" data-testid="knowledge-path-pinned-parts">
                     {trace.pinned_context.parts.map((part, idx) => (
                       <li key={`${part.note_id}-${String(idx)}`} className="rounded-md border border-border bg-card px-2.5 py-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-1.5"><span className="truncate font-mono text-card-foreground">{part.path}{part.section !== undefined ? `#${part.section}` : ''}</span>{part.stale ? <Badge tone="warning">{t('knowledgePath.staleBadge')}</Badge> : null}</div>
-                          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.tok', { n: n(part.tokens) })}</span>
+                          <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">{t('knowledgePath.tok', { n: n(part.tokens) })}</span>
                         </div>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">{part.reason}</p>
+                        <p className="mt-0.5 text-2xs text-muted-foreground">{part.reason}</p>
                       </li>
                     ))}
                   </ul>

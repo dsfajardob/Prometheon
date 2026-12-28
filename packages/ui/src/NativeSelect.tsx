@@ -147,7 +147,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
       </div>
 
       {hasHint ? (
-        <p id={hintId} className="text-[11px] leading-4 text-muted-foreground">
+        <p id={hintId} className="text-2xs leading-4 text-muted-foreground">
           {trimmedHint}
         </p>
       ) : null}

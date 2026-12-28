@@ -129,7 +129,7 @@ export function AgentPerformanceCardPreview(
             <div className="truncate text-xs font-semibold text-card-foreground">
               {card.name}
             </div>
-            <div className="truncate text-[11px] text-muted-foreground">
+            <div className="truncate text-2xs text-muted-foreground">
               {card.role}
             </div>
           </div>
@@ -172,7 +172,7 @@ export function AgentPerformanceCardPreview(
 
       {!flipped ? (
         <div data-testid={`${rootTestId}-front`} className="space-y-2">
-          <div className="space-y-1 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-[11px]">
+          <div className="space-y-1 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t('ui.agentCard.planHealth')}</span>
               <span
@@ -236,7 +236,7 @@ export function AgentPerformanceCardPreview(
       ) : (
         <div
           data-testid={`${rootTestId}-back`}
-          className="space-y-2 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-[11px]"
+          className="space-y-2 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-card-foreground">{t('ui.agentCard.levelScale')}</span>
@@ -285,7 +285,7 @@ export function AgentPerformanceCardPreview(
               <div className="text-muted-foreground">{t('ui.agentCard.systemPrompt')}</div>
               <p
                 data-testid={`${rootTestId}-system-prompt`}
-                className="mt-0.5 line-clamp-2 font-mono text-[10px] text-card-foreground"
+                className="mt-0.5 line-clamp-2 font-mono text-3xs text-card-foreground"
               >
                 {sysPreview}
               </p>
@@ -297,7 +297,7 @@ export function AgentPerformanceCardPreview(
               <div className="text-muted-foreground">{t('ui.agentCard.mainPrompt')}</div>
               <p
                 data-testid={`${rootTestId}-main-prompt`}
-                className="mt-0.5 line-clamp-2 font-mono text-[10px] text-card-foreground"
+                className="mt-0.5 line-clamp-2 font-mono text-3xs text-card-foreground"
               >
                 {mainPreview}
               </p>

@@ -495,7 +495,7 @@ export function ProjectWorkspaceView(
             <span
               data-testid="workspace-root-path-badge"
               title={project.root_path}
-              className="inline-flex min-w-0 max-w-md items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
+              className="inline-flex min-w-0 max-w-md items-center gap-1.5 font-mono text-2xs text-muted-foreground"
             >
               <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{project.root_path}</span>
@@ -507,7 +507,7 @@ export function ProjectWorkspaceView(
 
             <span
               data-testid="workspace-git-branch-pill"
-              className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+              className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
             >
               {hasGitBranch ? (
                 <>
@@ -532,7 +532,7 @@ export function ProjectWorkspaceView(
                   <DropdownMenuSeparator />
                   <DropdownMenuItem destructive testId="workspace-remove-project" onSelect={(): void => { setDeleting(true); }}>
                     <span>{t('retention.delete')}</span>
-                    <span className="text-[11px] text-muted-foreground">{t('project.filesStay')}</span>
+                    <span className="text-2xs text-muted-foreground">{t('project.filesStay')}</span>
                   </DropdownMenuItem>
                 </>
               ) : null}

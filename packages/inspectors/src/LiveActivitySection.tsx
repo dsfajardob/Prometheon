@@ -28,7 +28,7 @@ export interface LiveActivityView {
 
 // Seven whole lines of 20 px and one 8 px padding: pinned to its newest line, the top padding has
 // scrolled away and no half line shows under the label.
-const WELL = 'max-h-37 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
+const WELL = 'max-h-37 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted p-2 font-mono text-2xs leading-5 text-foreground';
 
 /** Streamed text in a bounded well that stays on its newest line unless the reader scrolled up. */
 function StreamWell(props: { readonly label: string; readonly content: string; readonly testId: string }): ReactElement | null {
@@ -69,7 +69,7 @@ export function LiveActivitySection(props: { readonly live: LiveActivityView }):
             {live.incomplete ? <Badge tone="warning" testId="live-activity-incomplete">{t('liveActivity.incomplete')}</Badge> : null}
           </div>
           {live.lastAction !== null ? (
-            <p data-testid="live-activity-last-action" title={live.lastAction} className="truncate font-mono text-[11px] text-muted-foreground">{live.lastAction}</p>
+            <p data-testid="live-activity-last-action" title={live.lastAction} className="truncate font-mono text-2xs text-muted-foreground">{live.lastAction}</p>
           ) : null}
         </div>
         <StreamWell label={t('liveActivity.reasoning')} content={live.reasoning} testId="live-activity-reasoning" />

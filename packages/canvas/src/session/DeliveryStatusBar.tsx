@@ -110,7 +110,7 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
             {waiting > 0 ? <p>{tr('deliveryBar.waitingFor', { what: waitingOf(status) })}</p> : <p>{tr('deliveryBar.allDelivered')}</p>}
             {wait !== null && wait.wait === 'refused' && files.length > 0 ? <p data-testid={`delivery-refused-reason-${id}`}>{wait.reason}</p> : null}
             {files.length > 0 ? (
-              <ul className="font-mono text-[11px]">
+              <ul className="font-mono text-2xs">
                 {files.map((f) => <li key={f} className="truncate">{f}</li>)}
               </ul>
             ) : null}

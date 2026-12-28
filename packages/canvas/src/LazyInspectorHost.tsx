@@ -397,7 +397,7 @@ export function LazyInspectorHost(
       <span
         data-testid="same-agent-multi-turn-badge"
         title={sameAgentTurnLabel}
-        className="inline-block h-5 max-w-36 truncate rounded-sm bg-status-warning/14 px-1.5 text-[11px] leading-5 font-medium tabular-nums text-status-warning"
+        className="inline-block h-5 max-w-36 truncate rounded-sm bg-status-warning/14 px-1.5 text-2xs leading-5 font-medium tabular-nums text-status-warning"
       >
         {sameAgentTurnLabel}
       </span>
@@ -438,8 +438,8 @@ export function LazyInspectorHost(
             }}
             className={
               effectiveMode === 'inspect'
-                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
-                : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
+                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
+                : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
             }
           >
             <Terminal className="h-3 w-3" aria-hidden="true" />
@@ -457,8 +457,8 @@ export function LazyInspectorHost(
               }}
               className={
                 effectiveMode === 'config'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
-                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
               <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
@@ -477,8 +477,8 @@ export function LazyInspectorHost(
               }}
               className={
                 effectiveMode === 'replace'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
-                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
               <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
@@ -496,7 +496,7 @@ export function LazyInspectorHost(
               onChange={(event): void => {
                 setSelectedInspectorId(event.target.value);
               }}
-              className="h-7 rounded-md border border-input bg-field px-1.5 text-[11px] text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+              className="h-7 rounded-md border border-input bg-field px-1.5 text-2xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             >
               {matchingInspectors.map((plugin) => (
                 <option key={plugin.id} value={plugin.id}>

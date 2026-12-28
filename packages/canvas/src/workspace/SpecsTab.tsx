@@ -589,7 +589,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
           />
           <p className="truncate text-xs text-muted-foreground">
             {tr('specsTab.intro')}{' '}
-            <span title={targetCopyPath} className="font-mono text-[11px]">
+            <span title={targetCopyPath} className="font-mono text-2xs">
               {targetCopyPath}
             </span>
           </p>
@@ -626,7 +626,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     />
                     <span>{tr('specsTab.showArchived')}</span>
                   </label>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-2xs text-muted-foreground">
                     {includeArchived ? tr('specsTab.allStatuses') : tr('specsTab.activeOnly')}
                   </span>
                 </div>
@@ -638,7 +638,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                 ) : visibleSpecs.length === 0 ? (
                   <p
                     data-testid="specs-list-empty"
-                    className="px-1 py-2 text-[13px] text-muted-foreground"
+                    className="px-1 py-2 text-mid text-muted-foreground"
                   >
                     {tr('specsTab.empty')}
                   </p>
@@ -672,7 +672,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                               </span>
                               <span
                                 data-testid={`spec-version-pill-${item.id}`}
-                                className="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                                className="shrink-0 text-2xs tabular-nums text-muted-foreground"
                               >
                                 {`v${String(item.current_version)}`}
                               </span>
@@ -684,7 +684,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                               >
                                 {specStatusWord(item.status)}
                               </Badge>
-                              <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+                              <div className="flex items-center gap-2 text-2xs tabular-nums text-muted-foreground">
                                 {progressById[item.id] !== undefined ? (
                                   <span data-testid={`spec-list-progress-${item.id}`}>
                                     {tr('specsTab.listProgress', { sessions: progressById[item.id]?.linked_sessions.length ?? 0, done: progressById[item.id]?.done_cards ?? 0, total: progressById[item.id]?.total_cards ?? 0 })}
@@ -856,10 +856,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           <p className="font-semibold tabular-nums text-status-success">
                             {tr('specsTab.copied', { version: copyResult.version })}
                           </p>
-                          <p className="font-mono text-[11px] text-foreground break-all">
+                          <p className="font-mono text-2xs text-foreground break-all">
                             {copyResult.written_path}
                           </p>
-                          <p className="text-[11px] tabular-nums text-muted-foreground">
+                          <p className="text-2xs tabular-nums text-muted-foreground">
                             {tr('specsTab.bytesWritten', { n: copyResult.bytes_written })}
                           </p>
                         </div>
@@ -957,7 +957,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     </div>
 
                     {selectedVersionRecord !== undefined ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-[11px] tabular-nums text-muted-foreground">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-2xs tabular-nums text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5">
                           <History
                             className="h-3.5 w-3.5 text-primary"
@@ -983,7 +983,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
 
                     <Tabs value={activeDoc.path} onValueChange={(nextPath): void => { setActiveHeadingOffset(null); patchEditorOverride({ activeDocPath: nextPath }); }}>
                       <TabsList data-testid="spec-doc-tabs" className="flex-wrap">
-                        {draftDocs.map((doc) => (<TabsTrigger key={doc.path} value={doc.path} testId={`spec-doc-tab-${doc.path}`}><FileText className="mr-1 inline h-3 w-3" aria-hidden="true" /><span className="font-mono text-[11px]">{doc.path}</span></TabsTrigger>))}
+                        {draftDocs.map((doc) => (<TabsTrigger key={doc.path} value={doc.path} testId={`spec-doc-tab-${doc.path}`}><FileText className="mr-1 inline h-3 w-3" aria-hidden="true" /><span className="font-mono text-2xs">{doc.path}</span></TabsTrigger>))}
                       </TabsList>
                     </Tabs>
 
@@ -995,11 +995,11 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         </AttachmentPasteZone>
                       </div>
                       <aside data-testid="spec-heading-outline" className="rounded-md border border-border bg-muted/30 p-2.5 md:col-span-3">
-                        <div className="mb-2 text-[11px] font-semibold text-muted-foreground">{tr('specsTab.outline')}</div>
-                        {headings.length === 0 ? <p className="text-[11px] text-muted-foreground">{tr('specsTab.noHeadings')}</p> : (
+                        <div className="mb-2 text-2xs font-semibold text-muted-foreground">{tr('specsTab.outline')}</div>
+                        {headings.length === 0 ? <p className="text-2xs text-muted-foreground">{tr('specsTab.noHeadings')}</p> : (
                           <ul className="space-y-1">
                             {headings.map((h, idx) => (
-                              <li key={`${String(h.offset)}-${h.text}`}><button type="button" data-testid={`spec-outline-item-${String(idx)}`} aria-current={activeHeadingOffset === h.offset ? 'location' : undefined} onClick={(): void => { handleJumpToHeading(h.offset); }} className={`w-full cursor-pointer truncate rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-accent ${h.level === 2 ? 'pl-3' : h.level === 3 ? 'pl-5' : 'font-medium'} ${activeHeadingOffset === h.offset ? 'bg-primary/14 text-primary' : 'text-foreground'}`}>{h.text}</button></li>
+                              <li key={`${String(h.offset)}-${h.text}`}><button type="button" data-testid={`spec-outline-item-${String(idx)}`} aria-current={activeHeadingOffset === h.offset ? 'location' : undefined} onClick={(): void => { handleJumpToHeading(h.offset); }} className={`w-full cursor-pointer truncate rounded-sm px-1.5 py-1 text-left text-2xs transition-colors hover:bg-accent ${h.level === 2 ? 'pl-3' : h.level === 3 ? 'pl-5' : 'font-medium'} ${activeHeadingOffset === h.offset ? 'bg-primary/14 text-primary' : 'text-foreground'}`}>{h.text}</button></li>
                             ))}
                           </ul>
                         )}
@@ -1024,7 +1024,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       </Button>
 
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] tabular-nums text-muted-foreground">
+                        <span className="text-2xs tabular-nums text-muted-foreground">
                           {tr('specsTab.next', { version: activeSpecDetail.spec.current_version + 1 })}
                         </span>
                         <Button
@@ -1050,7 +1050,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
             ) : (
               <p
                 data-testid="spec-editor-empty"
-                className="py-2 text-[13px] leading-relaxed text-muted-foreground"
+                className="py-2 text-mid leading-relaxed text-muted-foreground"
               >
                 {tr('specsTab.select', { path: 'docs/product-spec.md' })}
               </p>

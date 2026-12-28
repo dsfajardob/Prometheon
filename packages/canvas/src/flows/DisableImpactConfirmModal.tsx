@@ -175,7 +175,7 @@ export function DisableImpactConfirmModal(
                   className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                    <span className="truncate font-mono text-2xs font-medium text-foreground">
                       {effect.node_id}
                     </span>
                     <Badge
@@ -186,19 +186,19 @@ export function DisableImpactConfirmModal(
                     </Badge>
                   </div>
 
-                  <p className="text-[13px] leading-snug text-foreground">
+                  <p className="text-mid leading-snug text-foreground">
                     {effect.summary}
                   </p>
 
                   {effect.affected_downstream.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                       <span className="font-medium tabular-nums">
                         {say('disableImpact.downstream', { n: formatNumber(effect.affected_downstream.length, getLocale()) })}
                       </span>
                       {effect.affected_downstream.map((downstreamId) => (
                         <span
                           key={downstreamId}
-                          className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-foreground"
+                          className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground"
                         >
                           {downstreamId}
                         </span>
@@ -207,7 +207,7 @@ export function DisableImpactConfirmModal(
                   ) : null}
 
                   {effect.validation_errors.length > 0 ? (
-                    <ul className="space-y-1 rounded-md border border-status-error/30 bg-status-error/8 px-2.5 py-2 text-[11.5px] text-status-error">
+                    <ul className="space-y-1 rounded-md border border-status-error/30 bg-status-error/8 px-2.5 py-2 text-2xs text-status-error">
                       {effect.validation_errors.map((errMsg, index) => (
                         <li key={`${effect.node_id}-err-${String(index)}`}>
                           {errMsg}

@@ -326,7 +326,7 @@ export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
       <span>{t(presentation.label)}</span>
       {trimmedDetail !== undefined && trimmedDetail.length > 0 ? (
         <span
-          className="max-w-[180px] truncate font-mono text-[10px] opacity-85"
+          className="max-w-[180px] truncate font-mono text-3xs opacity-85"
           title={trimmedDetail}
         >
           {trimmedDetail}

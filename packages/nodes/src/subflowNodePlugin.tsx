@@ -41,7 +41,7 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
     selected, runtime, disabled: isNodeCardDisabled(node), zoomTier, inputs: ports.inputs, outputs: ports.outputs, footerSlot,
   } as const;
   if (!('SubFlow' in node.kind)) {
-    return <NodeCardShell {...shell}><p className="text-[11px] text-status-error">Mismatched node kind for the flow step.</p></NodeCardShell>;
+    return <NodeCardShell {...shell}><p className="text-2xs text-status-error">Mismatched node kind for the flow step.</p></NodeCardShell>;
   }
   const step = node.kind.SubFlow;
   const handed = new Set((step.given_bindings ?? []).map((given) => given.name));
@@ -56,13 +56,13 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
     <span
       data-testid={`subflow-node-output-pill-${node.id}`}
       title={`Returns ${outputStyle.label}`}
-      className={joinClassNames('inline-flex items-center rounded-sm border px-1.5 py-0 font-mono text-[11px] font-medium leading-4 whitespace-nowrap', outputStyle.className)}
+      className={joinClassNames('inline-flex items-center rounded-sm border px-1.5 py-0 font-mono text-2xs font-medium leading-4 whitespace-nowrap', outputStyle.className)}
     >
       {step.output_kind.toLowerCase()}
     </span>
   );
   const versionBadge = (
-    <Badge tone="neutral" testId={`subflow-node-version-badge-${node.id}`} className="px-1.5 py-0 font-mono text-[11px] tabular-nums">
+    <Badge tone="neutral" testId={`subflow-node-version-badge-${node.id}`} className="px-1.5 py-0 font-mono text-2xs tabular-nums">
       {subflowVersionLabel(step.pinned_version)}
     </Badge>
   );
@@ -71,18 +71,18 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
       <div className="flex flex-wrap items-center gap-1">
         {versionBadge}
         {turnId.length > 0 ? (
-          <Badge variant="outline" testId={`subflow-node-step-badge-${node.id}`} className="max-w-32 truncate px-1.5 py-0 text-[11px]">
+          <Badge variant="outline" testId={`subflow-node-step-badge-${node.id}`} className="max-w-32 truncate px-1.5 py-0 text-2xs">
             {t('nodes.stepPrefix', { step: turnId })}
           </Badge>
         ) : null}
         {missing.length > 0 ? (
-          <Badge tone="warning" testId={`subflow-node-missing-given-${node.id}`} title={t('nodes.subflow.needsHint')} className="px-1.5 py-0 text-[11px]">
+          <Badge tone="warning" testId={`subflow-node-missing-given-${node.id}`} title={t('nodes.subflow.needsHint')} className="px-1.5 py-0 text-2xs">
             {t('nodes.subflow.needs', { list: missing.join(', ') })}
           </Badge>
         ) : null}
       </div>
       {preview.length > 0 ? (
-        <p data-testid={`subflow-node-input-preview-${node.id}`} title={preview} className="line-clamp-3 pt-1 font-mono text-[11px] leading-4 whitespace-pre-wrap text-muted-foreground">
+        <p data-testid={`subflow-node-input-preview-${node.id}`} title={preview} className="line-clamp-3 pt-1 font-mono text-2xs leading-4 whitespace-pre-wrap text-muted-foreground">
           {preview}
         </p>
       ) : null}

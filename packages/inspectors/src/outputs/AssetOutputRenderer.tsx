@@ -127,7 +127,7 @@ export function AssetMediaViewer(props: AssetMediaViewerProps): ReactElement {
             <Badge tone="neutral">{handle.kind}</Badge>
             <span data-testid="asset-path-label" className="truncate font-mono font-medium text-foreground" title={displayPath}>{displayPath}</span>
           </div>
-          <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <p className="font-mono text-2xs tabular-nums text-muted-foreground">
             {[handle.mime, formatBytes(handle.size_bytes), formatMeasures(measures), sourcePath != null ? t('assetOutput.source', { path: sourcePath }) : null]
               .filter((p): p is string => p !== null)
               .join(' · ')}
