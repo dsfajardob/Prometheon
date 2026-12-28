@@ -113,7 +113,7 @@ fn data_dir_state(data_dir: &Path) -> DataDirState {
 }
 
 /// Strips free-text fields that could carry a local path or URL (`DiagnosticThemePackEntry::unusable`).
-fn sanitize_refusal(refusal: &ThemePackRefusal) -> ThemePackRefusal {
+pub(crate) fn sanitize_refusal(refusal: &ThemePackRefusal) -> ThemePackRefusal {
     let mut out = refusal.clone();
     if let ThemePackRefusal::Unreadable { detail } = &mut out {
         detail.clear();
@@ -163,7 +163,7 @@ pub fn collect_diagnostics_themes(data_dir: &Path) -> DiagnosticsThemes {
     DiagnosticsThemes {
         packs,
         raw_css_enabled,
-        refused_bundled: Vec::new(),
+        refused_bundled: crate::bundled_themes::refused_bundled_for(data_dir),
     }
 }
 

@@ -13,5 +13,9 @@ fn main() {
     if let Err(err) = std::fs::create_dir_all(ui) {
         println!("cargo:warning=cannot create {ui}: {err}");
     }
+    let bundled_themes = concat!(env!("CARGO_MANIFEST_DIR"), "/bundled-themes");
+    if let Err(err) = std::fs::create_dir_all(bundled_themes) {
+        println!("cargo:warning=cannot create {bundled_themes}: {err}");
+    }
     tauri_build::build();
 }

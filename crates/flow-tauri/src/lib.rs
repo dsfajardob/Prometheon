@@ -24,7 +24,8 @@ use std::{
 
 use flow_daemon::{
     DaemonConfig, DaemonError, DirLockError, LockOrigin, RunningDaemon, TAURI_APP_ORIGINS,
-    start_daemon_as,
+    bundled_themes::{BUNDLED_THEMES_DIR_ENV, BUNDLED_THEMES_RESOURCE_DIR},
+    start_daemon_as_with_bundled_themes,
 };
 use tauri::{
     AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder,
@@ -55,6 +56,32 @@ pub const FLOW_DATA_DIR_ENV: &str = "FLOW_DATA_DIR";
 
 /// Environment variable providing comma-separated extra allowed browser origins.
 pub const FLOW_ALLOWED_ORIGINS_ENV: &str = "FLOW_ALLOWED_ORIGINS";
+
+/// Desktop launch flag opening the main window on the built-in safe theme (`?theme=safe`).
+pub const SAFE_THEME_FLAG: &str = "--safe-theme";
+
+/// Query string activating the safe theme before first paint.
+pub const SAFE_THEME_QUERY: &str = "theme=safe";
+
+/// Whether the desktop launch arguments request the safe theme (`--safe-theme`).
+/// Stops scanning after `--`.
+#[must_use]
+pub fn has_safe_theme_flag<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    for arg in args.into_iter().skip(1) {
+        let text = arg.as_ref();
+        if text == "--" {
+            return false;
+        }
+        if text == SAFE_THEME_FLAG {
+            return true;
+        }
+    }
+    false
+}
 
 /// Managed state holding the embedded daemon handle until application exit.
 struct ManagedDaemon(Mutex<Option<RunningDaemon>>);
@@ -280,10 +307,27 @@ pub fn resolve_initial_webview_url(
     origin: &str,
     has_static_dir: bool,
 ) -> Result<WebviewUrl, String> {
+    resolve_initial_webview_url_with_safe_theme(origin, has_static_dir, false)
+}
+
+/// Same as [`resolve_initial_webview_url`], appending `?theme=safe` when `safe_theme` is `true`
+/// so the window starts on the built-in theme with no pack stylesheet or raw CSS.
+pub fn resolve_initial_webview_url_with_safe_theme(
+    origin: &str,
+    has_static_dir: bool,
+    safe_theme: bool,
+) -> Result<WebviewUrl, String> {
     if has_static_dir {
-        let parsed = Url::parse(origin)
+        let mut parsed = Url::parse(origin)
             .map_err(|err| format!("invalid embedded daemon origin '{origin}': {err}"))?;
+        if safe_theme {
+            parsed.set_query(Some(SAFE_THEME_QUERY));
+        }
         Ok(WebviewUrl::External(parsed))
+    } else if safe_theme {
+        Ok(WebviewUrl::App(PathBuf::from(format!(
+            "index.html?{SAFE_THEME_QUERY}"
+        ))))
     } else {
         Ok(WebviewUrl::App(PathBuf::from("index.html")))
     }
@@ -561,7 +605,20 @@ pub fn run() {
                 .allowed_origins
                 .extend(extra.split(',').map(str::to_owned));
         }
-        let daemon = match tauri::async_runtime::block_on(start_daemon_as(config, LockOrigin::Tauri)) {
+        let bundled_themes_dir = std::env::var_os(BUNDLED_THEMES_DIR_ENV)
+            .is_none()
+            .then(|| {
+                resource_dir
+                    .as_deref()
+                    .map(|dir| dir.join(BUNDLED_THEMES_RESOURCE_DIR))
+            })
+            .flatten();
+        let safe_theme = has_safe_theme_flag(std::env::args());
+        let daemon = match tauri::async_runtime::block_on(start_daemon_as_with_bundled_themes(
+            config,
+            LockOrigin::Tauri,
+            bundled_themes_dir,
+        )) {
             Ok(daemon) => daemon,
             Err(err) => {
                 let now_unix_secs = SystemTime::now()
@@ -589,7 +646,11 @@ pub fn run() {
         };
         let origin = daemon.origin();
 
-        let initial_url = match resolve_initial_webview_url(&origin, has_static_dir) {
+        let initial_url = match resolve_initial_webview_url_with_safe_theme(
+            &origin,
+            has_static_dir,
+            safe_theme,
+        ) {
             Ok(url) => url,
             Err(err) => {
                 tracing::error!(error = %err, "failed to resolve initial WebView URL; shutting down embedded flow-daemon");
@@ -692,9 +753,10 @@ mod tests {
 
     use super::{
         DAEMON_ORIGIN_GLOBAL, LockRefusalMessage, build_daemon_config, build_origin_init_script,
-        is_allowed_download_url, lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
-        resolve_download_destination, resolve_initial_webview_url, resolve_static_dir,
-        startup_failure_message, static_dir_candidates,
+        has_safe_theme_flag, is_allowed_download_url, lock_refusal_message,
+        render_lock_refusal_html, resolve_data_dir, resolve_download_destination,
+        resolve_initial_webview_url, resolve_initial_webview_url_with_safe_theme,
+        resolve_static_dir, startup_failure_message, static_dir_candidates,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1102,6 +1164,31 @@ mod tests {
         assert!(!is_allowed_download_url(&tauri::Url::parse(
             "file:///etc/passwd"
         )?));
+        Ok(())
+    }
+
+    #[test]
+    fn safe_theme_flag_and_initial_url_query() -> Result<(), Box<dyn std::error::Error>> {
+        assert!(!has_safe_theme_flag(["prometheon"]));
+        assert!(has_safe_theme_flag(["prometheon", "--safe-theme"]));
+        assert!(has_safe_theme_flag(["prometheon", "--foo", "--safe-theme"]));
+        assert!(!has_safe_theme_flag(["prometheon", "--", "--safe-theme"]));
+        assert!(!has_safe_theme_flag(["--safe-theme"]));
+        assert!(!has_safe_theme_flag(["prometheon", "--safe-theme=1"]));
+
+        let external =
+            resolve_initial_webview_url_with_safe_theme("http://127.0.0.1:41234", true, true)?;
+        let WebviewUrl::External(url) = external else {
+            return Err("expected WebviewUrl::External for safe theme with static_dir".into());
+        };
+        assert_eq!(url.as_str(), "http://127.0.0.1:41234/?theme=safe");
+
+        let app_url =
+            resolve_initial_webview_url_with_safe_theme("http://127.0.0.1:41234", false, true)?;
+        let WebviewUrl::App(path) = app_url else {
+            return Err("expected WebviewUrl::App for safe theme without static_dir".into());
+        };
+        assert_eq!(path, PathBuf::from("index.html?theme=safe"));
         Ok(())
     }
 }
