@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginGrantSetting, PluginGrantsView, PluginHostGrant, ProjectId } from '@prometheon/contracts';
 import type { PluginsApiClient } from '@prometheon/domain';
-import { Badge, NativeSelect, announce, useI18n } from '@prometheon/ui';
+import { Badge, NativeSelect, announce, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, NativeSelectOption } from '@prometheon/ui';
 import { pluginErrorSentence } from './pluginErrorWords';
 
@@ -151,7 +151,7 @@ export function PluginGrantsPanel(props: PluginGrantsPanelProps): ReactElement {
     <div className="space-y-3" data-testid="plugin-grants-panel">
       <p className="text-xs text-muted-foreground">{t('pluginGrants.intro')}</p>
       {runsRevoked ? (
-        <p role="status" data-testid="plugin-grants-runs-revoked" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground">
+        <p {...part('well')} role="status" data-testid="plugin-grants-runs-revoked" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground">
           {t('pluginGrants.runsRevoked')}
         </p>
       ) : null}
@@ -176,7 +176,7 @@ export function PluginGrantsPanel(props: PluginGrantsPanelProps): ReactElement {
             ? t(effective ? 'pluginGrants.allowedInProject' : 'pluginGrants.notAllowedInProject', { project: activeProject.name })
             : t(effective ? 'pluginGrants.allowed' : 'pluginGrants.notAllowed');
           return (
-            <li key={grant} data-testid={`plugin-grant-row-${grant}`} className="space-y-2 rounded-md border border-border bg-card p-3">
+            <li {...part('card')} key={grant} data-testid={`plugin-grant-row-${grant}`} className="space-y-2 rounded-md border border-border bg-card p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-foreground">

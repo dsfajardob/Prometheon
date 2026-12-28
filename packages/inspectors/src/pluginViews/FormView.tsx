@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { PLUGIN_FORM_MAX_LIST_ITEMS, PLUGIN_FORM_PATTERN_TIMEOUT_MS, pluginCharCount, pluginPatternFlags } from '@prometheon/contracts';
 import type { PluginChoice, PluginChoiceRequest, PluginFormField, PluginViewData, Value } from '@prometheon/contracts';
 import {
-  Button, FieldDescription, FieldErrorText, FieldLabel, Input, Select, SelectItem, Textarea, ToggleGroup, ToggleGroupItem, cn, useI18n,
+  Button, FieldDescription, FieldErrorText, FieldLabel, Input, Select, SelectItem, Textarea, ToggleGroup, ToggleGroupItem, cn, part, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { CallButton, DiffLines, InlineSlot, lineDiff, usePluginViewActions } from './viewParts';
@@ -340,6 +340,7 @@ function FieldControl(props: FieldProps): ReactElement {
     case 'boolean':
       control = (
         <input
+          {...part('switch', { state: { checked: value === true, disabled: readOnly } })}
           id={id} type="checkbox" role="switch" aria-checked={value === true} checked={value === true} disabled={readOnly} data-testid={testId}
           className="size-4 accent-primary" onChange={(e): void => { set(e.currentTarget.checked); }}
         />
@@ -364,6 +365,7 @@ function FieldControl(props: FieldProps): ReactElement {
           {kind.options.map((o) => (
             <label key={o.value} className="flex items-start gap-2 text-xs text-foreground">
               <input
+                {...part('checkbox', { state: { checked: picked.includes(o.value), disabled: readOnly } })}
                 type="checkbox" checked={picked.includes(o.value)} disabled={readOnly} className="mt-0.5 size-4 accent-primary"
                 onChange={(e): void => { set(e.currentTarget.checked ? [...picked, o.value] : picked.filter((x) => x !== o.value)); }}
               />
@@ -424,7 +426,7 @@ function ListControl(props: FieldProps): ReactElement | null {
         {field.required === true ? <span aria-hidden="true" className="ml-1 text-destructive">*</span> : null}
       </legend>
       {rows.map((row, i) => (
-        <div key={i} className="space-y-2 rounded-md bg-muted/50 p-3" data-testid={`plugin-form-item-${path}-${String(i)}`}>
+        <div {...part('well')} key={i} className="space-y-2 rounded-md bg-muted/50 p-3" data-testid={`plugin-form-item-${path}-${String(i)}`}>
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground tabular-nums">{t('pluginView.form.row', { n: i + 1 })}</span>
             <Button variant="ghost" size="xs" disabled={readOnly} testId={`plugin-form-remove-${path}-${String(i)}`} onClick={(): void => { setRows(rows.filter((_, j) => j !== i)); }}>

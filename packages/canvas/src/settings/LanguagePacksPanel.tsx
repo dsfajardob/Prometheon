@@ -6,7 +6,7 @@ import type { LanguagesApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
   DropdownMenuItem, ENGLISH, ENGLISH_NAME, FolderPickerModal, LanguagePicker, SectionHeading, announce, getLanguagePack, getLocale,
-  setLanguagePack, setLocale, translate, useI18n,
+  part, setLanguagePack, setLocale, translate, useI18n,
 } from '@prometheon/ui';
 import type { LanguageChoice, Locale, SettingRowControlProps, UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -289,6 +289,7 @@ export function LanguagePacksPanel(props: LanguagePacksPanelProps): ReactElement
         })}
       </ul>
       <input
+        {...part('field')}
         ref={fileInput} type="file" accept=".json,application/json" className="hidden" data-testid="language-packs-file"
         onChange={(e): void => {
           const file = e.currentTarget.files?.[0];

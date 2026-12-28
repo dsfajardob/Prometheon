@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import type { PluginViewData, PluginViewSection } from '@prometheon/contracts';
-import { Badge, cn, formatNumber, useI18n } from '@prometheon/ui';
-import { ChevronRight } from 'lucide-react';
+import { Badge, Icon, cn, formatNumber, part, useI18n } from '@prometheon/ui';
 import { CallBar, InlineSlot } from './viewParts';
 
 type StackData = Extract<PluginViewData, { kind: 'stack' }>;
@@ -27,10 +26,11 @@ function Section(props: { readonly section: PluginViewSection; readonly place: s
             {section.collapsed === true ? (
               <h3 className="min-w-0">
                 <button
+                  {...part('button', { variant: 'ghost', size: 'sm', state: { open } })}
                   type="button" aria-expanded={open} data-testid={`plugin-stack-toggle-${place}`} onClick={(): void => { setOpen((o) => !o); }}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-sm font-medium text-foreground transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  <ChevronRight aria-hidden="true" className={cn('size-3.5 text-muted-foreground transition-transform', open && 'rotate-90')} />
+                  <Icon name="chevron-right" aria-hidden="true" className={cn('size-3.5 text-muted-foreground transition-transform', open && 'rotate-90')} />
                   <span className="break-words text-left">{heading}</span>
                 </button>
               </h3>

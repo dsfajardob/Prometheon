@@ -5,7 +5,7 @@ import type {
   PluginValueFormat, PluginViewData, SpecDiffLineKind, Value,
 } from '@prometheon/contracts';
 import {
-  ActionMenu, Badge, Button, DropdownMenuItem, cn, formatCurrency, formatDateTime, formatDurationShort, formatNumber, translate, useI18n,
+  ActionMenu, Badge, Button, DropdownMenuItem, cn, formatCurrency, formatDateTime, formatDurationShort, formatNumber, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { DIFF_LINE_CLASS } from '../outputs/UnifiedDiffViewer';
@@ -192,7 +192,7 @@ export function InlineSlot(props: { readonly places: readonly string[]; readonly
   const inline = ctx?.inline ?? null;
   if (ctx === null || inline === null || !props.places.includes(inline.place)) return null;
   const body = (
-    <div className="space-y-2 rounded-md bg-muted/50 p-3" data-testid="plugin-inline-answer">
+    <div {...part('well')} className="space-y-2 rounded-md bg-muted/50 p-3" data-testid="plugin-inline-answer">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium text-foreground">{inline.title}</p>
         <Button variant="ghost" size="xs" onClick={ctx.hideInline}>{t('pluginView.hide')}</Button>
@@ -251,7 +251,7 @@ const MARK: Readonly<Record<SpecDiffLineKind, string>> = { added: '+ ', removed:
 
 export function DiffLines(props: { readonly lines: readonly DiffLine[]; readonly testId?: string | undefined }): ReactElement {
   return (
-    <pre className="max-h-96 overflow-auto rounded-md bg-muted/50 p-2 font-mono text-xs" {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}>
+    <pre {...part('code')} className="max-h-96 overflow-auto rounded-md bg-muted/50 p-2 font-mono text-xs" {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}>
       {props.lines.map((l, i) => <div key={i} className={cn('whitespace-pre-wrap', DIFF_LINE_CLASS[l.kind])}>{`${MARK[l.kind]}${l.text}`}</div>)}
     </pre>
   );

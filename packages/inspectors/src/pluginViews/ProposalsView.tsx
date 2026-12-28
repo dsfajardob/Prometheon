@@ -25,8 +25,10 @@ import {
   Button,
   Card,
   DropdownMenuItem,
+  Protected,
   Textarea,
   formatNumber,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
@@ -192,7 +194,8 @@ export function ProposalCard(props: ProposalCardProps): ReactElement {
 
   return (
     <Card testId={`plugin-proposal-${id}`} className="gap-2 p-4">
-      <div data-protected="locked" className="space-y-2.5">
+      <Protected level="locked">
+        <div className="space-y-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-foreground">{t(targetKey)}</span>
           <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{targetIds}</span>
@@ -253,6 +256,7 @@ export function ProposalCard(props: ProposalCardProps): ReactElement {
         ) : null}
 
         <pre
+          {...part('code')}
           className="max-h-64 overflow-auto rounded-md bg-muted/50 p-2 font-mono text-xs"
           data-testid={`plugin-proposal-diff-${id}`}
         >
@@ -328,7 +332,8 @@ export function ProposalCard(props: ProposalCardProps): ReactElement {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </div>
+        </div>
+      </Protected>
     </Card>
   );
 }

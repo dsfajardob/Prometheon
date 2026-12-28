@@ -69,6 +69,11 @@ const TOOL_DEFS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'gallery_submit_form',
+    description: 'Accepts gallery form submissions and answers with a confirmation message.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: true },
+  },
+  {
     name: 'gallery_get_view',
     description: 'Returns a single view-gallery payload without writing files.',
     inputSchema: {
@@ -84,10 +89,17 @@ const TOOL_DEFS = [
             'diff',
             'trace',
             'graph',
+            'form',
+            'matrix',
+            'stack',
+            'runs',
+            'proposals',
             'empty_table',
             'empty_cards',
             'empty_trace',
             'empty_graph',
+            'empty_matrix',
+            'empty_stack',
           ],
           default: 'table',
         },
@@ -107,6 +119,7 @@ const TOOL_HANDLERS = {
     return writeGallery(mode);
   },
   gallery_fail: () => textResult({ error: ERROR_MESSAGE }, true),
+  gallery_submit_form: (args) => textResult({ message: 'Saved gallery sample.', tone: 'success', received: Object.keys(args).sort() }),
   gallery_get_view: (args) => {
     const kind = args.kind === undefined ? 'table' : String(args.kind);
     const payload = getViewByKey(kind);

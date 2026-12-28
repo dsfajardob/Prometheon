@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { EntityVersionSummary, PromptTarget } from '@prometheon/contracts';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, DropdownMenuItem, formatDateTime, formatNumber, getLocale, toast, translate, useI18n,
+  Button, DropdownMenuItem, formatDateTime, formatNumber, getLocale, part, toast, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
 
@@ -135,7 +135,7 @@ export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement
             {row.changes.map((c) => (
               <div key={JSON.stringify(c.target)} className="space-y-1">
                 {targets.length > 1 ? <p className="text-xs text-muted-foreground" data-testid="prompt-version-target">{t(TARGET_WORDS[c.target.kind])}</p> : null}
-                <pre className="max-h-32 overflow-auto rounded-md bg-muted/50 p-2 text-xs" data-testid="prompt-version-diff">
+                <pre {...part('code')} className="max-h-32 overflow-auto rounded-md bg-muted/50 p-2 text-xs" data-testid="prompt-version-diff">
                   {lineDiff(c.version.prompt_change?.before ?? '', c.version.prompt_change?.after ?? '').filter((l) => l.op !== ' ').map((l, i) => (
                     <div key={i} className={l.op === '+' ? 'text-status-success' : 'text-status-error'}>{`${l.op} ${l.text}`}</div>
                   ))}

@@ -14,7 +14,7 @@
     "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
     "transport": "stdio"
   },
-  "host_api": { "min": 1, "max": 2 },
+  "host_api": { "min": 2, "max": 2 },
   "contributes": {
     "data_globs": ["gallery/*.json"],
     "actions": [
@@ -47,6 +47,13 @@
         "description": "Always returns a tool error so error handling can be verified across themes."
       },
       {
+        "id": "submit_form",
+        "label": "Save gallery sample",
+        "tool": "gallery_submit_form",
+        "open_arguments": true,
+        "description": "Accepts gallery form submissions and returns a confirmation notice."
+      },
+      {
         "id": "get_view",
         "label": "Read gallery view",
         "tool": "gallery_get_view",
@@ -64,10 +71,17 @@
               "diff",
               "trace",
               "graph",
+              "form",
+              "matrix",
+              "stack",
+              "runs",
+              "proposals",
               "empty_table",
               "empty_cards",
               "empty_trace",
-              "empty_graph"
+              "empty_graph",
+              "empty_matrix",
+              "empty_stack"
             ],
             "default_value": "table",
             "description": "Which gallery payload to return."
@@ -141,6 +155,46 @@
         "actions": ["seed_gallery", "set_mode", "trigger_error"]
       },
       {
+        "id": "app_form",
+        "title": "Gallery Form",
+        "slot": "app_page",
+        "view": "form",
+        "data_file": "gallery/form.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_matrix",
+        "title": "Gallery Matrix",
+        "slot": "app_page",
+        "view": "matrix",
+        "data_file": "gallery/matrix.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_stack",
+        "title": "Gallery Stack",
+        "slot": "app_page",
+        "view": "stack",
+        "data_file": "gallery/stack.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_runs",
+        "title": "Gallery Runs",
+        "slot": "app_page",
+        "view": "runs",
+        "data_file": "gallery/runs.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "app_proposals",
+        "title": "Gallery Proposals",
+        "slot": "app_page",
+        "view": "proposals",
+        "data_file": "gallery/proposals.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
         "id": "project_table",
         "title": "Gallery Table",
         "slot": "project_section",
@@ -194,6 +248,46 @@
         "slot": "project_section",
         "view": "graph",
         "data_file": "gallery/graph.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_form",
+        "title": "Gallery Form",
+        "slot": "project_section",
+        "view": "form",
+        "data_file": "gallery/form.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_matrix",
+        "title": "Gallery Matrix",
+        "slot": "project_section",
+        "view": "matrix",
+        "data_file": "gallery/matrix.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_stack",
+        "title": "Gallery Stack",
+        "slot": "project_section",
+        "view": "stack",
+        "data_file": "gallery/stack.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_runs",
+        "title": "Gallery Runs",
+        "slot": "project_section",
+        "view": "runs",
+        "data_file": "gallery/runs.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "project_proposals",
+        "title": "Gallery Proposals",
+        "slot": "project_section",
+        "view": "proposals",
+        "data_file": "gallery/proposals.json",
         "actions": ["seed_gallery", "set_mode", "trigger_error"]
       },
       {
@@ -260,6 +354,51 @@
         "actions": ["seed_gallery", "set_mode", "trigger_error"]
       },
       {
+        "id": "session_form",
+        "title": "Gallery Form",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "form",
+        "data_file": "gallery/form.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_matrix",
+        "title": "Gallery Matrix",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "matrix",
+        "data_file": "gallery/matrix.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_stack",
+        "title": "Gallery Stack",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "stack",
+        "data_file": "gallery/stack.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_runs",
+        "title": "Gallery Runs",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "runs",
+        "data_file": "gallery/runs.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "session_proposals",
+        "title": "Gallery Proposals",
+        "slot": "session_view_section",
+        "session_view": "summary",
+        "view": "proposals",
+        "data_file": "gallery/proposals.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
         "id": "inspector_table",
         "title": "Gallery Table",
         "slot": "inspector_panel",
@@ -316,6 +455,46 @@
         "actions": ["seed_gallery", "set_mode", "trigger_error"]
       },
       {
+        "id": "inspector_form",
+        "title": "Gallery Form",
+        "slot": "inspector_panel",
+        "view": "form",
+        "data_file": "gallery/form.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_matrix",
+        "title": "Gallery Matrix",
+        "slot": "inspector_panel",
+        "view": "matrix",
+        "data_file": "gallery/matrix.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_stack",
+        "title": "Gallery Stack",
+        "slot": "inspector_panel",
+        "view": "stack",
+        "data_file": "gallery/stack.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_runs",
+        "title": "Gallery Runs",
+        "slot": "inspector_panel",
+        "view": "runs",
+        "data_file": "gallery/runs.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "inspector_proposals",
+        "title": "Gallery Proposals",
+        "slot": "inspector_panel",
+        "view": "proposals",
+        "data_file": "gallery/proposals.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
         "id": "agent_table",
         "title": "Gallery Table",
         "slot": "agent_section",
@@ -369,6 +548,46 @@
         "slot": "agent_section",
         "view": "graph",
         "data_file": "gallery/graph.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_form",
+        "title": "Gallery Form",
+        "slot": "agent_section",
+        "view": "form",
+        "data_file": "gallery/form.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_matrix",
+        "title": "Gallery Matrix",
+        "slot": "agent_section",
+        "view": "matrix",
+        "data_file": "gallery/matrix.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_stack",
+        "title": "Gallery Stack",
+        "slot": "agent_section",
+        "view": "stack",
+        "data_file": "gallery/stack.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_runs",
+        "title": "Gallery Runs",
+        "slot": "agent_section",
+        "view": "runs",
+        "data_file": "gallery/runs.json",
+        "actions": ["seed_gallery", "set_mode", "trigger_error"]
+      },
+      {
+        "id": "agent_proposals",
+        "title": "Gallery Proposals",
+        "slot": "agent_section",
+        "view": "proposals",
+        "data_file": "gallery/proposals.json",
         "actions": ["seed_gallery", "set_mode", "trigger_error"]
       }
     ]

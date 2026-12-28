@@ -22,6 +22,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  Protected,
   formatCurrency,
   formatDurationShort,
   formatNumber,
@@ -242,7 +243,8 @@ export function RunBatchCard(props: RunBatchCardProps): ReactElement {
 
   return (
     <Card testId={`plugin-run-batch-${batch.batch_id}`} className="gap-3 p-4">
-      <div data-protected="locked" className="space-y-3">
+      <Protected level="locked">
+        <div className="space-y-3">
         <CardHeader className="p-0">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
@@ -434,7 +436,8 @@ export function RunBatchCard(props: RunBatchCardProps): ReactElement {
             </Button>
           </CardFooter>
         ) : null}
-      </div>
+        </div>
+      </Protected>
     </Card>
   );
 }

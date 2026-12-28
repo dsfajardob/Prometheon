@@ -17,11 +17,6 @@ export const ACTIVE_VIEW_KINDS = [
   'diff',
   'trace',
   'graph',
-];
-
-// Reserved for epic merge with Line C step 2 (C6/C7), where parsePluginViewData and
-// PluginViewBody add support for these five declared view kinds.
-export const PENDING_LINEC_VIEW_KINDS = [
   'form',
   'matrix',
   'stack',
@@ -254,6 +249,140 @@ export const FULL_VIEWS = {
       { from: 'n_branch', to: 'n_mid', label: 'retry_loop' },
     ],
   },
+  form: {
+    kind: 'form',
+    description: 'Fixture form exercising segmented select, multiline text, switches, checkboxes, and list items.',
+    values: { mode: 'full', strict: true, tags: ['contrast'] },
+    submit: { action: 'submit_form', label: 'Save gallery sample' },
+    fields: [
+      {
+        key: 'mode',
+        label: 'Evaluation mode',
+        field: {
+          type: 'select',
+          segmented: true,
+          options: [
+            { value: 'quick', label: 'Quick' },
+            { value: 'full', label: 'Full' },
+          ],
+        },
+      },
+      {
+        key: 'notes',
+        label: 'Notes',
+        required: true,
+        default_value: `Sample text for ${LONG_WORD.slice(0, 32)}`,
+        field: { type: 'text', multiline: true, rows: 3, min_length: 2 },
+      },
+      {
+        key: 'rounds',
+        label: 'Rounds',
+        default_value: 2,
+        visible_when: { key: 'mode', is_one_of: ['full'] },
+        field: { type: 'number', integer: true, min: 1, max: 5 },
+      },
+      {
+        key: 'strict',
+        label: 'Strict mode',
+        default_value: true,
+        field: { type: 'boolean' },
+      },
+      {
+        key: 'tags',
+        label: 'Checks',
+        field: {
+          type: 'multi_select',
+          options: [
+            { value: 'contrast', label: 'Contrast', description: 'Verify foreground and surface pairs.' },
+            { value: 'wrap', label: 'Word wrap', description: 'Verify long unbroken tokens wrap cleanly.' },
+          ],
+        },
+      },
+    ],
+  },
+  matrix: {
+    kind: 'matrix',
+    corner_label: 'Case',
+    empty_cell_text: 'Not run',
+    columns: [
+      { id: 'v1', label: 'Baseline v1' },
+      { id: 'v2', label: 'Candidate v2', badges: [{ label: 'draft', tone: 'warning' }] },
+    ],
+    rows: [
+      {
+        id: 'c1',
+        label: 'Long unbroken token check',
+        notes: [{ title: 'Note', text: 'Each score is shown separately.', tone: 'info' }],
+      },
+      { id: 'c2', label: 'Escaping and missing-cell check' },
+    ],
+    cells: [
+      {
+        row: 'c1',
+        column: 'v1',
+        status: { label: 'Done', tone: 'success' },
+        scores: [
+          { label: 'Clarity', value: 4, out_of: 5, tone: 'success', reason: 'Readable.' },
+          { label: 'Pairwise', text: 'won' },
+        ],
+        metrics: [
+          { label: 'Cost', value: 0.04, format: 'usd' },
+          { label: 'Tokens', value: 840, format: 'tokens' },
+        ],
+        text: `<b>not html</b> ${LONG_WORD.slice(0, 36)}`,
+      },
+      {
+        row: 'c1',
+        column: 'v2',
+        status: { label: 'Warning', tone: 'warning' },
+        scores: [{ label: 'Clarity', value: 3, out_of: 5 }],
+        text: 'Slightly verbose output across narrow columns.',
+      },
+      {
+        row: 'c2',
+        column: 'v1',
+        status: { label: 'Failed', tone: 'danger' },
+        metrics: [{ label: 'Duration', missing_reason: 'not measured' }],
+        text: '<script>not executed</script>',
+      },
+    ],
+  },
+  stack: {
+    kind: 'stack',
+    sections: [
+      {
+        title: 'Summary tiles',
+        badge: { label: '12 kinds', tone: 'info' },
+        view: {
+          kind: 'key_value',
+          format: 'tiles',
+          entries: [
+            { label: 'Views', value: '12' },
+            { label: 'Slots', value: '5' },
+          ],
+        },
+      },
+      {
+        title: 'Collapsed detail section',
+        collapsed: true,
+        view: {
+          kind: 'text',
+          text: `Expanded detail inside stack view (${LONG_WORD.slice(0, 32)}).`,
+        },
+      },
+    ],
+  },
+  runs: {
+    kind: 'runs',
+    group: 'gallery',
+    empty_text: 'No fixture run batches yet.',
+  },
+  proposals: {
+    kind: 'proposals',
+    group: 'gallery',
+    statuses: null,
+    empty_text: 'No fixture proposals yet.',
+  },
 };
 
 export const EMPTY_VIEWS = {
@@ -289,6 +418,20 @@ export const EMPTY_VIEWS = {
     nodes: [],
     edges: [],
   },
+  form: FULL_VIEWS.form,
+  matrix: {
+    kind: 'matrix',
+    columns: [],
+    rows: [],
+    cells: [],
+    empty_text: 'No matrix results yet.',
+  },
+  stack: {
+    kind: 'stack',
+    sections: [],
+  },
+  runs: FULL_VIEWS.runs,
+  proposals: FULL_VIEWS.proposals,
 };
 
 export const ERROR_MESSAGE =
@@ -304,10 +447,17 @@ export function buildViewFiles(mode = 'full') {
     'diff.json': active.diff,
     'trace.json': active.trace,
     'graph.json': active.graph,
+    'form.json': active.form,
+    'matrix.json': active.matrix,
+    'stack.json': active.stack,
+    'runs.json': active.runs,
+    'proposals.json': active.proposals,
     'empty_table.json': EMPTY_VIEWS.table,
     'empty_cards.json': EMPTY_VIEWS.cards,
     'empty_trace.json': EMPTY_VIEWS.trace,
     'empty_graph.json': EMPTY_VIEWS.graph,
+    'empty_matrix.json': EMPTY_VIEWS.matrix,
+    'empty_stack.json': EMPTY_VIEWS.stack,
   };
 }
 
@@ -320,6 +470,11 @@ export function getViewByKey(key) {
     case 'diff':
     case 'trace':
     case 'graph':
+    case 'form':
+    case 'matrix':
+    case 'stack':
+    case 'runs':
+    case 'proposals':
       return FULL_VIEWS[key];
     case 'empty_table':
       return EMPTY_VIEWS.table;
@@ -329,6 +484,10 @@ export function getViewByKey(key) {
       return EMPTY_VIEWS.trace;
     case 'empty_graph':
       return EMPTY_VIEWS.graph;
+    case 'empty_matrix':
+      return EMPTY_VIEWS.matrix;
+    case 'empty_stack':
+      return EMPTY_VIEWS.stack;
     default:
       return null;
   }

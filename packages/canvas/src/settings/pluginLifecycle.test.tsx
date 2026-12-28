@@ -116,6 +116,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: '/plugins/n' } });
     fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
     expect((await screen.findByTestId('plugin-install-notice-author')).textContent).toBe('No stated author.');
+    await armed();
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     await waitFor(() => {
       expect(client.install).toHaveBeenCalledWith(expect.objectContaining({ confirmed_notice_hash: 'nh-no-author' }));
@@ -228,6 +229,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(screen.getByTestId('plugin-update-notice-author-changed').textContent).toContain('Old Author');
     expect(screen.getByTestId('plugin-update-notice-grant-records.read').textContent).toContain('(new)');
     expect(reviewEl.textContent).toContain('on_host_event');
+    await armed();
     fireEvent.click(screen.getByTestId('plugin-update-confirm'));
     await waitFor(() => {
       expect(client.applyUpdate).toHaveBeenCalledWith('a', {
@@ -252,6 +254,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     fireEvent.click(screen.getByTestId('plugin-review-a'));
     await screen.findByTestId('plugin-update-notice');
     expect(screen.getByTestId('plugin-update-confirm').textContent).toBe('Confirm notice');
+    await armed();
     fireEvent.click(screen.getByTestId('plugin-update-confirm'));
     await waitFor(() => {
       expect(client.applyUpdate).toHaveBeenCalledWith('a', {

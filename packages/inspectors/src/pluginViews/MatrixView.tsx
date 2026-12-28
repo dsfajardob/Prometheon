@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginMatrixCell, PluginMatrixNote, PluginMatrixScore, PluginViewData } from '@prometheon/contracts';
-import { Badge, Button, cn, formatNumber, useI18n } from '@prometheon/ui';
+import { Badge, Button, cn, formatNumber, part, useI18n } from '@prometheon/ui';
 import { Badges, CallBar, Entries, InlineSlot, Metric, TONE_TEXT, usePluginViewActions } from './viewParts';
 
 type MatrixData = Extract<PluginViewData, { kind: 'matrix' }>;
@@ -18,7 +18,7 @@ function ScoreFigure(props: { readonly score: PluginMatrixScore }): ReactElement
     <li className="text-xs" data-testid="plugin-matrix-score">
       <span className="text-muted-foreground">{label}</span>{' '}
       <span className={cn('font-medium tabular-nums', tone != null ? TONE_TEXT[tone] : 'text-foreground')}>
-        {[figure, text].filter((part) => part != null).join(' ') || '—'}
+        {[figure, text].filter((piece) => piece != null).join(' ') || '—'}
       </span>
       {reason != null ? <span className="block text-muted-foreground">{reason}</span> : null}
     </li>
@@ -92,12 +92,12 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
   return (
     <div className="space-y-2" data-testid="plugin-view-matrix">
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-sm">
+        <table {...part('table')} className="w-full border-collapse text-left text-sm">
           <thead>
-            <tr>
-              <th scope="col" className="px-2 py-2 align-bottom text-xs font-medium text-muted-foreground">{data.corner_label ?? ''}</th>
+            <tr {...part('table-row')}>
+              <th scope="col" {...part('table-cell', { variant: 'head' })} className="px-2 py-2 align-bottom text-xs font-medium text-muted-foreground">{data.corner_label ?? ''}</th>
               {data.columns.map((c) => (
-                <th key={c.id} scope="col" className="min-w-[12rem] px-2 py-2 align-bottom font-medium text-foreground">
+                <th key={c.id} scope="col" {...part('table-cell', { variant: 'head' })} className="min-w-48 px-2 py-2 align-bottom font-medium text-foreground">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-0.5">
                       <p className="break-words">{c.label}</p>
@@ -112,8 +112,8 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
           </thead>
           <tbody>
             {data.rows.flatMap((r) => [
-              <tr key={r.id} className="border-t border-border align-top">
-                <th scope="row" className="min-w-[10rem] px-2 py-2 text-left font-medium text-foreground">
+              <tr key={r.id} {...part('table-row')} className="border-t border-border align-top">
+                <th scope="row" {...part('table-cell', { variant: 'head' })} className="min-w-40 px-2 py-2 text-left font-medium text-foreground">
                   <p className="break-words">{r.label}</p>
                   {r.description != null ? <p className="text-xs font-normal text-muted-foreground">{r.description}</p> : null}
                   <div className="mt-1"><CallBar calls={r.actions} place={`${place}/row:${r.id}`} title={r.label} /></div>
@@ -121,7 +121,7 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
                 {data.columns.map((c) => {
                   const cell = byPair.get(JSON.stringify([r.id, c.id]));
                   return (
-                    <td key={c.id} className="px-2 py-2">
+                    <td key={c.id} {...part('matrix-cell', cell?.status?.tone != null ? { tone: cell.status.tone } : undefined)} className="px-2 py-2">
                       {cell !== undefined ? (
                         <CellView cell={cell} place={`${place}/cell:${r.id}/${c.id}`} title={`${r.label} · ${c.label}`} />
                       ) : (
@@ -132,7 +132,7 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
                 })}
               </tr>,
               ...(r.notes ?? []).map((note, i) => (
-                <tr key={`${r.id}-note-${String(i)}`}><td colSpan={span} className="px-2 pb-2"><Note note={note} /></td></tr>
+                <tr key={`${r.id}-note-${String(i)}`} {...part('table-row')}><td colSpan={span} {...part('table-cell', { variant: 'body' })} className="px-2 pb-2"><Note note={note} /></td></tr>
               )),
               <InlineSlot key={`${r.id}-answer`} colSpan={span} places={[`${place}/row:${r.id}`, ...data.columns.map((c) => `${place}/cell:${r.id}/${c.id}`)]} />,
             ])}

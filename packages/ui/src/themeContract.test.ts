@@ -126,14 +126,14 @@ describe('theme-lint on the repository (PARTS-07)', () => {
     expect(result.failures).toEqual([]);
     expect(result.filesScanned).toBeGreaterThan(300);
     expect(result.durationMs).toBeLessThan(2000);
-    expect(result.counts.usedParts).toBeGreaterThanOrEqual(108);
+    expect(result.counts.usedParts).toBeGreaterThanOrEqual(109);
     expect(result.counts.lucideFiles).toBe(0);
   });
 
-  it('keeps only legacy-plugins.json and unused-parts.json baselines with valid existing paths and zero duplicates', () => {
+  it('keeps only unused-parts.json baseline with valid existing paths and zero duplicates', () => {
     const seen = new Set<string>();
     const names = readdirSync(BASELINE_DIR).filter((n) => n.endsWith('.json')).sort();
-    expect(names).toEqual(['legacy-plugins.json', 'unused-parts.json']);
+    expect(names).toEqual(['unused-parts.json']);
     for (const name of names) {
       const parsed: unknown = JSON.parse(readFileSync(join(BASELINE_DIR, name), 'utf8'));
       expect(isRecord(parsed)).toBe(true);

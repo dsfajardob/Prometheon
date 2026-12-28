@@ -226,8 +226,8 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
           const depth = Math.min(Math.max(node.group ?? 0, 0), 3);
           return (
             <li
-              key={node.id} id={domId(node.id)} tabIndex={-1}
-              className={cn('rounded-md px-2 py-1 focus:bg-muted/50 focus:outline-none', isFocus && 'bg-muted/50', depth === 1 && 'ml-4', depth === 2 && 'ml-8', depth === 3 && 'ml-12')}
+              key={node.id} id={domId(node.id)} tabIndex={-1} {...part('row')}
+              className={cn('min-w-0 break-words rounded-md px-2 py-1 focus:bg-muted/50 focus:outline-none', isFocus && 'bg-muted/50', depth === 1 && 'ml-4', depth === 2 && 'ml-8', depth === 3 && 'ml-12')}
             >
               <span className="inline-flex flex-wrap items-center gap-2">
                 <ToneDot tone={node.tone} />

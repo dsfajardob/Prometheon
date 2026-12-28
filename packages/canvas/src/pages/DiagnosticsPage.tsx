@@ -149,7 +149,7 @@ function ExtensionsSections(props: { readonly extensions: DiagnosticsExtensions 
         {extensions.plugins.length === 0 ? (
           <p data-testid="diagnostics-plugins-empty" className="text-xs text-muted-foreground">{t('diagnostics.extensions.noPlugins')}</p>
         ) : (
-          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+          <ul {...part('card')} className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
             {extensions.plugins.map((plugin) => <PluginExtensionRow key={plugin.plugin_id} plugin={plugin} />)}
           </ul>
         )}
@@ -164,7 +164,7 @@ function ExtensionsSections(props: { readonly extensions: DiagnosticsExtensions 
         {extensions.language_packs.length === 0 ? (
           <p data-testid="diagnostics-languages-empty" className="text-xs text-muted-foreground">{t('diagnostics.extensions.noLanguagePacks')}</p>
         ) : (
-          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+          <ul {...part('card')} className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
             {extensions.language_packs.map((pack) => <LanguagePackExtensionRow key={pack.language} pack={pack} />)}
           </ul>
         )}

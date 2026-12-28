@@ -436,7 +436,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
               >
                 <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warning" />
                 <div className="min-w-0 flex-1 break-words">
-                  <p className="text-[13px] font-medium text-card-foreground">{sentence}</p>
+                  <p className="text-mid font-medium text-card-foreground">{sentence}</p>
                   <p className="text-xs text-muted-foreground">
                     {project.name.length > 0 ? `${project.name} · ` : ''}
                     <span className="tabular-nums">{formatAge(batch.requested_at_utc_ms, now)}</span>
