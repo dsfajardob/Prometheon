@@ -148,7 +148,8 @@ describe('installed languages in Settings > Personal (C2, 1440x900)', () => {
     expect(languages.install).not.toHaveBeenCalled();
     expect(within(notice).getByRole('heading').textContent).toBe('Install Pseudo Three?');
     expect(screen.getByTestId('language-notice-version').textContent).toBe('2.0.0');
-    expect(notice.textContent).toContain('Language pack · 2.0.0');
+    expect(screen.getByTestId('language-notice-identifier').textContent).toBe('qpu');
+    expect(notice.textContent).toContain('Language pack · 2.0.0 · qpu');
     expect(screen.getByTestId('language-notice-author').textContent).toBe('Made by Robin.');
     expect(screen.getByTestId('language-notice-not-reviewed').textContent).toBe('Prometheon did not make this translation and has not reviewed it.');
     const report = screen.getByTestId('language-notice-report').textContent;
@@ -181,6 +182,37 @@ describe('installed languages in Settings > Personal (C2, 1440x900)', () => {
     fireEvent.change(screen.getByTestId('language-packs-file'), { target: { files: [new File(['not json'], 'p.json')] } });
     await waitFor(() => { expect(screen.getByTestId('language-packs-message').textContent).not.toBe(''); });
     expect(languages.preview).toHaveBeenCalledTimes(1);
+  });
+
+  it('installs from a local folder picked through FolderPickerModal after showing the notice and tag', async () => {
+    const languages = languagesClient(listOf());
+    const browse = vi.fn(() => Promise.resolve({
+      current_path: '/packs/qpu', parent_path: '/packs', is_writable_on_disk: true, shortcuts: [], entries: [],
+    }));
+    const client = workerClient({});
+    useAppSettingsStore.setState({ settings: {}, effective: null, projectEffective: {}, loading: false, fieldErrors: {} });
+    render(
+      <SettingsClientsContext.Provider value={{ workerClient: client, onBrowseDirectory: browse }}>
+        <LanguagesClientContext.Provider value={languages}>
+          <PersonalSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+        </LanguagesClientContext.Provider>
+      </SettingsClientsContext.Provider>,
+    );
+    await flush();
+    fireEvent.click(screen.getByTestId('language-packs-choose-folder'));
+    const picker = await screen.findByTestId('folder-picker-modal');
+    await waitFor(() => { expect(within(picker).getByTestId('folder-picker-confirm').hasAttribute('disabled')).toBe(false); });
+    fireEvent.click(within(picker).getByTestId('folder-picker-confirm'));
+    const notice = await screen.findByTestId('language-notice');
+    expect(languages.preview).toHaveBeenCalledWith({ kind: 'folder', path: '/packs/qpu' });
+    expect(screen.getByTestId('language-notice-identifier').textContent).toBe('qpu');
+    expect(languages.install).not.toHaveBeenCalled();
+    expect(notice.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
+    fireEvent.click(screen.getByTestId('language-notice-install'));
+    await flush();
+    expect(languages.install).toHaveBeenCalledWith({
+      source: { kind: 'folder', path: '/packs/qpu' }, confirmed_notice_hash: 'notice-1', replace: true,
+    });
   });
 
   it('removing the pack in use shows English at once and keeps the saved tag', async () => {

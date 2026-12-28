@@ -1,10 +1,10 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
-  BrowseDirectoryResponse, PluginCopyFailure, PluginDataUsage, PluginListEntry, PluginSettingField,
-  PluginState, PluginUpdatePreview, SettingsSectionProps, Value,
+  BrowseDirectoryResponse, PluginCopyFailure, PluginDataUsage, PluginGrantsView, PluginListEntry,
+  PluginSettingField, PluginState, PluginUpdatePreview, ProjectId, SettingsSectionProps, Value,
 } from '@prometheon/contracts';
-import { PluginsApiError, createPluginsApiClient, usePluginsStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, selectActiveProjectRecord, usePluginsStore, useProjectStore } from '@prometheon/domain';
 import { pluginErrorSentence } from './pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import {
@@ -13,8 +13,9 @@ import {
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { PluginGrantsPanel } from './PluginGrantsPanel';
 import { PluginInstallBody } from './PluginInstallDialog';
-import { PluginUpdateBody, updateIsCurrent } from './PluginUpdateDialog';
+import { PluginUpdateBody, updateIsCurrent, updateIsSameVersionAndPin } from './PluginUpdateDialog';
 import { SettingsClientsContext } from './SettingsPage';
 
 const STATE_WORD = { on: 'settings.plugins.state.on', off: 'settings.plugins.state.off', needs_approval: 'settings.plugins.state.review', incompatible: 'settings.plugins.state.incompatible' } as const satisfies Record<PluginState, string>;
@@ -33,6 +34,7 @@ const sizeText = (bytes: number): string => (bytes < 1024 ? `${String(bytes)} B`
 type Change = () => Promise<readonly PluginCopyFailure[]>;
 type Open =
   | { readonly kind: 'install' }
+  | { readonly kind: 'grants'; readonly entry: PluginListEntry; readonly grants: PluginGrantsView }
   | { readonly kind: 'settings'; readonly entry: PluginListEntry }
   | { readonly kind: 'uninstall'; readonly entry: PluginListEntry; readonly usage: readonly PluginDataUsage[] | null }
   | { readonly kind: 'update'; readonly entry: PluginListEntry; readonly preview: PluginUpdatePreview }
@@ -109,11 +111,15 @@ export interface PluginsSectionViewProps extends SettingsSectionProps {
   readonly client: PluginsApiClient;
   /** The host folder browser the install dialog opens; from `SettingsClientsContext` in the app. */
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
+  /** The open project for per-project grant answers; defaults to `useProjectStore`. */
+  readonly activeProject?: { readonly id: ProjectId; readonly name: string } | null | undefined;
 }
 
 /** Settings → Plugins: installed plugins with one switch each, the bundled ones under Available, and install. */
 export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement {
   const { client, focusedEntryId, onBrowseDirectory } = props;
+  const storeProject = useProjectStore((s) => selectActiveProjectRecord(s));
+  const activeProject = props.activeProject !== undefined ? props.activeProject : storeProject;
   const { installed, available, loaded, error, copyFailures } = usePluginsStore();
   const [open, setOpen] = useState<Open | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -170,11 +176,29 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
     const waiting = pending.has(id);
     const target = pending.get(id);
     const on = typeof target === 'boolean' ? target : entry.state === 'on';
+    const hasGrants = (entry.grants?.requested.length ?? 0) > 0;
+    const openGrants = (): void => {
+      void load(id, async () => ({ kind: 'grants', entry, grants: await client.getGrants(id, activeProject?.id) }));
+    };
+    const openUpdate = (): void => {
+      void load(id, async () => ({ kind: 'update', entry, preview: await client.previewUpdate(id) }));
+    };
     return (
       <>
+        {entry.state === 'needs_approval' ? (
+          <Button variant="secondary" size="sm" testId={`plugin-review-${id}`} disabled={waiting} onClick={openUpdate}>
+            {t('settings.plugins.review')}
+          </Button>
+        ) : null}
+        {hasGrants ? (
+          <Button variant="secondary" size="sm" testId={`plugin-grants-${id}`} disabled={waiting} onClick={openGrants}>
+            {t('settings.plugins.grants')}
+          </Button>
+        ) : null}
         <ActionMenu ariaLabel={t('project.moreActions', { name })} testId={`plugin-menu-${id}`}>
+          {hasGrants ? <DropdownMenuItem disabled={waiting} testId={`plugin-open-grants-${id}`} onSelect={openGrants}>{t('settings.plugins.grants')}</DropdownMenuItem> : null}
           {appFields(entry.manifest.settings_schema).length > 0 ? <DropdownMenuItem disabled={waiting} testId={`plugin-open-settings-${id}`} onSelect={(): void => { setOpen({ kind: 'settings', entry }); }}>{t('settings.plugins.settings')}</DropdownMenuItem> : null}
-          <DropdownMenuItem disabled={waiting} testId={`plugin-update-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'update', entry, preview: await client.previewUpdate(id) })); }}>{t('settings.plugins.checkUpdates')}</DropdownMenuItem>
+          <DropdownMenuItem disabled={waiting} testId={`plugin-update-${id}`} onSelect={openUpdate}>{t('settings.plugins.checkUpdates')}</DropdownMenuItem>
           {entry.record?.previous_pin != null ? <DropdownMenuItem disabled={waiting} testId={`plugin-rollback-${id}`} onSelect={(): void => { void act(id, name, async () => (await client.rollback(id)).copy_failures ?? []); }}>{t('settings.plugins.rollBack')}</DropdownMenuItem> : null}
           <DropdownMenuItem disabled={waiting} testId={`plugin-usage-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'usage', entry, usage: await client.dataUsage(id) })); }}>{t('settings.plugins.dataUsage')}</DropdownMenuItem>
           <DropdownMenuItem disabled={waiting} destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'uninstall', entry, usage: await client.dataUsage(id).catch(() => null) })); }}>{t('settings.plugins.uninstall')}</DropdownMenuItem>
@@ -199,6 +223,21 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
           title: t('settings.entry.plugins-install'),
           body: <PluginInstallBody client={client} busy={pending.has('install')} act={(name, change): Promise<boolean> => act('install', name, change)} onDone={close} onError={setNotice} onBrowseDirectory={onBrowseDirectory} />,
         };
+      case 'grants':
+        return {
+          title: t('settings.plugins.grantsTitle', { name: open.entry.manifest.name }),
+          body: (
+            <PluginGrantsPanel
+              key={open.entry.manifest.plugin_id}
+              pluginId={open.entry.manifest.plugin_id}
+              initial={open.grants}
+              activeProject={activeProject}
+              client={client}
+              onChanged={async (): Promise<void> => { await usePluginsStore.getState().refresh(client); }}
+              onError={setNotice}
+            />
+          ),
+        };
       case 'settings':
         return { title: t('settings.plugins.settingsTitle', { name: open.entry.manifest.name }), body: <SettingsBody entry={open.entry} client={client} onDone={close} onError={setNotice} /> };
       case 'uninstall':
@@ -206,8 +245,13 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
       case 'update': {
         const { entry, preview } = open;
         const { plugin_id: id, name } = entry.manifest;
+        const title = updateIsCurrent(preview)
+          ? t('settings.plugins.upToDate', { name })
+          : updateIsSameVersionAndPin(preview)
+            ? t('settings.plugins.reviewTitle', { name })
+            : t('settings.plugins.updateTo', { name, version: preview.to_version });
         return {
-          title: updateIsCurrent(preview) ? t('settings.plugins.upToDate', { name }) : t('settings.plugins.updateTo', { name, version: preview.to_version }),
+          title,
           body: <PluginUpdateBody entry={entry} preview={preview} client={client} busy={pending.has(id)} act={(change): Promise<boolean> => act(id, name, change)} onDone={close} />,
         };
       }

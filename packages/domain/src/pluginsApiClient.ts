@@ -1,6 +1,8 @@
 import type {
-  EffectivePlugin, FieldValidationError, InstallPluginRequest, PluginLayer, PluginOverride, PluginScopeEntry, PluginScopesResponse,
-  PluginTraceList, PluginTraceQuery, Value, InstalledPluginRecord, PluginApproval, PluginCapabilityKind, PluginCompatibility,
+  EffectivePlugin, FieldValidationError, InstallPluginRequest, PluginGrantsView, PluginGrantSetting,
+  PluginHostGrant, PluginLayer, PluginOverride, PluginScopeEntry, PluginScopesResponse,
+  PluginThirdPartyNotice, PluginTraceList, PluginTraceQuery, SetPluginGrantsRequest, Value,
+  InstalledPluginRecord, PluginApproval, PluginCapabilityKind, PluginCompatibility,
   PluginCopyFailure, PluginDataUsage, PluginEnablementResult, PluginIncompatibility, PluginListEntry,
   PluginPin, PluginPreview, PluginRefusal, PluginSourceRequest, PluginState, PluginTrustReview,
   PluginUpdatePreview, PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
@@ -37,6 +39,10 @@ export interface PluginsApiClient {
   /** A `204` answers `{}`; a `200` carries the projects where a Git plugin's copy failed. */
   readonly setEnablement: (id: string, req: SetPluginEnablementRequest) => Promise<PluginEnablementResult>;
   readonly setSettings: (id: string, req: SetPluginSettingsRequest) => Promise<void>;
+  /** The host grants the plugin asks for, the user's answers for the app and one project, and what holds. */
+  readonly getGrants: (id: string, projectId?: string) => Promise<PluginGrantsView>;
+  /** Replaces the user's answers to host grants at one scope (`app` or `project`). */
+  readonly setGrants: (id: string, req: SetPluginGrantsRequest) => Promise<PluginGrantsView>;
   /** Every installed plugin in one project (and agent): what is in force and each layer as saved. */
   readonly scopes: (projectId: string, agentId?: string) => Promise<PluginScopesResponse>;
   /** The trace files of a plugin that is on in the project, for one run and node. */
@@ -65,9 +71,49 @@ export interface PluginSurfaceApiClient {
 
 const STATES: readonly PluginState[] = ['needs_approval', 'incompatible', 'off', 'on'];
 const CAPABILITIES: readonly PluginCapabilityKind[] = ['mcp_tools', 'skill', 'commands', 'inspector_trace'];
+const HOST_GRANTS: readonly PluginHostGrant[] = ['runs.start', 'records.read', 'definitions.propose'];
 const str = (r: Record<string, unknown>, k: string, f: string): string => expectString(r[k], `${f}.${k}`);
 const strs = (r: Record<string, unknown>, k: string, f: string): string[] => (r[k] == null ? [] : expectStringArray(r[k], `${f}.${k}`));
 const num = (r: Record<string, unknown>, k: string, f: string): number => expectNumber(r[k], `${f}.${k}`);
+
+function parseHostGrant(v: unknown, f: string): PluginHostGrant {
+  const grant = HOST_GRANTS.find((g) => g === v);
+  if (grant === undefined) throw new Error(`Invalid PluginHostGrant for ${f}`);
+  return grant;
+}
+
+function parseGrantSetting(v: unknown, f: string): PluginGrantSetting {
+  const r = expectRecord(v, f);
+  return { grant: parseHostGrant(r['grant'], `${f}.grant`), allowed: expectBoolean(r['allowed'], `${f}.allowed`) };
+}
+
+function parseGrantsView(v: unknown, f: string): PluginGrantsView {
+  const r = expectRecord(v, f);
+  const grants = (k: string): PluginHostGrant[] => expectArray(r[k], `${f}.${k}`).map((g, i) => parseHostGrant(g, `${f}.${k}[${String(i)}]`));
+  const settings = (k: string): PluginGrantSetting[] => expectArray(r[k], `${f}.${k}`).map((s, i) => parseGrantSetting(s, `${f}.${k}[${String(i)}]`));
+  return {
+    requested: grants('requested'),
+    app: r['app'] == null ? [] : settings('app'),
+    ...(r['project'] != null ? { project: settings('project') } : {}),
+    effective: grants('effective'),
+  };
+}
+
+function parseNotice(v: unknown, f: string): PluginThirdPartyNotice {
+  const r = expectRecord(v, f);
+  const requested = r['requested_grants'] == null ? []
+    : expectArray(r['requested_grants'], `${f}.requested_grants`).map((g, i) => parseHostGrant(g, `${f}.requested_grants[${String(i)}]`));
+  return {
+    plugin_id: str(r, 'plugin_id', f), name: str(r, 'name', f), version: str(r, 'version', f),
+    ...(typeof r['author'] === 'string' ? { author: r['author'] } : {}),
+    ...(typeof r['homepage'] === 'string' ? { homepage: r['homepage'] } : {}),
+    runs_programs: strs(r, 'runs_programs', f), requested_grants: requested,
+    spends_quota: r['spends_quota'] === true,
+    ...(r['reads_records'] === true ? { reads_records: true } : {}),
+    reviewed_by_prometheon: expectBoolean(r['reviewed_by_prometheon'], `${f}.reviewed_by_prometheon`),
+    notice_hash: str(r, 'notice_hash', f),
+  };
+}
 
 function parsePin(v: unknown, f: string): PluginPin {
   const r = expectRecord(v, f);
@@ -133,6 +179,9 @@ function parseRecord(v: unknown, f: string): InstalledPluginRecord {
     pin: parsePin(r['pin'], `${f}.pin`), approval: parseApproval(r['approval'], `${f}.approval`),
     app_enabled: expectBoolean(r['app_enabled'], `${f}.app_enabled`),
     ...(r['previous_pin'] != null ? { previous_pin: parsePin(r['previous_pin'], `${f}.previous_pin`) } : {}),
+    ...(r['manifest'] != null ? { manifest: parsePluginManifest(r['manifest'], `${f}.manifest`) } : {}),
+    ...(typeof r['confirmed_notice_hash'] === 'string' ? { confirmed_notice_hash: r['confirmed_notice_hash'] } : {}),
+    ...(typeof r['previous_confirmed_notice_hash'] === 'string' ? { previous_confirmed_notice_hash: r['previous_confirmed_notice_hash'] } : {}),
   };
 }
 
@@ -155,6 +204,8 @@ function parseEntry(v: unknown, f: string): PluginListEntry {
     ...(typeof reason === 'string' ? { state_reason: reason } : {}),
     ...(r['copy_failures'] != null ? { copy_failures: parseCopyFailures(r['copy_failures'], `${f}.copy_failures`) } : {}),
     ...(isRecord(r['app_settings']) ? { app_settings: Object.fromEntries(Object.entries(r['app_settings']).map(([k, x]) => [k, parseJsonValue(x, `${f}.app_settings.${k}`)])) } : {}),
+    ...(r['notice'] != null ? { notice: parseNotice(r['notice'], `${f}.notice`) } : {}),
+    ...(r['grants'] != null ? { grants: parseGrantsView(r['grants'], `${f}.grants`) } : {}),
   };
 }
 
@@ -197,6 +248,11 @@ function parseRefusal(v: unknown): PluginRefusal | null {
   if (!isRecord(v)) return null;
   if (v['code'] === 'run_in_progress') return { code: 'run_in_progress' };
   if (v['code'] === 'plugin_uninstalling') return { code: 'plugin_uninstalling' };
+  if (v['code'] === 'notice_not_confirmed') return { code: 'notice_not_confirmed' };
+  if (v['code'] === 'grant_not_requested') {
+    const grant = HOST_GRANTS.find((g) => g === v['grant']);
+    return grant !== undefined ? { code: 'grant_not_requested', grant } : null;
+  }
   if (v['code'] === 'in_use') {
     const templates = strs(v, 'session_templates', 'refusal');
     return { code: 'in_use', agents: strs(v, 'agents', 'refusal'), flows: strs(v, 'flows', 'refusal'), ...(templates.length > 0 ? { session_templates: templates } : {}) };
@@ -263,6 +319,7 @@ export function createPluginsApiClient(baseUrl: string): PluginsApiClient {
         manifest: parsePluginManifest(r['manifest'], 'manifest'), compatibility: parseCompatibility(r['compatibility'], 'compatibility'),
         trust_review: parseReview(r['trust_review'], 'trust_review'), review_hash: str(r, 'review_hash', 'PluginPreview'),
         ...(r['pin'] != null ? { pin: parsePin(r['pin'], 'pin') } : {}),
+        ...(r['notice'] != null ? { notice: parseNotice(r['notice'], 'notice') } : {}),
       };
     },
     install: async (req) => { await send(`${base}/install`, 'POST', req); },
@@ -276,6 +333,7 @@ export function createPluginsApiClient(baseUrl: string): PluginsApiClient {
         diff: { added: parseReview(diff['added'], 'diff.added'), removed: parseReview(diff['removed'], 'diff.removed'), widens: diff['widens'] === true },
         compatibility: parseCompatibility(r['compatibility'], 'compatibility'),
         ...(typeof r['review_hash'] === 'string' ? { review_hash: r['review_hash'] } : {}),
+        ...(r['notice'] != null ? { notice: parseNotice(r['notice'], 'notice') } : {}),
       };
     },
     applyUpdate: async (id, req) => parseEntry(await send(`${at(id)}/update`, 'POST', req), 'PluginListEntry'),
@@ -287,6 +345,11 @@ export function createPluginsApiClient(baseUrl: string): PluginsApiClient {
       return isRecord(r) && r['copy_failures'] != null ? { copy_failures: parseCopyFailures(r['copy_failures'], 'copy_failures') } : {};
     },
     setSettings: async (id, req) => { await send(`${at(id)}/settings`, 'PUT', req); },
+    getGrants: async (id, projectId) => {
+      const q = projectId === undefined ? '' : `?project_id=${encodeURIComponent(projectId)}`;
+      return parseGrantsView(await send(`${at(id)}/grants${q}`, 'GET'), 'PluginGrantsView');
+    },
+    setGrants: async (id, req) => parseGrantsView(await send(`${at(id)}/grants`, 'PUT', req), 'PluginGrantsView'),
     scopes: async (projectId, agentId) => {
       const q = `project_id=${encodeURIComponent(projectId)}${agentId === undefined ? '' : `&agent_id=${encodeURIComponent(agentId)}`}`;
       const r = expectRecord(await send(`${base}/scopes?${q}`, 'GET'), 'PluginScopesResponse');

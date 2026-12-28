@@ -20,19 +20,27 @@ export function incompatibleSentence(reason: PluginIncompatibility, locale: Loca
   }
 }
 
+const HOST_LISTENER_PREFIX = 'host_listener:->';
+
 /**
  * Each thing the review lists as a plain sentence with its values; `added` leaves out what it does
  * not ask for. The sentences are what the person approves, so each language says exactly the same.
  */
 function sentencesOf(r: TrustReview, added: boolean, unprotected: readonly string[], locale: Locale): [MessageKey, readonly string[]][] {
   const one = (v: string | null | undefined): string[] => (v == null ? [] : [v]);
+  const allTools = r.tools ?? [];
+  const listenerTools = allTools
+    .filter((entry) => entry.startsWith(HOST_LISTENER_PREFIX))
+    .map((entry) => entry.slice(HOST_LISTENER_PREFIX.length) || entry);
+  const actionTools = allTools.filter((entry) => !entry.startsWith(HOST_LISTENER_PREFIX));
   const rows: [MessageKey, readonly string[]][] = [
     ['pluginTrust.runs', r.runs],
     ['pluginTrust.scriptFiles', r.script_files],
     ['pluginTrust.hostModule', one(r.host_module)],
     ['pluginTrust.uiModule', one(r.ui_module)],
     ['pluginTrust.offers', (r.capabilities ?? []).map((c) => translate(locale, `pluginTrust.capability.${c}`))],
-    ['pluginTrust.tools', r.tools ?? []],
+    ['pluginTrust.tools', actionTools],
+    ['pluginTrust.hostListener', listenerTools],
     ['pluginTrust.definitionFiles', r.definition_files ?? []],
     ['pluginTrust.skillFile', one(r.skill_file)],
     ['pluginTrust.dataGlobs', r.data_globs ?? []],
