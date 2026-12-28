@@ -358,6 +358,26 @@ async fn every_read_checks_the_installed_files_again_and_a_second_install_repair
     let (_, preview) = post(&d, "/api/languages/preview", &folder(FIXTURE)).await?;
     assert_eq!(preview["unchanged"], true);
 
+    // A manifest of a format this core does not read lists as that and is unusable; a version no
+    // check passed is never repeated, and such a pack is replaced without `replace`.
+    let installed = langs.join("es").join("prometheon-language.json");
+    let format_2 =
+        fs::read_to_string(&installed)?.replace(r#""schema_version": 1"#, r#""schema_version": 2"#);
+    fs::write(&installed, format_2)?;
+    let (_, list) = get(&d, "/api/languages").await?;
+    let es = &list["installed"][0];
+    assert_eq!(
+        es["compatibility"],
+        json!({ "status": "unsupported_schema_version", "schema_version": 2 })
+    );
+    assert!(es["unusable_reason"].is_string(), "{es}");
+    let hand_edited = manifest("es", "0.1.0", "").replace("1.0.0", "language.label");
+    fs::write(&installed, hand_edited)?;
+    let (_, preview) = post(&d, "/api/languages/preview", &folder(FIXTURE)).await?;
+    assert!(preview.get("replaces_version").is_none(), "{preview}");
+    let (status, repaired) = install(&d, &folder(FIXTURE), false).await?;
+    assert_eq!(status, StatusCode::CREATED, "{repaired}");
+
     // A pack folder put there by hand was never installed through the app: it is unusable.
     write_pack(
         &langs.join("fr"),
@@ -431,13 +451,36 @@ async fn links_relative_paths_large_files_and_newer_cores_are_refused() -> TestR
         );
     }
 
-    // A single file over 3 MiB is refused before it is read.
+    // A FIFO in the place of a file is refused at once, never waited on.
+    let fifo = src.path().join("fifo");
+    fs::create_dir(&fifo)?;
+    let made = Command::new("mkfifo")
+        .arg(fifo.join("prometheon-language.json"))
+        .status()?;
+    assert!(made.success());
+    let (status, body) = preview(folder(&fifo)).await?;
+    assert_eq!((status, code(&body)), (UNPROCESSABLE, &json!("unreadable")));
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("not a file")),
+        "{body}"
+    );
+
+    // A single-file pack is measured in its compact form, as an inline one is: spaces past
+    // 3 MiB pass, and a file more than 16 KiB over is refused before it is read.
+    let padded = src.path().join("padded.prometheon-language-pack.json");
+    let mut text = fs::read_to_string(&single)?;
+    text.push_str(&" ".repeat(THREE_MIB + 1 - text.len()));
+    fs::write(&padded, text)?;
+    let (status, body) = preview(json!({ "kind": "file", "path": padded })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let big = src.path().join("big.prometheon-language-pack.json");
-    fs::write(&big, vec![b' '; THREE_MIB + 1])?;
+    let over = THREE_MIB + 16 * 1024 + 1;
+    fs::write(&big, vec![b' '; over])?;
     let (status, body) = preview(json!({ "kind": "file", "path": big })).await?;
     assert_eq!(status, UNPROCESSABLE);
-    let too_large =
-        json!({ "code": "pack_file_too_large", "bytes": THREE_MIB + 1, "max": THREE_MIB });
+    let too_large = json!({ "code": "pack_file_too_large", "bytes": over, "max": THREE_MIB });
     assert_eq!(body["language_refusal"], too_large);
 
     // A pack for a newer core is previewed, so the user reads which core it needs, and refused.
@@ -458,6 +501,57 @@ async fn links_relative_paths_large_files_and_newer_cores_are_refused() -> TestR
         (UNPROCESSABLE, &json!("needs_newer_core"))
     );
     assert!(names(&data.path().join("languages")).is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The daemon stopped in the middle of a replacement: the old pack moved aside, the new one
+/// staged, a removal half done. The next start puts the old pack back and leaves nothing else.
+#[tokio::test]
+async fn a_write_the_daemon_did_not_finish_is_put_back_at_the_next_start() -> TestResult {
+    let data = TempDir::new()?;
+    let langs = data.path().join("languages");
+    let d = boot(data.path()).await?;
+    let (status, _) = install(&d, &folder(FIXTURE), false).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    d.shutdown().await;
+
+    let uuid = "0b6e8c1a-1b2c-4d3e-8f90-123456789abc";
+    fs::rename(langs.join("es"), langs.join(format!(".replaced-{uuid}-es")))?;
+    let staged = langs.join(format!(".staging-{uuid}"));
+    fs::create_dir(&staged)?;
+    fs::write(staged.join("catalog.json"), "{ \"language.lab")?;
+    fs::create_dir(langs.join(format!(".removed-{uuid}")))?;
+    // Only folders the store names are touched.
+    fs::write(langs.join(".keep"), "")?;
+
+    let d = boot(data.path()).await?;
+    assert_eq!(names(&langs), [".keep", "es"]);
+    let (_, list) = get(&d, "/api/languages").await?;
+    let es = &list["installed"][0];
+    assert_eq!(es["manifest"]["version"], "1.0.0");
+    assert!(es.get("unusable_reason").is_none(), "{es}");
+    let (_, preview) = post(&d, "/api/languages/preview", &folder(FIXTURE)).await?;
+    assert_eq!(preview["unchanged"], true);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The data folder is trusted, links included: a `languages` folder kept elsewhere and linked in
+/// is written and read through its link alike, so its packs are usable.
+#[tokio::test]
+async fn a_linked_languages_folder_is_written_and_read_alike() -> TestResult {
+    let (data, elsewhere) = (TempDir::new()?, TempDir::new()?);
+    symlink(elsewhere.path(), data.path().join("languages"))?;
+    let d = boot(data.path()).await?;
+    let (status, installed) = install(&d, &folder(FIXTURE), false).await?;
+    assert_eq!(status, StatusCode::CREATED, "{installed}");
+    assert!(installed.get("unusable_reason").is_none(), "{installed}");
+    assert_eq!(names(elsewhere.path()), ["es"]);
+    let (status, served) = get(&d, "/api/languages/es/catalog").await?;
+    assert_eq!(status, StatusCode::OK, "{served}");
+    let (status, _) = install(&d, &folder(FIXTURE), false).await?;
+    assert_eq!(status, StatusCode::OK);
     d.shutdown().await;
     Ok(())
 }
@@ -520,9 +614,14 @@ fn language_check_prints_the_report_touches_no_data_folder_and_exits_0_1_or_2() 
         &english,
         r#"{ "language.changed": "Now {language}.", "language.label": "Language", "language.retired": "Gone" }"#,
     )?;
-    let english = english.to_str().unwrap_or_default();
-    let (code, out) = run(&["check", FIXTURE, "--strict", "--english", english])?;
-    assert_eq!(code, Some(0), "{out}");
+    // A link is followed there: it is the developer's reference, not pack content.
+    let linked = scratch.path().join("linked-en.json");
+    symlink(&english, &linked)?;
+    for english in [&english, &linked] {
+        let english = english.to_str().unwrap_or_default();
+        let (code, out) = run(&["check", FIXTURE, "--strict", "--english", english])?;
+        assert_eq!(code, Some(0), "{out}");
+    }
 
     let bad = scratch.path().join("bad");
     write_pack(
