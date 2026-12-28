@@ -1,5 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
+import { part } from './theming/part';
 
 export interface PanelProps {
   readonly title?: string | undefined;
@@ -14,6 +15,7 @@ export function Panel(props: PanelProps): ReactElement {
 
   return (
     <section
+      {...part('panel')}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
         'rounded-lg border border-border bg-card text-card-foreground shadow-card',
@@ -21,7 +23,10 @@ export function Panel(props: PanelProps): ReactElement {
       )}
     >
       {title !== undefined && title.length > 0 ? (
-        <header className="flex items-center justify-between gap-2 px-4 pt-3.5">
+        <header
+          {...part('card-header')}
+          className="flex items-center justify-between gap-2 px-4 pt-3.5"
+        >
           <h3 className="text-[13px] font-medium tracking-tight text-foreground">
             {title}
           </h3>

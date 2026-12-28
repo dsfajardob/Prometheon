@@ -1,6 +1,9 @@
 import { useCallback, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
+import type { ThemePartTone } from '@prometheon/contracts';
 import { cn } from './classNames';
+import { part } from './theming/part';
+import type { PartStateFacet } from './theming/part';
 
 export interface CardProps {
   readonly className?: string | undefined;
@@ -8,9 +11,18 @@ export interface CardProps {
   readonly children: ReactNode;
 }
 
-export function Card(props: CardProps): ReactElement {
+export interface CardRootProps extends CardProps {
+  /**
+   * The states of the card that the browser cannot see, written by the host: `first` and `last`
+   * of a row of cards laid out side by side, `attention`, `dragging`.
+   */
+  readonly state?: PartStateFacet<'card'> | undefined;
+}
+
+export function Card(props: CardRootProps): ReactElement {
   return (
     <div
+      {...part('card', { state: props.state })}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
         'flex flex-col rounded-lg border border-border bg-card text-card-foreground shadow-card',
@@ -25,6 +37,7 @@ export function Card(props: CardProps): ReactElement {
 export function CardHeader(props: CardProps): ReactElement {
   return (
     <div
+      {...part('card-header')}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn('flex flex-col gap-1 px-4 pt-4', props.className)}
     >
@@ -88,6 +101,7 @@ export function Separator(props: SeparatorProps): ReactElement {
     <div
       role="separator"
       aria-orientation={orientation}
+      {...part('separator', { variant: orientation })}
       className={cn(
         'shrink-0 bg-border',
         orientation === 'horizontal' ? 'h-px w-full' : 'h-full w-px',
@@ -105,6 +119,7 @@ export interface SkeletonProps {
 export function Skeleton(props: SkeletonProps): ReactElement {
   return (
     <div
+      {...part('skeleton')}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn('animate-pulse rounded-md bg-muted', props.className)}
     />
@@ -119,6 +134,7 @@ export interface KbdProps {
 export function Kbd(props: KbdProps): ReactElement {
   return (
     <kbd
+      {...part('kbd')}
       className={cn(
         'inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-[10px] font-medium text-secondary-foreground select-none',
         props.className,
@@ -155,6 +171,7 @@ export interface EmptyProps {
 export function Empty(props: EmptyProps): ReactElement {
   return (
     <div
+      {...part('empty')}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
         'flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border-strong/70 px-6 py-10 text-center',
@@ -227,6 +244,23 @@ export interface AlertProps {
   readonly children: ReactNode;
 }
 
+type AlertVariant = NonNullable<AlertProps['variant']>;
+
+function getAlertTone(variant: AlertVariant): ThemePartTone<'alert'> {
+  switch (variant) {
+    case 'default':
+      return 'neutral';
+    case 'destructive':
+      return 'danger';
+    case 'warning':
+      return 'warning';
+    case 'success':
+      return 'success';
+    default:
+      return variant satisfies never;
+  }
+}
+
 export function Alert(props: AlertProps): ReactElement {
   const { variant = 'default', className, testId, children } = props;
   const variantClass =
@@ -241,6 +275,7 @@ export function Alert(props: AlertProps): ReactElement {
   return (
     <div
       role="alert"
+      {...part('alert', { tone: getAlertTone(variant) })}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn('flex flex-col gap-1 rounded-lg border px-3.5 py-2.5 text-xs', variantClass, className)}
     >
