@@ -381,6 +381,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
 
   return (
     <div
+      {...part('turn-line')}
       data-testid="session-turn-line"
       className="flex shrink-0 items-center overflow-x-auto px-4 py-1.5"
     >

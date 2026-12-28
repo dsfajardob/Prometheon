@@ -4,6 +4,7 @@ import type { ThemeArtSlot, Value } from '@prometheon/contracts';
 import { cn } from '../classNames';
 import { useTheme } from '../theme';
 import type { ResolvedTheme } from '../theme';
+import { part } from '../theming/part';
 import { useEffectsLevel, useThemeRuntime } from '../theming/runtime';
 import { ensureFxStylesheet } from './effectsLevel';
 
@@ -163,6 +164,7 @@ export function Backdrop(props: BackdropProps): ReactElement | null {
 
   return (
     <div
+      {...part('app-backdrop')}
       aria-hidden="true"
       data-testid={testId}
       data-fx-backdrop={slot}

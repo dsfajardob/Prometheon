@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
 import { Icon } from './theming/Icon';
+import { part } from './theming/part';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -283,6 +284,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
 
   return (
     <div
+      {...part('toggle-group')}
       role="group"
       aria-label={t('ui.theme.group')}
       data-testid={testId}
@@ -302,6 +304,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
             : preference === option.value;
         return (
           <button
+            {...part('toggle-item', { state: { pressed: active } })}
             key={option.value}
             type="button"
             data-testid={`theme-option-${option.value}`}

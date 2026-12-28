@@ -32,7 +32,7 @@ export default function KeyboardSection(props: SettingsSectionProps): ReactEleme
       <SettingRow label={t('settings.entry.shortcut-list')} description={t('settings.keyboard.listHint')} source="app_default" testId="settings-shortcut-list" focused={focusedEntryId === 'shortcut-list'}>
         <dl className="flex min-w-64 flex-col gap-1">
           {KEYBOARD_SHORTCUTS.map((s) => (
-            <div key={s.id} className="flex items-baseline justify-between gap-3 text-xs">
+            <div key={s.id} {...part('kv-row')} className="flex items-baseline justify-between gap-3 text-xs">
               <dt className="text-foreground">{shortcutLabel(s, t)}</dt>
               <dd><ShortcutKeys keys={s.keys} mod={mod} /></dd>
             </div>

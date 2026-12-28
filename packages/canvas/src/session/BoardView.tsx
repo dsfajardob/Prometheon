@@ -800,7 +800,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
               className={`flex min-w-0 flex-col rounded-lg bg-muted/40 transition-[outline-color] ${target ? 'outline-1 outline-offset-2 outline-dashed outline-primary/60' : 'outline-transparent'}`}
             >
               <div className="flex items-baseline gap-2 px-3 pt-2.5 pb-1">
-                <span className="text-xs font-medium text-foreground">
+                <span {...part('board-column-title')} className="text-xs font-medium text-foreground">
                   {formatBoardColumnLabel(column)}
                 </span>
                 <span className="text-xs tabular-nums text-muted-foreground">

@@ -415,7 +415,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
           {lanes.map((lane) => (
             <div {...part('board-column')} key={lane.key} data-testid={`plan-lane-${lane.key}`} className="w-72 shrink-0 rounded-lg bg-muted/40 p-2">
               <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2 text-xs">
-                <span className="font-medium text-foreground">{lane.label}</span>
+                <span {...part('board-column-title')} className="font-medium text-foreground">{lane.label}</span>
                 <span className="tabular-nums text-muted-foreground">{String(lane.cards.length)}</span>
                 {lane.cap !== null ? <span className="ml-auto tabular-nums text-muted-foreground">{t('plan.canRun', { n: lane.cap })}</span> : null}
               </div>

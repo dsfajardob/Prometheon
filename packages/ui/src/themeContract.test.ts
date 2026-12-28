@@ -126,14 +126,14 @@ describe('theme-lint on the repository (PARTS-07)', () => {
     expect(result.failures).toEqual([]);
     expect(result.filesScanned).toBeGreaterThan(300);
     expect(result.durationMs).toBeLessThan(2000);
-    expect(result.counts.usedParts).toBeGreaterThanOrEqual(52);
+    expect(result.counts.usedParts).toBeGreaterThanOrEqual(108);
     expect(result.counts.lucideFiles).toBe(0);
   });
 
-  it('commits one baseline file per sweep area with valid existing paths and zero duplicates', () => {
+  it('keeps only legacy-plugins.json and unused-parts.json baselines with valid existing paths and zero duplicates', () => {
     const seen = new Set<string>();
     const names = readdirSync(BASELINE_DIR).filter((n) => n.endsWith('.json')).sort();
-    expect(names.length).toBeGreaterThanOrEqual(10);
+    expect(names).toEqual(['legacy-plugins.json', 'unused-parts.json']);
     for (const name of names) {
       const parsed: unknown = JSON.parse(readFileSync(join(BASELINE_DIR, name), 'utf8'));
       expect(isRecord(parsed)).toBe(true);
@@ -307,6 +307,21 @@ describe('theme-lint rules T1 through T7', () => {
     ]);
     // popover and menu WERE resolved via union type and must NOT be reported unused
     expect(t4.some((f) => f.message.includes('"popover"') || f.message.includes('"menu"'))).toBe(false);
+  });
+
+  it('T4 excludes packages/canvas/src/settings/specimen/ from usedParts while still validating its parts', () => {
+    const dir = makeFixtureRepo({
+      'packages/ui/src/Btn.tsx': "import { part } from './theming/part';\nexport const Btn = () => <button {...part('button')} />;\n",
+      'packages/canvas/src/settings/specimen/cards.tsx': "import { part } from '@prometheon/ui';\nexport const Sample = () => <div {...part('card')} />;\n",
+    }, { parts: BASE_PARTS });
+
+    const { status, stdout } = runLint(['--strict', '--json', dir]);
+    expect(status).toBe(1);
+    const res = parseLintResult(stdout);
+    expect(res.counts.usedParts).toBe(1);
+    expect(res.failures.filter((f) => f.rule === 'T4').map((f) => f.message)).toEqual([
+      'contract part "card" is not used by any component',
+    ]);
   });
 
   it('T5 flags lucide-react imports outside Icon.tsx and allows them inside Icon.tsx', () => {

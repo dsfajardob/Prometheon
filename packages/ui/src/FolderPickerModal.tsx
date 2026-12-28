@@ -449,7 +449,7 @@ function FolderPickerDialogContent(
           </Button>
         </header>
 
-        <div className="flex flex-col gap-2 border-b border-border bg-muted/65 px-4 py-2.5">
+        <div {...part('toolbar')} className="flex flex-col gap-2 border-b border-border bg-muted/65 px-4 py-2.5">
           <div className="flex items-center gap-2">
             <Button
               variant="secondary"
@@ -544,7 +544,7 @@ function FolderPickerDialogContent(
         </div>
 
         <div className="flex min-h-0 flex-1">
-          <aside className="w-44 shrink-0 overflow-y-auto border-r border-border bg-muted/45 p-2.5">
+          <aside {...part('panel')} className="w-44 shrink-0 overflow-y-auto border-r border-border bg-muted/45 p-2.5">
             <p className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">
               {t('ui.folder.locations')}
             </p>
@@ -635,7 +635,7 @@ function FolderPickerDialogContent(
             </div>
 
             {isNewFolderOpen && onCreateFolder !== undefined ? (
-              <div className="flex items-center gap-2 border-b border-border bg-muted/60 px-3 py-2">
+              <div {...part('well')} className="flex items-center gap-2 border-b border-border bg-muted/60 px-3 py-2">
                 <input
                   type="text"
                   {...part('field', { size: 'sm' })}

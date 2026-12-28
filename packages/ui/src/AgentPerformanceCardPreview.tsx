@@ -10,6 +10,7 @@ import { Button } from './Button';
 import { cn } from './classNames';
 import { formatNumber, useI18n } from './i18n';
 import type { UseI18nResult } from './i18n';
+import { part } from './theming/part';
 
 export interface AgentPerformanceCardPreviewProps {
   readonly card: AgentPerformanceCardPayload;
@@ -97,6 +98,7 @@ export function AgentPerformanceCardPreview(
 
   return (
     <div
+      {...part('card')}
       data-testid={rootTestId}
       className={cn(
         'rounded-lg border border-border bg-card text-card-foreground',
@@ -172,7 +174,7 @@ export function AgentPerformanceCardPreview(
 
       {!flipped ? (
         <div data-testid={`${rootTestId}-front`} className="space-y-2">
-          <div className="space-y-1 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs">
+          <div {...part('well')} className="space-y-1 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t('ui.agentCard.planHealth')}</span>
               <span
@@ -235,6 +237,7 @@ export function AgentPerformanceCardPreview(
         </div>
       ) : (
         <div
+          {...part('well')}
           data-testid={`${rootTestId}-back`}
           className="space-y-2 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs"
         >

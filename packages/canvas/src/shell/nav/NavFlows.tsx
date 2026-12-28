@@ -93,7 +93,7 @@ export function NavFlows(props: NavFlowsProps): ReactElement | null {
   return (
     <>
       {shownFlows.length > 0 ? (
-        <div className="flex h-6 items-center pt-3 pl-2.5 text-2xs font-medium text-muted-foreground/80">{t('shell.page.flows')}</div>
+        <div {...part('nav-section-label')} className="flex h-6 items-center pt-3 pl-2.5 text-2xs font-medium text-muted-foreground/80">{t('shell.page.flows')}</div>
       ) : null}
       {shownFlows.map((flow) => (
         <div key={flow.id} data-archived={flow.archived_at_utc_ms != null ? 'true' : 'false'} className="group flex items-center gap-0.5">
