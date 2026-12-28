@@ -358,13 +358,13 @@ export type ThemePartName =
   | 'toast' | 'scrim' | 'button' | 'field' | 'field-label' | 'toggle-group' | 'toggle-item' | 'tabs' | 'tab'
   | 'checkbox' | 'radio' | 'switch' | 'switch-thumb' | 'link' | 'row' | 'chip' | 'badge' | 'pill' | 'kbd' | 'stat'
   | 'stat-value' | 'separator' | 'skeleton' | 'empty' | 'alert' | 'progress' | 'meter' | 'meter-fill' | 'meter-numeral'
-  | 'meter-zone' | 'meter-needle' | 'meter-scale' | 'meter-note' | 'segments' | 'segment' | 'avatar' | 'status'
-  | 'status-glyph' | 'token-chip' | 'port-pill' | 'code' | 'table' | 'table-row' | 'table-cell' | 'kv-row' | 'hero'
-  | 'hero-value' | 'hero-numeral' | 'hero-word' | 'hero-line' | 'session-tile' | 'session-tile-title' | 'graph-canvas'
-  | 'node-card' | 'node-header' | 'node-footer' | 'step-frame' | 'step-title' | 'loop-frame' | 'port' | 'edge-label'
-  | 'minimap' | 'graph-controls' | 'step-rail' | 'step-rail-node' | 'turn-line' | 'turn-node' | 'board-column'
-  | 'board-column-title' | 'board-card' | 'timeline-item' | 'chat-bubble' | 'diff-line' | 'question-title'
-  | 'answer-key' | 'annotation' | 'plugin-surface' | 'view-heading' | 'matrix-cell' | 'terminal';
+  | 'meter-unit' | 'meter-zone' | 'meter-needle' | 'meter-scale' | 'meter-note' | 'segments' | 'segment' | 'avatar'
+  | 'status' | 'status-glyph' | 'token-chip' | 'port-pill' | 'code' | 'table' | 'table-row' | 'table-cell' | 'kv-row'
+  | 'hero' | 'hero-value' | 'hero-numeral' | 'hero-word' | 'hero-line' | 'session-tile' | 'session-tile-title'
+  | 'graph-canvas' | 'node-card' | 'node-header' | 'node-footer' | 'step-frame' | 'step-title' | 'loop-frame' | 'port'
+  | 'edge-label' | 'minimap' | 'graph-controls' | 'step-rail' | 'step-rail-node' | 'turn-line' | 'turn-node'
+  | 'board-column' | 'board-column-title' | 'board-card' | 'timeline-item' | 'chat-bubble' | 'diff-line'
+  | 'question-title' | 'answer-key' | 'annotation' | 'plugin-surface' | 'view-heading' | 'matrix-cell' | 'terminal';
 
 /** Every part. */
 export const THEME_PART_NAMES: readonly ThemePartName[] = [
@@ -373,13 +373,13 @@ export const THEME_PART_NAMES: readonly ThemePartName[] = [
   'well', 'popover', 'menu', 'menu-item', 'dialog', 'drawer', 'tooltip', 'toast', 'scrim', 'button', 'field',
   'field-label', 'toggle-group', 'toggle-item', 'tabs', 'tab', 'checkbox', 'radio', 'switch', 'switch-thumb', 'link',
   'row', 'chip', 'badge', 'pill', 'kbd', 'stat', 'stat-value', 'separator', 'skeleton', 'empty', 'alert', 'progress',
-  'meter', 'meter-fill', 'meter-numeral', 'meter-zone', 'meter-needle', 'meter-scale', 'meter-note', 'segments',
-  'segment', 'avatar', 'status', 'status-glyph', 'token-chip', 'port-pill', 'code', 'table', 'table-row', 'table-cell',
-  'kv-row', 'hero', 'hero-value', 'hero-numeral', 'hero-word', 'hero-line', 'session-tile', 'session-tile-title',
-  'graph-canvas', 'node-card', 'node-header', 'node-footer', 'step-frame', 'step-title', 'loop-frame', 'port',
-  'edge-label', 'minimap', 'graph-controls', 'step-rail', 'step-rail-node', 'turn-line', 'turn-node', 'board-column',
-  'board-column-title', 'board-card', 'timeline-item', 'chat-bubble', 'diff-line', 'question-title', 'answer-key',
-  'annotation', 'plugin-surface', 'view-heading', 'matrix-cell', 'terminal',
+  'meter', 'meter-fill', 'meter-numeral', 'meter-unit', 'meter-zone', 'meter-needle', 'meter-scale', 'meter-note',
+  'segments', 'segment', 'avatar', 'status', 'status-glyph', 'token-chip', 'port-pill', 'code', 'table', 'table-row',
+  'table-cell', 'kv-row', 'hero', 'hero-value', 'hero-numeral', 'hero-word', 'hero-line', 'session-tile',
+  'session-tile-title', 'graph-canvas', 'node-card', 'node-header', 'node-footer', 'step-frame', 'step-title',
+  'loop-frame', 'port', 'edge-label', 'minimap', 'graph-controls', 'step-rail', 'step-rail-node', 'turn-line',
+  'turn-node', 'board-column', 'board-column-title', 'board-card', 'timeline-item', 'chat-bubble', 'diff-line',
+  'question-title', 'answer-key', 'annotation', 'plugin-surface', 'view-heading', 'matrix-cell', 'terminal',
 ];
 
 /** The variants of each part that has any. */
@@ -520,6 +520,7 @@ export interface ThemePartStates {
   readonly 'meter': 'first' | 'last' | 'attention' | 'critical';
   readonly 'meter-fill': 'attention' | 'critical';
   readonly 'meter-numeral': 'attention' | 'critical';
+  readonly 'meter-unit': 'attention' | 'critical';
   readonly 'meter-needle': 'attention' | 'critical';
   readonly 'segment': 'current' | 'ran';
   readonly 'table-row': 'hover' | 'selected' | 'current';
@@ -566,6 +567,7 @@ export const THEME_PART_STATES: { readonly [P in keyof ThemePartStates]: readonl
   'meter': ['first', 'last', 'attention', 'critical'],
   'meter-fill': ['attention', 'critical'],
   'meter-numeral': ['attention', 'critical'],
+  'meter-unit': ['attention', 'critical'],
   'meter-needle': ['attention', 'critical'],
   'segment': ['current', 'ran'],
   'table-row': ['hover', 'selected', 'current'],
@@ -643,11 +645,12 @@ export const THEME_PART_DISPLAY_MAX: Readonly<Partial<Record<ThemePartName, numb
   'page-title': 128,
   'stat-value': 96,
   'meter-numeral': 128,
+  'meter-unit': 64,
   'hero-value': 200,
   'hero-numeral': 200,
   'hero-word': 200,
   'hero-line': 200,
-  'step-title': 104,
+  'step-title': 54,
   'question-title': 128,
   'answer-key': 64,
 };
@@ -709,6 +712,7 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'meter': ['surface', 'text', 'markable'],
   'meter-fill': ['surface', 'glow', 'animated'],
   'meter-numeral': ['text', 'display', 'markable'],
+  'meter-unit': ['text', 'display'],
   'meter-zone': ['surface'],
   'meter-needle': ['surface'],
   'meter-scale': ['text'],

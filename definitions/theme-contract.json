@@ -2,7 +2,7 @@
   "version": 1,
   "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
   "changes": {
-    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts; the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), step-title to 104 px (54), meter-numeral to 128 px (96). Nothing was renamed or removed."
+    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts and the unit of a meter (meter-unit); the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), meter-numeral to 128 px (96). step-title stays at 54 px, the header of a Step. Nothing was renamed or removed."
   },
   "naming": {
     "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
@@ -914,6 +914,13 @@
       "flags": ["text", "display", "markable"],
       "display_max": 128
     },
+    "meter-unit": {
+      "group": "data",
+      "states": ["attention", "critical"],
+      "flags": ["text", "display"],
+      "display_max": 64,
+      "note": "The unit beside the number of a meter: the % sign. The host splits the formatted number, and the side the sign stands on follows the language."
+    },
     "meter-zone": {
       "group": "data",
       "kinds": ["low", "critical", "good"],
@@ -1031,7 +1038,7 @@
       "group": "graph",
       "statuses": ["idle", "running", "blocked", "done", "failed"],
       "flags": ["text", "label", "display", "note_text", "markable", "in_canvas"],
-      "display_max": 104
+      "display_max": 54
     },
     "loop-frame": { "group": "graph", "states": ["selected"], "flags": ["surface", "decorable", "in_canvas"] },
     "port": {
@@ -2312,6 +2319,13 @@
     { "part": "meter", "text": "card-foreground", "surface": "card", "floor": "text" },
     {
       "part": "meter-numeral",
+      "text": "card-foreground",
+      "surface": "card",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "meter-unit",
       "text": "card-foreground",
       "surface": "card",
       "floor": "text",

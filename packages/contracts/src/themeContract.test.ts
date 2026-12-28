@@ -241,7 +241,7 @@ describe('the theme contract', () => {
       'kv-row', 'legend',
       // v1.1: the hero's lines, the tile title, the switch and the gauge.
       'hero-numeral', 'hero-word', 'hero-line', 'session-tile-title', 'switch', 'switch-thumb', 'meter-zone',
-      'meter-needle', 'meter-scale', 'meter-note',
+      'meter-needle', 'meter-scale', 'meter-note', 'meter-unit',
     ]) {
       expect(parts[name], name).toBeDefined();
     }
@@ -357,10 +357,15 @@ describe('the theme contract', () => {
       expect(Number(min), step).toBeLessThanOrEqual(14);
       expect(Number(max), step).toBeGreaterThanOrEqual(48);
     }
-    // galley's page titles are 124 px, its step names 104 px, its numerals and its question 128 and 124 px.
-    for (const [part, size] of [['page-title', 124], ['step-title', 104], ['meter-numeral', 128], ['question-title', 124]] as const) {
+    // galley's page titles are 124 px, its numerals 128 px with a 60 px unit, its question 124 px.
+    for (const [part, size] of [['page-title', 124], ['meter-numeral', 128], ['meter-unit', 60], ['question-title', 124]] as const) {
       expect(THEME_PART_DISPLAY_MAX[part], part).toBeGreaterThanOrEqual(size);
     }
+    // D-098: a theme does not change the size of a Step, so its title stays inside the 54 px header.
+    expect(THEME_PART_DISPLAY_MAX['step-title']).toBe(54);
+    // The unit is read with its number and is never ringed apart from it.
+    expect(flagsOf('meter-unit')).not.toContain('markable');
+    expect(record(parts['meter-unit'], 'meter-unit')['states']).toEqual(record(parts['meter-numeral'], 'meter-numeral')['states']);
   });
 
   it('leaves no field of an effect without a value when it is left out', () => {
