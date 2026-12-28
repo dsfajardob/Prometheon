@@ -33,6 +33,7 @@ import {
   clearActiveThemePack,
   resolveAnnotationText,
   setActiveThemePack,
+  setLanguagePack,
   setLocale,
   turnProgressAnchor,
 } from '@prometheon/ui';
@@ -137,6 +138,7 @@ function makeQuestionViewProps(): QuestionViewProps {
 
 describe('FX-03 margin notes (Annotation)', () => {
   beforeEach(() => {
+    setLanguagePack(null);
     setLocale('en');
     clearActiveThemePack();
     useAttentionStore.setState({ items: [] });
@@ -147,6 +149,7 @@ describe('FX-03 margin notes (Annotation)', () => {
   afterEach(() => {
     cleanup();
     clearActiveThemePack();
+    setLanguagePack(null);
     setLocale('en');
     vi.restoreAllMocks();
   });
@@ -163,7 +166,7 @@ describe('FX-03 margin notes (Annotation)', () => {
     expect(THEME_GUARDED_ANCHORS).toEqual([]);
   });
 
-  it('resolves English and Spanish copy including plural forms', () => {
+  it('resolves English and installed language pack copy including plural forms', () => {
     expect(resolveAnnotationText('home.live', 'en', 0)).toBe('nothing live');
     expect(resolveAnnotationText('home.live', 'en', 1)).toBe('1 live');
     expect(resolveAnnotationText('home.live', 'en', 4)).toBe('4 live');
@@ -175,11 +178,23 @@ describe('FX-03 margin notes (Annotation)', () => {
     expect(resolveAnnotationText('turns.halfway', 'en')).toBe('halfway there');
     expect(resolveAnnotationText('turns.nearly-done', 'en')).toBe('nearly done');
 
-    expect(resolveAnnotationText('home.live', 'es', 4)).toBe('4 en vivo');
-    expect(resolveAnnotationText('flow.loop', 'es', 2)).toBe('hasta 2 rondas');
-    expect(resolveAnnotationText('question.recommended', 'es')).toBe('recomendada');
-    expect(resolveAnnotationText('turns.halfway', 'es')).toBe('a mitad de camino');
-    expect(resolveAnnotationText('empty.sessions', 'es')).toBe('aquí llegarán tus sesiones');
+    setLanguagePack({
+      language: 'qps',
+      name: 'Pseudo',
+      messages_hash: 'h-ann',
+      messages: {
+        'note.home.live.other': '{n} en vivo',
+        'note.flow.loop.other': 'hasta {n} rondas',
+        'note.question.recommended': 'recomendada',
+        'note.turns.halfway': 'a mitad de camino',
+        'note.empty.sessions': 'aquí llegarán tus sesiones',
+      },
+    });
+    expect(resolveAnnotationText('home.live', 'qps', 4)).toBe('4 en vivo');
+    expect(resolveAnnotationText('flow.loop', 'qps', 2)).toBe('hasta 2 rondas');
+    expect(resolveAnnotationText('question.recommended', 'qps')).toBe('recomendada');
+    expect(resolveAnnotationText('turns.halfway', 'qps')).toBe('a mitad de camino');
+    expect(resolveAnnotationText('empty.sessions', 'qps')).toBe('aquí llegarán tus sesiones');
   });
 
   it('computes turn progress anchors across exact thirds', () => {
@@ -323,8 +338,17 @@ describe('FX-03 margin notes (Annotation)', () => {
     expect(screen.getByTestId('unguarded-question').textContent).toBe('recommended');
   });
 
-  it('renders Spanish margin notes when locale is es', () => {
-    setLocale('es');
+  it('renders translated margin notes when an installed language pack is active', () => {
+    setLanguagePack({
+      language: 'qps',
+      name: 'Pseudo',
+      messages_hash: 'h-ann',
+      messages: {
+        'note.home.live.other': '{n} en vivo',
+        'note.turns.halfway': 'a mitad de camino',
+      },
+    });
+    setLocale('qps');
     setActiveThemePack(makeAnnotationsPack({ enabled: true, maxPerView: 2 }));
     render(
       <AnnotationBudgetProvider>

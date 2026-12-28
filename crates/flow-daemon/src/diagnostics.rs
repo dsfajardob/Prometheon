@@ -19,8 +19,7 @@ use axum::{
 use flow_contracts::{
     DiagnosticThemePackEntry, DiagnosticsExtensions, DiagnosticsReport, DiagnosticsThemes,
     HarnessDetection, HarnessRegistry, LanguageTag, LibrarySourceKind, PluginHostGrant,
-    PluginListEntry, PluginPin, PluginState, ProjectSettingsFile, ThemePackRefusal,
-    WorkspacePaths,
+    PluginListEntry, PluginPin, PluginState, ProjectSettingsFile, ThemePackRefusal, WorkspacePaths,
 };
 use flow_engine::{
     diagnostics_rules::{

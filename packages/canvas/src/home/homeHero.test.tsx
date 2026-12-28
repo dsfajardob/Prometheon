@@ -19,6 +19,7 @@ import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import {
   clearActiveThemePack,
   setActiveThemePack,
+  setLanguagePack,
   setLocale,
 } from '@prometheon/ui';
 import {
@@ -131,6 +132,7 @@ function makeAttention(overrides: Partial<AttentionRow> = {}): AttentionRow {
 
 beforeEach(() => {
   window.localStorage.clear();
+  setLanguagePack(null);
   setLocale('en');
   clearActiveThemePack();
   useAttentionStore.setState({ items: [], notices: [], activity: [], loaded: true });
@@ -140,6 +142,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearActiveThemePack();
+  setLanguagePack(null);
   setLocale('en');
   vi.restoreAllMocks();
 });
@@ -155,7 +158,7 @@ describe('heroWords pure helpers', () => {
     expect(heroPluralForm(1.8)).toBe('one');
   });
 
-  it('formats number words in lower case for 0..12 and figures above 12 in English and Spanish', () => {
+  it('formats number words in lower case for 0..12 and figures above 12 in English and an installed language pack', () => {
     expect(formatHeroNumber(0, 'en', true)).toBe('zero');
     expect(formatHeroNumber(1, 'en', true)).toBe('one');
     expect(formatHeroNumber(4, 'en', true)).toBe('four');
@@ -163,10 +166,20 @@ describe('heroWords pure helpers', () => {
     expect(formatHeroNumber(13, 'en', true)).toBe('13');
     expect(formatHeroNumber(4, 'en', false)).toBe('4');
 
-    expect(formatHeroNumber(1, 'es', true)).toBe('una');
-    expect(formatHeroNumber(4, 'es', true)).toBe('cuatro');
-    expect(formatHeroNumber(12, 'es', true)).toBe('doce');
-    expect(formatHeroNumber(13, 'es', true)).toBe('13');
+    setLanguagePack({
+      language: 'qps',
+      name: 'Pseudo',
+      messages_hash: 'h-hero',
+      messages: {
+        'number.word.1': 'una',
+        'number.word.4': 'cuatro',
+        'number.word.12': 'doce',
+      },
+    });
+    expect(formatHeroNumber(1, 'qps', true)).toBe('una');
+    expect(formatHeroNumber(4, 'qps', true)).toBe('cuatro');
+    expect(formatHeroNumber(12, 'qps', true)).toBe('doce');
+    expect(formatHeroNumber(13, 'qps', true)).toBe('13');
   });
 
   it('capitalizes only the start of a line and parses {n} and {word}...{word} marks', () => {
@@ -269,8 +282,18 @@ describe('heroWords pure helpers', () => {
     expect(sentenceFailed.secondStatus).toBe('failed');
     expect(sentenceFailed.secondText).toBe('Two sessions have failed.');
 
-    // Spanish sentence voice with number.word.1 = "una"
-    const esOne = buildHeroCopy({ running: 1, waiting: 0, failed: 1 }, 'sentence', 'es');
+    // Installed language pack sentence voice with number.word.1 = "una"
+    setLanguagePack({
+      language: 'qps',
+      name: 'Pseudo',
+      messages_hash: 'h-hero-copy',
+      messages: {
+        'number.word.1': 'una',
+        'home.hero.running.one': '{n} sesión está {word}en curso{word}.',
+        'home.hero.failed.one': '{n} sesión ha fallado.',
+      },
+    });
+    const esOne = buildHeroCopy({ running: 1, waiting: 0, failed: 1 }, 'sentence', 'qps');
     expect(esOne.firstText).toBe('Una sesión está en curso.');
     expect(esOne.secondText).toBe('Una sesión ha fallado.');
   });
