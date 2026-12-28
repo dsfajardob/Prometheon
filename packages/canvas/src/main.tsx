@@ -5,6 +5,7 @@ import {
   createCatalogApiClient,
   createConversationsApiClient,
   createInvocationsApiClient,
+  createLanguagesApiClient,
   createLimitsApiClient,
   createPluginsApiClient,
   createStorageApiClient,
@@ -21,9 +22,10 @@ import { startPluginsSearch } from './settings/builtinSections';
 import './styles.css';
 
 // One worker client for the app; the preferences load before the first render so every screen
-// can read them without opening Settings. A failed read leaves the app defaults in place.
+// can read them without opening Settings. A failed read leaves the app defaults in place. The
+// installed language packs are followed from the start, so the saved language shows anywhere.
 const workerClient = createWorkerApiClient(resolveApiBaseUrl());
-startApplyingSettings(workerClient);
+startApplyingSettings(workerClient, createLanguagesApiClient(resolveApiBaseUrl()));
 void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
 // The plugin list, so the Settings search finds plugins by name from the start.
 startPluginsSearch(createPluginsApiClient(resolveApiBaseUrl()));

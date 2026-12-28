@@ -4,7 +4,7 @@ import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type { FlowNode, InvocationRecord, NodeKind } from '@prometheon/contracts';
 import { CustomMetricsSection, TrialRunPanel } from './index';
 import type { PluginTraceEntry } from './index';
-import { NodeInspectorDrawer, formatBreakReason, invocationFacts } from './NodeInspectorDrawer';
+import { NodeInspectorDrawer, invocationFacts } from './NodeInspectorDrawer';
 
 afterEach(() => {
   cleanup();
@@ -239,20 +239,6 @@ describe('CustomMetricsSection', () => {
       'This run: 2.4 s · 1,200 in · 30 out',
       'This run: 2.4 s · tokens not reported',
       'This run: 2.4 s · 50 in · out not reported',
-    ]);
-  });
-
-  it('says the facts and break reasons in Spanish (LANGUAGE-05B)', () => {
-    expect([
-      invocationFacts(makeInvocation({ input_tokens: 12, output_tokens: 30 }), 'es'),
-      invocationFacts(makeInvocation({ incomplete_metrics: true }), 'es'),
-      formatBreakReason('MaxIterationsReached', 'es'),
-      formatBreakReason({ DataConditionMet: { predicate_index: 2 } }, 'es'),
-    ]).toEqual([
-      'Esta ejecución: 2,4 s · 12 de entrada · 30 de salida',
-      'Esta ejecución: 2,4 s · tokens sin informar',
-      'Se alcanzó el máximo de iteraciones',
-      'Se cumplió la condición de datos #2',
     ]);
   });
 });

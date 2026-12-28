@@ -18,7 +18,7 @@ import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } fro
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
-import { DrawerShell, setLocale } from '@prometheon/ui';
+import { DrawerShell } from '@prometheon/ui';
 import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
@@ -31,7 +31,7 @@ import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
-import { formatBoardColumnLabel, formatBreakReasonText, formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatSessionStand, formatTokensInteger, formatTurnStatusLabel, formatUsd } from './sessionFormatters';
+import { formatBreakReasonText, formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatSessionStand } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -275,49 +275,19 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(onBackToHome).toHaveBeenCalledTimes(1);
   });
 
-  it('speaks Spanish in the header, tabs, views and formatters, and keeps the brief as written', async () => {
-    setLocale('es');
-    try {
-      render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
-      const brief = useSessionStore.getState().sessions.find((s) => s.id === 'ses_01JCALC_ROUND3')?.brief ?? '';
-      expect(await screen.findByText('Lo que se pidió')).toBeTruthy();
-      expect(screen.getAllByText(brief).length).toBeGreaterThan(0);
-      const text = (id: string): string => screen.getByTestId(id).textContent ?? '';
-      const cases: readonly (readonly [string, RegExp])[] = [
-        [text('session-back-home'), /^Inicio$/u],
-        [text('session-tab-summary'), /^Resumen$/u],
-        [text('session-tab-board'), /^Tablero$/u],
-        [text('session-add-turn-button'), /^Añadir turno$/u],
-        [formatTurnStatusLabel('WaitingForYou'), /^Te espera$/u],
-        [formatBoardColumnLabel('InProgress'), /^En curso$/u],
-        [formatDateTimeStamp(new Date(2026, 0, 5, 21, 7).getTime()), /^5 ene 2026, 21:07$/u],
-        [formatTokensInteger(1_234_567), /^1\.234\.567$/u],
-        [formatUsd(12.5), /^12,50\sUS\$$/u],
-      ];
-      for (const [written, expected] of cases) expect(written).toMatch(expected);
-    } finally {
-      setLocale(null);
-    }
-  });
-
-  it('words the stand, loop breaks, card moves and the new-session form in Spanish', () => {
+  it('words the stand, loop breaks, card moves and the new-session form from the catalog', () => {
     const session = makeSession({ current_round: 2, turns: [makeTurn({ status: 'Running', title: 'Build' })], cards: [makeCard({ id: 'crd_a', code: 'C-1', column: 'Done' }), makeCard({ id: 'crd_b', code: 'C-2', column: 'Backlog' })] });
     expect(describeSessionStand(session)).toBe('Round 2 · Running Build · 1 of 2 cards done');
-    setLocale('es');
-    try {
-      render(<NewSessionModal isOpen projects={[]} agents={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
-      const cases: readonly (readonly [string, string])[] = [
-        [formatSessionStand(session), 'Ronda 2 · Ejecutando Build · 1 de 2 tarjetas hechas'],
-        [formatBreakReasonText('TimeoutReached'), 'Se agotó el tiempo'],
-        [formatBreakReasonText({ DataConditionMet: { predicate_index: 1 } }), 'Se cumplió la condición de datos n.º 1'],
-        [moveReasonWords('returned'), 'Devuelta a Backlog'],
-        [screen.getByTestId('new-session-brief').getAttribute('placeholder') ?? '', '¿Qué debe lograr esta sesión?'],
-        [screen.getByText('Elige un proyecto').tagName, 'OPTION'],
-      ];
-      for (const [written, expected] of cases) expect(written).toBe(expected);
-    } finally {
-      setLocale(null);
-    }
+    render(<NewSessionModal isOpen projects={[]} agents={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
+    const cases: readonly (readonly [string, string])[] = [
+      [formatSessionStand(session), 'Round 2 · Running Build · 1 of 2 cards done'],
+      [formatBreakReasonText('TimeoutReached'), 'Timeout reached'],
+      [formatBreakReasonText({ DataConditionMet: { predicate_index: 1 } }), 'Data condition #1 met'],
+      [moveReasonWords('returned'), 'Returned to the Backlog'],
+      [screen.getByTestId('new-session-brief').getAttribute('placeholder') ?? '', 'What should this session accomplish?'],
+      [screen.getByText('Choose a project').tagName, 'OPTION'],
+    ];
+    for (const [written, expected] of cases) expect(written).toBe(expected);
   });
 
   it('supports header rename and YOLO toggle', async () => {

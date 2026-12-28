@@ -5,10 +5,8 @@ import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type { FolderAssetRules, LinkedFolder, LinkedFolderInput, Project } from '@prometheon/contracts';
 import { createSpec002ApiClient } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
-import { setLocale } from '@prometheon/ui';
 import { FoldersTab } from './FoldersTab';
-import { deliveryTimingLabel } from './TargetBranchPicker';
-import { getFolderLinkStatusMeta, linkedFolderToInput, validateIgnoredCopyPath } from './shared';
+import { linkedFolderToInput } from './shared';
 
 const MB = 1024 * 1024;
 type UpdateFolder = (id: string, req: LinkedFolderInput) => Promise<LinkedFolder>;
@@ -110,24 +108,5 @@ describe('a linked folder\'s asset rules in its dialog', () => {
     const rules: FolderAssetRules = { asset_paths: ['art/**'], max_file_bytes: 8 * MB };
     expect(linkedFolderToInput(makeFolder(rules)).asset_rules).toEqual(rules);
     expect('asset_rules' in linkedFolderToInput(makeFolder())).toBe(false);
-  });
-});
-
-describe('the folders tab in Spanish (LANGUAGE-SWEEP15)', () => {
-  afterEach(() => { cleanup(); setLocale(null); });
-
-  it('names the page, the dialog, the link state and the path checks in Spanish', () => {
-    setLocale('es');
-    const folder = makeFolder();
-    openDialog(folder);
-    const cases: readonly (readonly [string, string])[] = [
-      [screen.getByTestId('folder-asset-rules').textContent ?? '', 'Rutas de assets'],
-      [document.body.textContent ?? '', 'Carpetas vinculadas'],
-      [document.body.textContent ?? '', 'Editar carpeta vinculada'],
-      [getFolderLinkStatusMeta({ ...folder, link_status: 'NonGit' }).label, 'Sin Git'],
-      [validateIgnoredCopyPath('/etc/passwd') ?? '', 'No se permiten rutas absolutas; usa una ruta relativa a la carpeta.'],
-      [deliveryTimingLabel('AfterEachCard'), 'Después de cada tarjeta'],
-    ];
-    for (const [text, expected] of cases) expect(text).toContain(expected);
   });
 });

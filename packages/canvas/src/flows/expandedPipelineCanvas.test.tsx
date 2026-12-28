@@ -8,7 +8,7 @@ import type { FlowApiClient } from '@prometheon/domain';
 import { memo } from 'react';
 import type { ReactElement } from 'react';
 import { SubFlowFrameNode } from '@prometheon/nodes';
-import { setLocale } from '@prometheon/ui';
+import { setLanguagePack, setLocale } from '@prometheon/ui';
 import type { SubFlowFrameNodeProps } from '@prometheon/nodes';
 import { createDefaultPluginRegistry } from '../registry';
 import { DedicatedFlowGraphView } from './DedicatedFlowGraphView';
@@ -102,11 +102,15 @@ describe('Flows drawn open inside their flow steps (1440x900)', () => {
     const chevron = screen.getByTestId('subflow-frame-chevron-studio');
     expect(chevron.getAttribute('aria-label')).toBe('Open Studio');
     try {
-      act(() => { setLocale('es'); });
-      expect(chevron.getAttribute('aria-label')).toBe('Abrir Studio');
-      expect(screen.getByTestId('subflow-frame-interface-studio').textContent).toBe('Dev · recibe topic · devuelve summary');
+      // A made-up pack (`qps` is a private-use code): the core's tests read no real language.
+      act(() => {
+        setLanguagePack({ language: 'qps', name: 'Pseudo', messages_hash: 'h', messages: { 'nodes.subflow.open': '[open {title}]', 'nodes.subflow.takes': '[takes {list}]' } });
+        setLocale('qps');
+      });
+      expect(chevron.getAttribute('aria-label')).toBe('[open Studio]');
+      expect(screen.getByTestId('subflow-frame-interface-studio').textContent).toBe('Dev · [takes topic] · returns summary');
     } finally {
-      act(() => { setLocale(null); });
+      act(() => { setLanguagePack(null); setLocale(null); });
     }
   });
 
