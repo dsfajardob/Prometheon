@@ -354,32 +354,34 @@ export type ThemeFontRole = 'sans' | 'mono' | 'heading' | 'display' | 'note';
 export type ThemePartName =
   | 'app-backdrop' | 'nav' | 'rail' | 'dock' | 'context-bar' | 'command-line' | 'nav-header' | 'nav-item'
   | 'nav-section-label' | 'page' | 'page-header' | 'page-title' | 'section-heading' | 'legend' | 'toolbar' | 'hud'
-  | 'card' | 'card-header' | 'panel' | 'well' | 'popover' | 'menu' | 'menu-item' | 'dialog' | 'drawer' | 'tooltip'
-  | 'toast' | 'scrim' | 'button' | 'field' | 'field-label' | 'toggle-group' | 'toggle-item' | 'tabs' | 'tab'
-  | 'checkbox' | 'radio' | 'switch' | 'switch-thumb' | 'link' | 'row' | 'chip' | 'badge' | 'pill' | 'kbd' | 'stat'
-  | 'stat-value' | 'separator' | 'skeleton' | 'empty' | 'alert' | 'progress' | 'meter' | 'meter-fill' | 'meter-numeral'
-  | 'meter-unit' | 'meter-zone' | 'meter-needle' | 'meter-scale' | 'meter-note' | 'segments' | 'segment' | 'avatar'
-  | 'status' | 'status-glyph' | 'token-chip' | 'port-pill' | 'code' | 'table' | 'table-row' | 'table-cell' | 'kv-row'
-  | 'hero' | 'hero-value' | 'hero-numeral' | 'hero-word' | 'hero-line' | 'session-tile' | 'session-tile-title'
-  | 'graph-canvas' | 'node-card' | 'node-header' | 'node-footer' | 'step-frame' | 'step-title' | 'loop-frame' | 'port'
-  | 'edge-label' | 'minimap' | 'graph-controls' | 'step-rail' | 'step-rail-node' | 'turn-line' | 'turn-node'
-  | 'board-column' | 'board-column-title' | 'board-card' | 'timeline-item' | 'chat-bubble' | 'diff-line'
-  | 'question-title' | 'answer-key' | 'annotation' | 'plugin-surface' | 'view-heading' | 'matrix-cell' | 'terminal';
+  | 'card' | 'card-header' | 'panel' | 'well' | 'popover' | 'menu' | 'menu-item' | 'menu-label' | 'command'
+  | 'command-input' | 'dialog' | 'dialog-header' | 'drawer' | 'resize-handle' | 'tooltip' | 'toast' | 'scrim'
+  | 'button' | 'field' | 'field-label' | 'toggle-group' | 'toggle-item' | 'tabs' | 'tab' | 'checkbox' | 'radio'
+  | 'switch' | 'switch-thumb' | 'link' | 'row' | 'chip' | 'badge' | 'pill' | 'kbd' | 'stat' | 'stat-value'
+  | 'separator' | 'skeleton' | 'empty' | 'alert' | 'progress' | 'meter' | 'meter-fill' | 'meter-numeral' | 'meter-unit'
+  | 'meter-zone' | 'meter-needle' | 'meter-scale' | 'meter-note' | 'segments' | 'segment' | 'avatar' | 'status'
+  | 'status-glyph' | 'token-chip' | 'port-pill' | 'code' | 'table' | 'table-row' | 'table-cell' | 'kv-row' | 'hero'
+  | 'hero-value' | 'hero-numeral' | 'hero-word' | 'hero-line' | 'session-tile' | 'session-tile-title' | 'graph-canvas'
+  | 'node-card' | 'node-header' | 'node-footer' | 'step-frame' | 'step-title' | 'loop-frame' | 'port' | 'edge-label'
+  | 'minimap' | 'graph-controls' | 'step-rail' | 'step-rail-node' | 'turn-line' | 'turn-node' | 'board-column'
+  | 'board-column-title' | 'board-card' | 'timeline-item' | 'chat-bubble' | 'diff-line' | 'question-title'
+  | 'answer-key' | 'annotation' | 'plugin-surface' | 'view-heading' | 'matrix-cell' | 'terminal';
 
 /** Every part. */
 export const THEME_PART_NAMES: readonly ThemePartName[] = [
   'app-backdrop', 'nav', 'rail', 'dock', 'context-bar', 'command-line', 'nav-header', 'nav-item', 'nav-section-label',
   'page', 'page-header', 'page-title', 'section-heading', 'legend', 'toolbar', 'hud', 'card', 'card-header', 'panel',
-  'well', 'popover', 'menu', 'menu-item', 'dialog', 'drawer', 'tooltip', 'toast', 'scrim', 'button', 'field',
-  'field-label', 'toggle-group', 'toggle-item', 'tabs', 'tab', 'checkbox', 'radio', 'switch', 'switch-thumb', 'link',
-  'row', 'chip', 'badge', 'pill', 'kbd', 'stat', 'stat-value', 'separator', 'skeleton', 'empty', 'alert', 'progress',
-  'meter', 'meter-fill', 'meter-numeral', 'meter-unit', 'meter-zone', 'meter-needle', 'meter-scale', 'meter-note',
-  'segments', 'segment', 'avatar', 'status', 'status-glyph', 'token-chip', 'port-pill', 'code', 'table', 'table-row',
-  'table-cell', 'kv-row', 'hero', 'hero-value', 'hero-numeral', 'hero-word', 'hero-line', 'session-tile',
-  'session-tile-title', 'graph-canvas', 'node-card', 'node-header', 'node-footer', 'step-frame', 'step-title',
-  'loop-frame', 'port', 'edge-label', 'minimap', 'graph-controls', 'step-rail', 'step-rail-node', 'turn-line',
-  'turn-node', 'board-column', 'board-column-title', 'board-card', 'timeline-item', 'chat-bubble', 'diff-line',
-  'question-title', 'answer-key', 'annotation', 'plugin-surface', 'view-heading', 'matrix-cell', 'terminal',
+  'well', 'popover', 'menu', 'menu-item', 'menu-label', 'command', 'command-input', 'dialog', 'dialog-header', 'drawer',
+  'resize-handle', 'tooltip', 'toast', 'scrim', 'button', 'field', 'field-label', 'toggle-group', 'toggle-item', 'tabs',
+  'tab', 'checkbox', 'radio', 'switch', 'switch-thumb', 'link', 'row', 'chip', 'badge', 'pill', 'kbd', 'stat',
+  'stat-value', 'separator', 'skeleton', 'empty', 'alert', 'progress', 'meter', 'meter-fill', 'meter-numeral',
+  'meter-unit', 'meter-zone', 'meter-needle', 'meter-scale', 'meter-note', 'segments', 'segment', 'avatar', 'status',
+  'status-glyph', 'token-chip', 'port-pill', 'code', 'table', 'table-row', 'table-cell', 'kv-row', 'hero', 'hero-value',
+  'hero-numeral', 'hero-word', 'hero-line', 'session-tile', 'session-tile-title', 'graph-canvas', 'node-card',
+  'node-header', 'node-footer', 'step-frame', 'step-title', 'loop-frame', 'port', 'edge-label', 'minimap',
+  'graph-controls', 'step-rail', 'step-rail-node', 'turn-line', 'turn-node', 'board-column', 'board-column-title',
+  'board-card', 'timeline-item', 'chat-bubble', 'diff-line', 'question-title', 'answer-key', 'annotation',
+  'plugin-surface', 'view-heading', 'matrix-cell', 'terminal',
 ];
 
 /** The variants of each part that has any. */
@@ -387,6 +389,7 @@ export interface ThemePartVariants {
   readonly 'nav': 'sidebar' | 'topbar';
   readonly 'nav-item': 'sidebar' | 'rail' | 'topbar' | 'dock';
   readonly 'drawer': 'inline' | 'overlay';
+  readonly 'resize-handle': 'horizontal' | 'vertical';
   readonly 'button': 'primary' | 'secondary' | 'outline' | 'danger' | 'ghost' | 'link';
   readonly 'badge': 'default' | 'secondary' | 'outline';
   readonly 'separator': 'horizontal' | 'vertical';
@@ -407,6 +410,7 @@ export const THEME_PART_VARIANTS: { readonly [P in keyof ThemePartVariants]: rea
   'nav': ['sidebar', 'topbar'],
   'nav-item': ['sidebar', 'rail', 'topbar', 'dock'],
   'drawer': ['inline', 'overlay'],
+  'resize-handle': ['horizontal', 'vertical'],
   'button': ['primary', 'secondary', 'outline', 'danger', 'ghost', 'link'],
   'badge': ['default', 'secondary', 'outline'],
   'separator': ['horizontal', 'vertical'],
@@ -502,9 +506,11 @@ export interface ThemePartStates {
   readonly 'popover': 'open';
   readonly 'menu': 'open';
   readonly 'menu-item': 'hover' | 'focus' | 'disabled' | 'checked';
+  readonly 'command-input': 'focus';
   readonly 'dialog': 'open';
   readonly 'drawer': 'open';
-  readonly 'button': 'hover' | 'active' | 'focus' | 'disabled' | 'pressed' | 'busy';
+  readonly 'resize-handle': 'hover' | 'active' | 'focus' | 'dragging';
+  readonly 'button': 'hover' | 'active' | 'focus' | 'disabled' | 'pressed' | 'open' | 'busy';
   readonly 'field': 'hover' | 'focus' | 'disabled' | 'invalid';
   readonly 'field-label': 'disabled' | 'invalid';
   readonly 'toggle-item': 'hover' | 'active' | 'focus' | 'disabled' | 'pressed';
@@ -549,9 +555,11 @@ export const THEME_PART_STATES: { readonly [P in keyof ThemePartStates]: readonl
   'popover': ['open'],
   'menu': ['open'],
   'menu-item': ['hover', 'focus', 'disabled', 'checked'],
+  'command-input': ['focus'],
   'dialog': ['open'],
   'drawer': ['open'],
-  'button': ['hover', 'active', 'focus', 'disabled', 'pressed', 'busy'],
+  'resize-handle': ['hover', 'active', 'focus', 'dragging'],
+  'button': ['hover', 'active', 'focus', 'disabled', 'pressed', 'open', 'busy'],
   'field': ['hover', 'focus', 'disabled', 'invalid'],
   'field-label': ['disabled', 'invalid'],
   'toggle-item': ['hover', 'active', 'focus', 'disabled', 'pressed'],
@@ -680,8 +688,13 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
   'popover': ['surface', 'glass', 'decorable'],
   'menu': ['surface', 'glass', 'decorable'],
   'menu-item': ['surface', 'control', 'text'],
+  'menu-label': ['text', 'label'],
+  'command': ['surface', 'text'],
+  'command-input': ['surface', 'text'],
   'dialog': ['surface', 'glass', 'decorable'],
+  'dialog-header': ['surface', 'text', 'heading'],
   'drawer': ['surface', 'glass', 'decorable'],
+  'resize-handle': ['surface', 'control'],
   'tooltip': ['surface', 'text'],
   'toast': ['surface', 'text', 'glass', 'decorable'],
   'scrim': ['surface'],
@@ -1132,7 +1145,7 @@ export const THEME_PROTECTED_FILES: Readonly<Record<string, ThemeProtectedLevel>
   'packages/canvas/src/settings/PluginUpdateDialog.tsx': 'locked',
   'packages/canvas/src/settings/PluginsSection.tsx': 'locked',
   'packages/canvas/src/trust/ExecutionDisclaimerPanel.tsx': 'locked',
-  'packages/ui/src/ShadcnOverlays.tsx': 'guarded',
+  'packages/ui/src/overlays/Dialog.tsx': 'guarded',
   'packages/canvas/src/settings/DeleteImpactDialog.tsx': 'guarded',
   'packages/canvas/src/settings/ProjectRecordsChoice.tsx': 'guarded',
   'packages/ui/src/ErrorBanner.tsx': 'guarded',
