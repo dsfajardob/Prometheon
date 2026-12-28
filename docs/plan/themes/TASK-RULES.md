@@ -10,3 +10,8 @@
 - The UI must be PERFECT: follow DESIGN.md's token discipline, keep layouts stable and accessible, and attach before/after captures for `[visual]` tasks.
 - When you find a contract gap, don't invent around it. Report it to the orchestrator in your final report.
 - Final report, short: the commit tip, what was done, the gate exit, anything left or blocked, and any contract gap.
+- Privacy: some proposal pictures (`screens/03-harness-*.jpg` of kiln, bitfire, ink_2) show a local folder path of this machine. Never copy proposal pictures into a theme pack, a fixture or any repo; packs carry only their own assets.
+- More privacy: `05-live` pictures of ink and ink_2 show an account name, and all six proposals' `html/03-harness.html` hold a local path. Never copy proposal html or pictures anywhere; captures must show only the stand-in identity and stand-in paths.
+- Scratch: use only a folder named after your own task and role (e.g. `scratchpad/rev-PARTS-01/`, `scratchpad/PARTS-01/`); never `rm -rf` or write into a scratch folder you did not create.
+- Keep every `data-testid` the capture driver relies on (list in GAPS.md, KIT-01 fix row); renaming one breaks the screen captures.
+- Privacy, more: galley and faceplate `screens/03-harness-light` also show a local account path. Same rule: never copy proposal pictures.

@@ -17,10 +17,39 @@ mkdir -p "${2:?out dir}"
 OUT="$(cd "$2" && pwd)" # absolute: the daemon and Vite start from other folders
 DRIVER="$(cd "$(dirname "${3:?driver script}")" && pwd)/$(basename "$3")"
 # Line B of PARALLEL-PLAN.md sets CAPTURE_PORTS="3927 5927 9327" so both lines can capture at once.
-set -- ${CAPTURE_PORTS:-3917 5917 9317}; DAEMON_PORT=$1; VITE_PORT=$2; CDP_PORT=$3
+# Several captures may run at once: each holds a port-set lock (target/capture-locks/<daemon port>).
+# Without CAPTURE_PORTS the first free set from 3917/5917/9317 upward (step 10) is taken. A set held
+# by a live capture is never stopped; a lock whose owner is gone is reclaimed.
+LOCKS="$ROOT/target/capture-locks"; mkdir -p "$LOCKS"
+take_lock() { # $1 = daemon port
+  local d="$LOCKS/$1"
+  if mkdir "$d" 2>/dev/null; then echo $$ > "$d/pid"; return 0; fi
+  local owner; owner="$(cat "$d/pid" 2>/dev/null)"
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then return 1; fi
+  rm -rf "$d"; mkdir "$d" 2>/dev/null && { echo $$ > "$d/pid"; return 0; }
+  return 1
+}
+if [ -n "${CAPTURE_PORTS:-}" ]; then
+  set -- $CAPTURE_PORTS
+  take_lock "$1" || { echo "capture: ports $CAPTURE_PORTS are held by another live capture"; exit 1; }
+else
+  got=""
+  for i in $(seq 0 19); do
+    set -- $((3917 + i*10)) $((5917 + i*10)) $((9317 + i*10))
+    take_lock "$1" || continue
+    busy=0; for p in "$@"; do lsof -nP -iTCP:$p -sTCP:LISTEN >/dev/null 2>&1 && busy=1; done
+    [ $busy = 0 ] && { got=1; break; }
+    rm -rf "$LOCKS/$1"
+  done
+  [ -n "$got" ] || { echo "capture: no free port set"; exit 1; }
+fi
+DAEMON_PORT=$1; VITE_PORT=$2; CDP_PORT=$3; MYLOCK="$LOCKS/$DAEMON_PORT"
+echo "capture: ports $DAEMON_PORT $VITE_PORT $CDP_PORT"
 W="$OUT/work"
 NODE="$(command -v node)"
 mkdir -p "$W/bin" "$W/ws"
+# The work folder is its own repo, so no screen ever shows an enclosing repository path.
+[ -d "$W/.git" ] || git -c init.defaultBranch=main init -q "$W"
 
 # Stop by port, and only what this script starts (matched by command line).
 stop_all() {
@@ -44,8 +73,8 @@ ports_free() {
 }
 
 ports_free || { echo "capture: a scratch port is busy; stopping leftovers of an earlier capture"; stop_all; }
-ports_free || { echo "capture: ports still busy, giving up"; exit 1; }
-trap stop_all EXIT
+ports_free || { echo "capture: ports still busy, giving up"; rm -rf "$MYLOCK"; exit 1; }
+trap 'stop_all; rm -rf "$MYLOCK"' EXIT
 
 TARGET="$ROOT/target/wt-$(basename "$SRC")"
 ( cd "$SRC" && CARGO_TARGET_DIR="$TARGET" "$HOME/.cargo/bin/cargo" build -p flow-daemon > "$W/build.log" 2>&1 ) \
@@ -55,6 +84,8 @@ for c in claude codex agy pi opencode; do
   printf '#!/bin/sh\nexport FAKE_CLI_PROVIDER="%s"\nexec %s %s/tests/fixtures/fake-cli-provider.mjs "$@"\n' "$c" "$NODE" "$SRC" > "$W/bin/$c"
   chmod +x "$W/bin/$c"
 done
+# Hermes has no fake: a stub whose --version fails, written before the daemon's boot-time detection.
+printf '#!/bin/sh\nexit 1\n' > "$W/bin/hermes"; chmod +x "$W/bin/hermes"
 ( cd "$W/ws" && { [ -d .git ] || { git init -q . && git -c user.name=capture -c user.email=capture@example.com commit -q --allow-empty -m init; }; } )
 rm -rf "$W/data" "$W/brave"; mkdir -p "$W/data"
 
@@ -72,13 +103,15 @@ sleep 3
 echo "capture: app up (vite $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$VITE_PORT/"))"
 
 CDP_PORT=$CDP_PORT VITE_PORT=$VITE_PORT DAEMON_PORT=$DAEMON_PORT "$NODE" "$DRIVER" > "$W/drive.log" 2>&1 &
-DP=$!; n=0
-while kill -0 $DP 2>/dev/null && [ $n -lt 150 ]; do sleep 2; n=$((n+1)); done
-kill $DP 2>/dev/null
+DP=$!; n=0; limit=$(( ${CAPTURE_TIMEOUT:-900} / 2 ))
+while kill -0 $DP 2>/dev/null && [ $n -lt $limit ]; do sleep 2; n=$((n+1)); done
+if kill -0 $DP 2>/dev/null; then kill $DP 2>/dev/null; DS=124; echo "capture: driver timed out"; else wait $DP; DS=$?; fi
 tail -5 "$W/drive.log" | cut -c1-200
 
-trap - EXIT
+trap 'rm -rf "$MYLOCK"' EXIT
 stop_all
 ls -la "$OUT" | grep "png" | awk '{print $5, $9}'
 head -6 "$OUT/console.txt" 2>/dev/null | cut -c1-200
 ports_free && echo "capture: scratch ports are free" || echo "capture: WARNING a scratch port is still busy"
+echo "capture: driver exit $DS"
+exit $DS
