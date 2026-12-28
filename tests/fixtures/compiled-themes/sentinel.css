@@ -482,6 +482,10 @@
   transition-duration: 102ms;
 }
 :root[data-theme-pack="sentinel"] [data-part="app-backdrop"]:not(:where([data-protected], [data-protected] *)) {
+  background-image: var(--asset-sentinel-tile);
+  background-size: auto;
+  background-repeat: repeat;
+  background-position: center;
   border-color: oklch(0.5 0.1 10);
   transition-duration: 104ms;
 }
@@ -515,6 +519,7 @@
 }
 :root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
   background-color: var(--x-sentinel-glow);
+  color: oklch(0.15 0.01 200);
 }
 :root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
   box-shadow: 0 0 8px 0 color-mix(in oklab, var(--x-sentinel-glow) 50%, transparent);
@@ -529,10 +534,6 @@
   opacity: 0.351;
 }
 :root[data-theme-pack="sentinel"] [data-part="card"]:not(:where([data-protected], [data-protected] *)) {
-  background-image: var(--asset-sentinel-tile);
-  background-size: auto;
-  background-repeat: repeat;
-  background-position: center;
   border-color: oklch(0.5 0.1 31);
   transition-duration: 111ms;
 }
@@ -572,7 +573,8 @@
   transition-duration: 115ms;
 }
 :root[data-theme-pack="sentinel"] [data-part="chip"]:where([data-tone="danger"]):not(:where([data-protected], [data-protected] *)) {
-  background-color: oklch(0.6 0.2 25);
+  background-color: oklch(0.5 0.2 25);
+  color: oklch(0.985 0 0);
 }
 :root[data-theme-pack="sentinel"] [data-part="code"]:not(:where([data-protected], [data-protected] *)) {
   border-color: oklch(0.5 0.1 46);

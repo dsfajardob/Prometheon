@@ -46,17 +46,32 @@ fn le16(bytes: &[u8], at: usize) -> Option<u16> {
 }
 
 /// Whether a WAV's length can be read from its header: its samples are of a fixed size (PCM,
-/// float or G.711, plain or extensible), and the byte rate it declares is the one its sample
-/// rate and frame size make. A length is the data size over the byte rate, so a byte rate
-/// that lies would make a long sound read short.
+/// float or G.711, plain or extensible), there is exactly one `fmt ` chunk, and the byte rate
+/// it declares is the one its sample rate and frame size make. A length is the data size over
+/// the byte rate, so a byte rate that lies would make a long sound read short.
 fn wav_rates_agree(bytes: &[u8]) -> bool {
     let mut at = 12usize;
-    while let (Some(kind), Some(size)) = (
-        bytes.get(at..at.saturating_add(4)),
-        le32(bytes, at.saturating_add(4)),
-    ) {
-        let body = at.saturating_add(8);
+    let mut fmt_ok = false;
+    while at < bytes.len() {
+        let (Some(kind), Some(size)) = (
+            bytes.get(at..at.saturating_add(4)),
+            le32(bytes, at.saturating_add(4)),
+        ) else {
+            return false;
+        };
+        let Some(body) = at.checked_add(8) else {
+            return false;
+        };
+        let Some(end) = body.checked_add(size as usize) else {
+            return false;
+        };
+        if end > bytes.len() {
+            return false;
+        }
         if kind == b"fmt " {
+            if fmt_ok || size < 16 {
+                return false;
+            }
             let read = || {
                 let format = le16(bytes, body)?;
                 let channels = u64::from(le16(bytes, body.checked_add(2)?)?);
@@ -72,12 +87,26 @@ fn wav_rates_agree(bytes: &[u8]) -> bool {
                         && byte_rate == sample_rate * block_align,
                 )
             };
-            return read().unwrap_or(false);
+            if !read().unwrap_or(false) {
+                return false;
+            }
+            fmt_ok = true;
         }
-        let padded = (size as usize).saturating_add(size as usize % 2);
-        at = body.saturating_add(padded);
+        let Some(padded) = (size as usize).checked_add(size as usize % 2) else {
+            return false;
+        };
+        let Some(next) = body.checked_add(padded) else {
+            return false;
+        };
+        if next > bytes.len() {
+            if size as usize % 2 == 1 && end == bytes.len() {
+                break;
+            }
+            return false;
+        }
+        at = next;
     }
-    false
+    fmt_ok
 }
 
 pub(super) fn bad_asset(asset: &str, cause: ThemeBadAssetCause) -> ThemePackRefusal {

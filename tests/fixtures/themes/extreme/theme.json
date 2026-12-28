@@ -759,6 +759,7 @@
           },
           "after": {
             "inset": 8,
+            "opacity": 0.08,
             "image": "extreme-sheet",
             "fit": "stretch"
           }
@@ -932,10 +933,13 @@
       "fit": "tile",
       "position": "bottom-right",
       "opacity": {
-        "light": 1,
-        "dark": 0
+        "light": 0,
+        "dark": 0.08
       },
-      "dim": 0.6,
+      "dim": {
+        "light": 0,
+        "dark": 0.6
+      },
       "drift": "slow",
       "drift_image": "extreme-sheet",
       "drift_seconds": 120

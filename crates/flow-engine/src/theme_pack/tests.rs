@@ -554,7 +554,7 @@ fn what_stands_on_a_custom_color_left_out_is_left_out_too() -> TestResult {
         "theme.json".to_owned(),
         json!({ "tokens": { "shared": {
             "custom": { "color": { "c": "{color.future-ink}", "d": "{custom.c}" } },
-            "color": { "scrim": "{custom.d} / 1", "ring": "oklch(0.5 0.1 250)" }
+            "color": { "scrim": "{custom.d} / 1", "ring": "oklch(0.55 0.1 250)" }
         } } }),
     )]))?;
     let checked = fx.pass(&files)?;
@@ -563,7 +563,7 @@ fn what_stands_on_a_custom_color_left_out_is_left_out_too() -> TestResult {
     assert_eq!(shared.pointer("/custom/color"), Some(&json!({})));
     assert_eq!(
         shared.pointer("/color"),
-        Some(&json!({ "ring": "oklch(0.5 0.1 250)" }))
+        Some(&json!({ "ring": "oklch(0.55 0.1 250)" }))
     );
     for name in [
         "theme.json#/tokens/shared/custom/color/c",
@@ -599,4 +599,220 @@ fn picture_extremes_leave_out_the_trimmed_ends() {
     );
     assert_eq!(picture_extremes(&[], 0.005), None);
     assert_eq!(picture_extremes(&[0.1, f64::NAN], 0.005), None);
+}
+
+#[test]
+fn avif_with_ico_or_cur_signature_is_refused() -> TestResult {
+    let fx = Fixture::new()?;
+    let with = |bytes: Vec<u8>| -> Result<Files, Box<dyn Error>> {
+        let mut files = patched(&Map::from_iter([(
+            THEME_MANIFEST_FILE.to_owned(),
+            json!({ "assets": [{ "id": "pic", "kind": "image", "file": "pic.avif" }],
+                    "touches": ["tokens", "images"] }),
+        )]))?;
+        files.push(("pic.avif".to_owned(), bytes, false));
+        Ok(files)
+    };
+    for sig in [[0u8, 0, 1, 0], [0u8, 0, 2, 0]] {
+        let size = u32::from_be_bytes(sig) as usize;
+        let mut ftyp = Vec::with_capacity(size);
+        ftyp.extend(sig);
+        ftyp.extend(b"ftypavif\0\0\0\0mif1avif");
+        ftyp.resize(size, 0);
+        let mut ispe = vec![0; 4];
+        ispe.extend(64u32.to_be_bytes());
+        ispe.extend(64u32.to_be_bytes());
+        let mut meta = vec![0; 4];
+        meta.extend(iso_box(
+            b"iprp",
+            &iso_box(b"ipco", &iso_box(b"ispe", &ispe)),
+        ));
+        ftyp.extend(iso_box(b"meta", &meta));
+        assert!(matches!(
+            fx.check(&with(ftyp)?, false),
+            Err(ThemePackRefusal::BadAsset {
+                cause: ThemeBadAssetCause::WrongFormat,
+                ..
+            })
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn folder_vs_file_and_folder_casing_clashes_are_refused() -> TestResult {
+    let fx = Fixture::new()?;
+    let png = hex(
+        "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000000000000049444154000000000000000049454e44ae426082",
+    )?;
+    let cases: [Vec<(&str, &str)>; 4] = [
+        // Asset file clashes with another asset's folder prefix in a different case.
+        vec![("a", "assets/pic.png"), ("b", "assets/PIC.PNG/sub.png")],
+        // Asset folder prefix clashes with a top-level manifest file in a different case.
+        vec![("a", "THEME.JSON/pic.png")],
+        // Folder declared first, then a file with that folder's case-folded path.
+        vec![("a", "assets/dir.png/sub.png"), ("b", "assets/DIR.PNG")],
+        // Same folder spelled with two casings across asset paths.
+        vec![("a", "Assets/one.png"), ("b", "assets/two.png")],
+    ];
+    for assets_list in cases {
+        let manifest_assets: Vec<Value> = assets_list
+            .iter()
+            .map(|(id, file)| json!({ "id": id, "kind": "image", "file": file }))
+            .collect();
+        let mut files = patched(&Map::from_iter([(
+            THEME_MANIFEST_FILE.to_owned(),
+            json!({ "assets": manifest_assets, "touches": ["tokens", "images"] }),
+        )]))?;
+        for (_, file) in &assets_list {
+            files.push(((*file).to_owned(), png.clone(), false));
+        }
+        assert!(
+            matches!(
+                fx.check(&files, false),
+                Err(ThemePackRefusal::InvalidManifest { .. })
+            ),
+            "expected clash refusal for {assets_list:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn check_theme_pack_enforces_contrast_and_reports_advisories() -> TestResult {
+    let fx = Fixture::new()?;
+    // Passing pack populates both contrast (lowest ratio first) and advisories.
+    let valid = fx.pass(&fixture_files("_valid.json")?)?;
+    assert!(!valid.report.contrast.is_empty());
+    assert!(!valid.report.advisories.is_empty());
+    let ratios: Vec<f64> = valid
+        .report
+        .contrast
+        .iter()
+        .filter_map(|r| r.ratio.as_f64())
+        .collect();
+    assert!(ratios.windows(2).all(|w| w[0] <= w[1] + 1e-9));
+
+    // Low-contrast pack is refused with `LowContrast`.
+    let low = patched(&Map::from_iter([(
+        "theme.json".to_owned(),
+        json!({ "tokens": { "light": { "color": { "foreground": "oklch(0.8 0 0)" } } } }),
+    )]))?;
+    assert!(matches!(
+        fx.check(&low, false),
+        Err(ThemePackRefusal::LowContrast { pair })
+            if pair.color == "foreground" && pair.ratio.as_f64().is_some_and(|r| r < 4.5)
+    ));
+    Ok(())
+}
+
+#[test]
+fn wav_second_data_chunk_and_ogg_chained_lies_are_refused_in_pack_check() -> TestResult {
+    let fx = Fixture::new()?;
+    let sound_pack = |file: &str, bytes: Vec<u8>| -> Result<Files, Box<dyn Error>> {
+        let mut files = patched(&Map::from_iter([(
+            THEME_MANIFEST_FILE.to_owned(),
+            json!({
+                "assets": [{ "id": "chime", "kind": "sound", "file": file }],
+                "touches": ["tokens", "sounds"]
+            }),
+        )]))?;
+        files.push((file.to_owned(), bytes, false));
+        Ok(files)
+    };
+
+    // WAV with two 3-second `data` chunks (each <= 5 s, total 6 s > 5 s cap) at 8000 B/s.
+    let wav_chunk = |id: &[u8; 4], body: &[u8]| {
+        [
+            id.as_slice(),
+            &u32::try_from(body.len()).unwrap_or(0).to_le_bytes(),
+            body,
+        ]
+        .concat()
+    };
+    let fmt = [
+        &[1u8, 0, 1, 0][..],
+        &8000u32.to_le_bytes(),
+        &8000u32.to_le_bytes(),
+        &[1, 0, 8, 0],
+    ]
+    .concat();
+    let wav_body = [
+        wav_chunk(b"fmt ", &fmt),
+        wav_chunk(b"data", &vec![0u8; 24_000]),
+        wav_chunk(b"data", &vec![0u8; 24_000]),
+    ]
+    .concat();
+    let wav_bytes = [
+        b"RIFF".as_slice(),
+        &u32::try_from(wav_body.len() + 4).unwrap_or(0).to_le_bytes(),
+        b"WAVE",
+        &wav_body,
+    ]
+    .concat();
+    assert!(matches!(
+        fx.check(&sound_pack("chime.wav", wav_bytes)?, false),
+        Err(ThemePackRefusal::TooLarge {
+            size: 6,
+            max: 5,
+            unit: ThemeSizeUnit::Seconds,
+            ..
+        })
+    ));
+
+    // Ogg chained streams: 3 s + 3 s = 6 s > 5 s cap.
+    let ogg_page = |serial: u32, flags: u8, granule: i64, packet: &[u8]| {
+        [
+            b"OggS".as_slice(),
+            &[0, flags],
+            &granule.to_le_bytes(),
+            &serial.to_le_bytes(),
+            &[0; 8],
+            &[1, u8::try_from(packet.len()).unwrap_or(u8::MAX)],
+            packet,
+        ]
+        .concat()
+    };
+    let vorbis_id = [
+        &[1u8][..],
+        b"vorbis",
+        &[0; 4],
+        &[2],
+        &44_100u32.to_le_bytes(),
+        &[0; 12],
+        &[0xB8, 1],
+    ]
+    .concat();
+    let chained = [
+        ogg_page(1, 2, 0, &vorbis_id),
+        ogg_page(1, 4, 132_300, b"a"),
+        ogg_page(2, 2, 0, &vorbis_id),
+        ogg_page(2, 4, 132_300, b"b"),
+    ]
+    .concat();
+    assert!(matches!(
+        fx.check(&sound_pack("chime.ogg", chained)?, false),
+        Err(ThemePackRefusal::TooLarge {
+            size: 6,
+            max: 5,
+            unit: ThemeSizeUnit::Seconds,
+            ..
+        })
+    ));
+
+    // Ogg non-monotonic granule lie (4 s then 1 s) is refused as WrongFormat.
+    let lie = [
+        ogg_page(1, 2, 0, &vorbis_id),
+        ogg_page(1, 0, 176_400, b"long"),
+        ogg_page(1, 4, 44_100, b"short"),
+    ]
+    .concat();
+    assert!(matches!(
+        fx.check(&sound_pack("chime.ogg", lie)?, false),
+        Err(ThemePackRefusal::BadAsset {
+            cause: ThemeBadAssetCause::WrongFormat,
+            ..
+        })
+    ));
+    Ok(())
 }

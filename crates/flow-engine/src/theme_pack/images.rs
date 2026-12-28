@@ -59,6 +59,11 @@ fn all_boxes(mut data: &[u8]) -> Option<Vec<IsoBox<'_>>> {
 
 /// The brands of an AVIF file, when its first box says it is one.
 pub(super) fn avif_brands(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    // An ICO (`00 00 01 00`) or CUR (`00 00 02 00`) signature also reads as a 256- or 512-byte
+    // ISO box size; browsers sniff ICO first, so refuse it as AVIF.
+    if bytes.starts_with(&[0, 0, 1, 0]) || bytes.starts_with(&[0, 0, 2, 0]) {
+        return None;
+    }
     let first = boxes(bytes.get(..bytes.len().min(4096))?)
         .into_iter()
         .next()?;
@@ -66,6 +71,9 @@ pub(super) fn avif_brands(bytes: &[u8]) -> Option<Vec<&[u8]>> {
         return None;
     }
     let body = first.1;
+    if body.len() < 8 || body.len() % 4 != 0 {
+        return None;
+    }
     let mut brands: Vec<&[u8]> = vec![body.get(0..4)?];
     let (compatible, _) = body.get(8..).unwrap_or_default().as_chunks::<4>();
     brands.extend(compatible.iter().map(<[u8; 4]>::as_slice));

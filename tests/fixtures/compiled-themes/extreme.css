@@ -466,6 +466,7 @@
   background-size: 100% 100%;
   background-repeat: no-repeat;
   background-image: var(--asset-extreme-sheet);
+  opacity: 0.08;
 }
 :root[data-theme-pack="extreme"] [data-part="hero-value"]:not(:where([data-protected], [data-protected] *)) {
   font-size: min(var(--text-display-1), 200px);

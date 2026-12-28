@@ -500,6 +500,10 @@
         },
         "border": {
           "color": "oklch(0.5 0.1 10)"
+        },
+        "background": {
+          "image": "sentinel-tile",
+          "fit": "tile"
         }
       }
     },
@@ -577,6 +581,7 @@
       "variant": {
         "primary": {
           "base": {
+            "color": "oklch(0.15 0.01 200)",
             "background": "{custom.sentinel-glow}",
             "glow": {
               "color": "{custom.sentinel-glow}"
@@ -598,10 +603,6 @@
         },
         "border": {
           "color": "oklch(0.5 0.1 31)"
-        },
-        "background": {
-          "image": "sentinel-tile",
-          "fit": "tile"
         },
         "decoration": {
           "before": {
@@ -672,7 +673,8 @@
       "tone": {
         "danger": {
           "base": {
-            "background": "oklch(0.6 0.2 25)"
+            "color": "oklch(0.985 0 0)",
+            "background": "oklch(0.5 0.2 25)"
           }
         }
       }

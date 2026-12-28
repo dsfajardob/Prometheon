@@ -206,6 +206,7 @@ pub fn check_theme_pack(
     across.at_most()?;
     across.zones()?;
     across.fonts(&facts)?;
+    let contrast = across.contrast()?;
 
     // touches, and something to apply.
     let found = found_touches(c, &raw_manifest, &manifest, &theme_value);
@@ -261,8 +262,8 @@ pub fn check_theme_pack(
         unknown_names: unknown,
         aliased,
         aliases,
-        contrast: Vec::new(),
-        advisories: Vec::new(),
+        contrast: contrast.contrast,
+        advisories: contrast.advisories,
         assets: checked_assets
             .iter()
             .map(|a| ThemeAssetReport {
