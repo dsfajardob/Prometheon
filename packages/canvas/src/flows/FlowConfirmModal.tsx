@@ -1,6 +1,6 @@
 import { Fragment, useEffect } from 'react';
 import type { ReactElement } from 'react';
-import { Button, Icon, useI18n } from '@prometheon/ui';
+import { Button, Icon, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 export type FlowConfirmAction = 'duplicate' | 'delete' | 'install_update';
@@ -89,7 +89,7 @@ export function FlowConfirmModal(
       aria-labelledby="flow-confirm-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
+      <div {...part('dialog', { state: 'open' })} className="w-full max-w-md rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
             <h2
@@ -104,6 +104,7 @@ export function FlowConfirmModal(
           </div>
 
           <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
             type="button"
             aria-label={t('flows.confirm.close')}
             onClick={onCancel}
@@ -118,7 +119,7 @@ export function FlowConfirmModal(
             ? t('flows.confirm.installBody', { version: String(installVersion ?? ''), name: targetName })
             : t(isDelete ? (targetKind === 'template' ? 'flows.confirm.deleteTemplateBody' : 'flows.confirm.deleteFlowBody') : 'flows.confirm.duplicateBody')
               .split('{path}')
-              .map((part, i) => (i === 0 ? part : <Fragment key={part}><span className="font-mono text-xs text-foreground">{configFilePath}</span>{part}</Fragment>))}
+              .map((segment, i) => (i === 0 ? segment : <Fragment key={segment}><span className="font-mono text-xs text-foreground">{configFilePath}</span>{segment}</Fragment>))}
         </p>
 
         <div className="mt-5 flex items-center justify-end gap-2">

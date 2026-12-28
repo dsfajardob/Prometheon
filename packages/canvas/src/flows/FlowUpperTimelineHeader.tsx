@@ -18,7 +18,7 @@ import {
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { TurnContainerTone } from '@prometheon/domain';
-import { Icon, formatNumber, translate, useI18n } from '@prometheon/ui';
+import { Icon, formatNumber, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import { FlowRepeatDrawer } from './FlowRepeatDrawer';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
@@ -662,6 +662,7 @@ export function FlowUpperTimelineHeader(
           </span>
           <span className="flex min-w-0 flex-col gap-0.5">
             <input
+              {...part('field', { size: 'xs', state: { invalid: renaming.error !== null } })}
               type="text"
               autoFocus
               data-testid={`timeline-turn-rename-${turn.id}`}
@@ -700,6 +701,7 @@ export function FlowUpperTimelineHeader(
 
     return (
       <button
+        {...part('step-rail-node', { variant: tone === 'slate' ? 'plain' : 'tinted', status: runState, state: { selected: isSelected, ran: runState === 'done' } })}
         key={turn.id}
         type="button"
         data-testid={`timeline-turn-${turn.id}`}
@@ -769,7 +771,7 @@ export function FlowUpperTimelineHeader(
               {shortName}
             </span>
             {markLabel !== null ? (
-              <span data-testid={`timeline-turn-mark-${turn.id}`} className="shrink-0 whitespace-nowrap rounded-sm bg-muted px-1 py-px text-3xs font-medium text-muted-foreground">
+              <span {...part('badge', { tone: 'neutral' })} data-testid={`timeline-turn-mark-${turn.id}`} className="shrink-0 whitespace-nowrap rounded-sm bg-muted px-1 py-px text-3xs font-medium text-muted-foreground">
                 {t(markLabel)}
               </span>
             ) : null}
@@ -832,6 +834,7 @@ export function FlowUpperTimelineHeader(
   return (
     <>
       <div
+        {...part('step-rail')}
         ref={rootRef}
         data-testid="flow-upper-timeline"
         className="relative z-30 flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-3 pb-2"
@@ -847,6 +850,7 @@ export function FlowUpperTimelineHeader(
           <h2 className="sr-only">{t('flowGraph.timeline.dag')}</h2>
 
           <button
+            {...part('chip', { state: { pressed: isAllStepsSelected } })}
             type="button"
             data-testid="flow-turn-filter-all"
             aria-pressed={isAllStepsSelected}
@@ -876,6 +880,7 @@ export function FlowUpperTimelineHeader(
 
           {!isAllStepsSelected ? (
             <button
+              {...part('chip')}
               type="button"
               data-testid="timeline-focus-all-turns"
               title={t('flowGraph.timeline.clearFocus')}
@@ -904,6 +909,7 @@ export function FlowUpperTimelineHeader(
           >
             <div className="flex min-w-min flex-1 items-center">
             <span
+              {...part('pill', { tone: 'neutral' })}
               aria-hidden="true"
               title={t('flowGraph.timeline.start')}
               className="flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground"
@@ -958,6 +964,7 @@ export function FlowUpperTimelineHeader(
                     >
                       <div className="flex items-center justify-between gap-2 px-0.5">
                         <button
+                          {...part('chip', { tone: 'warning', state: { pressed: activeRoundFilter === segment.round.id } })}
                           type="button"
                           data-testid={`timeline-round-${segment.round.id}`}
                           aria-pressed={activeRoundFilter === segment.round.id}
@@ -1015,6 +1022,7 @@ export function FlowUpperTimelineHeader(
                         </div>
                       ) : (
                         <button
+                          {...part('button', { variant: 'ghost', size: 'xs' })}
                           type="button"
                           onClick={(): void => {
                             setFocusedRoundId(segment.round.id);
@@ -1039,6 +1047,7 @@ export function FlowUpperTimelineHeader(
             <StepRail withArrow={false} gateTurn={lastSegmentTurn} />
 
             <button
+              {...part('button', { variant: 'ghost', size: 'sm' })}
               type="button"
               data-testid="timeline-add-turn"
               onClick={(): void => {
@@ -1075,6 +1084,7 @@ export function FlowUpperTimelineHeader(
             <StepRail withArrow={false} />
 
             <span
+              {...part('pill', { tone: 'neutral' })}
               aria-hidden="true"
               title={t('flowGraph.timeline.end')}
               className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-secondary text-muted-foreground"
@@ -1087,6 +1097,7 @@ export function FlowUpperTimelineHeader(
               <div className="flex flex-wrap items-center gap-2 px-5">
                 {nextRoundConnectors.map((connector) => (
                   <button
+                    {...part('chip', { tone: 'warning', state: { disabled: connector.targetTurnId === null } })}
                     key={connector.id}
                     type="button"
                     data-testid="timeline-next-round-connector"
@@ -1130,6 +1141,7 @@ export function FlowUpperTimelineHeader(
         <div className="flex shrink-0 items-center gap-1.5">
           {onToggleValidationPanel !== undefined ? (
             <button
+              {...part('chip', { tone: errorCount > 0 ? 'danger' : warningCount > 0 ? 'warning' : 'neutral', state: { pressed: isValidationPanelOpen } })}
               type="button" data-testid="flow-validation-status-pill" aria-expanded={isValidationPanelOpen}
               onClick={onToggleValidationPanel} title={t('flowGraph.timeline.toggleValidation')}
               className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
@@ -1151,6 +1163,7 @@ export function FlowUpperTimelineHeader(
 
           {sortedRounds.length > 0 ? (
             <button
+              {...part('button', { variant: 'ghost', size: 'sm', state: { open: isRoundsManagerOpen } })}
               type="button"
               data-testid="timeline-define-rounds"
               aria-expanded={isRoundsManagerOpen}
@@ -1176,6 +1189,7 @@ export function FlowUpperTimelineHeader(
 
         {renaming !== null && renaming.error !== null ? (
           <p
+            {...part('tooltip')}
             id={renameErrorId}
             role="alert"
             data-testid="timeline-rename-error"
@@ -1188,6 +1202,7 @@ export function FlowUpperTimelineHeader(
 
         {previewAnchor !== null && previewTurn !== null && renaming === null ? (
           <div
+            {...part('popover', { state: 'open' })}
             data-testid="timeline-step-preview"
             role="tooltip"
             style={{

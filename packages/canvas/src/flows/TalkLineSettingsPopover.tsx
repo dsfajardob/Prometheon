@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import type { FlowNode, FlowTurnDef, NodeId, TalkDirection, TalkLineStepOverride } from '@prometheon/contracts';
 import { findTalkLineBetween, useFlowGraphStore } from '@prometheon/domain';
 import type { TalkLinePatch } from '@prometheon/domain';
-import { Icon, Input, Textarea, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
+import { Icon, Input, Textarea, ToggleGroup, ToggleGroupItem, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 const DIRECTION_OPTIONS: readonly { readonly value: TalkDirection; readonly label: MessageKey; readonly title: MessageKey }[] = [
@@ -65,6 +65,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
     <div data-testid={testPrefix} className="space-y-2.5 text-2xs">
       <div className="flex items-center gap-1 border-b border-border pb-1.5">
         <button
+          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
           type="button"
           aria-label={t('talkLine.back')}
           data-testid={`${testPrefix}-back`}
@@ -83,6 +84,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
 
       <label className="flex cursor-pointer items-center gap-2 px-1 text-popover-foreground">
         <input
+          {...part('checkbox', { state: { checked: line?.enabled ?? true } })}
           type="checkbox"
           checked={line?.enabled ?? true}
           data-testid={`${testPrefix}-enabled`}
@@ -157,6 +159,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
               <div key={step.id} className="flex items-center gap-1 px-1">
                 <span className="min-w-0 flex-1 truncate text-popover-foreground">{step.title}</span>
                 <select
+                  {...part('field', { size: 'xs' })}
                   aria-label={t('talkLine.inStep', { step: step.title })}
                   data-testid={`${testPrefix}-step-${step.id}-enabled`}
                   value={enabledValue}
@@ -171,6 +174,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
                   <option value="off">{t('talkLine.optOff')}</option>
                 </select>
                 <input
+                  {...part('field', { size: 'xs' })}
                   type="number"
                   min={1}
                   aria-label={t('talkLine.maxIn', { step: step.title })}

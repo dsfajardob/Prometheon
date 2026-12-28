@@ -1,26 +1,4 @@
 {
   "area": "flows",
-  "counts": {
-    "packages/canvas/src/flows/DedicatedFlowGraphView.tsx": {"T2":1,"T3":4},
-    "packages/canvas/src/flows/DisableImpactConfirmModal.tsx": {"T2":1,"T3":5},
-    "packages/canvas/src/flows/FlowConfigModal.tsx": {"T2":2,"T3":3},
-    "packages/canvas/src/flows/FlowConfirmModal.tsx": {"T2":1,"T3":1},
-    "packages/canvas/src/flows/FlowDefaultPinsDialog.tsx": {"T3":1},
-    "packages/canvas/src/flows/FlowEdgeRenderers.tsx": {"T3":3},
-    "packages/canvas/src/flows/FlowGraphListView.tsx": {"T2":14,"T3":11},
-    "packages/canvas/src/flows/FlowGraphPaletteSidebar.tsx": {"T2":4,"T3":2},
-    "packages/canvas/src/flows/FlowImportModal.tsx": {"T2":5,"T3":9},
-    "packages/canvas/src/flows/FlowRepeatDrawer.tsx": {"T2":1,"T3":2},
-    "packages/canvas/src/flows/FlowRoundsManagerPopover.tsx": {"T2":8,"T3":5},
-    "packages/canvas/src/flows/FlowUpperTimelineHeader.tsx": {"T2":10,"T3":9},
-    "packages/canvas/src/flows/FlowValidationPanel.tsx": {"T2":2,"T3":1},
-    "packages/canvas/src/flows/FlowsDirectoryShelf.tsx": {"T3":5},
-    "packages/canvas/src/flows/FlowsOverviewPage.tsx": {"T2":1},
-    "packages/canvas/src/flows/FromFlowsWizardModal.tsx": {"T2":1},
-    "packages/canvas/src/flows/InPlaceSubFlowEditDrawer.tsx": {"T2":2,"T3":1},
-    "packages/canvas/src/flows/MiniFlowGraphPreview.tsx": {"T3":1},
-    "packages/canvas/src/flows/NewFlowModal.tsx": {"T2":1,"T3":3},
-    "packages/canvas/src/flows/StepInspectorDrawer.tsx": {"T2":17,"T3":14},
-    "packages/canvas/src/flows/TalkLineSettingsPopover.tsx": {"T2":4}
-  }
+  "counts": {}
 }

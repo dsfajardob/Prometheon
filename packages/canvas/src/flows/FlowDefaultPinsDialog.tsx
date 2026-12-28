@@ -21,6 +21,7 @@ import {
   Select,
   SelectItem,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -264,7 +265,7 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
         ) : (
           <div className="space-y-3">
             {drafts.map((row, idx) => (
-              <div key={row.key} data-testid={`default-pin-row-${String(idx)}`} className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
+              <div {...part('card')} key={row.key} data-testid={`default-pin-row-${String(idx)}`} className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <Field><FieldLabel htmlFor={`pin-name-${row.key}`}>{t('flowPins.pinName')}</FieldLabel><Input id={`pin-name-${row.key}`} testId={`default-pin-name-${String(idx)}`} value={row.name} onChange={(e): void => { updateRow(idx, { name: e.target.value }); }} placeholder="pass_rate" /></Field>
                   <Field><FieldLabel htmlFor={`pin-label-${row.key}`}>{t('flowPins.label')}</FieldLabel><Input id={`pin-label-${row.key}`} testId={`default-pin-label-${String(idx)}`} value={row.label} onChange={(e): void => { updateRow(idx, { label: e.target.value }); }} placeholder={t('flowPins.labelPlaceholder')} /></Field>

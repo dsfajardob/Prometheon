@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
 import { useFlowGraphStore } from '@prometheon/domain';
-import { Icon, useI18n } from '@prometheon/ui';
+import { Icon, part, useI18n } from '@prometheon/ui';
 
 export interface FlowRoundsManagerPopoverProps {
   readonly isOpen: boolean;
@@ -85,6 +85,7 @@ export function FlowRoundsManagerPopover(
       className="fixed inset-0 z-50 flex items-start justify-center bg-scrim p-4 pt-16 backdrop-blur-xs"
     >
       <div
+        {...part('dialog', { state: 'open' })}
         data-testid="flow-rounds-manager-popover"
         onClick={(event): void => {
           event.stopPropagation();
@@ -102,6 +103,7 @@ export function FlowRoundsManagerPopover(
             </p>
           </div>
           <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
             type="button"
             aria-label={t('flowRounds.close')}
             onClick={onClose}
@@ -140,6 +142,7 @@ export function FlowRoundsManagerPopover(
                         {round.short_label}
                       </span>
                       <input
+                        {...part('field', { size: 'sm' })}
                         type="text"
                         aria-label={t('flowRounds.titleFor', { label: round.short_label })}
                         data-testid={`round-editor-title-${round.id}`}
@@ -179,6 +182,7 @@ export function FlowRoundsManagerPopover(
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
+                        {...part('button', { variant: 'ghost', size: 'sm', state: { pressed: isCanvasFocused } })}
                         type="button"
                         data-testid={`round-editor-focus-${round.id}`}
                         onClick={(): void => {
@@ -204,6 +208,7 @@ export function FlowRoundsManagerPopover(
                       </button>
 
                       <button
+                        {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                         type="button"
                         data-testid={`round-editor-delete-${round.id}`}
                         aria-label={t('flowRounds.delete', { title: round.title })}
@@ -239,6 +244,7 @@ export function FlowRoundsManagerPopover(
                           const turnLabel = formatNumberedTurnTitle(turn, idx);
                           return (
                             <button
+                              {...part('chip', { tone: isIncluded ? 'accent' : 'neutral', state: { pressed: isIncluded, selected: isIncluded } })}
                               key={turn.id}
                               type="button"
                               data-testid={`round-editor-turn-${round.id}-${turn.id}`}
@@ -278,6 +284,7 @@ export function FlowRoundsManagerPopover(
                   {/* Auto-advance checkbox */}
                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                     <input
+                      {...part('checkbox', { state: { checked: round.auto_advance } })}
                       type="checkbox"
                       data-testid={`round-editor-auto-${round.id}`}
                       checked={round.auto_advance}
@@ -303,6 +310,7 @@ export function FlowRoundsManagerPopover(
         {/* Footer */}
         <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
           <button
+            {...part('button', { variant: 'secondary', size: 'sm' })}
             type="button"
             data-testid="round-editor-add-round"
             onClick={(): void => {
@@ -314,6 +322,7 @@ export function FlowRoundsManagerPopover(
           </button>
 
           <button
+            {...part('button', { variant: 'primary', size: 'sm' })}
             type="button"
             data-testid="round-editor-close"
             onClick={onClose}

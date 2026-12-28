@@ -9,7 +9,7 @@ import type {
   ExportSecretWarning,
   HarnessConfigApiClient,
 } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, Icon, formatNumber, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
 
 export interface FlowConfigModalProps {
   readonly isOpen: boolean;
@@ -234,7 +234,7 @@ export function FlowConfigModal(
       aria-labelledby="flow-config-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
+      <div {...part('dialog', { state: 'open' })} className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
         <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
           <div className="min-w-0">
             <h2
@@ -294,6 +294,7 @@ export function FlowConfigModal(
               </>
             ) : null}
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               type="button"
               aria-label={t('flows.config.close')}
               data-testid="flow-config-close"
@@ -326,7 +327,7 @@ export function FlowConfigModal(
                       data-testid={`flow-config-secret-warning-${String(idx)}`}
                       className="flex flex-wrap items-center gap-1.5 text-xs"
                     >
-                      <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                      <code {...part('code')} className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
                         {warning.location}
                       </code>
                       <Badge tone="warning">{warning.pattern_id}</Badge>
@@ -336,6 +337,7 @@ export function FlowConfigModal(
                 </ul>
                 <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-foreground">
                   <input
+                    {...part('checkbox', { state: { checked: isAcknowledged } })}
                     type="checkbox"
                     data-testid="flow-config-acknowledge-secrets"
                     checked={isAcknowledged}

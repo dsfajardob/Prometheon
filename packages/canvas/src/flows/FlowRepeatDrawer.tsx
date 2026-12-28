@@ -28,6 +28,7 @@ import {
   Icon,
   Input,
   SectionHeading,
+  part,
   Select,
   SelectItem,
   ToggleGroup,
@@ -357,7 +358,7 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
         {draft.rules.map((rule, idx) => {
           const n = String(idx + 1);
           return (
-            <div key={rule.key} data-testid={`flow-repeat-rule-${n}`} className="flex flex-col gap-1.5 rounded-md bg-muted/50 p-2.5">
+            <div {...part('well')} key={rule.key} data-testid={`flow-repeat-rule-${n}`} className="flex flex-col gap-1.5 rounded-md bg-muted/50 p-2.5">
               <div className="flex items-center gap-1.5">
                 <Input
                   ariaLabel={t('flowRepeat.ruleCondition', { n })}
@@ -451,6 +452,7 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
   return (
     <>
       <button
+        {...part('button', { variant: 'ghost', size: 'sm', state: { open: isOpen } })}
         ref={buttonRef}
         type="button"
         data-testid="flow-repeat-button"

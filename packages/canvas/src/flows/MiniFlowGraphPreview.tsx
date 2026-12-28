@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { FlowGraph, FlowId, FlowTurnDef } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
+import { part, useI18n } from '@prometheon/ui';
 import { strokeProps, useGraphSkin } from './graphSkin';
 
 export interface MiniFlowGraphPreviewProps {
@@ -60,6 +60,7 @@ export function MiniFlowGraphPreview(
 
   return (
     <svg
+      {...part('well')}
       data-testid={`mini-graph-preview-${flowId}`}
       viewBox="0 0 320 68"
       height={68}

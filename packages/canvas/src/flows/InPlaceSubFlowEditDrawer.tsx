@@ -7,7 +7,7 @@ import { ModelControl } from '@prometheon/nodes';
 import type { ModelControlChange } from '@prometheon/nodes';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, DrawerShell, ErrorBanner, Input, SectionHeading, cn, formatNumber, toast, translate, useI18n,
+  Button, DrawerShell, ErrorBanner, Input, SectionHeading, cn, formatNumber, part, toast, translate, useI18n,
 } from '@prometheon/ui';
 
 // The simple changes of a flow a frame runs, made from the parent's canvas (v5 s9.11): an agent's
@@ -122,7 +122,7 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
           <span className={cn('min-w-0 truncate text-xs font-medium', on ? 'text-foreground' : 'text-muted-foreground')}>{label}</span>
           {switchable(node) ? (
             <label className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
-              <input type="checkbox" checked={on} disabled={readOnly} data-testid={`inplace-node-on-${node.id}`} className={CHECKBOX_CLASS}
+              <input {...part('checkbox', { state: { checked: on, disabled: readOnly } })} type="checkbox" checked={on} disabled={readOnly} data-testid={`inplace-node-on-${node.id}`} className={CHECKBOX_CLASS}
                 onChange={(event): void => { edit(switchNode(graph, node.id, event.currentTarget.checked)); }} />
               {t('flowGraph.inPlace.on')}
             </label>
@@ -150,7 +150,7 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
     <DrawerShell title={flow.name} subtitle={t('flowGraph.inPlace.subtitle')} testId="inplace-subflow-drawer" defaultWidth={420} onClose={onClose}>
       <div className="flex flex-col gap-5">
         {readOnly ? (
-          <p data-testid="inplace-pinned" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          <p {...part('well')} data-testid="inplace-pinned" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
             {t('flowGraph.inPlace.pinned', { version: formatNumber(pinnedVersion ?? 0, locale) })}
           </p>
         ) : null}
@@ -159,7 +159,7 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
           <section key={step.id} className="flex flex-col gap-1">
             <SectionHeading title={step.title.trim() || step.id} actions={(
               <label className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                <input type="checkbox" checked={stepWaitsForMe(step)} disabled={readOnly} data-testid={`inplace-wait-${step.id}`} className={CHECKBOX_CLASS}
+                <input {...part('checkbox', { state: { checked: stepWaitsForMe(step), disabled: readOnly } })} type="checkbox" checked={stepWaitsForMe(step)} disabled={readOnly} data-testid={`inplace-wait-${step.id}`} className={CHECKBOX_CLASS}
                   onChange={(event): void => { edit(setWaitForMe(graph, step.id, event.currentTarget.checked)); }} />
                 {t('flowGraph.inPlace.waitForMe')}
               </label>

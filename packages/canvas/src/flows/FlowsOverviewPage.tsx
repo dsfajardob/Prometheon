@@ -51,6 +51,7 @@ import {
   SectionHeading,
   cn,
   formatNumber,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
@@ -510,7 +511,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             actions={
               <>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-                  <input type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
+                  <input {...part('checkbox', { state: { checked: showArchived } })} type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
                   {t('shell.sidebar.showArchived')}
                 </label>
                 <Button

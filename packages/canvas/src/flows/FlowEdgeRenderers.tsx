@@ -8,7 +8,7 @@ import {
   BaseEdge, EdgeLabelRenderer, getBezierPath, getSimpleBezierPath, getSmoothStepPath, getStraightPath, useStore,
 } from '@xyflow/react';
 import type { Edge, EdgeProps, EdgeTypes, Position } from '@xyflow/react';
-import { Icon, useEffectsLevel, useThemeSlot } from '@prometheon/ui';
+import { Icon, part, useEffectsLevel, useThemeSlot } from '@prometheon/ui';
 import { cablePath, sketchPath, sketchPressurePath } from './edgePaths';
 import {
   EdgeArrowMarkerDef, EdgeCasingLayer, EdgeGlowLayer, EdgeInteractionLayer, EdgeSketchPressureLayer, edgeArrowMarkerId, edgeArrowMarkerUrl,
@@ -265,6 +265,7 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
     <div data-testid={`edge-pills-${edgeId}`} className="pointer-events-none flex items-center gap-1">
       {presentation.conditionLabel !== null ? (
         <span
+          {...part('edge-label', { kind: 'conditional' })}
           data-testid={`edge-condition-pill-${edgeId}`}
           className="inline-flex items-center rounded-md border border-border bg-popover/95 px-1.5 py-0.5 font-mono text-2xs font-medium leading-none text-foreground shadow-xs backdrop-blur-sm"
         >
@@ -273,6 +274,7 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
       ) : null}
       {presentation.isFanOut ? (
         <span
+          {...part('edge-label', { kind: 'handoff' })}
           data-testid={`edge-fan-out-pill-${edgeId}`}
           className="inline-flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-0.5 text-2xs font-medium leading-none text-foreground shadow-xs backdrop-blur-sm"
         >
@@ -282,6 +284,7 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
       ) : null}
       {presentation.talkIndicator !== null ? (
         <span
+          {...part('edge-label', { kind: 'talk' })}
           data-testid={`edge-talk-pill-${edgeId}`}
           data-talk-direction={presentation.talkDirection}
           className="inline-flex items-center gap-1 rounded-md border border-status-accent/45 bg-popover/95 px-1.5 py-0.5 font-mono text-2xs font-semibold leading-none text-status-accent shadow-xs backdrop-blur-sm"

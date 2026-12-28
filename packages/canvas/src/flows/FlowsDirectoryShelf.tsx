@@ -11,7 +11,7 @@ import type {
 } from '@prometheon/contracts';
 import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { Badge, Button, Icon, formatNumber, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
 import { getOfflineBundledFlowTemplates } from '../offlineDefinitions';
 
 export interface FlowsDirectoryShelfProps {
@@ -174,6 +174,7 @@ export function FlowsDirectoryShelf(
   if (collapsed) {
     return (
       <section
+        {...part('toolbar')}
         data-testid="flows-directory-shelf"
         aria-label={t('flowShelf.directory')}
         className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-sidebar px-3 py-1.5 text-xs text-sidebar-foreground"
@@ -215,6 +216,7 @@ export function FlowsDirectoryShelf(
 
   return (
     <section
+      {...part('panel')}
       data-testid="flows-directory-shelf"
       aria-label={t('flowShelf.directory')}
       className="prometheon-sidebar-scroll max-h-[260px] shrink-0 space-y-4 overflow-y-auto border-b border-border bg-sidebar px-4 py-3 text-sidebar-foreground"
@@ -264,6 +266,7 @@ export function FlowsDirectoryShelf(
               const isActive = item.id === activeFlowId;
               return (
                 <article
+                  {...part('card', { state: { selected: isActive } })}
                   key={item.id}
                   data-testid={`created-flow-card-${item.id}`}
                   className={
@@ -355,6 +358,7 @@ export function FlowsDirectoryShelf(
 
             return (
               <article
+                {...part('card')}
                 key={tpl.id}
                 data-testid={`flow-template-card-${tpl.id}`}
                 className="flex flex-col justify-between gap-2.5 rounded-lg border border-border bg-card p-3 text-card-foreground shadow-card transition-colors hover:border-border-strong"
@@ -377,6 +381,7 @@ export function FlowsDirectoryShelf(
                     <div className="flex flex-wrap gap-1">
                       {orderedTurns.map((turn) => (
                         <span
+                          {...part('pill', { tone: 'neutral' })}
                           key={turn.id}
                           className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground"
                         >
