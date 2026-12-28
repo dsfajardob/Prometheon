@@ -466,13 +466,22 @@ async fn blocking<T: Send + 'static>(
     (tokio::task::spawn_blocking(work).await).unwrap_or_else(|err| Err(internal(err)))
 }
 
+/// Every installed language pack, checked against this core's English. Reads only: never
+/// creates a folder or writes a file.
+pub(crate) fn list_installed_packs(data_dir: &Path) -> Vec<InstalledLanguagePack> {
+    let store = PackStore::new(data_dir, LANGUAGE_PACKS_DIR);
+    let english = english_catalog();
+    installed_tags(&store)
+        .iter()
+        .map(|tag| installed_pack(&store, english, tag).0)
+        .collect()
+}
+
 async fn list(State(state): State<AppState>) -> Answer<Json<LanguagesListResponse>> {
-    let store = store(&state);
+    let data_dir = state.data_dir.clone();
     blocking(move || {
         let english = english_catalog();
-        let installed = (installed_tags(&store).iter())
-            .map(|tag| installed_pack(&store, english, tag).0)
-            .collect();
+        let installed = list_installed_packs(&data_dir);
         Ok(Json(LanguagesListResponse {
             core_version: CORE_VERSION.to_owned(),
             builtin: BuiltinLanguage {

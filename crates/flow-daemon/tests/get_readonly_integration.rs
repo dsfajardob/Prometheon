@@ -1622,6 +1622,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/previews/prv_missing/logs".to_owned(),
             StatusCode::NOT_FOUND,
         ),
+        (
+            "/api/languages",
+            "/api/languages".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/languages/{tag}",
+            "/api/languages/es".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/languages/{tag}/catalog",
+            "/api/languages/es/catalog".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
     ];
 
     let covered: BTreeSet<String> = cases.iter().map(|(p, _, _)| (*p).to_owned()).collect();
