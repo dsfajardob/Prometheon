@@ -12,3 +12,6 @@ Merge target for Line C tasks: `epic/EPC-026-line-c` (cut from dev f094c9d5). On
 | C3 | The app can't install plugins until C8 sends the confirmed notice hash | C8 must land on epic/EPC-026-line-c before Line C leaves the epic |
 | C3 | Rollback has no body; it treats the restored version's notice as confirmed only if the record had one | Reviewer judges; if weak, C8 adds a notice confirm to rollback |
 | C3 | Host listener tool missing from the trust review; unknown uses_grants tokens accepted; `plugin check` notice output untested | C8 (trust review shows the listener); unknown tokens → C4 refuses them with the host API; CLI test → C10 |
+| C1 review | pack_store.rs link swapped between check and open is read (TOCTOU; FIFO hangs); crash leftovers never cleaned and a pack mid-replace can vanish; minor: unreadable manifest listed compatible, replaces_version unchecked; LANGUAGES.md §4 codes | C1-FIX (before the themes line reuses pack_store.rs in PACK-01) |
+| C2 | PackNotice.tsx is a locked trust surface on the themes epic, but <Protected> exists only there | C2 builds it self-contained; when the two epics meet, the theme side wraps it (owner: PACK-03 / merge to dev) |
+| C2 | es.ts removal conflicts with themes-epic and C6 edits to es.ts | Resolve at merge: keys move to the languages/es pack; es.ts stays deleted |
