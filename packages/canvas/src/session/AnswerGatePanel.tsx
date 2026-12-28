@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Context, ReactElement } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
-import { isQuestionPending, selectCardQuestions, selectTurnQuestions, useQuestionStore } from '@prometheon/domain';
+import { isQuestionPending, selectCardQuestions, selectTurnQuestions, singleKeyShortcutsEnabled, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, translate, useAttachmentHost, useI18n, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, part, translate, useAttachmentHost, useI18n, useListHotkeys, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import {
@@ -61,6 +61,22 @@ function answerOf(question: UserQuestion, draft: QuestionDraft): QuestionAnswerI
 /** Must render inside `<Protected level="guarded">` so `useThemeSlot` honours `THEME_GUARDED_SLOTS`. */
 function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
   const layout = useThemeSlot('question.layout');
+  const firstPending = props.pending[0];
+  const firstOptions = useMemo(
+    () => (firstPending === undefined ? [] : questionOptionsOf(firstPending)),
+    [firstPending],
+  );
+  const hotkeys = useListHotkeys({
+    count: firstOptions.length,
+    enabled: layout !== 'spotlight' && !props.busy && firstPending !== undefined,
+    canTrigger: singleKeyShortcutsEnabled,
+    onSelect: (index): void => {
+      if (firstPending === undefined) return;
+      const option = firstOptions[index];
+      if (option === undefined) return;
+      props.onDraftChange(firstPending.id, { pick: option.value });
+    },
+  });
   if (layout === 'spotlight') {
     return <QuestionSpotlight {...props} />;
   }
@@ -104,21 +120,35 @@ function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
                     <span className="font-medium">{tr('answer.why')}</span>{question.rationale}
                   </p>
                   <div role="radiogroup" aria-labelledby={`${id}-text`} aria-describedby={`${id}-why`} onKeyDown={moveInRadioGroup} className="space-y-1">
-                    {questionOptionsOf(question).map((option) => (
-                      <label key={option.value} className="flex cursor-pointer items-start gap-2 text-foreground">
-                        <input
-                          type="radio"
-                          name={`${id}-answer`}
-                          value={option.value}
-                          checked={draft.pick === option.value}
-                          disabled={busy}
-                          onChange={() => { onDraftChange(question.id, { pick: option.value }); }}
-                          className={`mt-0.5 ${BOX_CLASS}`}
-                        />
-                        <span className="min-w-0 whitespace-pre-wrap break-words">{option.label}</span>
-                        {option.isDefault ? <span className="shrink-0 text-2xs text-muted-foreground">{tr('answer.default')}</span> : null}
-                      </label>
-                    ))}
+                    {questionOptionsOf(question).map((option, optionIndex) => {
+                      const hotkey = at === 0 ? hotkeys.hotkeyFor(optionIndex) : null;
+                      return (
+                        <label key={option.value} className="flex cursor-pointer items-start gap-2 text-foreground">
+                          <input
+                            type="radio"
+                            name={`${id}-answer`}
+                            value={option.value}
+                            checked={draft.pick === option.value}
+                            disabled={busy}
+                            onChange={() => { onDraftChange(question.id, { pick: option.value }); }}
+                            className={`mt-0.5 ${BOX_CLASS}`}
+                          />
+                          {hotkey !== null ? (
+                            <kbd
+                              {...part('kbd')}
+                              data-list-hotkey={hotkey}
+                              title={tr('ui.listHotkey', { n: hotkey })}
+                              aria-hidden="true"
+                              className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-sm border border-border bg-muted px-1 font-mono text-4xs font-medium text-muted-foreground tabular-nums select-none"
+                            >
+                              {hotkey}
+                            </kbd>
+                          ) : null}
+                          <span className="min-w-0 whitespace-pre-wrap break-words">{option.label}</span>
+                          {option.isDefault ? <span className="shrink-0 text-2xs text-muted-foreground">{tr('answer.default')}</span> : null}
+                        </label>
+                      );
+                    })}
                   </div>
                   {draft.pick === 'free_text' ? (
                     <AttachmentPasteZone upload={pictureHost?.upload ?? null} attachments={draft.pictures} disabled={busy} testId={`answer-pictures-${question.id}`} onAttachmentsChange={(pictures) => { onDraftChange(question.id, { pictures }); }}>

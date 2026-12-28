@@ -54,3 +54,6 @@ export type {
   ThemeRuntimeSnapshot,
   ThemeVoice,
 } from './runtime';
+
+export { LIST_HOTKEYS_MAX, useListHotkeys } from './useListHotkeys';
+export type { ListHotkeysState, UseListHotkeysOptions } from './useListHotkeys';

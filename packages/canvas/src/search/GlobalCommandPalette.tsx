@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import type { SearchEntityKind, SearchHit, SearchResponse, SettingsSectionPlugin } from '@prometheon/contracts';
 import { APP_PAGES } from '@prometheon/domain';
 import type { AppPage, AttentionRow } from '@prometheon/domain';
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
-  setLocale, useI18n, useTheme,
+  setLocale, useI18n, useTheme, useThemeSlot,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { searchSettings } from '../settings/settingsSearch';
+import { CommandLinePortalContext } from '../shell/ShellLayout';
+import { CommandLine } from './CommandLine';
+import type { CommandLineGroup, CommandLineRow } from './CommandLine';
 
 /** The kinds of hit, in the order their groups are shown; each heading is `palette.kind.<kind>`. */
 const KIND_GROUPS: readonly SearchEntityKind[] = ['project', 'session', 'turn', 'card', 'document', 'chat', 'summary', 'flow', 'agent', 'setting'];
@@ -101,10 +105,18 @@ function useSearchHits(search: GlobalCommandPaletteProps['search'], query: strin
   return { hits: answer.response.hits, stale: answer.response.index.stale };
 }
 
+/** Whether a row with `keywords` matches the current query (mirrors `CommandItem`). */
+function matchesKeywords(keywords: readonly string[], query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (q.length === 0 || keywords.length === 0) return true;
+  return keywords.some((kw) => kw.toLowerCase().includes(q));
+}
+
 /**
  * Cmd-K: one place to jump to anything (projects, sessions, flows, agents, turns, cards,
  * documents, chats and settings), start a session and reach what waits. Every row does what a
- * control on a screen does.
+ * control on a screen does. Renders as a centered dialog (`command.model: palette`) or as a
+ * fixed bottom command line (`command.model: line`).
  */
 export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactElement | null {
   const { open, onOpenChange, search, settingsSections, needsYou } = props;
@@ -121,10 +133,146 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
   const entryGroups = matchEntries(props.entries ?? [], query);
   const theme = useTheme();
   const { locale, t } = useI18n();
+  const commandModel = useThemeSlot('command.model');
+  const portalHost = useContext(CommandLinePortalContext);
   // The words of the sidebar's entries: the palette's "Go to" mirrors them.
   const pageLabel = (page: AppPage): string => t(`shell.page.${page}`);
   const otherLocale: Locale = locale === 'es' ? 'en' : 'es';
   const nextTheme = theme.resolvedTheme === 'dark' ? 'light' : 'dark';
+
+  if (commandModel === 'line') {
+    const goToCandidates: readonly (CommandLineRow & { readonly keywords: readonly string[] })[] = [
+      ...APP_PAGES.map((page) => ({
+        id: `page-${page}`,
+        testId: `palette-page-${page}`,
+        keywords: [pageLabel(page), page],
+        content: pageLabel(page),
+        onSelect: (): void => { props.onGoTo(page); },
+      })),
+      {
+        id: 'page-glossary',
+        testId: 'palette-page-glossary',
+        keywords: [pageLabel('glossary'), 'Glossary', 'terms', 'words', 'help'],
+        content: pageLabel('glossary'),
+        onSelect: (): void => { props.onGoTo('glossary'); },
+      },
+      {
+        id: 'page-diagnostics',
+        testId: 'palette-page-diagnostics',
+        keywords: [pageLabel('diagnostics'), 'Diagnostics', 'doctor', 'git', 'prerequisites'],
+        content: pageLabel('diagnostics'),
+        onSelect: (): void => { props.onGoTo('diagnostics'); },
+      },
+      {
+        id: 'new-session',
+        testId: 'palette-new-session',
+        keywords: [t('palette.newSession'), 'New session', 'start session'],
+        content: t('palette.newSession'),
+        onSelect: props.onStartSession,
+      },
+      {
+        id: 'toggle-theme',
+        testId: 'palette-toggle-theme',
+        keywords: ['Theme', 'dark', 'light', 'appearance', 'mode'],
+        content: t(nextTheme === 'dark' ? 'palette.darkTheme' : 'palette.lightTheme'),
+        onSelect: (): void => { theme.setPreference(nextTheme); },
+      },
+      ...(props.onEnterSafeTheme !== undefined
+        ? [{
+            id: 'safe-theme',
+            testId: 'palette-safe-theme',
+            keywords: [t('themes.safe.command'), 'safe', 'theme', 'built-in', 'base', 'reset', 'appearance'],
+            content: t('themes.safe.command'),
+            onSelect: props.onEnterSafeTheme,
+          }]
+        : []),
+      {
+        id: `language-${otherLocale}`,
+        testId: `palette-language-${otherLocale}`,
+        keywords: ['Language', 'Idioma', 'English', 'Español', 'Spanish', 'inglés', 'español'],
+        content: t(otherLocale === 'es' ? 'palette.toSpanish' : 'palette.toEnglish'),
+        onSelect: (): void => { (props.onSetLanguage ?? setLocale)(otherLocale); },
+      },
+    ];
+
+    const groups: CommandLineGroup[] = [];
+    const goToRows = goToCandidates.filter((row) => matchesKeywords(row.keywords, query));
+    if (goToRows.length > 0) {
+      groups.push({ id: 'go-to', heading: t('palette.goTo'), rows: goToRows });
+    }
+    const waitingRows = waiting
+      .filter((item) => matchesKeywords([item.sentence, item.session_title, item.project_name], query))
+      .map((item): CommandLineRow => ({
+        id: `needs-you-${item.id}`,
+        testId: `palette-needs-you-${item.id}`,
+        content: <span className="min-w-0 truncate">{item.sentence}</span>,
+        shortcut: t(item.session_id.length > 0 ? 'palette.openSession' : 'palette.openHome'),
+        onSelect: (): void => { props.onOpenNeedsYou(item); },
+      }));
+    if (waitingRows.length > 0) {
+      groups.push({ id: 'needs-you', heading: t('palette.needsYou'), rows: waitingRows });
+    }
+    if (settingHits.length > 0) {
+      groups.push({
+        id: 'settings',
+        heading: pageLabel('settings'),
+        rows: settingHits.slice(0, 8).map((hit): CommandLineRow => ({
+          id: `setting-${hit.sectionId}-${hit.entryId ?? 'section'}`,
+          testId: `palette-setting-${hit.sectionId}-${hit.entryId ?? 'section'}`,
+          content: <span className="min-w-0 truncate">{hit.label}</span>,
+          shortcut: hit.sectionLabel,
+          onSelect: (): void => { props.onOpenSettings(hit.sectionId); },
+        })),
+      });
+    }
+    for (const [heading, rows] of entryGroups) {
+      groups.push({
+        id: `entry-${heading}`,
+        heading,
+        rows: rows.map((entry): CommandLineRow => ({
+          id: `entry-${entry.id}`,
+          testId: `palette-entry-${entry.id}`,
+          content: <span className="min-w-0 truncate">{entry.label}</span>,
+          shortcut: entry.hint,
+          onSelect: entry.onSelect,
+        })),
+      });
+    }
+    for (const kind of KIND_GROUPS) {
+      const ofKind = hits.filter((h) => h.kind === kind);
+      if (ofKind.length === 0) continue;
+      groups.push({
+        id: `kind-${kind}`,
+        heading: t(`palette.kind.${kind}`),
+        rows: ofKind.map((hit, i): CommandLineRow => ({
+          id: `hit-${kind}-${String(i)}`,
+          testId: `palette-hit-${kind}-${String(i)}`,
+          content: (
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate">{hit.title}</span>
+              {hit.snippet !== hit.title ? <SearchSnippet hit={hit} /> : null}
+            </span>
+          ),
+          shortcut: hit.location_label,
+          onSelect: (): void => { props.onOpenHit(hit); },
+        })),
+      });
+    }
+
+    const line = (
+      <CommandLine
+        open={open}
+        onOpenChange={onOpenChange}
+        query={query}
+        onQueryChange={setQuery}
+        groups={groups}
+        stale={stale}
+        emptyVisible={typed && groups.length === 0}
+      />
+    );
+    return portalHost !== null ? createPortal(line, portalHost) : line;
+  }
+
   return (
     <CommandDialog open={open} onOpenChange={(next): void => { if (!next) setQuery(''); onOpenChange(next); }} title={t('shell.page.search')} testId="global-command-palette">
       <Command query={query} onQueryChange={setQuery}>

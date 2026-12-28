@@ -1,5 +1,9 @@
-import type { ReactElement, ReactNode } from 'react';
+import { createContext, useState } from 'react';
+import type { Context, ReactElement, ReactNode } from 'react';
 import { Backdrop, IconContext, SlotArt, cn, useThemeSlot } from '@prometheon/ui';
+
+/** DOM host inside `ShellLayout`'s `footer` region where `command.model: line` portals the command line. */
+export const CommandLinePortalContext: Context<HTMLElement | null> = createContext<HTMLElement | null>(null);
 
 export interface ShellLayoutProps {
   /** Leading keyboard-first skip link rendered before shell regions. */
@@ -54,6 +58,8 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
   const navModel = useThemeSlot('nav.model');
   const navSide = useThemeSlot('nav.side');
   const inspectorSide = useThemeSlot('inspector.side');
+  const commandModel = useThemeSlot('command.model');
+  const [commandLineHost, setCommandLineHost] = useState<HTMLElement | null>(null);
 
   const navInTop = navModel === 'topbar' && nav != null;
   const navInFloatBottom = navModel === 'dock' && floatBottom == null && nav != null;
@@ -62,9 +68,11 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
   const effectiveTop = navInTop ? (top != null ? <>{top}{nav}</> : nav) : top;
   const effectiveFloatBottom = navInFloatBottom ? nav : floatBottom;
   const hasDockClearance = navModel === 'dock' && effectiveFloatBottom != null;
+  const showFooterRegion = footer != null || commandModel === 'line';
 
   return (
-    <div
+    <CommandLinePortalContext.Provider value={commandModel === 'line' ? commandLineHost : null}>
+      <div
       data-testid={testId}
       data-nav-model={navModel}
       data-nav-side={navSide}
@@ -152,9 +160,16 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
         </main>
       </div>
 
-      {footer != null ? (
-        <div data-shell-region="footer" className="shrink-0">
+      {showFooterRegion ? (
+        <div
+          data-shell-region="footer"
+          {...(commandModel === 'line' ? { 'data-command-model': 'line' } : {})}
+          className="relative shrink-0"
+        >
           {footer}
+          {commandModel === 'line' ? (
+            <div ref={setCommandLineHost} data-command-line-slot="true" />
+          ) : null}
         </div>
       ) : null}
 
@@ -168,6 +183,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
       ) : null}
 
       {overlays}
-    </div>
+      </div>
+    </CommandLinePortalContext.Provider>
   );
 }
