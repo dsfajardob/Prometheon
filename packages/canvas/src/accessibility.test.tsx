@@ -116,4 +116,11 @@ describe('accessibility at 1440x900 (ACCESS-03)', () => {
     expect(rules).toEqual(['main-landmark (screen)', 'single-h1 (screen)', 'accessible-name button', 'keyboard-reachable a "Go"', 'accessible-name button']);
     document.body.innerHTML = '';
   });
+
+  it('asks a disabled control for its reason even inside an open overlay', () => {
+    document.body.innerHTML = `<main id="${MAIN_CONTENT_ID}"><h1>Screen</h1><div role="dialog" data-state="open"><button type="button" disabled>Run</button></div><span title="Nothing to run"><button type="button" disabled>Stop</button></span></main>`;
+    const minor = auditAccessibility(document).filter((f) => f.message === 'disabled control gives no reason').map((f) => f.element);
+    expect(minor).toEqual(['button "Run"']);
+    document.body.innerHTML = '';
+  });
 });

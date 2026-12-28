@@ -89,7 +89,7 @@ function isDisabled(element: Element): boolean {
 function hasDisabledReason(element: Element): boolean {
   if (element.hasAttribute('title') || element.hasAttribute('aria-describedby')) return true;
   const parent = element.parentElement;
-  return parent !== null && (parent.hasAttribute('title') || parent.hasAttribute('aria-describedby') || parent.hasAttribute('data-state'));
+  return parent !== null && (parent.hasAttribute('title') || parent.hasAttribute('aria-describedby'));
 }
 
 /** Every control that is drawn, in document order. */

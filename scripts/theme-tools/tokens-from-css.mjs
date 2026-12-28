@@ -42,7 +42,7 @@ export function parseColor(text) {
   if (t === 'transparent') return { L: 0, a: 0, b: 0, alpha: 0 };
   const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(t);
   if (hex) {
-    const full = hex[1].length <= 4 ? [...hex[1]].map((c) => c + c).join('') : hex[1];
+    const full = hex[1].length <= 4 ? Array.from(hex[1], (c) => c + c).join('') : hex[1];
     const v = full.match(/../g).map((x) => Number.parseInt(x, 16));
     return fromRgb(v[0], v[1], v[2], v.length === 4 ? v[3] / 255 : 1);
   }
