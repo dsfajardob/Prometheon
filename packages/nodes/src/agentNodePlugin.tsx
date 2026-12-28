@@ -32,6 +32,7 @@ import {
   Icon,
   NodeStatusBadge,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -46,6 +47,7 @@ import { NodeFallbackBadge } from './NodeFallbackBadge';
 import {
   NodeCardShell,
   isNodeCardDisabled,
+  resolveNodePartStatus,
   useZoomDetailTier,
 } from './NodeCardShell';
 import type { ZoomDetailTier } from './NodeCardShell';
@@ -186,6 +188,7 @@ function renderGateHandles(
             className="relative flex h-3.5 w-3.5 items-center justify-center"
           >
             <Handle
+              {...part('port', { variant: 'dot', kind: isInput ? 'input' : 'output' })}
               type={isInput ? 'target' : 'source'}
               position={isInput ? Position.Left : Position.Right}
               id={port.id}
@@ -236,6 +239,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
         <div className="flex w-full flex-col items-center gap-1.5 text-center">
           <div className="flex h-[40px] w-full items-center justify-center">
             <span
+              {...part('well')}
               aria-hidden="true"
               data-selected={selected ? 'true' : 'false'}
               className={joinClassNames(
@@ -405,6 +409,12 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: 'gate',
+        state: { selected, disabled },
+        status: resolveNodePartStatus(runtime?.status),
+      })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-disabled={disabled ? 'true' : 'false'}
@@ -802,6 +812,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.nodeLabel')}
         </label>
         <input
+          {...part('field', { size: 'md' })}
           id={`harness-label-${node.id}`}
           type="text"
           value={node.label}
@@ -821,6 +832,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.step')}
         </label>
         <select
+          {...part('field', { size: 'md' })}
           id={`agent-node-turn-${node.id}`}
           data-testid="agent-node-turn-input"
           value={currentTurnId}
@@ -851,6 +863,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               {t('nodes.agent.stopsYolo')}
             </FieldLabel>
             <input
+              {...part('switch', { state: { checked: stopsYolo } })}
               id={`agent-node-stops-yolo-${node.id}`}
               data-testid="agent-node-stops-yolo-switch"
               type="checkbox"
@@ -884,6 +897,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.gateRole')}
         </label>
         <select
+          {...part('field', { size: 'md' })}
           id={`agent-node-gate-role-${node.id}`}
           data-testid="agent-node-gate-role-select"
           value={currentGateRole}
@@ -909,6 +923,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.canTalk')}
         </label>
         <input
+          {...part('field', { size: 'md' })}
           id={`agent-node-consults-${node.id}`}
           data-testid="agent-node-consults-input"
           type="text"
@@ -935,6 +950,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.task')}
         </label>
         <textarea
+          {...part('field', { size: 'md' })}
           id={`agent-step-task-${node.id}`}
           data-testid="agent-step-task-textarea"
           rows={4}
@@ -995,6 +1011,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.outputGlobsInput')}
         </label>
         <textarea
+          {...part('field', { size: 'md' })}
           id={`harness-globs-${node.id}`}
           rows={2}
           value={globsText}

@@ -21,7 +21,7 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, FieldErrorText, Icon, NativeSelect, useAttachmentHost, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, FieldErrorText, Icon, NativeSelect, part, useAttachmentHost, useI18n } from '@prometheon/ui';
 import { formatOverrideLayerLabel } from './ModelControl';
 import {
   findHarnessOverview,
@@ -150,6 +150,7 @@ function LoopGuardFields(props: {
       <p className="text-xs font-medium text-foreground">{t('agentForm.loopGuard')}</p>
       <label htmlFor="agent-loop-guard-enabled" className="flex cursor-pointer items-start gap-2.5 text-xs">
         <input
+          {...part('checkbox', { state: { checked: draft.enabled, disabled: submitting } })}
           id="agent-loop-guard-enabled"
           data-testid="agent-loop-guard-enabled"
           type="checkbox"
@@ -167,6 +168,7 @@ function LoopGuardFields(props: {
         <div className="flex items-center gap-2 pl-6 text-xs text-muted-foreground">
           <label htmlFor="agent-loop-guard-threshold">{t('agentForm.after')}</label>
           <input
+            {...part('field', { size: 'md', state: { disabled: submitting, invalid: error !== undefined } })}
             id="agent-loop-guard-threshold"
             data-testid="agent-loop-guard-threshold"
             type="number"
@@ -217,9 +219,9 @@ function AgentPluginGrantsSection(props: {
       <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentForm.pluginPermissions')}</h2>
       <div className="flex flex-col gap-2">
         {rows.map((row) => (
-          <div key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
+          <div {...part('row')} key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
             <label htmlFor={row.id} className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground">
-              <input id={row.id} data-testid={row.id} type="checkbox" disabled={submitting} checked={row.checked}
+              <input {...part('checkbox', { state: { checked: row.checked, disabled: submitting } })} id={row.id} data-testid={row.id} type="checkbox" disabled={submitting} checked={row.checked}
                 onChange={(e): void => { row.onChange(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
               />
               <span className="font-medium text-foreground">{row.label}</span>
@@ -852,6 +854,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             }}
           />
           <div
+            {...part('alert', { tone: 'neutral' })}
             data-testid="custom-agent-cli-managed-hint"
             className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
           >

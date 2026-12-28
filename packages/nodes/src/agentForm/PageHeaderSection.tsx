@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   Icon,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { AgentFormValues } from './shared';
@@ -230,6 +231,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
       {/* Builder Presets Popover */}
       {isBuilderOpen ? (
         <div
+          {...part('panel')}
           data-testid="agent-builder-popover"
           className="rounded-md bg-muted/50 p-3 text-foreground"
         >
@@ -238,6 +240,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               {t('agentForm.roleTemplates')}
             </span>
             <button
+              {...part('button', { variant: 'ghost', size: 'xs' })}
               type="button"
               onClick={(): void => {
                 setIsBuilderOpen(false);
@@ -251,6 +254,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
             <div className="flex flex-wrap gap-1.5">
               {roleTemplates.map((template) => (
                 <button
+                  {...part('chip', { tone: 'neutral' })}
                   key={template.id}
                   type="button"
                   data-testid={`agent-builder-preset-${template.id}`}
@@ -281,6 +285,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
       {/* Prompt Lab Live Preview */}
       {isPromptLabOpen ? (
         <div
+          {...part('panel')}
           data-testid="agent-prompt-lab-panel"
           className="space-y-2 rounded-md bg-muted/50 p-3.5 text-xs text-foreground"
         >
@@ -289,6 +294,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               {t('agentForm.labTitle')}
             </span>
             <button
+              {...part('button', { variant: 'ghost', size: 'xs' })}
               type="button"
               onClick={(): void => {
                 setIsPromptLabOpen(false);

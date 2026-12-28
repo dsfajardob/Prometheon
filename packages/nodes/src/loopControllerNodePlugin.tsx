@@ -18,7 +18,7 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Button, FieldDescription, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, FieldDescription, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { parseContractJson } from './jsonValue';
 import { LoopPackageContainer } from './LoopPackageContainer';
 import { loopEndConditionText } from './loopEndConditionText';
@@ -209,6 +209,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               {t('nodes.pred.port')}
             </label>
             <input
+              {...part('field', { size: 'sm' })}
               id={`pred-port-${nodeId}-${String(rowIndex)}`}
               type="text"
               value={config.port}
@@ -231,6 +232,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               {t('nodes.pred.pointer')}
             </label>
             <input
+              {...part('field', { size: 'sm' })}
               id={`pred-pointer-${nodeId}-${String(rowIndex)}`}
               type="text"
               value={config.pointer}
@@ -263,6 +265,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                 {t('nodes.pred.port')}
               </label>
               <input
+                {...part('field', { size: 'sm' })}
                 id={`pred-port-${nodeId}-${String(rowIndex)}`}
                 type="text"
                 value={config.port}
@@ -285,6 +288,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                 {t('nodes.pred.expected')}
               </label>
               <input
+                {...part('field', { size: 'sm', state: { invalid: expectedError !== null } })}
                 id={`pred-expected-${nodeId}-${String(rowIndex)}`}
                 type="text"
                 value={expectedDraft}
@@ -330,6 +334,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               {t('nodes.pred.port')}
             </label>
             <input
+              {...part('field', { size: 'sm' })}
               id={`pred-port-${nodeId}-${String(rowIndex)}`}
               type="text"
               value={config.port}
@@ -352,6 +357,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               {t('nodes.pred.pointer')}
             </label>
             <input
+              {...part('field', { size: 'sm' })}
               id={`pred-pointer-${nodeId}-${String(rowIndex)}`}
               type="text"
               value={config.pointer}
@@ -375,6 +381,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               {t('nodes.pred.min')}
             </label>
             <input
+              {...part('field', { size: 'sm' })}
               id={`pred-min-${nodeId}-${String(rowIndex)}`}
               type="number"
               step="any"
@@ -400,11 +407,13 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
 
   return (
     <div
+      {...part('well')}
       data-testid={`loop-predicate-row-${String(rowIndex)}`}
       className="space-y-2 rounded-md border border-border bg-card p-2.5"
     >
       <div className="flex items-center justify-between gap-2">
         <select
+          {...part('field', { size: 'sm' })}
           aria-label={t('nodes.pred.kind', { n: rowIndex + 1 })}
           value={kindTag}
           onChange={(event) => {
@@ -559,6 +568,7 @@ function LoopControllerNodeConfigEditor(
           {t('nodes.nodeLabel')}
         </label>
         <input
+          {...part('field', { size: 'md' })}
           id={`loop-label-${node.id}`}
           type="text"
           value={node.label}
@@ -581,6 +591,7 @@ function LoopControllerNodeConfigEditor(
             {t('nodes.loopEdit.maxIterations')}
           </label>
           <input
+            {...part('field', { size: 'md' })}
             id={`loop-max-iterations-${node.id}`}
             type="number"
             min={1}
@@ -603,6 +614,7 @@ function LoopControllerNodeConfigEditor(
             {t('nodes.loopEdit.maxDuration')}
           </label>
           <input
+            {...part('field', { size: 'md' })}
             id={`loop-max-duration-${node.id}`}
             type="number"
             min={1}
@@ -631,6 +643,7 @@ function LoopControllerNodeConfigEditor(
             {t('nodes.loopEdit.maxLoopTokens')}
           </label>
           <input
+            {...part('field', { size: 'md' })}
             id={`loop-max-loop-tokens-${node.id}`}
             type="number"
             min={1}
@@ -659,6 +672,7 @@ function LoopControllerNodeConfigEditor(
             {t('nodes.loopEdit.maxRunTokens')}
           </label>
           <input
+            {...part('field', { size: 'md' })}
             id={`loop-max-run-tokens-${node.id}`}
             type="number"
             min={1}
@@ -681,10 +695,12 @@ function LoopControllerNodeConfigEditor(
       </div>
 
       <label
+        {...part('row')}
         htmlFor={`loop-break-quota-warn-${node.id}`}
         className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground"
       >
         <input
+          {...part('checkbox', { state: { checked: currentPolicy.break_on_quota_warning } })}
           id={`loop-break-quota-warn-${node.id}`}
           type="checkbox"
           checked={currentPolicy.break_on_quota_warning}
@@ -698,12 +714,13 @@ function LoopControllerNodeConfigEditor(
         <span>{t('nodes.loopEdit.quotaBreak')}</span>
       </label>
 
-      <div className="space-y-1.5 rounded-md border border-border bg-card px-3 py-2">
+      <div {...part('well')} className="space-y-1.5 rounded-md border border-border bg-card px-3 py-2">
         <label
           htmlFor={`loop-exit-when-approve-${node.id}`}
           className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
         >
           <input
+            {...part('switch', { state: { checked: endCondition.hasExitWhen } })}
             id={`loop-exit-when-approve-${node.id}`}
             data-testid="loop-exit-when-toggle"
             type="checkbox"

@@ -12,7 +12,7 @@ import type {
   InvocationPreview,
   ProjectId,
 } from '@prometheon/contracts';
-import { Button, Icon, useI18n } from '@prometheon/ui';
+import { Button, Icon, part, useI18n } from '@prometheon/ui';
 import {
   buildPreviewAgentConfigJson,
   findHarnessOverview,
@@ -235,6 +235,7 @@ export function HarnessCommandsPanel(
             {`${resolvedHarnessClass} (${resolvedBinaryName ?? ''})`}
           </span>
           <span
+            {...part('badge', { tone: backingKind === 'CliHarnessClass' ? 'info' : 'neutral' })}
             className={joinClassNames(
               'inline-flex items-center rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-4',
               backingKind === 'CliHarnessClass'
@@ -299,6 +300,7 @@ export function HarnessCommandsPanel(
 
       {isCommandPreviewOpen ? (
         <pre
+          {...part('code')}
           data-testid="agent-invocation-preview"
           className={joinClassNames(
             'min-h-10 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-2xs leading-relaxed',
@@ -331,6 +333,7 @@ export function HarnessCommandsPanel(
 
       {isConfigJsonOpen && previewConfigJson.length > 0 ? (
         <pre
+          {...part('code')}
           data-testid="agent-config-json-preview"
           className="max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground"
         >
@@ -348,6 +351,7 @@ export function HarnessCommandsPanel(
             const isRunningThis = runningHarnessCmd === cmd.command;
             return (
               <div
+                {...part('row')}
                 key={cmd.command}
                 data-testid={
                   runnable ? undefined : `harness-cmd-info-${cmd.command}`
@@ -403,6 +407,7 @@ export function HarnessCommandsPanel(
         </div>
       ) : harnessCommandOutput !== null ? (
         <div
+          {...part('well')}
           data-testid="harness-command-output"
           className="space-y-1.5 rounded-md bg-muted p-2.5"
         >

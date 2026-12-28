@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
-import { FieldErrorText, useI18n } from '@prometheon/ui';
+import { FieldErrorText, part, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
@@ -42,6 +42,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             {t('agentDialogs.limits.timeout')}
           </label>
           <input
+            {...part('field', { size: 'md', state: { disabled: submitting, invalid: timeoutError !== undefined } })}
             id="agent-timeout-secs"
             name="budgets.timeout_secs"
             type="number"
@@ -84,6 +85,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             {t('agentDialogs.limits.maxTurns')}
           </label>
           <input
+            {...part('field', { size: 'md', state: { disabled: submitting, invalid: maxTurnsError !== undefined } })}
             id="agent-max-turns"
             name="budgets.max_turns"
             type="number"
@@ -126,6 +128,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             {t('agentDialogs.limits.maxConsults')}
           </label>
           <input
+            {...part('field', { size: 'md', state: { disabled: submitting, invalid: maxConsultsError !== undefined } })}
             id="agent-max-consults"
             name="budgets.max_consults"
             type="number"

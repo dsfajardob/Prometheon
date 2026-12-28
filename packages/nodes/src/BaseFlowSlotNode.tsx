@@ -7,7 +7,7 @@ import type {
   HarnessOverview,
   SlotReadiness,
 } from '@prometheon/contracts';
-import { Badge, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { AgentCard } from './AgentCard';
@@ -190,6 +190,12 @@ export function BaseFlowSlotNode(
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: 'agent',
+        state: { selected, disabled },
+        status: isReady ? 'done' : hasBlockingError ? 'failed' : hasWarning ? 'blocked' : 'idle',
+      })}
       data-slot-key={slot.slot_key}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`base-flow-slot-${slot.slot_key}`}
@@ -200,6 +206,7 @@ export function BaseFlowSlotNode(
     >
       {/* Standard Left Target & Right Source Handles */}
       <Handle
+        {...part('port', { variant: 'dot', kind: 'input' })}
         type="target"
         position={Position.Left}
         id="in"
@@ -209,6 +216,7 @@ export function BaseFlowSlotNode(
         className="prometheon-port-handle !pointer-events-auto"
       />
       <Handle
+        {...part('port', { variant: 'dot', kind: 'output' })}
         type="source"
         position={Position.Right}
         id="out"
@@ -222,6 +230,7 @@ export function BaseFlowSlotNode(
       {isLoopMember ? (
         <>
           <Handle
+            {...part('port', { variant: 'dot', kind: 'input' })}
             type="target"
             position={Position.Top}
             id="loop-in"
@@ -232,6 +241,7 @@ export function BaseFlowSlotNode(
             className="prometheon-port-handle !pointer-events-auto"
           />
           <Handle
+            {...part('port', { variant: 'dot', kind: 'output' })}
             type="source"
             position={Position.Bottom}
             id="loop-out"
@@ -249,6 +259,7 @@ export function BaseFlowSlotNode(
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
+              {...part('badge', { tone: isLoopMember ? 'accent' : 'neutral' })}
               data-testid={`base-flow-step-badge-${slot.slot_key}`}
               className={joinClassNames(
                 'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-sm px-1.5 text-2xs font-semibold tabular-nums',
@@ -338,6 +349,7 @@ export function BaseFlowSlotNode(
             </span>
           ) : (
             <span
+              {...part('badge', { tone: 'neutral' })}
               data-testid={`base-flow-required-output-${slot.slot_key}`}
               className="inline-flex items-center rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium leading-4 text-secondary-foreground"
             >
@@ -360,6 +372,7 @@ export function BaseFlowSlotNode(
             {t('nodes.slot.assigned')}
           </label>
           <select
+            {...part('field', { size: 'md', state: { disabled } })}
             id={selectId}
             data-testid={`base-flow-slot-select-${slot.slot_key}`}
             value={selectValue}
@@ -474,6 +487,11 @@ export function BaseFlowTerminalNode(
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: terminalKind === 'input' ? 'input' : 'end',
+        state: { selected },
+      })}
       data-terminal-kind={terminalKind}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`base-flow-terminal-${terminalKind}`}

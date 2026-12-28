@@ -1,6 +1,6 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { AgentId, AgentKind } from '@prometheon/contracts';
-import { FieldErrorText, useI18n } from '@prometheon/ui';
+import { FieldErrorText, part, useI18n } from '@prometheon/ui';
 import {
   AGENT_CATEGORIES_META,
   getAgentCategoryMeta,
@@ -97,6 +97,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               </span>
             </label>
             <input
+              {...part('field', { size: 'md', state: { disabled: submitting, invalid: nameError !== undefined } })}
               id="agent-name"
               name="name"
               type="text"
@@ -140,6 +141,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               </span>
             </label>
             <input
+              {...part('field', { size: 'md', state: { disabled: submitting, invalid: roleError !== undefined } })}
               id="agent-role"
               name="role"
               type="text"
@@ -173,11 +175,12 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
             <span id="agent-kind-label" className="text-xs font-medium text-foreground">
               {t('agentForm.kind')}
             </span>
-            <div role="radiogroup" aria-labelledby="agent-kind-label" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+            <div {...part('toggle-group', { size: 'sm' })} role="radiogroup" aria-labelledby="agent-kind-label" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
               {AGENT_KINDS.map((entry) => {
                 const active = values.agentKind === entry.kind;
                 return (
                   <button
+                    {...part('toggle-item', { size: 'sm', state: { pressed: active, disabled: submitting || kindFixed } })}
                     key={entry.kind}
                     type="button"
                     role="radio"
@@ -217,6 +220,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
                 const isActive = values.category === meta.id;
                 return (
                   <button
+                    {...part('chip', { tone: isActive ? 'accent' : 'neutral', state: { pressed: isActive, disabled: submitting } })}
                     key={meta.id}
                     type="button"
                     disabled={submitting}

@@ -20,6 +20,7 @@ import {
   NodeStatusBadge,
   QuotaStatusBadge,
   Segments,
+  StatusIndicator,
   TokenChip,
   formatNumber,
   getLocale,
@@ -30,6 +31,7 @@ import {
 import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
 import { DEFAULT_PORT_SHAPE, resolveNodePartStatus } from './NodeCardShell';
+import { resolveNodeStatusShape } from './nodeCard/nodeCardParts';
 import { joinClassNames } from './classNames';
 import { loopEndConditionText } from './loopEndConditionText';
 import {
@@ -192,25 +194,6 @@ function getLoopProgressFillClass(
     return 'bg-status-running';
   }
   return 'bg-status-success';
-}
-
-function getLoopStatusDotClass(
-  status: NodeRunStatus | undefined,
-  quotaKind: UiQuotaKind | undefined,
-): string {
-  if (status === 'Failed' || quotaKind === 'Exhausted') {
-    return 'bg-status-error';
-  }
-  if (status === 'RolledBack' || quotaKind === 'Warning') {
-    return 'bg-status-warning';
-  }
-  if (status === 'Running') {
-    return 'bg-status-running ring-2 ring-status-running/30 animate-pulse';
-  }
-  if (status === 'Succeeded') {
-    return 'bg-status-success';
-  }
-  return 'bg-status-idle';
 }
 
 export function LoopPackageContainer(
@@ -402,7 +385,7 @@ export function LoopPackageContainer(
           {runtime !== undefined ? (
             <div className="flex shrink-0 items-center gap-1.5">
               {maxIterations !== undefined ? (
-                <div className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-muted px-1.5 py-0.5">
+                <div {...part('pill', { tone: 'neutral' })} className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-muted px-1.5 py-0.5">
                   <span
                     data-testid={`node-iteration-${node.id}`}
                     className="font-mono text-3xs font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
@@ -436,6 +419,7 @@ export function LoopPackageContainer(
                 </div>
               ) : (
                 <span
+                  {...part('pill', { tone: 'neutral' })}
                   data-testid={`node-iteration-${node.id}`}
                   className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs leading-4 tabular-nums text-foreground"
                 >
@@ -467,6 +451,7 @@ export function LoopPackageContainer(
 
           {onAddStepInsideLoop !== undefined ? (
             <button
+              {...part('button', { variant: 'secondary', size: 'xs' })}
               type="button"
               data-testid={`loop-add-step-${node.id}`}
               onMouseDown={(event) => {
@@ -483,14 +468,9 @@ export function LoopPackageContainer(
             </button>
           ) : null}
 
-          <span
-            {...part('status-glyph', { variant: 'dot', status: partStatus })}
-            aria-hidden="true"
-            data-testid={`node-status-dot-${node.id}`}
-            className={joinClassNames(
-              'size-2 shrink-0 rounded-full',
-              getLoopStatusDotClass(runtime?.status, quotaUi?.kind),
-            )}
+          <StatusIndicator
+            shape={resolveNodeStatusShape(runtime?.status, quotaUi?.kind)}
+            testId={`node-status-dot-${node.id}`}
           />
         </div>
 
@@ -563,6 +543,7 @@ export function LoopPackageContainer(
       {/* Inner Execution Well & Accessible 14px Port Handle Rails */}
       <div className="relative flex min-h-0 flex-1">
         <div
+          {...part('well')}
           data-testid={`loop-package-grid-${node.id}`}
           className="relative flex-1 overflow-hidden rounded-b-xl bg-card/40"
         >
@@ -571,7 +552,7 @@ export function LoopPackageContainer(
               data-testid={`loop-empty-grid-hint-${node.id}`}
               className="pointer-events-none absolute inset-0 flex items-center justify-center px-16 py-10"
             >
-              <div className="max-w-sm rounded-xl border border-dashed border-border bg-card/90 px-4 py-3 text-center text-xs leading-relaxed text-muted-foreground">
+              <div {...part('empty')} className="max-w-sm rounded-xl border border-dashed border-border bg-card/90 px-4 py-3 text-center text-xs leading-relaxed text-muted-foreground">
                 {t('nodes.loop.emptyHint')}
               </div>
             </div>

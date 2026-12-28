@@ -200,6 +200,7 @@ export function TurnGroupContainer(
   const addAgentButton =
     onAddAgentToTurn !== undefined ? (
       <button
+        {...part('button', { variant: 'ghost', size: 'icon-sm', state: { disabled: addAgentDisabled } })}
         type="button"
         data-testid={`turn-group-add-agent-${turn.id}`}
         disabled={addAgentDisabled}
@@ -326,6 +327,7 @@ export function TurnGroupContainer(
 
           {isEditing ? (
             <input
+              {...part('field', { size: 'sm', state: { invalid: renameError !== null } })}
               type="text"
               autoFocus
               data-testid={`turn-group-rename-input-${turn.id}`}
@@ -402,6 +404,7 @@ export function TurnGroupContainer(
               ) : null}
               {onRenameTurn !== undefined ? (
                 <button
+                  {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                   type="button"
                   data-testid={`turn-group-rename-btn-${turn.id}`}
                   aria-label={t('nodes.step.rename', { title: turn.title })}
@@ -437,7 +440,7 @@ export function TurnGroupContainer(
           data-testid={`turn-group-empty-${turn.id}`}
           className="flex flex-1 items-center justify-center py-3"
         >
-          <div className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-2xs leading-4 text-muted-foreground">
+          <div {...part('empty')} className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-2xs leading-4 text-muted-foreground">
             {t('nodes.step.empty')}
           </div>
         </div>
@@ -456,6 +459,7 @@ export function TurnGroupContainer(
               <span className="sr-only">{t('nodes.step.consults')}</span>
               {consultAgentNames.map((agentName, index) => (
                 <span
+                  {...part('chip', { tone: 'neutral' })}
                   key={`${turn.id}-consult-${agentName}`}
                   className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-0.5 text-2xs leading-4 text-card-foreground"
                 >

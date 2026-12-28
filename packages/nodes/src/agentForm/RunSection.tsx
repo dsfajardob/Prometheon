@@ -1,6 +1,6 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { ContextMode } from '@prometheon/contracts';
-import { FieldErrorText, useI18n } from '@prometheon/ui';
+import { FieldErrorText, part, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { EnvNamesField } from './EnvNamesField';
 import type { AgentFormValues } from './shared';
@@ -27,12 +27,13 @@ export function RunSection(props: RunSectionProps): ReactElement {
 
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-foreground">{t('agentForm.contextMode')}</span>
-        <div role="radiogroup" aria-label={t('agentForm.contextMode')} data-testid="agent-context-mode" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+        <div {...part('toggle-group', { size: 'sm' })} role="radiogroup" aria-label={t('agentForm.contextMode')} data-testid="agent-context-mode" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
           {(['fresh', 'resume'] as const).map((mode) => {
             const active = effectiveContextMode === mode;
             const unsupported = mode === 'resume' && !resumeSupported;
             return (
               <button
+                {...part('toggle-item', { size: 'sm', state: { pressed: active, disabled: submitting || unsupported } })}
                 key={mode} type="button" role="radio" aria-checked={active} disabled={submitting || unsupported}
                 {...(unsupported ? { title: t('agentForm.noResume') } : {})}
                 data-testid={`agent-context-mode-${mode}`}

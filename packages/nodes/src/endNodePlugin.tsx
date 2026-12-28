@@ -10,8 +10,9 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
-import { Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
+import { resolveNodePartStatus } from './NodeCardShell';
 
 function EndNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
@@ -20,6 +21,12 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: 'end',
+        state: { selected },
+        status: resolveNodePartStatus(runtime?.status),
+      })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
@@ -32,6 +39,7 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
       )}
     >
       <Handle
+        {...part('port', { variant: 'dot', kind: 'input', state: { disabled: true } })}
         type="target"
         position={Position.Left}
         id="visual-end-in"

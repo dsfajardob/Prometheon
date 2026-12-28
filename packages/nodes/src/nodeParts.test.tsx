@@ -8,6 +8,7 @@ import {
   createDefaultPortsForKind,
 } from '@prometheon/contracts';
 import type {
+  CompiledThemePack,
   FlowNode,
   FlowTurnDef,
   NodeKind,
@@ -19,7 +20,13 @@ import type {
   ThemePartVariant,
   ThemeStatusName,
 } from '@prometheon/contracts';
-import { I18nProvider, setLocale } from '@prometheon/ui';
+import {
+  I18nProvider,
+  ThemeProvider,
+  clearActiveThemePack,
+  setActiveThemePack,
+  setLocale,
+} from '@prometheon/ui';
 import { cleanup, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -33,11 +40,15 @@ import {
 } from './NodeCardShell';
 import { TurnGroupContainer } from './TurnGroupContainer';
 import {
+  BaseFlowSlotNode,
+  BaseFlowTerminalNode,
   agentNodePlugin,
   codeNodePlugin,
+  endNodePlugin,
   inputNodePlugin,
   loopControllerNodePlugin,
   routerNodePlugin,
+  startNodePlugin,
   subflowNodePlugin,
 } from './index';
 
@@ -51,6 +62,7 @@ const EXTREME_RUNTIME: unknown = JSON.parse(
 
 afterEach(() => {
   cleanup();
+  clearActiveThemePack();
   setLocale('en');
 });
 
@@ -68,7 +80,7 @@ function makeRuntime(nodeId: string, status: NodeRunStatus): NodeRuntimeState {
   };
 }
 
-function makeFlowNode(id: string, kind: NodeKind, gateRole?: 'AutoDecision' | 'HumanReview'): FlowNode {
+function makeFlowNode(id: string, kind: NodeKind, gateRole?: 'AutoDecision' | 'LoopRouter' | 'HumanReview'): FlowNode {
   const ports = createDefaultPortsForKind(kind);
   return {
     id,
@@ -187,7 +199,7 @@ describe('NodeCardShell theme contract parts (GRAPH-03)', () => {
       expect(resolveNodePartKind(node, 'Fallback'), node.id).toBe(expected);
     }
 
-    // InputNodeCard omits `node` on NodeCardShell; verify both English and Spanish resolve to `input`.
+    // InputNodeCard passes `node` on NodeCardShell; verify both English and Spanish resolve to `input`.
     const inputNode = inputNodePlugin.createDefaultNode('in-en', { x: 0, y: 0 });
     const InputCard = inputNodePlugin.CardComponent;
     renderWithFlow(<InputCard node={inputNode} selected={false} runtime={undefined} />);
@@ -453,5 +465,150 @@ describe('Port stylesheet contract and extreme fixture canvas reset (GRAPH-03)',
     expect(wrapper.className).toContain('h-3.5');
     expect(wrapper.className).toContain('w-3.5');
     expect(wrapper.querySelector('[data-part="port"]')?.getAttribute('data-variant')).toBe('socket');
+  });
+});
+
+describe('SWEEP-01 standalone cards and StatusIndicator glyphs', () => {
+  it('tags StartNodeCard, EndNodeCard, GateVariantCard, BaseFlowSlotNode, and BaseFlowTerminalNode', () => {
+    const startNode = startNodePlugin.createDefaultNode('s-part', { x: 0, y: 0 });
+    const StartCard = startNodePlugin.CardComponent;
+    renderWithFlow(<StartCard node={startNode} selected runtime={makeRuntime(startNode.id, 'Succeeded')} />);
+    const startEl = screen.getByTestId('node-card-s-part');
+    expect(startEl.getAttribute('data-part')).toBe('node-card');
+    expect(startEl.getAttribute('data-kind')).toBe('start');
+    expect(startEl.getAttribute('data-state')).toBe('selected');
+    expect(startEl.getAttribute('data-status')).toBe('done');
+    expect(startEl.querySelector('[data-part="port"]')?.getAttribute('data-kind')).toBe('output');
+
+    cleanup();
+    const endNode = endNodePlugin.createDefaultNode('e-part', { x: 0, y: 0 });
+    const EndCard = endNodePlugin.CardComponent;
+    renderWithFlow(<EndCard node={endNode} selected={false} runtime={undefined} />);
+    const endEl = screen.getByTestId('node-card-e-part');
+    expect(endEl.getAttribute('data-part')).toBe('node-card');
+    expect(endEl.getAttribute('data-kind')).toBe('end');
+    expect(endEl.getAttribute('data-status')).toBe('idle');
+    expect(endEl.querySelector('[data-part="port"]')?.getAttribute('data-state')).toBe('disabled');
+
+    for (const gateRole of ['AutoDecision', 'LoopRouter', 'HumanReview'] as const) {
+      cleanup();
+      const gateNode = makeFlowNode(`g-${gateRole}`, { Agent: { output_globs: [] } }, gateRole);
+      const AgentCard = agentNodePlugin.CardComponent;
+      renderWithFlow(<AgentCard node={gateNode} selected runtime={makeRuntime(gateNode.id, 'Running')} />);
+      const gateEl = screen.getByTestId(`node-card-g-${gateRole}`);
+      expect(gateEl.getAttribute('data-part')).toBe('node-card');
+      expect(gateEl.getAttribute('data-kind')).toBe('gate');
+      expect(gateEl.getAttribute('data-status')).toBe('running');
+      expect(gateEl.querySelectorAll('[data-part="port"]').length).toBeGreaterThan(0);
+    }
+
+    cleanup();
+    renderWithFlow(
+      <BaseFlowSlotNode
+        id="slot-1"
+        type="base-flow-slot"
+        selected
+        dragging={false}
+        zIndex={1}
+        selectable
+        deletable
+        draggable
+        isConnectable
+        positionAbsoluteX={0}
+        positionAbsoluteY={0}
+        data={{
+          stepBadge: '1',
+          slot: { slot_key: 'writer', label: 'Writer', description: 'Writes', required: true },
+          availableAgents: [],
+          harnesses: [],
+          onAssignAgent: () => {},
+        }}
+      />,
+    );
+    const slotEl = screen.getByTestId('base-flow-slot-writer');
+    expect(slotEl.getAttribute('data-part')).toBe('node-card');
+    expect(slotEl.getAttribute('data-kind')).toBe('agent');
+    expect(slotEl.getAttribute('data-state')).toBe('selected');
+
+    cleanup();
+    renderWithFlow(
+      <BaseFlowTerminalNode
+        id="term-in"
+        type="base-flow-terminal"
+        selected={false}
+        dragging={false}
+        zIndex={1}
+        selectable
+        deletable
+        draggable
+        isConnectable
+        positionAbsoluteX={0}
+        positionAbsoluteY={0}
+        data={{ terminalKind: 'input', title: 'Input' }}
+      />,
+    );
+    const termEl = screen.getByTestId('base-flow-terminal-input');
+    expect(termEl.getAttribute('data-part')).toBe('node-card');
+    expect(termEl.getAttribute('data-kind')).toBe('input');
+  });
+
+  it('switches node-status-dot-* glyph family via StatusIndicator on NodeCardShell and LoopPackageContainer', () => {
+    const families: readonly ThemePartVariant<'status-glyph'>[] = ['dot', 'mark', 'lamp', 'block'];
+    for (const family of families) {
+      cleanup();
+      const pack: CompiledThemePack = {
+        id: `glyph-${family}`,
+        version: '1.0.0',
+        modes: ['light', 'dark'],
+        compiled_hash: `hash-${family}`,
+        stylesheet: '',
+        runtime: { slots: { 'status.glyph': family } },
+        assets: [],
+      };
+      setActiveThemePack(pack);
+
+      const agentNode = agentNodePlugin.createDefaultNode('glyph-agent', { x: 0, y: 0 });
+      const loopNode = loopControllerNodePlugin.createDefaultNode('glyph-loop', { x: 0, y: 0 });
+      render(
+        <ThemeProvider>
+          <I18nProvider>
+            <ReactFlowProvider>
+              <NodeCardShell
+                node={agentNode}
+                nodeId={agentNode.id}
+                title="Writer"
+                kindLabel="Agent"
+                kindBadgeTone="info"
+                accentClass="border-border"
+                icon={<span />}
+                selected={false}
+                runtime={makeRuntime(agentNode.id, 'Running')}
+                inputs={SAMPLE_INPUTS}
+                outputs={SAMPLE_OUTPUTS}
+              >
+                <p>Body</p>
+              </NodeCardShell>
+              <LoopPackageContainer
+                node={loopNode}
+                selected={false}
+                runtime={makeRuntime(loopNode.id, 'Succeeded')}
+              />
+            </ReactFlowProvider>
+          </I18nProvider>
+        </ThemeProvider>,
+      );
+
+      const agentDot = screen.getByTestId('node-status-dot-glyph-agent');
+      expect(agentDot.tagName.toLowerCase()).toBe('svg');
+      expect(agentDot.getAttribute('data-part')).toBe('status-glyph');
+      expect(agentDot.getAttribute('data-variant')).toBe(family);
+      expect(agentDot.getAttribute('data-status')).toBe('running');
+
+      const loopDot = screen.getByTestId('node-status-dot-glyph-loop');
+      expect(loopDot.tagName.toLowerCase()).toBe('svg');
+      expect(loopDot.getAttribute('data-part')).toBe('status-glyph');
+      expect(loopDot.getAttribute('data-variant')).toBe(family);
+      expect(loopDot.getAttribute('data-status')).toBe('done');
+    }
   });
 });

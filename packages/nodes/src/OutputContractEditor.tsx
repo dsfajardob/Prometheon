@@ -6,7 +6,7 @@ import {
   parseDelimitedList,
 } from '@prometheon/contracts';
 import type { DataFieldDef, OutputKind } from '@prometheon/contracts';
-import { DataFieldsEditor, FieldErrorText, NativeSelect, TermHint, getLocale, translate, useI18n } from '@prometheon/ui';
+import { DataFieldsEditor, FieldErrorText, NativeSelect, TermHint, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 import { dataFieldErrors } from './dataFieldWords';
@@ -116,6 +116,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
         <div className="flex flex-col gap-1">
           <label htmlFor="agent-expected-files" className="text-xs font-medium text-foreground">{t('outputEditor.expectedFiles')}</label>
           <textarea
+            {...part('field', { size: 'md', state: { disabled, invalid: expectedFilesErr !== undefined } })}
             id="agent-expected-files" name="output_contract.expected_files" rows={2} disabled={disabled} value={expectedFilesText}
             placeholder="docs/product-spec.md, notes/summary.md" aria-invalid={expectedFilesErr !== undefined}
             {...(expectedFilesErr !== undefined ? { 'aria-describedby': 'agent-expected-files-error' } : {})}
@@ -129,7 +130,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
 
       {outputKind === 'Code' ? (
         <div className="space-y-1.5">
-          <div role="note" data-testid="code-check-command-pointer" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          <div {...part('alert', { tone: 'neutral' })} role="note" data-testid="code-check-command-pointer" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             <p>{t('outputEditor.codeCheck')}</p>
             {checkCommand.trim().length > 0 ? (
               <p data-testid="code-check-command-legacy-note" className="mt-1 text-2xs">{t('outputEditor.legacyValue')} <code className="font-mono text-foreground">{checkCommand.trim()}</code></p>
@@ -144,6 +145,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
           <div className="flex flex-col gap-1">
             <label htmlFor="agent-accepted-mimes" className="text-xs font-medium text-foreground">{t('outputEditor.mimes')}</label>
             <input
+              {...part('field', { size: 'md', state: { disabled, invalid: acceptedMimesErr !== undefined } })}
               id="agent-accepted-mimes" name="output_contract.accepted_mimes" type="text" disabled={disabled} value={acceptedMimesText}
               placeholder="image/png, model/gltf-binary, video/mp4" aria-invalid={acceptedMimesErr !== undefined}
               {...(acceptedMimesErr !== undefined ? { 'aria-describedby': 'agent-accepted-mimes-error' } : {})}
@@ -157,6 +159,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
             <div className="flex flex-col gap-1">
               <label htmlFor="agent-asset-output-subdir" className="text-xs font-medium text-foreground">{t('outputEditor.subdir')}</label>
               <input
+                {...part('field', { size: 'md', state: { disabled, invalid: subdirErr !== undefined } })}
                 id="agent-asset-output-subdir" name="output_contract.output_subdir" type="text" disabled={disabled} value={assetOutputSubdir}
                 placeholder="outputs" aria-invalid={subdirErr !== undefined}
                 {...(subdirErr !== undefined ? { 'aria-describedby': 'agent-asset-output-subdir-error' } : {})}
@@ -178,7 +181,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
       ) : null}
 
       {outputKind === 'Verdict' ? (
-        <div role="note" data-testid="verdict-output-notice" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+        <div {...part('alert', { tone: 'neutral' })} role="note" data-testid="verdict-output-notice" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           {t('outputEditor.verdict')}
         </div>
       ) : null}

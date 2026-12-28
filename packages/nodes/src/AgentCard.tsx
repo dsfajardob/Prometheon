@@ -29,6 +29,7 @@ import {
   exportAgentPerformanceCardPicture,
   formatDataFieldsMark,
   formatNumber,
+  part,
   useAgentAvatarUrls,
   useI18n,
 } from '@prometheon/ui';
@@ -224,7 +225,7 @@ function renderQuotaWindow(
           ) : null}
         </span>
       </div>
-      <div className="h-1 w-full overflow-hidden rounded-full bg-secondary">
+      <div {...part('progress')} className="h-1 w-full overflow-hidden rounded-full bg-secondary">
         <div
           style={{ width: `${String(clampedPercent)}%` }}
           className={joinClassNames(
@@ -611,6 +612,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const nameElement: ReactElement =
     primaryClickHandler !== undefined ? (
       <button
+        {...part('link')}
         type="button"
         onClick={(): void => {
           primaryClickHandler(agent);
@@ -770,6 +772,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
 
   return (
     <article
+      {...part('card')}
       data-agent-id={agent.id}
       data-compact={compact ? 'true' : 'false'}
       data-view-mode={viewMode}
@@ -894,6 +897,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
 
       {showPerformanceCard && performanceCard !== null && isFlipped ? (
         <div
+          {...part('well')}
           data-testid={`agent-card-back-${agent.id}`}
           className="space-y-2.5 rounded-md border border-border bg-muted/45 p-2.5 text-xs"
         >
@@ -903,6 +907,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 {t('promptSources.systemPrompt')}
               </div>
               <p
+                {...part('code')}
                 data-testid={`agent-card-system-prompt-${agent.id}`}
                 className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-2xs text-card-foreground"
               >
@@ -914,6 +919,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 {t('promptSources.mainPrompt')}
               </div>
               <p
+                {...part('code')}
                 data-testid={`agent-card-main-prompt-${agent.id}`}
                 className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-2xs text-card-foreground"
               >
@@ -1022,7 +1028,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               data-testid={`agent-card-performance-${agent.id}`}
               className="space-y-2"
             >
-              <div className="space-y-1.5 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs">
+              <div {...part('well')} className="space-y-1.5 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">{t('agentCard.planHealth')}</span>
                   <span
@@ -1131,6 +1137,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             >
               {attachedLibraryItems.map((item) => (
                 <span
+                  {...part('chip', { tone: 'neutral' })}
                   key={item.id}
                   data-testid={`agent-lib-chip-${agent.id}-${item.id}`}
                   className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-foreground"
@@ -1138,6 +1145,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   <span className="max-w-36 truncate">{item.name}</span>
                   {onDetachLibraryItem !== undefined ? (
                     <button
+                      {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                       type="button"
                       aria-label={t('agentCard.detach', { name: item.name })}
                       title={t('agentCard.detach', { name: item.name })}
@@ -1154,6 +1162,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               ))}
               {removedLibraryItems.map((item) => (
                 <span
+                  {...part('chip', { tone: 'neutral', state: { disabled: true } })}
                   key={`removed-${item.id}`}
                   data-testid={`agent-lib-removed-chip-${agent.id}-${item.id}`}
                   className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground line-through opacity-75"
@@ -1161,6 +1170,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   <span className="max-w-36 truncate">{item.name}</span>
                   {onRestoreLibraryItem !== undefined ? (
                     <button
+                      {...part('button', { variant: 'link', size: 'xs' })}
                       type="button"
                       aria-label={t('agentCard.restore', { name: item.name })}
                       data-testid={`agent-lib-restore-${agent.id}-${item.id}`}

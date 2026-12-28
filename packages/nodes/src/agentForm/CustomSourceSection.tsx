@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { FieldErrorText, NativeSelect, useI18n } from '@prometheon/ui';
+import { FieldErrorText, NativeSelect, part, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
@@ -40,6 +40,7 @@ export function CustomSourceSection(
             {t('agentDialogs.custom.path')}
           </label>
           <input
+            {...part('field', { size: 'md', state: { disabled: submitting, invalid: sourcePathError !== undefined } })}
             id="agent-custom-source-path"
             name="runtime.source_path"
             type="text"
@@ -90,6 +91,7 @@ export function CustomSourceSection(
         className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
       >
         <input
+          {...part('checkbox', { state: { checked: values.customEnabled, disabled: submitting } })}
           id="agent-custom-enabled"
           type="checkbox"
           disabled={submitting}
