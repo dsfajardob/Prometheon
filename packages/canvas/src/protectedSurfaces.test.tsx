@@ -3,13 +3,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { THEME_PROTECTED_FILES } from '@prometheon/contracts';
 import type {
-  DeleteImpactPreview, DisclaimerView, LimitHoldSummary, OpenGate, PluginCopyFailure, PluginListEntry, PluginPreview,
-  PluginTrustReview as TrustReview, PluginUpdatePreview, PrometheonPluginManifest, RecoveryBannerSummary, UserQuestion,
+  CompiledThemePack, DeleteImpactPreview, DisclaimerView, LimitHoldSummary, OpenGate, PluginCopyFailure, PluginListEntry, PluginPreview,
+  PluginTrustReview as TrustReview, PluginUpdatePreview, PrometheonPluginManifest, RecoveryBannerSummary, ThemePackPreview, UserQuestion,
 } from '@prometheon/contracts';
 import {
   createFakeQuestionApiClient, useConnectionStore, useDisclaimerStore, usePluginsStore, useQuestionStore, useRunTelemetryStore, useSessionStore,
+  useThemePackStore,
 } from '@prometheon/domain';
-import type { NotificationPort, PluginsApiClient, RecoveryClient, RetentionApiClient } from '@prometheon/domain';
+import type { NotificationPort, PluginsApiClient, RecoveryClient, RetentionApiClient, ThemesApiClient } from '@prometheon/domain';
 import { ARMED_CONFIRM_DELAY_MS } from '@prometheon/ui';
 import { ConnectionStatusStrip } from './ConnectionStatusStrip';
 import { NotificationPrompt } from './NotificationPrompt';
@@ -20,12 +21,15 @@ import { TurnGateBanner } from './session/TurnGateBanner';
 import { NavStopAlert, NavStopButton } from './shell/nav/NavFooterActions';
 import type { StopEverything } from './shell/nav/useStopEverything';
 import { DeleteImpactDialog } from './settings/DeleteImpactDialog';
+import { PackNotice } from './settings/PackNotice';
 import { PluginInstallBody } from './settings/PluginInstallDialog';
 import { PluginTrustReview } from './settings/PluginTrustReview';
 import { PluginUpdateBody } from './settings/PluginUpdateDialog';
 import { PluginsSectionView } from './settings/PluginsSection';
 import { RecordsChoice, RecordsGoneList } from './settings/ProjectRecordsChoice';
 import { SafeThemeBanner } from './settings/SafeThemeBanner';
+import { ThemeInstallBody, ThemeInstallDialog } from './settings/ThemeInstallDialog';
+import { ThemeKeepBar, useThemeKeepStore } from './settings/ThemeKeepBar';
 import { useSafeThemeStore } from './settings/themeRuntimeHost';
 import { ExecutionDisclaimerDialog, ExecutionDisclaimerPanel } from './trust/ExecutionDisclaimerPanel';
 
@@ -51,6 +55,7 @@ function keep<S>(store: { readonly getState: () => S; readonly setState: (state:
 const RESETS = [
   keep(useConnectionStore), keep(useDisclaimerStore), keep(usePluginsStore), keep(useQuestionStore),
   keep(useRunTelemetryStore), keep(useSafeThemeStore), keep(useSessionStore),
+  keep(useThemeKeepStore), keep(useThemePackStore),
 ];
 afterEach(() => {
   cleanup();
@@ -158,6 +163,40 @@ const HOLD: LimitHoldSummary = {
 const PORT: NotificationPort = { permission: () => 'default', requestPermission: vi.fn(() => Promise.resolve('default' as const)), show: vi.fn(), hasFocus: () => true, focusWindow: vi.fn(), playSound: vi.fn() };
 const STOP: StopEverything = { stopping: false, error: null, hint: 'Ctrl+Shift+X', stop: vi.fn() };
 
+const THEME_COMPILED: CompiledThemePack = {
+  id: 'phosphor', version: '1.0.0', modes: ['dark'], compiled_hash: 'h-theme',
+  stylesheet: '[data-theme-preview="phosphor"] {}', runtime: {},
+};
+const THEME_PREVIEW: ThemePackPreview = {
+  manifest: {
+    schema_version: 1, id: 'phosphor', name: 'Phosphor', version: '1.0.0', author: 'Alex',
+    core: { min: '0.1.0' }, contract: 1, modes: ['dark'], theme: 'theme.json', touches: ['tokens'],
+  },
+  compatibility: { status: 'compatible' },
+  report: { applied: [{ layer: 'tokens', applied: 4 }], unknown: 0, unknown_names: [], aliased: 0, aliases: [], contrast: [], assets: [] },
+  notice: {
+    id: 'phosphor', name: 'Phosphor', version: '1.0.0', author: 'Alex', reviewed_by_prometheon: false,
+    touches: ['tokens'], modes: ['dark'], ignored: 0, notice_hash: 'nh-1',
+  },
+  compiled: THEME_COMPILED,
+};
+function fakeThemes(overrides: Partial<ThemesApiClient> = {}): ThemesApiClient {
+  return {
+    list: vi.fn<ThemesApiClient['list']>(() => Promise.resolve({
+      core_version: '0.2.0', contract_version: 1, builtin: { id: 'base', name: 'Base', modes: ['light', 'dark'] }, installed: [],
+    })),
+    preview: vi.fn<ThemesApiClient['preview']>(() => Promise.resolve(THEME_PREVIEW)),
+    install: vi.fn<ThemesApiClient['install']>(() => Promise.resolve({
+      manifest: THEME_PREVIEW.manifest, compatibility: THEME_PREVIEW.compatibility, report: THEME_PREVIEW.report,
+      record: { installed_at_utc_ms: 1, confirmed_notice_hash: 'nh-1', content_hash: 'ch-1', origin: 'user' }, compiled_hash: 'h-theme',
+    })),
+    get: vi.fn<ThemesApiClient['get']>(), compiled: vi.fn<ThemesApiClient['compiled']>(() => Promise.resolve(THEME_COMPILED)),
+    setRawCss: vi.fn<ThemesApiClient['setRawCss']>(), remove: vi.fn<ThemesApiClient['remove']>(() => Promise.resolve()),
+    address: (path) => path,
+    ...overrides,
+  };
+}
+
 interface Showing {
   /** One way the surface can show: a return path or a state of it. */
   readonly name: string;
@@ -197,6 +236,16 @@ const SHOWINGS: Readonly<Record<string, readonly Showing[]>> = {
   ],
   'packages/canvas/src/settings/SafeThemeBanner.tsx': [
     { name: 'safe theme active', show: () => { useSafeThemeStore.setState({ active: true }); render(<SafeThemeBanner />); return screen.getByTestId('safe-theme-banner'); } },
+  ],
+  'packages/canvas/src/settings/PackNotice.tsx': [
+    { name: 'third-party pack notice', show: () => { render(<PackNotice title="Install Phosphor?" authorLine="Made by Alex." summaryLines={['Data only.']} />); return screen.getByTestId('pack-notice'); } },
+  ],
+  'packages/canvas/src/settings/ThemeInstallDialog.tsx': [
+    { name: 'install dialog choosing source', marksItself: false, show: () => { render(<ThemeInstallDialog open client={fakeThemes()} onOpenChange={vi.fn()} onInstalled={vi.fn()} />); return screen.getByTestId('theme-install-dialog'); } },
+    { name: 'install body with preview', show: () => { useThemePackStore.setState({ preview: { source: { kind: 'folder', path: '/t/p' }, preview: THEME_PREVIEW }, previewing: false, failure: null }); return rootOf(render(<ThemeInstallBody open client={fakeThemes()} onCancel={vi.fn()} onInstalled={vi.fn()} />).container); } },
+  ],
+  'packages/canvas/src/settings/ThemeKeepBar.tsx': [
+    { name: 'keep-or-revert countdown active', show: () => { useThemeKeepStore.setState({ pending: { packId: 'phosphor', packName: 'Phosphor', version: '1.0.0', previousPackId: null } }); render(<ThemeKeepBar />); return screen.getByTestId('theme-keep-bar'); } },
   ],
   'packages/canvas/src/settings/DeleteImpactDialog.tsx': [
     { name: 'describing the delete', marksItself: false, show: () => { render(<DeleteImpactDialog target={{ kind: 'flow', id: 'f1', name: 'Draft', permanent: true }} client={null} onCancel={vi.fn()} onConfirm={vi.fn(() => Promise.resolve())} />); return screen.getByTestId('delete-impact-dialog'); } },
@@ -382,5 +431,46 @@ describe('the plugin notices start on Cancel and arm late (§4.3)', () => {
     fireEvent.click(confirm);
     await flush();
     expect(client.applyUpdate).toHaveBeenCalledWith('a', { apply: true, approved_review_hash: 'rh2', expected_pin: { kind: 'commit', commit: 'b' } });
+  });
+
+  it('the theme install notice starts on Cancel, arms late on preview, and re-arms on a new notice hash', async () => {
+    vi.useFakeTimers();
+    const client = fakeThemes();
+    useThemePackStore.setState({
+      preview: { source: { kind: 'folder', path: '/t/p' }, preview: THEME_PREVIEW },
+      previewing: false,
+      failure: null,
+    });
+    render(<ThemeInstallBody open client={client} onCancel={vi.fn()} onInstalled={vi.fn()} />);
+    expect(document.activeElement).toBe(screen.getByTestId('theme-install-cancel'));
+
+    const confirm = screen.getByTestId('theme-install-confirm');
+    fireEvent.click(confirm);
+    wait(ARMED_CONFIRM_DELAY_MS - 1);
+    fireEvent.click(confirm);
+    await flush();
+    expect(client.install).not.toHaveBeenCalled();
+
+    wait(1);
+    // A new notice_hash disarms and requires another full 800 ms wait.
+    act(() => {
+      useThemePackStore.setState({
+        preview: {
+          source: { kind: 'folder', path: '/t/p' },
+          preview: { ...THEME_PREVIEW, notice: { ...THEME_PREVIEW.notice, notice_hash: 'nh-2' } },
+        },
+      });
+    });
+    fireEvent.click(screen.getByTestId('theme-install-confirm'));
+    await flush();
+    expect(client.install).not.toHaveBeenCalled();
+
+    wait(ARMED_CONFIRM_DELAY_MS);
+    fireEvent.click(screen.getByTestId('theme-install-confirm'));
+    await flush();
+    expect(client.install).toHaveBeenCalledWith({
+      source: { kind: 'folder', path: '/t/p' },
+      confirmed_notice_hash: 'nh-2',
+    });
   });
 });

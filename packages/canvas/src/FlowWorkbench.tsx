@@ -94,6 +94,7 @@ import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
 import { SafeThemeBanner } from './settings/SafeThemeBanner';
+import { ThemeKeepBar } from './settings/ThemeKeepBar';
 import { useThemesClient } from './settings/ThemePackProvider';
 import { enterSafeTheme } from './settings/themeRuntimeHost';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
@@ -1427,6 +1428,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           main={
             <>
             <SafeThemeBanner themesClient={resolvedThemesClient} workerClient={workerClient ?? null} />
+            <ThemeKeepBar themesClient={resolvedThemesClient} workerClient={workerClient ?? null} />
               <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />

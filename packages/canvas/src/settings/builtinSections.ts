@@ -103,7 +103,9 @@ export const personalSectionPlugin: SettingsSectionPlugin = {
 
 /** The rows of Appearance the search finds. */
 export const APPEARANCE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
-  { id: 'theme', get label() { return L('settings.entry.theme'); }, keywords: ['dark', 'light', 'color', 'mode'] },
+  { id: 'theme', get label() { return L('settings.entry.theme'); }, keywords: ['pack', 'look', 'skin', 'install'] },
+  { id: 'mode', get label() { return L('settings.entry.mode'); }, keywords: ['dark', 'light', 'color', 'system'] },
+  { id: 'effects', get label() { return L('settings.entry.effects'); }, keywords: ['blur', 'glow', 'backdrop', 'reduced', 'auto', 'full'] },
   { id: 'density', get label() { return L('settings.entry.density'); }, keywords: ['compact', 'comfortable', 'spacing'] },
   { id: 'motion', get label() { return L('settings.entry.motion'); }, keywords: ['animation', 'reduced motion', 'reduce'] },
 ];
