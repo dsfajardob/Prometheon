@@ -15,6 +15,7 @@ import type {
   ThemeProtectedLevel,
   ThemeSlotName,
 } from '@prometheon/contracts';
+import { useSuspendRawCss } from './runtime';
 
 const ProtectedLevelContext = createContext<ThemeProtectedLevel | null>(null);
 
@@ -101,12 +102,28 @@ function marked(props: ProtectedProps, level: ThemeProtectedLevel): ReactElement
  * </Protected>
  * ```
  */
-export function Protected(props: ProtectedProps): ReactElement {
+export function Protected(props: ProtectedProps): ReactElement | null {
   const outer = useContext(ProtectedLevelContext);
   const level = stricter(outer, props.level);
+  // Raw CSS and a locked surface are never in the page at the same time (§4.6). Guarded surfaces
+  // that sit inside a page (error banners, field errors, review gates, strips) do not suspend it.
+  const rawCssReady = useSuspendRawCss(level === 'locked');
+  if (!rawCssReady) {
+    return null;
+  }
   return (
     <ProtectedLevelContext.Provider value={level}>{marked(props, level)}</ProtectedLevelContext.Provider>
   );
+}
+
+/**
+ * Resets the React protection context to `null` for a scoped `ThemePreviewProvider` subtree
+ * (APPEARANCE-02 follow-up). Active-pack `CompileScope::Root` CSS rules remain blocked by any
+ * enclosing `[data-protected="locked"]` DOM attribute while previewed specimen controls receive
+ * the previewed pack's runtime slots, icons, graph and terminal values.
+ */
+export function ResetProtectedLevel(props: { readonly children: ReactNode }): ReactElement {
+  return <ProtectedLevelContext.Provider value={null}>{props.children}</ProtectedLevelContext.Provider>;
 }
 
 /** The level of the nearest protected surface around the caller, or `null` outside one. */
