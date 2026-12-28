@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { MarkerType } from '@xyflow/react';
 import type { Edge } from '@xyflow/react';
 import type {
   FlowConfigFile, FlowId, FlowNode, HandoverRecord, PortSpec, Session, SessionId, SessionPipelineNodeSummary, SessionPipelineResponse, SessionStatus,
@@ -7,6 +6,8 @@ import type {
 import { composeExpandedPipeline, turnRoundFlowEngine, useSessionStore } from '@prometheon/domain';
 import type { ExpandedPipeline, TurnBoxLayout } from '@prometheon/domain';
 import type { SubFlowFrameBox, SubFlowFrameFlowNode, SubFlowFrameNodeProps } from '@prometheon/nodes';
+import { BASE_GRAPH_SKIN, edgePaint, strokeProps } from '../flows/graphSkin';
+import type { GraphSkin } from '../flows/graphSkin';
 
 // The session graph with the flows its flow steps run drawn open below their turns:
 // `/pipeline` is read once, then again on the tree's events and every 2 s while a session inside
@@ -133,6 +134,8 @@ export interface NestedLayerInput {
   readonly onOpenSession: (sessionId: SessionId) => void;
   readonly onOpenNode: (open: NestedOpenNode) => void;
   readonly onSelectCard: (sessionId: SessionId, code: string) => void;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin | undefined;
 }
 
 export interface NestedLayer {
@@ -144,7 +147,7 @@ export interface NestedLayer {
 
 /** The frames of `composed` placed on the session graph, each drawing the session its step started. */
 export function buildNestedLayer(input: NestedLayerInput): NestedLayer {
-  const { composed, session, pipeline } = input;
+  const { composed, session, pipeline, skin = BASE_GRAPH_SKIN } = input;
   const byId = new Map(composed.nodes.map((n) => [n.id, n]));
   const turnAt = new Map(input.turnNodes.map((t) => [t.id, t.position]));
   const bandY = Math.max(0, ...input.turnNodes.map((t) => t.position.y)) + input.bandGap;
@@ -215,8 +218,7 @@ export function buildNestedLayer(input: NestedLayerInput): NestedLayer {
       },
     };
     frames.push({ id: n.id, type: 'prometheon-subflow-frame', position: { x: n.position.x + at.dx, y: n.position.y + at.dy }, data, zIndex: FRAME_Z + n.zIndex, draggable: false, selectable: false });
-    const dashed = { stroke: 'var(--edge-internal)', strokeWidth: 1.5, strokeDasharray: '5 5' };
-    if (turnNodeId !== undefined) edges.push({ id: `nested-in-${n.id}`, type: 'smoothstep', source: turnNodeId, sourceHandle: 'loop-out', target: n.id, targetHandle: 'in', style: dashed });
+    if (turnNodeId !== undefined) edges.push({ id: `nested-in-${n.id}`, type: 'smoothstep', source: turnNodeId, sourceHandle: 'loop-out', target: n.id, targetHandle: 'in', style: strokeProps(skin.session.nestedIn) });
     const back = n.frameId ?? turnNodeId;
     if (mine?.handover != null && back !== undefined) {
       const id = `nested-out-${n.id}`;
@@ -224,7 +226,7 @@ export function buildNestedLayer(input: NestedLayerInput): NestedLayer {
       edges.push({
         id, type: 'smoothstep', source: n.id, sourceHandle: 'out', target: back, targetHandle: n.frameId === null ? 'loop-in' : 'handover-in', label: 'Handover',
         className: 'cursor-pointer', interactionWidth: 18, ariaLabel: 'Open the handover', zIndex: FRAME_Z + n.zIndex + 1,
-        style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 }, markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--edge-default)', width: 14, height: 14 },
+        ...edgePaint(skin.session.nestedOut),
       });
     }
   }

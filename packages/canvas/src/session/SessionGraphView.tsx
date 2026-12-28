@@ -89,8 +89,18 @@ import {
   formatTurnStatusLabel,
 } from './sessionFormatters';
 import { motionDuration } from '../settings/applySettings';
-import { BASE_GRAPH_SKIN, edgeLabelProps, edgePaint, strokeProps, useGraphSkin } from '../flows/graphSkin';
+import {
+  BASE_GRAPH_SKIN,
+  edgeLabelProps,
+  edgePaint,
+  resolveEdgeStatePaint,
+  resolvedEdgePaintProps,
+  strokeProps,
+  useGraphSkin,
+} from '../flows/graphSkin';
 import type { GraphSkin } from '../flows/graphSkin';
+import { FLOW_EDGE_RENDERERS } from '../flows/FlowEdgeRenderers';
+import type { ThemeEdgeState } from '@prometheon/contracts';
 
 const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
 const LazyNodeInspectorDrawer = lazy(() => import('@prometheon/inspectors/drawer').then((m) => ({ default: m.NodeInspectorDrawer })));
@@ -1646,7 +1656,9 @@ export function buildSessionGraphTopology(params: {
     data: { terminalKind: 'start' },
   });
 
+  const sliceNodeId = selectedTurnId === null ? null : `graph-turn-${selectedTurnId}`;
   let prevSourceId = 'graph-start';
+  let prevTurn: SessionTurn | undefined;
 
   session.turns.forEach((turn, idx) => {
     const row = Math.floor(idx / TURNS_PER_ROW);
@@ -1728,6 +1740,21 @@ export function buildSessionGraphTopology(params: {
       },
     });
 
+    const stepEdgeStates: ThemeEdgeState[] = [];
+    const hasRunThrough =
+      prevTurn === undefined
+        ? turn.status !== 'Pending' && turn.status !== 'Skipped'
+        : prevTurn.status === 'Done';
+    if (hasRunThrough) stepEdgeStates.push('ran');
+    if (sliceNodeId !== null && (prevSourceId === sliceNodeId || turnNodeId === sliceNodeId)) {
+      stepEdgeStates.push('selected');
+    }
+    if (turn.status === 'Running') stepEdgeStates.push('running');
+    if (turn.status === 'Failed') stepEdgeStates.push('failed');
+    const stepPaint = skin.isBuiltin
+      ? edgePaint(skin.edges.spine)
+      : resolvedEdgePaintProps(resolveEdgeStatePaint(skin, 'step-order', stepEdgeStates), 14, 'normal');
+
     edges.push({
       id: `edge-${prevSourceId}-${turnNodeId}`,
       type: 'smoothstep',
@@ -1735,7 +1762,9 @@ export function buildSessionGraphTopology(params: {
       sourceHandle: 'out',
       target: turnNodeId,
       targetHandle: 'in',
-      ...edgePaint(skin.edges.spine),
+      ...(!skin.isBuiltin && turn.status === 'Running' ? { className: 'prometheon-edge-executing' } : {}),
+      ...(!skin.isBuiltin ? { data: { themeEdgeKind: 'step-order', edgeStates: stepEdgeStates } } : {}),
+      ...stepPaint,
     });
 
     if (
@@ -1766,6 +1795,7 @@ export function buildSessionGraphTopology(params: {
     }
 
     prevSourceId = turnNodeId;
+    prevTurn = turn;
   });
 
   if (showTalkLines && activeEdgeLinks.length > 0) {
@@ -1825,6 +1855,13 @@ export function buildSessionGraphTopology(params: {
     style: TRANSPARENT_NODE_STYLE,
     data: { terminalKind: 'end' },
   });
+  const endEdgeStates: ThemeEdgeState[] = [];
+  if (prevTurn !== undefined && prevTurn.status === 'Done') endEdgeStates.push('ran');
+  if (sliceNodeId !== null && prevSourceId === sliceNodeId) endEdgeStates.push('selected');
+  const endPaint = skin.isBuiltin
+    ? edgePaint(skin.edges.spineEnd)
+    : resolvedEdgePaintProps(resolveEdgeStatePaint(skin, 'step-order', endEdgeStates), 14, 'end');
+
   edges.push({
     id: `edge-${prevSourceId}-graph-end`,
     type: 'smoothstep',
@@ -1832,15 +1869,16 @@ export function buildSessionGraphTopology(params: {
     sourceHandle: 'out',
     target: 'graph-end',
     targetHandle: 'in',
-    ...edgePaint(skin.edges.spineEnd),
+    ...(!skin.isBuiltin ? { data: { themeEdgeKind: 'step-order', edgeStates: endEdgeStates } } : {}),
+    ...endPaint,
   });
 
   // The graph stays the same for every selection: the selected turn's slice (its node and the
   // flow edges into and out of it) is only drawn in the active edge colour.
-  const sliceNodeId = selectedTurnId === null ? null : `graph-turn-${selectedTurnId}`;
   const styledEdges = edges.map((edge) =>
     sliceNodeId === null ||
     edge.id.startsWith('talk-') ||
+    (!skin.isBuiltin && edge.id !== 'edge-loop-next-round') ||
     (edge.source !== sliceNodeId && edge.target !== sliceNodeId)
       ? edge
       : { ...edge, style: { ...edge.style, ...strokeProps(skin.session.slice) } },
@@ -2004,11 +2042,14 @@ function SessionGraphCanvasInner(props: {
   const { t } = useI18n();
   const activeConsultEdgeIds = topology.edges.filter((e) => e.id.startsWith('talk-') && e.animated === true).map((e) => e.id).join(',');
 
+  const canvasBgClass =
+    graphSkin.backgroundMeta.pattern === 'transparent' ? 'bg-transparent' : 'bg-canvas';
+
   return (
     <div
       data-testid="session-graph-canvas"
       data-active-consult-edges={activeConsultEdgeIds}
-      className="relative h-[clamp(480px,60vh,760px)] min-h-[480px] w-full overflow-hidden rounded-lg border border-border bg-canvas"
+      className={`relative h-[clamp(480px,60vh,760px)] min-h-[480px] w-full overflow-hidden rounded-lg border border-border ${canvasBgClass}`}
     >
       <div
         data-testid="session-graph-hud"
@@ -2156,6 +2197,8 @@ function SessionGraphCanvasInner(props: {
           nodes={nodes}
           edges={edges}
           nodeTypes={GRAPH_NODE_TYPES}
+          edgeTypes={FLOW_EDGE_RENDERERS}
+          data-port-shape={graphSkin.ports.shape}
           onNodesChange={handleNodesChange}
           onMove={handleViewportMove}
           onEdgeClick={(_event, edge) => { onEdgeClick?.(edge.id); }}
@@ -2568,7 +2611,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     onOpenSession: (sessionId) => { setNestedOpen({ kind: 'session', sessionId }); },
     onOpenNode: (open) => { setNestedOpen({ kind: 'node', ...open }); },
     onSelectCard: (owner, code) => { useSessionStore.getState().focusBoardCard(owner, code); },
-  })), [tree, session, pipeline, topology.nodes, cardFocus]);
+    skin: graphSkin,
+  })), [tree, session, pipeline, topology.nodes, cardFocus, graphSkin]);
   const frameAssetCounts = useMemo<ReadonlyMap<string, number>>(
     () => (tree === null || pipeline === null || treeAssets.length === 0 ? EMPTY_FRAME_COUNTS : countFrameAssets(tree, session.id, pipeline, cardFocus, treeAssets)),
     [tree, session.id, pipeline, cardFocus, treeAssets],

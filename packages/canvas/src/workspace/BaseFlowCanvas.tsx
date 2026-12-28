@@ -30,6 +30,7 @@ import {
   useGraphSkin,
 } from '../flows/graphSkin';
 import type { GraphSkin } from '../flows/graphSkin';
+import { FLOW_EDGE_RENDERERS } from '../flows/FlowEdgeRenderers';
 import { resolveOutputSinkPreview } from './shared';
 
 export type BaseFlowCanvasNode =
@@ -372,14 +373,19 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
   );
   const edges = useMemo<Edge[]>(() => [...topology.edges], [topology.edges]);
 
+  const bgSurfaceClass =
+    graphSkin.backgroundMeta.pattern === 'transparent'
+      ? 'bg-transparent'
+      : 'bg-canvas';
+
   return (
     <div
       data-testid="base-flow-canvas"
       data-flow-template-id={flowView.template.id}
       className={
         className !== undefined && className.length > 0
-          ? `relative h-[430px] w-full overflow-hidden rounded-lg border border-border bg-canvas ${className}`
-          : 'relative h-[430px] w-full overflow-hidden rounded-lg border border-border bg-canvas'
+          ? `relative h-[430px] w-full overflow-hidden rounded-lg border border-border ${bgSurfaceClass} ${className}`
+          : `relative h-[430px] w-full overflow-hidden rounded-lg border border-border ${bgSurfaceClass}`
       }
     >
       <ReactFlow<BaseFlowCanvasNode>
@@ -387,6 +393,8 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         nodes={nodes}
         edges={edges}
         nodeTypes={BASE_FLOW_NODE_TYPES}
+        edgeTypes={FLOW_EDGE_RENDERERS}
+        data-port-shape={graphSkin.ports.shape}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable={false}
