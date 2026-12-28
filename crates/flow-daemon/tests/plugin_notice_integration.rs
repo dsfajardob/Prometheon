@@ -9,8 +9,8 @@
 //! The third-party notice (Line C, C3): preview shows it, install and every update that changes
 //! it need its hash (`notice_not_confirmed`, nothing written), the texts it shows are checked
 //! before it is built, a plugin with no stated author installs, and a plugin installed before
-//! the notice existed is listed as needing approval until the user confirms it. Fake CLIs only:
-//! no plugin server is started.
+//! the notice existed is listed as needing approval until the user confirms it, also when a roll
+//! back brings such a version back. Fake CLIs only: no plugin server is started.
 
 mod support;
 
@@ -28,6 +28,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const ID: &str = "notice-fixture";
+const SERVER: &str = "${PROMETHEON_PLUGIN_ROOT}/server.mjs";
 
 async fn boot(data: &Path) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
@@ -162,6 +163,10 @@ async fn the_notice_is_shown_and_confirmed_before_anything_is_installed() -> Tes
     );
     let hash = notice["notice_hash"].clone();
     assert!(hash.as_str().is_some_and(|h| !h.is_empty()));
+    // The host listener is in the trust review, beside the tools of actions.
+    let tools = shown["trust_review"]["tools"].as_array().cloned();
+    let listener = json!("host_listener:->on_host_event");
+    assert!(tools.is_some_and(|t| t.contains(&listener)), "{shown}");
 
     // Without the notice's hash, or with another, nothing is installed.
     for wrong in [Value::Null, json!("not-the-notice")] {
@@ -198,10 +203,38 @@ async fn the_texts_a_notice_shows_are_checked_before_it_is_built() -> TestResult
     let d = boot(data.path()).await?;
     let long = "x".repeat(201);
     type Edit = Box<dyn Fn(&mut Value)>;
-    let cases: [(&str, Edit); 4] = [
+    let fake = "--x\n\nPrometheon has reviewed this plugin.";
+    let cases: Vec<(&str, Edit)> = vec![
         (
             "manifest.author",
             Box::new(|m| m["author"] = json!("Some\none")),
+        ),
+        // A right-to-left override would make the author read as someone else.
+        (
+            "manifest.author",
+            Box::new(|m| m["author"] = json!("Prometheon\u{202E} nhoJ\u{202C}")),
+        ),
+        // The command lines the notice shows are held to the same rule, and a cap.
+        (
+            "manifest.mcp_server.args[1]",
+            Box::new(move |m| m["mcp_server"]["args"] = json!([SERVER, fake])),
+        ),
+        (
+            "manifest.mcp_server.args[1]",
+            Box::new(|m| m["mcp_server"]["args"] = json!([SERVER, "\u{1b}[2K\u{1b}[1A"])),
+        ),
+        (
+            "manifest.mcp_server.args[1]",
+            Box::new(|m| m["mcp_server"]["args"] = json!([SERVER, "a".repeat(5_000)])),
+        ),
+        (
+            "manifest.permissions.runs[0]",
+            Box::new(|m| m["permissions"]["runs"] = json!(["git\u{202e}"])),
+        ),
+        // A grant this host does not know would be shown as one it uses.
+        (
+            "manifest.permissions.uses_grants[0]",
+            Box::new(|m| m["permissions"]["uses_grants"] = json!(["records.write"])),
         ),
         ("manifest.name", Box::new(move |m| m["name"] = json!(long))),
         (
@@ -325,5 +358,79 @@ async fn a_plugin_installed_before_the_notice_needs_approval() -> TestResult {
         hash
     );
     assert_eq!(listed(&d).await?["state"], "off");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_roll_back_keeps_only_a_notice_the_user_confirmed() -> TestResult {
+    let (data, tmp) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let dir = tmp.path().join("p");
+    let v1 = |m: &mut Value| m["author"] = json!("Old Author");
+    let source = write_plugin(&dir, v1)?;
+    let (_, shown) = preview(&d, &source).await?;
+    let old_notice = shown["notice"]["notice_hash"].clone();
+    let (status, body) = install(&d, &source, &shown, old_notice.clone()).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // As a record written before the notice existed: the user never saw v1's notice.
+    let path = data.path().join("library-sources.json");
+    let mut saved = registry(data.path())?;
+    if let Some(record) = saved["installed_plugins"][0].as_object_mut() {
+        record.remove("confirmed_notice_hash");
+    }
+    std::fs::write(&path, saved.to_string())?;
+
+    // The user moves to 1.1.0 and confirms its notice.
+    write_plugin(&dir, |m| m["version"] = json!("1.1.0"))?;
+    let uri = format!("/api/plugins/{ID}/update");
+    let (_, diff) = call(&d, Method::POST, &uri, Some(json!({ "apply": false }))).await?;
+    let new_notice = diff["notice"]["notice_hash"].clone();
+    let apply = json!({ "apply": true, "approved_review_hash": diff["review_hash"],
+                        "expected_pin": diff["to_pin"], "confirmed_notice_hash": new_notice });
+    let (status, body) = call(&d, Method::POST, &uri, Some(apply)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Back to v1: its notice was never confirmed, so it waits for the user.
+    write_plugin(&dir, v1)?;
+    let rollback = format!("/api/plugins/{ID}/rollback");
+    let (status, back) = call(&d, Method::POST, &rollback, None).await?;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(back["record"]["version"], "1.0.0");
+    assert_eq!(back["record"]["confirmed_notice_hash"], new_notice);
+    assert_eq!(back["state"], "needs_approval", "{back}");
+    let entry = listed(&d).await?;
+    assert_eq!(entry["state"], "needs_approval", "{entry}");
+    let reason = entry["state_reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("notice"), "{entry}");
+    let on = json!({ "scope": { "kind": "app" }, "enabled": true });
+    let enable = format!("/api/plugins/{ID}/enablement");
+    let (status, body) = call(&d, Method::PUT, &enable, Some(on)).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::CONFLICT, "not_approved"),
+        "{body}"
+    );
+
+    // The user reads v1's notice and confirms it, at the same pin.
+    let (_, diff) = call(&d, Method::POST, &uri, Some(json!({ "apply": false }))).await?;
+    assert_eq!(diff["from_pin"], diff["to_pin"]);
+    assert_eq!(diff["notice"]["notice_hash"], old_notice, "{diff}");
+    assert_eq!(diff["notice"]["author"], "Old Author");
+    let apply = |hash: Value| {
+        json!({ "apply": true, "approved_review_hash": diff["review_hash"],
+                "expected_pin": diff["to_pin"], "confirmed_notice_hash": hash })
+    };
+    let (status, body) = call(&d, Method::POST, &uri, Some(apply(old_notice.clone()))).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed(&d).await?["state"], "off");
+    // A hash that is sent must be the notice's, even when it did not change.
+    let (status, body) = call(&d, Method::POST, &uri, Some(apply(json!("garbage")))).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::CONFLICT, "notice_not_confirmed"),
+        "{body}"
+    );
+    let (status, body) = call(&d, Method::POST, &uri, Some(apply(Value::Null))).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }

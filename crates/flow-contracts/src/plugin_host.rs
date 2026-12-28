@@ -150,14 +150,43 @@ pub struct PluginGrantSetting {
 
 /// Where an answer to a grant holds. A scope of its own, not the scope of turning a plugin on:
 /// a project is named by its id in the app's own list, never by a folder, because the answer
-/// is kept by the app and not in the folder.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// is kept by the app and not in the folder. A key it does not know is refused, so a body that
+/// also names a folder, or an app scope that names a project, never widens an answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginGrantScope {
     /// Every project.
     App,
     /// One project. Its answer wins over the app's, either way.
     Project { project_id: ProjectId },
+}
+
+/// Read by hand: serde ignores unknown keys beside the tag of a unit variant, even with
+/// `deny_unknown_fields`, and `{ "kind": "app", "project_id" }` must not answer for every
+/// project.
+impl<'de> Deserialize<'de> for PluginGrantScope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Kind {
+            App,
+            Project,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            kind: Kind,
+            #[serde(default)]
+            project_id: Option<ProjectId>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match (raw.kind, raw.project_id) {
+            (Kind::App, None) => Ok(Self::App),
+            (Kind::Project, Some(project_id)) => Ok(Self::Project { project_id }),
+            (Kind::App, Some(_)) => Err(serde::de::Error::custom("the app scope names no project")),
+            (Kind::Project, None) => Err(serde::de::Error::missing_field("project_id")),
+        }
+    }
 }
 
 /// `PUT /api/plugins/{id}/grants`: the user's answers at one scope, replacing that scope's
@@ -171,6 +200,7 @@ pub enum PluginGrantScope {
 /// same id starts with none. An update that asks for a new grant has no answer for it; the
 /// answers to grants it no longer asks for are dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
 pub struct SetPluginGrantsRequest {
     pub scope: PluginGrantScope,
     pub grants: Vec<PluginGrantSetting>,
@@ -1143,6 +1173,17 @@ mod tests {
         // The scope of turning a plugin on names a folder and is not a grant scope.
         let by_folder = json!({ "scope": { "kind": "project", "workspace": "/w" }, "grants": [] });
         assert_eq!(round_trip::<SetPluginGrantsRequest>(&by_folder), None);
+        // A key the scope or the request does not know is refused, never dropped: an app
+        // scope that names a project would otherwise answer for every project.
+        for scope in [
+            json!({ "kind": "app", "project_id": "prj_1" }),
+            json!({ "kind": "project", "project_id": "prj_1", "workspace": "/w" }),
+        ] {
+            let body = json!({ "scope": scope, "grants": [] });
+            assert_eq!(round_trip::<SetPluginGrantsRequest>(&body), None, "{body}");
+        }
+        let extra = json!({ "scope": { "kind": "app" }, "grants": [], "project_id": "prj_1" });
+        assert_eq!(round_trip::<SetPluginGrantsRequest>(&extra), None);
     }
 
     fn batch_request() -> Value {

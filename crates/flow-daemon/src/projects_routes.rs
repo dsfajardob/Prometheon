@@ -477,7 +477,12 @@ async fn create_project(
         .unremove_workspace_at(root, trimmed_name, now)
         .await?;
     let entry = match &readded {
-        Some(entry) => entry.clone(),
+        Some(entry) => {
+            // Answers written while it was removed (a grant answered as it was being removed,
+            // or a project forgotten by retention) are not carried back: the user is asked again.
+            drop_grant_answers(&state, &entry.id);
+            entry.clone()
+        }
         None => {
             let entry = WorkspaceListEntry {
                 id: ProjectId::generate(),
@@ -905,7 +910,7 @@ async fn delete_project(
     }
     // A removed project that is added again comes back as itself, so its grant answers go now:
     // the user is asked again (the answers live on the plugins' install records only).
-    crate::library_db::LibraryConfigStore::new(&state.data_dir).drop_project_grants(&project_id)?;
+    drop_grant_answers(&state, &project_id);
     // The entry stays, marked removed: its store is still summed in the consumption dashboard
     // until it is forgotten for good.
     let removed = state
@@ -938,7 +943,7 @@ async fn forget_project(
     crate::retention::delete_removed_project_branches(&state, &entry).await?;
     // Its plugins' grant answers go with it (also those of a project removed before they were
     // dropped at removal).
-    crate::library_db::LibraryConfigStore::new(&state.data_dir).drop_project_grants(&project_id)?;
+    drop_grant_answers(&state, &project_id);
     if state.db.forget_removed_workspace(&project_id).await? {
         state.workspaces.evict(&entry.root_path).await;
     }
@@ -2661,4 +2666,13 @@ async fn delete_agent(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Drops every plugin's grant answers for the project `id`, kept on the install records only.
+/// Best effort: a registry that cannot be read keeps no project from being removed or added.
+fn drop_grant_answers(state: &AppState, id: &ProjectId) {
+    let store = crate::library_db::LibraryConfigStore::new(&state.data_dir);
+    if let Err(e) = store.drop_project_grants(id) {
+        tracing::warn!(project = %id, error = %e, "the project's plugin grant answers were not dropped");
+    }
 }

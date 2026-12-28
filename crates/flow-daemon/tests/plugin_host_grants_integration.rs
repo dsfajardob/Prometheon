@@ -71,9 +71,8 @@ impl App {
         ))
     }
 
-    /// Writes the fixture plugin asking for `grants` at `version`, and installs or updates it
-    /// with every value its preview showed, the notice's hash included.
-    async fn put_plugin(&self, grants: &[&str], version: &str) -> TestResult<Value> {
+    /// Writes the fixture plugin's folder asking for `grants` at `version`: its source.
+    fn write_plugin(&self, grants: &[&str], version: &str) -> TestResult<Value> {
         let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/plugins/fixture-notes");
         let dest = self.tmp.path().join("plugin");
@@ -85,7 +84,13 @@ impl App {
         manifest["permissions"]["uses_grants"] = json!(grants);
         std::fs::write(dest.join("prometheon-plugin.json"), manifest.to_string())?;
         std::fs::copy(src.join("server.mjs"), dest.join("server.mjs"))?;
-        let source = json!({ "kind": "local_folder", "path": dest });
+        Ok(json!({ "kind": "local_folder", "path": dest }))
+    }
+
+    /// Writes the fixture plugin asking for `grants` at `version`, and installs or updates it
+    /// with every value its preview showed, the notice's hash included.
+    async fn put_plugin(&self, grants: &[&str], version: &str) -> TestResult<Value> {
+        let source = self.write_plugin(grants, version)?;
         let (_, list) = self.call(Method::GET, "/api/plugins", None).await?;
         let installed = (list["installed"].as_array().into_iter().flatten())
             .any(|e| e["manifest"]["plugin_id"] == ID);
@@ -225,6 +230,16 @@ async fn grants_are_answered_per_scope_and_kept_on_the_install_record_only() -> 
     let folder = json!({ "kind": "project", "workspace": one_ws });
     let (status, body) = a.answer(folder, json!([yes("runs.start")])).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A key the scope does not know is refused, never dropped: a project body that also names
+    // a folder, and an app body that names a project (which would answer for every project).
+    for scope in [
+        json!({ "kind": "project", "project_id": one, "workspace": one_ws }),
+        json!({ "kind": "app", "project_id": one }),
+    ] {
+        let (status, body) = a.answer(scope, json!([yes("records.read")])).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["fields"][0]["field"], "body", "{body}");
+    }
     let (status, body) = a.answer(app(), json!([yes("definitions.propose")])).await?;
     assert_eq!(
         (status, refusal(&body)),
@@ -253,6 +268,24 @@ async fn grants_are_answered_per_scope_and_kept_on_the_install_record_only() -> 
     let view = a.grants(Some(&two)).await?;
     assert_eq!(view["project"], json!([]));
     assert_eq!(view["effective"], json!(["runs.start"]));
+
+    // The list words the grants of the manifest the user reviewed: one edited on disk since
+    // asks for nothing more until it is approved again.
+    a.write_plugin(
+        &["runs.start", "records.read", "definitions.propose"],
+        "1.0.0",
+    )?;
+    let (_, list) = a.call(Method::GET, "/api/plugins", None).await?;
+    let entry = (list["installed"].as_array().into_iter().flatten())
+        .find(|e| e["manifest"]["plugin_id"] == ID)
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(entry["state"], "needs_approval", "{entry}");
+    assert_eq!(
+        entry["grants"]["requested"],
+        json!(["runs.start", "records.read"])
+    );
+    a.write_plugin(&["runs.start", "records.read"], "1.0.0")?;
 
     // An empty list clears a scope's answers.
     let (status, body) = a.answer(project(&one), json!([])).await?;
@@ -300,14 +333,26 @@ async fn uninstall_update_and_forgetting_a_project_drop_answers() -> TestResult 
 
     // Removing a project drops its answers (a removed project added again comes back as
     // itself), and so does forgetting one.
-    let uri = format!("/api/projects/{two}");
-    let (status, body) = a.call(Method::DELETE, &uri, None).await?;
+    let remove = format!("/api/projects/{two}");
+    let (status, body) = a.call(Method::DELETE, &remove, None).await?;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(a.record()?["project_grants"].get(&two).is_none());
+    // Answers left on a removed project (a grant answered while it was being removed) do not
+    // come back with it when its folder is added again, nor stay once it is forgotten.
     let path = a.data.path().join("library-sources.json");
-    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-    saved["installed_plugins"][0]["project_grants"][&two] = json!([yes("runs.start")]);
-    std::fs::write(&path, saved.to_string())?;
+    let leave_answers = || -> TestResult {
+        let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        saved["installed_plugins"][0]["project_grants"][&two] = json!([yes("runs.start")]);
+        std::fs::write(&path, saved.to_string())?;
+        Ok(())
+    };
+    leave_answers()?;
+    let (again, _) = a.project("two").await?;
+    assert_eq!(again, two, "the folder comes back as itself");
+    assert!(a.record()?["project_grants"].get(&two).is_none());
+    let (status, body) = a.call(Method::DELETE, &remove, None).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    leave_answers()?;
     let uri = format!("/api/projects/{two}/forget");
     let (status, body) = a.call(Method::POST, &uri, None).await?;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");

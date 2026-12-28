@@ -657,7 +657,11 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> Pl
         name: name.clone(),
         is_set: std::env::var_os(name).is_some_and(|v| !v.is_empty()),
     });
-    let requested = requested_host_grants(&p.manifest);
+    // The grants of the manifest the user reviewed, not of the files as they are now.
+    let requested = (record.as_ref()).map_or_else(
+        || requested_host_grants(&p.manifest),
+        record_requested_grants,
+    );
     let grants =
         (!requested.is_empty()).then(|| plugin_grants_view(requested, record.as_ref(), None));
     PluginListEntry {
@@ -1744,7 +1748,7 @@ async fn put_grants(
             Ok(Json(plugin_grants_view(requested, Some(&record), project)))
         }
         GrantsWrite::NotRequested(grant) => {
-            let detail = format!("The plugin does not ask for {grant}, so it cannot be given.");
+            let detail = format!("The plugin does not ask for {grant}, so it takes no answer.");
             let refusal = PluginRefusal::GrantNotRequested { grant };
             Err(refused(StatusCode::UNPROCESSABLE_ENTITY, &detail, refusal))
         }
@@ -1898,7 +1902,12 @@ async fn update_plugin(
             PluginRefusal::ReviewChanged,
         ));
     }
-    if !notice_current && req.confirmed_notice_hash.as_ref() != Some(&notice.notice_hash) {
+    // A hash that is sent must be the notice as it is now, even when it did not change.
+    let confirmed = match &req.confirmed_notice_hash {
+        Some(hash) => *hash == notice.notice_hash,
+        None => notice_current,
+    };
+    if !confirmed {
         return Err(notice_not_confirmed());
     }
     let current = matches!(&record.approval,
@@ -1957,10 +1966,10 @@ async fn rollback_plugin(
     ensure_unused(&st, &id, gone, false)
         .await
         .map_err(spec_err)?;
-    // The earlier version's notice was confirmed when the user moved to it, unless the plugin
-    // was installed before the notice existed and never confirmed one.
-    let confirmed = (record.confirmed_notice_hash.is_some())
-        .then(|| plugin_third_party_notice(&p.manifest, &p.review).notice_hash);
+    // Only a notice the user confirmed is kept as confirmed: the one of the version left. The
+    // earlier version, whose notice may never have been shown (installed before the notice
+    // existed), waits for the user unless its notice is that same one.
+    let confirmed = record.confirmed_notice_hash.clone();
     let next = switch(&store, &record, &p, previous, confirmed)?;
     reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
