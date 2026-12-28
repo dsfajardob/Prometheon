@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "extreme",
+  "name": "Extreme",
+  "description": "Every bounded value at its limit, the largest type, and every slot on its last alternative.",
+  "version": "1.0.0",
+  "author": "Prometheon tests",
+  "core": {
+    "min": "0.1.0"
+  },
+  "contract": 1,
+  "modes": [
+    "light",
+    "dark"
+  ],
+  "theme": "theme.json",
+  "touches": [
+    "tokens",
+    "fonts",
+    "parts",
+    "layout",
+    "graph",
+    "terminal",
+    "images",
+    "sounds"
+  ],
+  "assets": [
+    {
+      "id": "extreme-sheet",
+      "kind": "image",
+      "file": "assets/extreme-sheet.png"
+    },
+    {
+      "id": "extreme-chime",
+      "kind": "sound",
+      "file": "assets/extreme-chime.wav"
+    }
+  ]
+}

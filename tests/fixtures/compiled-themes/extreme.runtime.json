@@ -1,0 +1,226 @@
+{
+  "slots": {
+    "annotations": "on",
+    "annotations.max-per-view": 3,
+    "avatar.model": "monogram",
+    "brand.model": "wordmark",
+    "command.model": "line",
+    "dialog.placement": "top",
+    "dock.labels": "none",
+    "glass.max": 8,
+    "graph.loop.route": "under",
+    "group.header": "legend",
+    "hero.art": "sprite",
+    "home.layout": "hero",
+    "home.sessions": "tiles",
+    "hud.align": "end",
+    "hud.position": "top",
+    "inspector.side": "left",
+    "kbd.hints": "actions",
+    "list.hotkeys": "numbered",
+    "meter.critical-zone": 0.3,
+    "meter.good-zone": 0.5,
+    "meter.low-zone": 0.5,
+    "meter.quota": "numeral",
+    "meter.turns": "segments",
+    "nav.model": "dock",
+    "nav.side": "right",
+    "node.card": "banner",
+    "node.ports": "foot",
+    "page.width": "full",
+    "palette.model": "floating",
+    "palette.side": "right",
+    "status.glyph": "block",
+    "status.label": "always",
+    "tiles.columns": 4,
+    "toast.corner": "bottom-center",
+    "voice.hero": "count-sentence",
+    "voice.output": "sentence"
+  },
+  "annotations": [
+    "empty.agents",
+    "empty.board",
+    "empty.flows",
+    "empty.needs-you",
+    "empty.outputs",
+    "empty.sessions",
+    "flow.loop",
+    "home.live",
+    "live.streaming",
+    "quota.halfway",
+    "quota.lowest",
+    "turns.halfway",
+    "turns.nearly-done",
+    "turns.started"
+  ],
+  "graph": {
+    "background": {
+      "gap": 48,
+      "pattern": "grid",
+      "size": 4
+    },
+    "charts": {
+      "fills": [
+        "solid",
+        "hatch",
+        "dots",
+        "cross",
+        "rows",
+        "outline"
+      ],
+      "series": [
+        "var(--primary)",
+        "var(--status-running)",
+        "var(--status-success)",
+        "var(--status-warning)",
+        "var(--status-error)",
+        "var(--status-accent)"
+      ]
+    },
+    "edges": {
+      "all": {
+        "arrow": {
+          "color": "var(--primary)",
+          "shape": "block"
+        },
+        "cap": "round",
+        "casing": {
+          "color": "var(--border)",
+          "width": 12
+        },
+        "crisp": true,
+        "dash": [
+          32,
+          32,
+          32,
+          32
+        ],
+        "glow": {
+          "color": "color-mix(in oklab, var(--primary) 50%, transparent)",
+          "radius": 16
+        },
+        "march": 4000,
+        "opacity": 0.25,
+        "path": {
+          "kind": "cable",
+          "per_dx": 0.4,
+          "sag": 120
+        },
+        "running": {
+          "march": "none",
+          "width": 8
+        },
+        "width": 8
+      },
+      "handoff": {
+        "path": {
+          "base": "bezier",
+          "kind": "sketch",
+          "pressure": 1,
+          "wobble": 3
+        }
+      },
+      "step-order": {
+        "arrow": "none",
+        "path": {
+          "kind": "step",
+          "radius": 16
+        }
+      }
+    },
+    "ports": {
+      "lit": "edge",
+      "shape": "socket"
+    }
+  },
+  "terminal": {
+    "blink": true,
+    "colors": {
+      "dark": {
+        "ansi": [
+          "#2e3436",
+          "#fb7185",
+          "#34d399",
+          "#fbbf24",
+          "#3465a4",
+          "#75507b",
+          "#38bdf8",
+          "#d3d7cf",
+          "#555753",
+          "#fda4af",
+          "#6ee7b7",
+          "#fcd34d",
+          "#729fcf",
+          "#ad7fa8",
+          "#7dd3fc",
+          "#eeeeec"
+        ],
+        "background": "#0c0e13",
+        "cursor": "#0c0e13",
+        "foreground": "#f1f3f7",
+        "scheme": "follow",
+        "selection": "#38bdf83d"
+      },
+      "light": {
+        "ansi": [
+          "#2e3436",
+          "#be123c",
+          "#057a55",
+          "#b45309",
+          "#3465a4",
+          "#75507b",
+          "#0369a1",
+          "#d3d7cf",
+          "#555753",
+          "#e11d48",
+          "#10b981",
+          "#d97706",
+          "#729fcf",
+          "#ad7fa8",
+          "#0284c7",
+          "#eeeeec"
+        ],
+        "background": "#f0f2f5",
+        "cursor": "#f0f2f5",
+        "foreground": "#111318",
+        "scheme": "follow",
+        "selection": "#2563eb33"
+      }
+    },
+    "cursor": "underline",
+    "font": "\"Extreme Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    "font_size": 16,
+    "line_height": 1.8
+  },
+  "art": {
+    "backdrop.app": {
+      "dim": 0.6,
+      "drift": "slow",
+      "drift_image": "extreme-sheet",
+      "drift_seconds": 120,
+      "fit": "tile",
+      "image": {
+        "dark": "extreme-sheet",
+        "light": "extreme-sheet"
+      },
+      "opacity": {
+        "dark": 0,
+        "light": 1
+      },
+      "position": "bottom-right",
+      "rendering": "pixelated"
+    },
+    "hero.home": {
+      "sprite": {
+        "axis": "x",
+        "fps": 24,
+        "frames": 32,
+        "image": "extreme-sheet",
+        "rendering": "pixelated"
+      }
+    }
+  },
+  "sounds": {
+    "notify": "extreme-chime"
+  }
+}
