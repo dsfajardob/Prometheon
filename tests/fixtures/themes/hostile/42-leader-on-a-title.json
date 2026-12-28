@@ -1,0 +1,24 @@
+{
+  "why": "A leader on a part the contract does not name for it.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/page-title/base/leader"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "page-title": {
+          "base": {
+            "leader": "dots"
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

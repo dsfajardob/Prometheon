@@ -1,0 +1,12 @@
+{
+  "why": "A preview that names no listed picture.",
+  "expect": {
+    "code": "invalid_manifest",
+    "field": "preview"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "preview": "nope"
+    }
+  }
+}

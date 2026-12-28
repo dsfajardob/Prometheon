@@ -1,0 +1,40 @@
+{
+  "why": "A drawing in a backdrop, which takes only a picture.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/art/backdrop.app"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "vectors": "vectors.json",
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "vectors.json": {
+      "drawings": {
+        "corner": {
+          "view_box": [
+            0,
+            0,
+            32,
+            32
+          ],
+          "paths": [
+            {
+              "d": "M0 0 H32"
+            }
+          ]
+        }
+      }
+    },
+    "theme.json": {
+      "art": {
+        "backdrop.app": {
+          "vector": "corner"
+        }
+      }
+    }
+  }
+}

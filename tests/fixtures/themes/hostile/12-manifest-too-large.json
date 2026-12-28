@@ -1,0 +1,13 @@
+{
+  "why": "A manifest over its cap.",
+  "expect": {
+    "code": "too_large",
+    "path": "prometheon-theme.json",
+    "unit": "bytes"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "$pad": 17000
+    }
+  }
+}

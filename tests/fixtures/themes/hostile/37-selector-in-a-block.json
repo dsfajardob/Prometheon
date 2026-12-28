@@ -1,0 +1,26 @@
+{
+  "why": "A selector inside a style block; the path shows its place, not its text.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/#0"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "&:hover": {
+              "color": "{color.primary}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

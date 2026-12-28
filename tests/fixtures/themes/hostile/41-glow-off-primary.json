@@ -1,0 +1,26 @@
+{
+  "why": "Glow on a button that is not primary.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/glow"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "glow": {
+              "color": "{color.primary}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "why": "A version that is not MAJOR.MINOR.PATCH.",
+  "expect": {
+    "code": "invalid_manifest",
+    "field": "version"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "version": "one"
+    }
+  }
+}

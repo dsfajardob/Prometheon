@@ -1,0 +1,33 @@
+{
+  "why": "A size on a circle, which only an ellipse takes.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/effect/ambient"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "effect": {
+            "ambient": {
+              "kind": "radial",
+              "shape": "circle",
+              "size": [
+                10,
+                10
+              ],
+              "stops": [
+                {
+                  "color": "#fff"
+                },
+                {
+                  "color": "#000"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

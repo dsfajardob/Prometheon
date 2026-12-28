@@ -100,6 +100,8 @@ pub mod sub_runs;
 pub mod subflow_validation;
 pub mod template_instantiate;
 pub mod test_results;
+pub mod theme_contract;
+pub mod theme_pack;
 pub mod theme_raw_css;
 pub mod theme_sketch;
 pub mod theme_values;

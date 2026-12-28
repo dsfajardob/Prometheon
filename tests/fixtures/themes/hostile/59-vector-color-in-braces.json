@@ -1,0 +1,34 @@
+{
+  "why": "A drawing color written as a token reference.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "vectors.json#/drawings/corner/paths/0/fill"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "vectors": "vectors.json",
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "vectors.json": {
+      "drawings": {
+        "corner": {
+          "view_box": [
+            0,
+            0,
+            32,
+            32
+          ],
+          "paths": [
+            {
+              "d": "M0 0 H32",
+              "fill": "{color.primary}"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

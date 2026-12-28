@@ -1,0 +1,26 @@
+{
+  "why": "A display size on a part without the display flag.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/text/size"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "text": {
+              "size": "display-1"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

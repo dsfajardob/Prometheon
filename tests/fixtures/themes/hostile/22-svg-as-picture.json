@@ -1,0 +1,26 @@
+{
+  "why": "SVG with a script, named .png.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "smoke",
+    "cause": "wrong_format"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": {
+      "$text": "<svg><script>alert(1)</script></svg>"
+    }
+  }
+}

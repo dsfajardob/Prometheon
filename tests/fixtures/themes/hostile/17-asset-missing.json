@@ -1,0 +1,24 @@
+{
+  "why": "A listed asset the pack does not hold.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "smoke",
+    "cause": "missing"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": null
+  }
+}

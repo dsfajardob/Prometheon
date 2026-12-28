@@ -18,7 +18,7 @@
 //! bytes, never the source's.
 //!
 //! The checks every pack kind shares (the core range, file names, manifest texts, the notice
-//! hash) live in `extension_pack`.
+//! hash) live in `extension_pack`, which the theme pack checks (`theme_pack`) use too.
 
 use std::collections::BTreeMap;
 
@@ -32,8 +32,8 @@ use flow_contracts::{
 
 use crate::{
     extension_pack::{
-        PackTextProblem, check_pack_manifest_text, is_safe_pack_file_name, is_windows_device_name,
-        pack_notice_hash, parse_core_version,
+        NOT_A_VERSION, PackTextProblem, check_pack_core_range, check_pack_manifest_text,
+        is_safe_pack_file_name, is_windows_device_name, pack_notice_hash, parse_core_version,
     },
     flow_portability::collect_secret_pattern_hits,
 };
@@ -138,7 +138,7 @@ pub fn validate_language_manifest(
     check_manifest_text("author", &manifest.author)?;
     check_manifest_text("version", &manifest.version)?;
     if parse_core_version(&manifest.version).is_none() {
-        return Err(invalid("version", "It is not MAJOR.MINOR.PATCH."));
+        return Err(invalid("version", NOT_A_VERSION));
     }
     for (field, text) in [
         ("english_name", &manifest.english_name),
@@ -149,15 +149,7 @@ pub fn validate_language_manifest(
             check_manifest_text(field, text)?;
         }
     }
-    let min = parse_core_version(&manifest.core.min)
-        .ok_or_else(|| invalid("core.min", "It is not MAJOR.MINOR.PATCH."))?;
-    if let Some(max) = &manifest.core.max {
-        let max = parse_core_version(max)
-            .ok_or_else(|| invalid("core.max", "It is not MAJOR.MINOR.PATCH."))?;
-        if max < min {
-            return Err(invalid("core.max", "It is older than core.min."));
-        }
-    }
+    check_pack_core_range(&manifest.core).map_err(|(field, reason)| invalid(field, reason))?;
     secret_in("catalog", &manifest.catalog)?;
     if !is_safe_pack_file_name(&manifest.catalog, "json") {
         return Err(invalid(

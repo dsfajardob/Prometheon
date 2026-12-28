@@ -1,0 +1,11 @@
+{
+  "why": "The manifest is not JSON.",
+  "expect": {
+    "code": "unreadable"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "$text": "{ not json"
+    }
+  }
+}

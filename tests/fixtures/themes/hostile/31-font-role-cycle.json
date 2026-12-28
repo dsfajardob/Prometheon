@@ -1,0 +1,24 @@
+{
+  "why": "sans set in heading, which is left out and so set in sans.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/font/sans"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "font": {
+            "sans": "{font.heading}"
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "fonts"
+      ]
+    }
+  }
+}

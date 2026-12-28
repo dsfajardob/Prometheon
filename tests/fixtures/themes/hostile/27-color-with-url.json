@@ -1,0 +1,18 @@
+{
+  "why": "A color that calls url().",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/color/primary"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "color": {
+            "primary": "url(x.png)"
+          }
+        }
+      }
+    }
+  }
+}

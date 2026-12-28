@@ -1,0 +1,23 @@
+{
+  "why": "An asset path that climbs out of the pack.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "smoke",
+    "cause": "outside_pack"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "../smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    }
+  }
+}

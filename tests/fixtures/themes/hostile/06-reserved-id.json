@@ -1,0 +1,12 @@
+{
+  "why": "An id the contract reserves.",
+  "expect": {
+    "code": "builtin_theme",
+    "id": "safe"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "id": "safe"
+    }
+  }
+}

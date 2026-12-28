@@ -1,0 +1,24 @@
+{
+  "why": "The sketch path form named alone, without its required base.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/graph/edges/all/path"
+  },
+  "patch": {
+    "theme.json": {
+      "graph": {
+        "edges": {
+          "all": {
+            "path": "sketch"
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "graph"
+      ]
+    }
+  }
+}

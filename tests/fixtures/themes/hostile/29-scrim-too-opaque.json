@@ -1,0 +1,20 @@
+{
+  "why": "A scrim above its alpha bound.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "theme.json#/tokens/shared/color/scrim",
+    "min": 0.2,
+    "max": 0.85
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "color": {
+            "scrim": "oklch(0.1 0 0 / 0.95)"
+          }
+        }
+      }
+    }
+  }
+}

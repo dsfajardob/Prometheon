@@ -1,0 +1,15 @@
+{
+  "why": "core.max older than core.min.",
+  "expect": {
+    "code": "invalid_manifest",
+    "field": "core.max"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "core": {
+        "min": "0.1.0",
+        "max": "0.0.9"
+      }
+    }
+  }
+}

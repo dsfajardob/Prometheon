@@ -1,0 +1,12 @@
+{
+  "why": "An id Windows keeps for a device.",
+  "expect": {
+    "code": "unsafe_id",
+    "id": "con"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "id": "con"
+    }
+  }
+}

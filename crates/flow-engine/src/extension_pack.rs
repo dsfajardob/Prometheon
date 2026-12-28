@@ -152,10 +152,18 @@ impl PackTextProblem {
 /// # Errors
 /// The first [`PackTextProblem`] the text has.
 pub fn check_pack_manifest_text(text: &str) -> Result<(), PackTextProblem> {
+    check_pack_text(text, PACK_MANIFEST_TEXT_MAX_CHARS)
+}
+
+/// As [`check_pack_manifest_text`], for a text with a cap of its own (a theme's description).
+///
+/// # Errors
+/// The first [`PackTextProblem`] the text has.
+pub fn check_pack_text(text: &str, max_chars: usize) -> Result<(), PackTextProblem> {
     if text.trim().is_empty() {
         return Err(PackTextProblem::Empty);
     }
-    if text.chars().count() > PACK_MANIFEST_TEXT_MAX_CHARS {
+    if text.chars().count() > max_chars {
         return Err(PackTextProblem::TooLong);
     }
     if text.chars().any(char::is_control) {
@@ -165,6 +173,27 @@ pub fn check_pack_manifest_text(text: &str) -> Result<(), PackTextProblem> {
         Some(pattern_id) => Err(PackTextProblem::Secret { pattern_id }),
         None => Ok(()),
     }
+}
+
+/// The reason a manifest's version is refused when it is not `MAJOR.MINOR.PATCH`.
+pub const NOT_A_VERSION: &str = "It is not MAJOR.MINOR.PATCH.";
+
+/// Checks the core range of a pack's manifest: both ends `MAJOR.MINOR.PATCH`, and `max` not
+/// older than `min`.
+///
+/// # Errors
+/// The field (`core.min` or `core.max`) and one sentence for a refusal's `reason`.
+pub fn check_pack_core_range(
+    core: &ExtensionCoreRange,
+) -> Result<(), (&'static str, &'static str)> {
+    let min = parse_core_version(&core.min).ok_or(("core.min", NOT_A_VERSION))?;
+    if let Some(max) = &core.max {
+        let max = parse_core_version(max).ok_or(("core.max", NOT_A_VERSION))?;
+        if max < min {
+            return Err(("core.max", "It is older than core.min."));
+        }
+    }
+    Ok(())
 }
 
 /// The hash of a pack's notice: BLAKE3 over a domain that names the kind
@@ -299,6 +328,28 @@ mod tests {
             check_pack_manifest_text(&secret),
             Err(PackTextProblem::Secret { .. })
         ));
+    }
+
+    #[test]
+    fn a_core_range_reads_both_ends_in_order() {
+        assert_eq!(
+            check_pack_core_range(&range("0.1.0", Some("0.2.0"))),
+            Ok(())
+        );
+        assert_eq!(check_pack_core_range(&range("0.1.0", None)), Ok(()));
+        assert_eq!(
+            check_pack_core_range(&range("next", None)),
+            Err(("core.min", NOT_A_VERSION))
+        );
+        assert_eq!(
+            check_pack_core_range(&range("0.2.0", Some("0.1.0"))).map_err(|(f, _)| f),
+            Err("core.max")
+        );
+        assert_eq!(check_pack_text("x".repeat(300).as_str(), 300), Ok(()));
+        assert_eq!(
+            check_pack_text("x".repeat(301).as_str(), 300),
+            Err(PackTextProblem::TooLong)
+        );
     }
 
     #[test]

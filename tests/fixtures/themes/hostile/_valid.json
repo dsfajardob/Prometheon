@@ -1,0 +1,33 @@
+{
+  "why": "The smallest pack that passes: one token. Every hostile pack here is this one with one change.",
+  "files": {
+    "prometheon-theme.json": {
+      "schema_version": 1,
+      "id": "fixture",
+      "name": "Fixture",
+      "version": "1.0.0",
+      "author": "Prometheon tests",
+      "core": {
+        "min": "0.1.0"
+      },
+      "contract": 1,
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "theme": "theme.json",
+      "touches": [
+        "tokens"
+      ]
+    },
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "radius": {
+            "md": 6
+          }
+        }
+      }
+    }
+  }
+}

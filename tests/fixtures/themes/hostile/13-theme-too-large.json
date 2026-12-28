@@ -1,0 +1,14 @@
+{
+  "why": "theme.json over its cap.",
+  "expect": {
+    "code": "too_large",
+    "path": "theme.json",
+    "max": 524288,
+    "unit": "bytes"
+  },
+  "patch": {
+    "theme.json": {
+      "$pad": 530000
+    }
+  }
+}
