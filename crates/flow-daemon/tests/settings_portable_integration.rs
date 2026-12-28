@@ -248,6 +248,18 @@ async fn import_never_turns_raw_theme_css_on() -> TestResult {
     assert_eq!(preview["changed"], json!(["appearance.theme"]), "{preview}");
     assert_eq!(stored().await?, json!({ "theme": "dark" }));
 
+    // A file carrying only `raw_theme_css: true` under appearance refuses it and leaves existing
+    // appearance fields untouched.
+    let (status, preview) = import(json!({ "raw_theme_css": true })).await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["refused"][0]["field"], "appearance.raw_theme_css",
+        "{preview}"
+    );
+    assert_eq!(preview["refused"][0]["code"], "not_imported", "{preview}");
+    assert_eq!(preview["changed"], json!([]), "{preview}");
+    assert_eq!(stored().await?, json!({ "theme": "dark" }));
+
     // Settings turns it on. A file that holds `true` then changes nothing, and one may turn it
     // off.
     let on = json!({ "appearance": { "raw_theme_css": true } });

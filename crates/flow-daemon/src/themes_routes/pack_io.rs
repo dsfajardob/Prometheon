@@ -544,19 +544,7 @@ pub(super) fn raw_css_notice(
     css: &str,
     include_css: bool,
 ) -> ThemeRawCssNotice {
-    let hash = pack_notice_hash(
-        b"prometheon.theme-raw-css-notice.v1",
-        &[
-            manifest.id.as_str().as_bytes(),
-            manifest.version.as_bytes(),
-            css.as_bytes(),
-        ],
-    );
-    ThemeRawCssNotice {
-        bytes: cap_usize(css.len()),
-        notice_hash: hash,
-        css: include_css.then(|| css.to_owned()),
-    }
+    flow_engine::theme_raw_css::raw_css_notice(&manifest.id, &manifest.version, css, include_css)
 }
 
 pub(crate) fn check_and_prepare(

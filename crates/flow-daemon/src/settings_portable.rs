@@ -250,6 +250,9 @@ async fn import_settings(
                 message: "Raw theme CSS is turned on in Settings, never by an imported file."
                     .to_owned(),
             });
+            if value.as_object().is_some_and(Map::is_empty) {
+                continue;
+            }
         }
         accepted.insert(key.clone(), value);
     }

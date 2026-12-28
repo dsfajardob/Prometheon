@@ -141,11 +141,8 @@ pub fn collect_diagnostics_themes(data_dir: &Path) -> DiagnosticsThemes {
         .into_iter()
         .map(|pack| {
             let usable = pack.unusable.is_none();
-            let raw_css_used = raw_css_enabled
-                && usable
-                && pack.raw_css.as_ref().is_some_and(|n| {
-                    pack.record.confirmed_raw_css_notice_hash.as_ref() == Some(&n.notice_hash)
-                });
+            let raw_css_used =
+                raw_css_enabled && pack.report.raw_css.as_ref().is_some_and(|r| r.used);
             DiagnosticThemePackEntry {
                 active: usable && pack.manifest.id == active_pack,
                 id: pack.manifest.id,
