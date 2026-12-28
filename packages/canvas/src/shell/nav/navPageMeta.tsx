@@ -6,6 +6,9 @@ import type { MessageKey } from '@prometheon/ui';
 /** How a navigation lays out its sections: a column (sidebar, rail) or a bar (top bar, dock). */
 export type NavOrientation = 'vertical' | 'horizontal';
 
+/** Where an item's label sits relative to its icon: beside (sidebar, topbar), under (rail, dock), or hidden. */
+export type NavLabelPlacement = 'beside' | 'under' | 'none';
+
 /**
  * What every navigation section is told about where it is drawn. A section holds no width,
  * collapse or resize logic: those belong to the navigation that places it.
@@ -14,6 +17,14 @@ export interface NavSectionProps {
   readonly orientation: NavOrientation;
   /** Icons without labels, as the folded sidebar draws them. */
   readonly compact: boolean;
+  /** Label placement relative to the icon; defaults to `'none'` when `compact`, else `'beside'`. */
+  readonly labels?: NavLabelPlacement | undefined;
+}
+
+/** Resolves effective label placement from `NavSectionProps`. */
+export function resolveNavLabelPlacement(layout: NavSectionProps): NavLabelPlacement {
+  if (layout.labels !== undefined) return layout.labels;
+  return layout.compact ? 'none' : 'beside';
 }
 
 export interface NavPageMeta {
@@ -111,16 +122,32 @@ export function getNavPageMeta(page: AppPage): NavPageMeta {
 
 /**
  * One place in a navigation, a page of the app or a plugin page: full width in a column, its own
- * width in a bar, and a square icon key in compact form.
+ * width in a bar, stacked icon-over-label (`under`), or a square icon key (`none` / `compact`).
  */
 export function navItemClassName(layout: NavSectionProps, active: boolean): string {
-  const width = layout.orientation === 'vertical' ? 'w-full' : layout.compact ? 'w-8 shrink-0' : 'shrink-0';
-  if (layout.compact) {
-    return active
-      ? `relative flex h-8 ${width} cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors`
-      : `relative flex h-8 ${width} cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`;
+  const placement = resolveNavLabelPlacement(layout);
+  const focus = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40';
+  switch (placement) {
+    case 'none': {
+      const width = layout.orientation === 'vertical' ? 'w-full' : 'w-9 shrink-0';
+      const height = layout.orientation === 'vertical' ? 'h-8' : 'h-10';
+      return active
+        ? `relative isolate flex ${height} ${width} cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors ${focus}`
+        : `relative isolate flex ${height} ${width} cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${focus}`;
+    }
+    case 'under': {
+      const width = layout.orientation === 'vertical' ? 'w-full' : 'min-w-14 shrink-0';
+      return active
+        ? `relative isolate flex min-h-10 ${width} cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg bg-primary/14 px-2.5 py-1 text-3xs leading-tight font-medium text-foreground transition-colors ${focus} [&>svg]:text-primary`
+        : `relative isolate flex min-h-10 ${width} cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg px-2.5 py-1 text-3xs leading-tight text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${focus}`;
+    }
+    case 'beside': {
+      const width = layout.orientation === 'vertical' ? 'w-full' : 'shrink-0';
+      return active
+        ? `relative isolate flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md bg-primary/14 px-2.5 text-mid font-medium text-foreground transition-colors ${focus} [&>svg]:text-primary`
+        : `relative isolate flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${focus}`;
+    }
+    default:
+      return placement satisfies never;
   }
-  return active
-    ? `relative flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md bg-primary/14 px-2.5 text-mid font-medium text-foreground transition-colors [&>svg]:text-primary`
-    : `relative flex h-8 ${width} cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`;
 }
