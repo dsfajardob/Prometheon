@@ -5,7 +5,7 @@ import type {
   EntityVersionSummary, FolderAccessMode, InspectorPanelProps, LinkedFolder, NodeKind, OutputKind, SessionGuardLimits,
   SubFlowFolderAccess, SubFlowGiven, SubFlowYolo,
 } from '@prometheon/contracts';
-import { Button, DrawerShell, FIELD_CLASS, Icon, Input, NativeSelect, Textarea, ToggleGroup, ToggleGroupItem, cn, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, FIELD_CLASS, Icon, Input, NativeSelect, Textarea, ToggleGroup, ToggleGroupItem, cn, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 type SubFlowFields = Extract<NodeKind, { SubFlow: unknown }>['SubFlow'];
@@ -156,7 +156,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
                 <div key={String(index)} data-testid={`subflow-given-row-${String(index)}`} className="flex items-center gap-1.5">
                   <Input value={row.name} ariaLabel={t('subflowInspector.name')} placeholder="name" className="w-24 font-mono" testId={`subflow-given-name-${String(index)}`}
                     onChange={(e): void => { changeGiven(index, { ...row, name: e.currentTarget.value }); }} />
-                  <select aria-label={t('subflowInspector.comesFrom')} value={row.value.from} data-testid={`subflow-given-from-${String(index)}`} className={cn(FIELD_CLASS, 'w-24 px-1.5')}
+                  <select {...part('field')} aria-label={t('subflowInspector.comesFrom')} value={row.value.from} data-testid={`subflow-given-from-${String(index)}`} className={cn(FIELD_CLASS, 'w-24 px-1.5')}
                     onChange={(e): void => { changeGiven(index, { ...row, value: e.currentTarget.value === 'context' ? { from: 'context', source: text } : { from: 'text', text } }); }}>
                     <option value="context">{t('subflowInspector.from.context')}</option>
                     <option value="text">{t('subflowInspector.from.text')}</option>
@@ -181,7 +181,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
             {projectFolders.length === 0 ? <p className="text-muted-foreground">{t('subflowInspector.folders.none')}</p> : projectFolders.map((f) => (
               <label key={f.id} className="flex items-center justify-between gap-2">
                 <span className="truncate text-foreground" title={f.path}>{f.label || f.path}</span>
-                <select aria-label={t('subflowInspector.folders.useOf', { name: f.label || f.path })} value={choices.get(f.id) ?? 'none'} data-testid={`subflow-folder-${f.id}`}
+                <select {...part('field')} aria-label={t('subflowInspector.folders.useOf', { name: f.label || f.path })} value={choices.get(f.id) ?? 'none'} data-testid={`subflow-folder-${f.id}`}
                   className={cn(FIELD_CLASS, 'w-32 px-1.5')}
                   onChange={(e): void => { const v = e.currentTarget.value; chooseFolder(f.id, v === 'ReadWrite' || v === 'ReadOnly' ? v : 'none'); }}>
                   <option value="ReadWrite" disabled={f.access === 'ReadOnly'}>{t('subflowInspector.folders.write')}</option>
@@ -209,7 +209,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
               <span className="font-medium text-foreground">{t('subflowInspector.skipSpec')}</span>
               <span className="text-2xs text-muted-foreground">{t('subflowInspector.skipSpecHint')}</span>
             </span>
-            <input type="checkbox" role="switch" checked={sub.skip_spec_if_card_is_spec === true} data-testid="subflow-inspector-skip-spec"
+            <input {...part('switch')} type="checkbox" role="switch" checked={sub.skip_spec_if_card_is_spec === true} data-testid="subflow-inspector-skip-spec"
               onChange={(e): void => { update({ skip_spec_if_card_is_spec: e.currentTarget.checked ? true : null }); }} className="size-3.5 shrink-0 accent-primary" />
           </label>
 

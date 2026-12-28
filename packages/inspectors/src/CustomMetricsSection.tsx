@@ -4,7 +4,7 @@ import type {
   CustomAgentReportedToolCall,
   InvocationRecord,
 } from '@prometheon/contracts';
-import { Badge, Button, Icon, Panel, formatDurationShort, formatNumber as formatLocaleNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Panel, formatDurationShort, formatNumber as formatLocaleNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
 
 export interface PluginTraceEntry {
   readonly label: string;
@@ -81,6 +81,7 @@ function renderIncompleteMetrics(
         ) : null}
         {showPartialTotals ? (
           <span
+            {...part('pill', { tone: 'neutral' })}
             data-testid="custom-metrics-partial-totals"
             className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-2 py-0.5 font-mono text-2xs leading-4 tabular-nums text-foreground"
           >
@@ -99,6 +100,7 @@ function renderKpiGrid(kpis: readonly CustomAgentKpi[]): ReactElement {
       <dl className="grid grid-cols-2 gap-2">
         {kpis.map((kpi, index) => (
           <div
+            {...part('stat')}
             key={`kpi-${String(index)}-${kpi.label}`}
             className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5"
           >
@@ -133,6 +135,7 @@ function renderToolCalls(
       <ul className="space-y-1.5">
         {toolCalls.map((call, index) => (
           <li
+            {...part('well')}
             key={`tool-call-${String(index)}-${call.name}`}
             className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
           >
@@ -176,6 +179,7 @@ function renderPluginTrace(
       <ol className="space-y-1.5">
         {ordered.map((entry, index) => (
           <li
+            {...part('well')}
             key={`trace-${String(entry.step)}-${String(index)}-${entry.target}`}
             className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
           >
@@ -274,7 +278,7 @@ export function CustomMetricsSection(
             <p className="text-2xs font-medium text-muted-foreground">
               {t('trialMetrics.reasoning')}
             </p>
-            <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2.5 text-xs leading-5 text-foreground">
+            <pre {...part('code')} className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2.5 text-xs leading-5 text-foreground">
               {reasoningText}
             </pre>
           </div>

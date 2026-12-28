@@ -1,6 +1,6 @@
 import { useId, useMemo } from 'react';
 import type { ReactElement } from 'react';
-import { getLocale, translate } from '@prometheon/ui';
+import { getLocale, part, translate } from '@prometheon/ui';
 
 export interface MermaidNode {
   readonly id: string;
@@ -180,7 +180,7 @@ export function MermaidDiagramBlock({ source }: { readonly source: string }): Re
     return (
       <figure data-testid="mermaid-raw" className="space-y-1">
         <figcaption className="text-xs text-muted-foreground">{parsed.reason}</figcaption>
-        <pre className="overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{source}</pre>
+        <pre {...part('code')} className="overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{source}</pre>
       </figure>
     );
   }

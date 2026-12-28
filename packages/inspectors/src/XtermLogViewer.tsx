@@ -9,6 +9,7 @@ import {
   Button,
   Icon,
   getThemeRuntime,
+  part,
   toast,
   useEffectsLevel,
   useI18n,
@@ -760,6 +761,8 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
   };
 
   const lineCountLabel = t(logs.length === 1 ? 'xterm.lines.one' : 'xterm.lines.other', { count: logs.length });
+  const containerStyle: CSSProperties | undefined =
+    terminalPalette.background !== undefined ? { backgroundColor: terminalPalette.background } : undefined;
   const fallbackStyle: CSSProperties = {
     fontFamily: terminalOptions.fontFamily,
     fontSize: `${String(terminalOptions.fontSize)}px`,
@@ -770,6 +773,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
 
   return (
     <section
+      {...part('terminal')}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       data-resolved-theme={resolvedTheme}
       data-terminal-scheme={terminalOptions.scheme}
@@ -855,6 +859,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
               ref={containerRef}
               data-testid="xterm-container"
               onScroll={handleContainerScroll}
+              style={containerStyle}
               className="h-72 w-full overflow-hidden bg-muted p-1.5 font-mono text-xs text-foreground"
             />
             {logs.length === 0 ? (
@@ -888,6 +893,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
         {!pinnedToBottom && logs.length > 0 ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
             <button
+              {...part('button', { variant: 'secondary', size: 'xs' })}
               type="button"
               data-testid="xterm-jump-live-tail"
               onClick={handleJumpToLiveTail}

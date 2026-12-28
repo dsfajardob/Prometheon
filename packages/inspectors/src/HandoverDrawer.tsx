@@ -3,7 +3,7 @@ import { isPassiveRasterImageMime } from '@prometheon/contracts';
 import type {
   AgentAttribution, AssetCatalogId, AssetCatalogRecord, AssetMeasures, ChildHandoverStatus, HandoverAssetItem, HandoverRecord, Value,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 import { buildAssetUrl, formatBytes } from './AssetAndDiffPanel';
 
@@ -140,16 +140,16 @@ function Section(props: { readonly title: string; readonly count?: number | unde
 
 function AssetList(props: { readonly rows: readonly AssetRowView[]; readonly listTestId?: string | undefined; readonly boxed?: boolean | undefined }): ReactElement {
   return (
-    <ul data-testid={props.listTestId} className={props.boxed === true ? 'divide-y divide-border rounded-md border border-border bg-muted/30 px-2.5' : 'divide-y divide-border'}>
+    <ul {...(props.boxed === true ? part('well') : {})} data-testid={props.listTestId} className={props.boxed === true ? 'divide-y divide-border rounded-md border border-border bg-muted/30 px-2.5' : 'divide-y divide-border'}>
       {props.rows.map((r) => (
         <li key={r.key} data-testid={`${r.prefix}-${r.id}`} className="flex items-start gap-3 py-2">
-          {r.thumbSrc !== null ? <img src={r.thumbSrc} alt={r.alt} loading="lazy" data-testid={`${r.prefix}-thumb-${r.id}`} className="size-12 shrink-0 rounded-md bg-muted object-cover" /> : null}
+          {r.thumbSrc !== null ? <img {...part('well')} src={r.thumbSrc} alt={r.alt} loading="lazy" data-testid={`${r.prefix}-thumb-${r.id}`} className="size-12 shrink-0 rounded-md bg-muted object-cover" /> : null}
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className={r.pathMuted === true ? 'truncate font-mono text-2xs text-muted-foreground' : 'truncate font-mono text-2xs font-medium text-foreground'} title={r.pathText}>{r.pathText}</p>
             {r.measures !== null ? <p data-testid={`${r.prefix}-measures-${r.id}`} className="text-2xs tabular-nums text-muted-foreground">{r.measures}</p> : null}
             {r.caption !== null ? <p data-testid={`${r.prefix}-caption-${r.id}`} className="line-clamp-2 text-2xs text-muted-foreground" title={r.caption}>{r.caption}</p> : null}
           </div>
-          <a href={r.downloadHref} download={r.filename} data-testid={`${r.prefix}-download-${r.id}`} className={DOWNLOAD_LINK}>{tr('handover.download')}</a>
+          <a {...part('button', { variant: 'secondary', size: 'xs' })} href={r.downloadHref} download={r.filename} data-testid={`${r.prefix}-download-${r.id}`} className={DOWNLOAD_LINK}>{tr('handover.download')}</a>
         </li>
       ))}
     </ul>

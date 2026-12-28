@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import { formatTimestampMs, isPassiveAudioMime, isPassiveRasterImageMime, isPassiveVideoMime } from '@prometheon/contracts';
 import type { AssetHandle, AssetMeasures, MediaCommentAnchor, OutputRendererProps } from '@prometheon/contracts';
-import { Badge, Button, useI18n } from '@prometheon/ui';
+import { Badge, Button, part, useI18n } from '@prometheon/ui';
 import { buildAssetUrl, formatBytes } from '../AssetAndDiffPanel';
 import { MediaPinOverlay } from './MediaPinOverlay';
 import type { MediaCandidateOption, MediaPinItem } from './MediaPinOverlay';
@@ -59,7 +59,7 @@ export function MediaRangePlayer(props: MediaRangePlayerProps): ReactElement {
       {kind === 'audio' ? (
         <audio ref={audioRef} controls preload="metadata" src={src} aria-label={label} data-testid="media-audio-player" onTimeUpdate={syncTime} onSeeked={syncTime} className="w-full" />
       ) : (
-        <video ref={videoRef} controls preload="metadata" src={src} aria-label={label} data-testid="media-video-player" onTimeUpdate={syncTime} onSeeked={syncTime} className="max-h-96 w-full rounded-md bg-muted" />
+        <video {...part('well')} ref={videoRef} controls preload="metadata" src={src} aria-label={label} data-testid="media-video-player" onTimeUpdate={syncTime} onSeeked={syncTime} className="max-h-96 w-full rounded-md bg-muted" />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span data-testid="media-player-time" className="font-mono tabular-nums text-muted-foreground">
@@ -98,7 +98,7 @@ export function AssetMediaViewer(props: AssetMediaViewerProps): ReactElement {
   if (isPassiveRasterImageMime(handle.mime)) {
     body = (
       <MediaPinOverlay pins={pins} measures={measures} activePinId={activePinId} onSelectPin={onSelectPin} onCreatePin={onCreatePin} candidates={candidates} activeCandidateIndex={activeCandidateIndex} onSelectCandidate={onSelectCandidate}>
-        <img src={contentUrl} alt={displayPath} loading="lazy" data-testid="asset-media-image" className="block max-h-96 max-w-full rounded-md bg-muted object-contain" />
+        <img {...part('well')} src={contentUrl} alt={displayPath} loading="lazy" data-testid="asset-media-image" className="block max-h-96 max-w-full rounded-md bg-muted object-contain" />
       </MediaPinOverlay>
     );
   } else if (isPassiveAudioMime(handle.mime)) {
@@ -107,21 +107,21 @@ export function AssetMediaViewer(props: AssetMediaViewerProps): ReactElement {
     body = <MediaRangePlayer kind="video" src={contentUrl} label={displayPath} durationMs={measures?.duration_ms} onPinTimestamp={pinTime} />;
   } else if (handle.kind === 'Scene') {
     body = (
-      <div data-testid="asset-scene-card" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs">
+      <div {...part('well')} data-testid="asset-scene-card" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs">
         <span className="text-muted-foreground">{t('assetOutput.scene')}</span>
-        <a href={sceneUrl ?? contentUrl} target="_blank" rel="noopener noreferrer" data-testid="asset-scene-open-tab" className="inline-flex h-7 items-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+        <a {...part('button', { variant: 'primary', size: 'sm' })} href={sceneUrl ?? contentUrl} target="_blank" rel="noopener noreferrer" data-testid="asset-scene-open-tab" className="inline-flex h-7 items-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           {t('assetPanel.openTab')}
         </a>
       </div>
     );
   } else if (showPreview) {
-    body = <img src={previewUrl} alt={t('assetOutput.previewOf', { path: displayPath })} loading="lazy" data-testid="asset-preview-image" className="block max-h-72 max-w-full rounded-md bg-muted object-contain" />;
+    body = <img {...part('well')} src={previewUrl} alt={t('assetOutput.previewOf', { path: displayPath })} loading="lazy" data-testid="asset-preview-image" className="block max-h-72 max-w-full rounded-md bg-muted object-contain" />;
   }
 
   return (
     <div data-testid={testId} className="space-y-2.5 text-xs">
       {body}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-2">
+      <div {...part('well')} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-2">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="neutral">{handle.kind}</Badge>
@@ -137,7 +137,7 @@ export function AssetMediaViewer(props: AssetMediaViewerProps): ReactElement {
           <Button variant="secondary" size="xs" testId="asset-copy-path-btn" onClick={(): void => { void navigator.clipboard?.writeText(displayPath).then(() => { setCopied(true); }).catch(() => undefined); }}>
             {t(copied ? 'xterm.copied' : 'assetOutput.copyPath')}
           </Button>
-          <a href={contentUrl} download={handle.filename} data-testid="asset-download-link" className="inline-flex h-6 items-center rounded-sm bg-secondary px-2 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+          <a {...part('button', { variant: 'secondary', size: 'xs' })} href={contentUrl} download={handle.filename} data-testid="asset-download-link" className="inline-flex h-6 items-center rounded-sm bg-secondary px-2 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
             {t('invocation.download')}
           </a>
         </div>

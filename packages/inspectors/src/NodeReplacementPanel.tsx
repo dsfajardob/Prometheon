@@ -13,7 +13,7 @@ import type {
   NodeReplacementMessage,
   OutputKind,
 } from '@prometheon/contracts';
-import { Badge, Button, Icon, Input, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Input, Panel, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { replacementMessageText } from './nodeReplacementText';
 import type { ValidationErrorWords } from './nodeReplacementText';
@@ -284,6 +284,7 @@ function NodeReplacementPanelBody(
       <div data-testid="node-replacement-panel" className="space-y-4">
         {renderSummaryHeader()}
         <div
+          {...part('alert', { tone: 'neutral' })}
           role="status"
           data-testid="replace-non-replaceable-notice"
           className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-3.5 text-xs text-card-foreground"
@@ -331,6 +332,7 @@ function NodeReplacementPanelBody(
             </span>
           </div>
           <button
+            {...part('button', { variant: 'link', size: 'xs' })}
             type="button"
             onClick={(): void => {
               setConfirmation(null);
@@ -362,11 +364,13 @@ function NodeReplacementPanelBody(
         </div>
 
         <div
+          {...part('toggle-group')}
           role="group"
           aria-label={t('nodeReplace.filter')}
           className="flex items-center gap-1 rounded-lg bg-muted p-0.5"
         >
           <button
+            {...part('toggle-item')}
             type="button"
             data-testid="replace-filter-all"
             aria-pressed={kindFilter === 'all'}
@@ -383,6 +387,7 @@ function NodeReplacementPanelBody(
             {t('nodeReplace.all')}
           </button>
           <button
+            {...part('toggle-item')}
             type="button"
             data-testid="replace-filter-agents"
             aria-pressed={kindFilter === 'agent'}
@@ -399,6 +404,7 @@ function NodeReplacementPanelBody(
             {t('nodeReplace.agents')}
           </button>
           <button
+            {...part('toggle-item')}
             type="button"
             data-testid="replace-filter-nodes"
             aria-pressed={kindFilter === 'node-kind'}
@@ -437,6 +443,7 @@ function NodeReplacementPanelBody(
 
         {filteredCompatible.length === 0 ? (
           <div
+            {...part('empty')}
             data-testid="replace-compatible-empty"
             className="rounded-xl border border-border bg-card p-4 text-xs text-muted-foreground"
           >
@@ -448,6 +455,7 @@ function NodeReplacementPanelBody(
           <ul className="space-y-2.5">
             {filteredCompatible.map((candidate) => (
               <li
+                {...part('card')}
                 key={candidate.candidateId}
                 data-testid={`replace-candidate-${candidate.candidateId}`}
                 className="space-y-2.5 rounded-xl border border-border bg-card p-3 text-card-foreground"
@@ -533,6 +541,7 @@ function NodeReplacementPanelBody(
         className="border-t border-border pt-3"
       >
         <button
+          {...part('row')}
           type="button"
           data-testid="replace-incompatible-toggle"
           aria-expanded={isIncompatibleOpen}
@@ -568,13 +577,14 @@ function NodeReplacementPanelBody(
         {isIncompatibleOpen ? (
           <div className="mt-2.5 space-y-2.5">
             {filteredIncompatible.length === 0 ? (
-              <p className="rounded-xl border border-border bg-card p-3 text-xs text-muted-foreground">
+              <p {...part('empty')} className="rounded-xl border border-border bg-card p-3 text-xs text-muted-foreground">
                 {t('nodeReplace.noIncompatibleMatch')}
               </p>
             ) : (
               <ul className="space-y-2.5">
                 {filteredIncompatible.map((candidate) => (
                   <li
+                    {...part('card')}
                     key={candidate.candidateId}
                     data-testid={`replace-incompatible-${candidate.candidateId}`}
                     className="space-y-2 rounded-xl bg-muted/50 p-3"
@@ -604,6 +614,7 @@ function NodeReplacementPanelBody(
                       </div>
 
                       <button
+                        {...part('button', { variant: 'danger', size: 'sm' })}
                         type="button"
                         disabled
                         aria-disabled="true"

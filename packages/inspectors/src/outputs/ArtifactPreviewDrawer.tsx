@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ArtifactRecord } from '@prometheon/contracts';
-import { Badge, DrawerShell, ErrorBanner, SectionHeading, formatDateTime, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, DrawerShell, ErrorBanner, SectionHeading, formatDateTime, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { MarkdownDocumentViewer } from './MarkdownDocumentViewer';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
 
@@ -88,7 +88,7 @@ function ArtifactPreview(props: Omit<ArtifactPreviewDrawerProps, 'artifacts'> & 
     case 'json':
     case 'text':
       return (
-        <pre className="overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-xs leading-5">
+        <pre {...part('code')} className="overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-xs leading-5">
           {mode === 'json' ? formatJson(textState.text) : textState.text}
         </pre>
       );
@@ -110,10 +110,11 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
   return (
     <section data-testid="artifacts-section" className="space-y-2">
       <SectionHeading title={t('artifactPreview.title')} count={artifacts.length} />
-      <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+      <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card">
         {artifacts.map((artifact) => (
           <li key={artifact.id}>
             <button
+              {...part('row')}
               type="button"
               data-testid={`artifact-row-${artifact.id}`}
               onClick={() => { setOpenId(artifact.id); }}
@@ -143,6 +144,7 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
             maxWidth={880}
             headerActions={
               <a
+                {...part('button', { variant: 'secondary', size: 'sm' })}
                 href={`${contentUrl(open.id)}?download=1`}
                 download={open.name}
                 data-testid={`artifact-download-${open.id}`}

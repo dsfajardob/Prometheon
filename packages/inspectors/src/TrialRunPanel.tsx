@@ -5,7 +5,7 @@ import type {
   FlowValue, InvocationRecord, LogLineEntry, NodeExecutionSnapshot, OutputCheckResult, OutputKind,
   OutputRendererPlugin, OutputRendererProps, PluginRegistry, RunId, RunStatus, TrialRunView,
 } from '@prometheon/contracts';
-import { DrawerShell, ErrorBanner, RunStatusBadge, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, formatDurationShort, getLocale, translate, useI18n } from '@prometheon/ui';
+import { DrawerShell, ErrorBanner, RunStatusBadge, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, formatDurationShort, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { CustomMetricsSection } from './CustomMetricsSection';
 import type { PluginTraceEntry } from './CustomMetricsSection';
 import { STARTER_OUTPUT_RENDERER_PLUGINS, defaultOutputRendererPlugin } from './outputs';
@@ -89,7 +89,7 @@ export function TrialRunPanel(props: TrialRunPanelProps): ReactElement {
   return (
     <DrawerShell title={title} subtitle={runId} onClose={onClose} headerActions={<RunStatusBadge status={status} testId="trial-run-status-badge" />} testId="trial-run-drawer">
       <div className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
+        <div {...part('well')} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
           <TokenChip inputTokens={tokens.input_tokens} outputTokens={tokens.output_tokens} testId="trial-token-chip" />
           <span data-testid="trial-duration" className="tabular-nums text-muted-foreground">{formatDuration(trial?.run.summary.started_at_ms, trial?.run.summary.finished_at_ms, status)}</span>
         </div>

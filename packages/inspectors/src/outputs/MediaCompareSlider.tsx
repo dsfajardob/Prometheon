@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react';
 import { SVG_DIFF_TEXT_MAX_BYTES, isPassiveRasterImageMime } from '@prometheon/contracts';
 import type { AssetDiffPair, AssetDiffSide, SpecDiffLineKind } from '@prometheon/contracts';
-import { Badge, Button, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
+import { Badge, Button, ToggleGroup, ToggleGroupItem, part, useI18n } from '@prometheon/ui';
 import { formatBytes } from '../AssetAndDiffPanel';
 import { DIFF_LINE_CLASS, DiffLineRow } from './UnifiedDiffViewer';
 
@@ -86,10 +86,10 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
 
   const renderSingleSide = (side: AssetDiffSide, which: 'before' | 'after', label: string): ReactElement => {
     if (!isPassiveRasterImageMime(side.mime)) {
-      return <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">{isSvgSide(side) ? 'SVG is shown only as plain text for safety.' : `${side.relative_path} (${side.mime})`}</p>;
+      return <p {...part('well')} className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">{isSvgSide(side) ? 'SVG is shown only as plain text for safety.' : `${side.relative_path} (${side.mime})`}</p>;
     }
     // Not draggable: a drag of the picture would cancel the pointer that draws a box comment.
-    const img = <img src={resolveSideUrl(side, which)} alt={`${label}: ${side.relative_path}`} loading="lazy" draggable={false} className="block max-h-96 max-w-full rounded-md bg-muted object-contain" />;
+    const img = <img {...part('well')} src={resolveSideUrl(side, which)} alt={`${label}: ${side.relative_path}`} loading="lazy" draggable={false} className="block max-h-96 max-w-full rounded-md bg-muted object-contain" />;
     return (
       <figure className="space-y-1">
         <figcaption className="text-2xs tabular-nums text-muted-foreground">{sideCaption(label, side)}</figcaption>
@@ -131,6 +131,7 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
       ) : null}
       {pair.change === 'modified' && canCompareRaster && mode === 'slider' ? (
         <div
+          {...part('well')}
           ref={sliderRef} data-testid="media-compare-slider"
           onPointerDown={onPointerDown}
           onPointerMove={(e): void => { if (dragging) moveTo(e.clientX); }}
@@ -140,25 +141,25 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
         >
           <img src={resolveSideUrl(pair.after, 'after')} alt={`After: ${pair.after.relative_path}`} draggable={false} className="block max-h-96 max-w-full object-contain" />
           <img src={resolveSideUrl(pair.before, 'before')} alt={`Before: ${pair.before.relative_path}`} draggable={false} style={{ clipPath: `inset(0 ${String(100 - percent)}% 0 0)` }} className="pointer-events-none absolute inset-0 h-full w-full object-contain" />
-          <span className="pointer-events-none absolute left-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-3xs font-medium text-popover-foreground">{t('mediaCompare.before')}</span>
-          <span className="pointer-events-none absolute right-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-3xs font-medium text-popover-foreground">{t('mediaCompare.after')}</span>
+          <span {...part('pill', { tone: 'neutral' })} className="pointer-events-none absolute left-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-3xs font-medium text-popover-foreground">{t('mediaCompare.before')}</span>
+          <span {...part('pill', { tone: 'neutral' })} className="pointer-events-none absolute right-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-3xs font-medium text-popover-foreground">{t('mediaCompare.after')}</span>
           <div
             role="slider" tabIndex={0} data-testid="media-compare-handle" aria-label={t('mediaCompare.split')}
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} onKeyDown={onHandleKeyDown}
             style={{ left: `${String(percent)}%` }}
             className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <span className="absolute left-1/2 top-1/2 flex h-7 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-sm border border-border bg-popover text-3xs font-semibold text-popover-foreground shadow-sm">⇆</span>
+            <span {...part('resize-handle', { variant: 'vertical' })} className="absolute left-1/2 top-1/2 flex h-7 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-sm border border-border bg-popover text-3xs font-semibold text-popover-foreground shadow-sm">⇆</span>
           </div>
         </div>
       ) : null}
       {pair.change === 'modified' && !canCompareRaster && !showSvgDiff ? (
-        <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+        <p {...part('well')} className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
           {hasSvg ? 'SVG is not rendered inline for safety. Toggle plain-text SVG diff to inspect changes.' : `${pair.after.relative_path} (${pair.after.mime})`}
         </p>
       ) : null}
       {showSvgDiff && hasSvgText ? (
-        <pre data-testid="media-compare-svg-diff" className="max-h-80 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs leading-5">
+        <pre {...part('code')} data-testid="media-compare-svg-diff" className="max-h-80 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs leading-5">
           {svgDiffLines.map((line, i) => (
             <DiffLineRow key={i} className={DIFF_LINE_CLASS[line.kind]} sign={SIGN[line.kind]}>{line.text.length > 0 ? line.text : ' '}</DiffLineRow>
           ))}

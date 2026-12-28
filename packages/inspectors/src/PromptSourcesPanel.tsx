@@ -9,7 +9,7 @@ import type {
   PromptSourceBreakdownResponse,
   PromptSourceShare,
 } from '@prometheon/contracts';
-import { Badge, Panel, SectionHeading, formatNumber, translate, useI18n } from '@prometheon/ui';
+import { Badge, Panel, SectionHeading, formatNumber, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 
 /** What each source of prompt tokens is called on screen: its catalog key. */
@@ -61,13 +61,13 @@ interface PromptSourceGroup {
 /** Groups parts that share an origin and a source label, keeping the order they first appear in. */
 function groupBySource(parts: readonly ComposedPromptPart[]): readonly PromptSourceGroup[] {
   const groups: PromptSourceGroup[] = [];
-  for (const part of parts) {
-    const source = part.source?.trim() ?? '';
-    const existing = groups.find((group) => group.origin === part.origin && group.source === source);
+  for (const entry of parts) {
+    const source = entry.source?.trim() ?? '';
+    const existing = groups.find((group) => group.origin === entry.origin && group.source === source);
     if (existing === undefined) {
-      groups.push({ origin: part.origin, source, contents: [part.content] });
+      groups.push({ origin: entry.origin, source, contents: [entry.content] });
     } else {
-      existing.contents.push(part.content);
+      existing.contents.push(entry.content);
     }
   }
   return groups;
@@ -84,7 +84,7 @@ function renderSection(title: string, key: 'system' | 'main', parts: readonly Co
         groups.map((group, index) => {
           const id = `prompt-sources-${key}-${String(index)}`;
           return (
-            <div key={id} data-testid={id} className="space-y-1.5 rounded-md bg-muted/40 p-2.5">
+            <div {...part('well')} key={id} data-testid={id} className="space-y-1.5 rounded-md bg-muted/40 p-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge tone={ORIGIN_TONE[group.origin]} testId={`${id}-origin`}>{promptOriginLabel(group.origin, locale)}</Badge>
                 {group.source.length > 0 ? (
@@ -93,6 +93,7 @@ function renderSection(title: string, key: 'system' | 'main', parts: readonly Co
               </div>
               {group.contents.map((content, contentIndex) => (
                 <pre
+                  {...part('code')}
                   key={`${id}-${String(contentIndex)}`}
                   className="max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-2xs leading-5 text-foreground"
                 >
@@ -174,7 +175,7 @@ export function PromptSourceShares(props: { readonly shares: readonly PromptSour
 export function PromptPartsBreakdown(props: { readonly response: InvocationPromptPartsResponse | null }): ReactElement {
   const r = props.response;
   const recorded = r !== null && r.recorded && r.parts.length > 0;
-  const estimated = r === null ? 'none' : estimatedRows(r.parts.map((part) => ({ estimated: part.method === 'estimated' })));
+  const estimated = r === null ? 'none' : estimatedRows(r.parts.map((entry) => ({ estimated: entry.method === 'estimated' })));
   const { locale, t } = useI18n();
   const counted = r?.tokenizer != null ? t('promptSources.countedBy', { tokenizer: r.tokenizer }) : '';
   const how = estimated === 'all' ? t('promptSources.howAll') : estimated === 'some' ? t('promptSources.howSome') : '';
@@ -192,15 +193,15 @@ export function PromptPartsBreakdown(props: { readonly response: InvocationPromp
           </div>
           <PromptSourceShares shares={r.shares} testId="prompt-parts-shares" />
           <ol className="space-y-1 border-t border-border pt-2" data-testid="prompt-parts-list">
-            {r.parts.map((part, i) => {
+            {r.parts.map((item, i) => {
               const id = `prompt-part-${String(i)}`;
               return (
                 <li key={id} data-testid={id} className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="w-14 text-muted-foreground">{t(part.section === 'system' ? 'promptSources.system' : 'promptSources.main')}</span>
-                  <Badge tone="neutral" testId={`${id}-category`}>{t(PROMPT_SOURCE_LABEL[part.category])}</Badge>
-                  {part.item != null && part.item.length > 0 ? <span className="truncate font-mono text-foreground" data-testid={`${id}-item`}>{part.item}</span> : null}
-                  <span className="ml-auto tabular-nums text-muted-foreground" data-testid={`${id}-tokens`}>{tokens(part.tokens, locale)}</span>
-                  {estimated === 'some' && part.method === 'estimated' ? <EstimatedMark testId={`${id}-method`} /> : null}
+                  <span className="w-14 text-muted-foreground">{t(item.section === 'system' ? 'promptSources.system' : 'promptSources.main')}</span>
+                  <Badge tone="neutral" testId={`${id}-category`}>{t(PROMPT_SOURCE_LABEL[item.category])}</Badge>
+                  {item.item != null && item.item.length > 0 ? <span className="truncate font-mono text-foreground" data-testid={`${id}-item`}>{item.item}</span> : null}
+                  <span className="ml-auto tabular-nums text-muted-foreground" data-testid={`${id}-tokens`}>{tokens(item.tokens, locale)}</span>
+                  {estimated === 'some' && item.method === 'estimated' ? <EstimatedMark testId={`${id}-method`} /> : null}
                 </li>
               );
             })}

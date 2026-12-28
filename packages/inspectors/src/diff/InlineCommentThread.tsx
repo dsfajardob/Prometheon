@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
-import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, formatNumber, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, formatNumber, getLocale, part, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
 import { mediaAnchorChipText } from './mediaAnchorText';
 
@@ -112,6 +112,7 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
 
   return (
     <div
+      {...part('card')}
       ref={boxRef}
       data-testid={testId ?? 'inline-comment-composer'}
       onKeyDown={onKeyDown}
@@ -190,6 +191,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
 
   return (
     <div
+      {...part('card')}
       data-testid={`comment-thread-${comment.id}`}
       className={`my-1.5 whitespace-normal rounded-md border border-border bg-card px-3 py-2 font-sans text-xs text-card-foreground${highlighted === true ? ' ring-1 ring-ring' : ''}`}
     >
@@ -263,6 +265,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
 
       {(lineChanged || showQuote === true) && comment.line_text.length > 0 ? (
         <pre
+          {...part('code')}
           data-testid={`comment-quote-${comment.id}`}
           className="mt-1.5 overflow-x-auto whitespace-pre rounded-sm bg-muted px-2 py-1 font-mono text-2xs leading-5 text-muted-foreground"
         >

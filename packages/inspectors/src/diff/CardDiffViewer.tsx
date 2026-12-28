@@ -15,7 +15,7 @@ import type {
   ReviewCommentPatch,
   SpecDiffLine,
 } from '@prometheon/contracts';
-import { Button, Icon, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Button, Icon, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, part, useI18n } from '@prometheon/ui';
 import { DIFF_LINE_CLASS, DiffLineRow } from '../outputs/UnifiedDiffViewer';
 import { getHighlightTokenClassName, tokenizeCodeLine } from '../codeHighlight';
 import { CardMediaDiffBlock, isMediaDiffFile, matchCatalogAsset } from './CardMediaDiffBlock';
@@ -625,7 +625,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     const canBelow = onLoadLines !== undefined && last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
     return (
-      <div className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-2xs leading-5">
+      <div {...part('code')} className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-2xs leading-5">
         <div className={mode === 'unified' ? 'w-max min-w-full' : undefined}>
           {merged.map((m, i) => renderHunk(file, extra, merged, buckets, m, i))}
         </div>
@@ -684,7 +684,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
           </ToggleGroup>
           {props.hasEarlierReview === true && props.onSinceLastReviewChange !== undefined ? (
             <label className="flex cursor-pointer items-center gap-2">
-              <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview ?? false} onChange={(e): void => { props.onSinceLastReviewChange?.(e.currentTarget.checked); }} />
+              <input {...part('checkbox')} type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview ?? false} onChange={(e): void => { props.onSinceLastReviewChange?.(e.currentTarget.checked); }} />
               {t('cardDiffViewer.sinceReview')}
             </label>
           ) : null}
@@ -733,7 +733,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                   ) : null}
                   {onViewedChange !== undefined ? (
                     <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-                      <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={t('cardDiff.viewedPath', { path: listed.path })} onChange={(e): void => {
+                      <input {...part('checkbox')} type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={t('cardDiff.viewedPath', { path: listed.path })} onChange={(e): void => {
                         const viewed = e.currentTarget.checked;
                         setState((s) => { const next = { ...s.open }; delete next[listed.path]; return { ...s, open: next }; });
                         onViewedChange(listed.path, listed.patch_hash, viewed);

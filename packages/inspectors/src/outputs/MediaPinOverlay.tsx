@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from 'react';
 import { validateMediaAnchor } from '@prometheon/contracts';
 import type { AssetMeasures, MediaCommentAnchor } from '@prometheon/contracts';
-import { Button, useI18n } from '@prometheon/ui';
+import { Button, part, useI18n } from '@prometheon/ui';
 import { mediaAnchorDetailText } from '../diff/mediaAnchorText';
 
 export interface MediaPinItem {
@@ -107,6 +107,7 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
           if (pin.anchor.kind === 'image_point') {
             return (
               <button
+                {...part('button', { variant: 'primary', size: 'icon-sm' })}
                 key={pin.id} type="button" data-media-pin={pin.id} data-testid={`media-pin-${pin.id}`}
                 aria-label={t('mediaPin.pin', { n: idx + 1, desc })} title={desc}
                 onClick={(): void => { onSelectPin?.(pin.id); }}
@@ -120,6 +121,7 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
           if (pin.anchor.kind === 'image_box') {
             return (
               <button
+                {...part('button', { variant: 'outline' })}
                 key={pin.id} type="button" data-media-pin={pin.id} data-testid={`media-pin-${pin.id}`}
                 aria-label={t('mediaPin.box', { n: idx + 1, desc })} title={desc}
                 onClick={(): void => { onSelectPin?.(pin.id); }}
