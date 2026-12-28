@@ -5955,6 +5955,12 @@ export type InstalledPluginRecord = {
 	 */
 	confirmed_notice_hash?: Blake3Hash | null,
 	/**
+	 *  The confirmed notice hash of the version at `previous_pin`, kept for a roll back: that
+	 *  version's notice counts as confirmed again only when it is this hash. None when that
+	 *  version's notice was never confirmed (installed before the notice existed).
+	 */
+	previous_confirmed_notice_hash?: Blake3Hash | null,
+	/**
 	 *  The user's answers to the plugin's host grants for the whole app
 	 *  (`PUT /api/plugins/{id}/grants`, app scope). Installing gives none.
 	 */
@@ -9678,7 +9684,10 @@ export type PluginTrustReview = {
 	permission_settings?: PluginKeyValue[],
 	host_module?: PluginHostModuleId | null,
 	ui_module?: string | null,
-	/**  Each action and context provider as `<kind>:<id>-><tool>`. */
+	/**
+	 *  Each action and context provider as `<kind>:<id>-><tool>`, and the host listener as
+	 *  `host_listener:-><tool>`.
+	 */
 	tools?: string[],
 	/**  Contributed agent, flow and session template files. */
 	definition_files?: string[],

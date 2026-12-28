@@ -372,27 +372,50 @@ async fn a_roll_back_keeps_only_a_notice_the_user_confirmed() -> TestResult {
     let old_notice = shown["notice"]["notice_hash"].clone();
     let (status, body) = install(&d, &source, &shown, old_notice.clone()).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    // As a record written before the notice existed: the user never saw v1's notice.
+    let uri = format!("/api/plugins/{ID}/update");
+    let rollback = format!("/api/plugins/{ID}/rollback");
+    // The user moves to 1.1.0 and confirms its notice; the record keeps v1's for a roll back.
+    let to_v2 = async || -> TestResult<Value> {
+        write_plugin(&dir, |m| m["version"] = json!("1.1.0"))?;
+        let (_, diff) = call(&d, Method::POST, &uri, Some(json!({ "apply": false }))).await?;
+        let apply = json!({ "apply": true, "approved_review_hash": diff["review_hash"],
+                            "expected_pin": diff["to_pin"],
+                            "confirmed_notice_hash": diff["notice"]["notice_hash"] });
+        let (status, body) = call(&d, Method::POST, &uri, Some(apply)).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(diff["notice"]["notice_hash"].clone())
+    };
+    let new_notice = to_v2().await?;
+    let record = &registry(data.path())?["installed_plugins"][0];
+    assert_eq!(record["previous_confirmed_notice_hash"], old_notice);
+
+    // Back to v1, whose notice the user confirmed at install: it holds again.
+    write_plugin(&dir, v1)?;
+    let (status, back) = call(&d, Method::POST, &rollback, None).await?;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(back["record"]["confirmed_notice_hash"], old_notice);
+    assert_eq!(back["record"]["previous_confirmed_notice_hash"], new_notice);
+    assert_eq!(back["state"], "off", "{back}");
+
+    // As a record written before the notice existed (no field of the notice at all): the user
+    // never saw v1's notice. Moving to 1.1.0 again keeps none for v1.
     let path = data.path().join("library-sources.json");
     let mut saved = registry(data.path())?;
     if let Some(record) = saved["installed_plugins"][0].as_object_mut() {
         record.remove("confirmed_notice_hash");
+        record.remove("previous_confirmed_notice_hash");
     }
     std::fs::write(&path, saved.to_string())?;
-
-    // The user moves to 1.1.0 and confirms its notice.
-    write_plugin(&dir, |m| m["version"] = json!("1.1.0"))?;
-    let uri = format!("/api/plugins/{ID}/update");
-    let (_, diff) = call(&d, Method::POST, &uri, Some(json!({ "apply": false }))).await?;
-    let new_notice = diff["notice"]["notice_hash"].clone();
-    let apply = json!({ "apply": true, "approved_review_hash": diff["review_hash"],
-                        "expected_pin": diff["to_pin"], "confirmed_notice_hash": new_notice });
-    let (status, body) = call(&d, Method::POST, &uri, Some(apply)).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(listed(&d).await?["state"], "needs_approval");
+    assert_eq!(to_v2().await?, new_notice);
+    let record = &registry(data.path())?["installed_plugins"][0];
+    assert!(
+        record.get("previous_confirmed_notice_hash").is_none(),
+        "{record}"
+    );
 
     // Back to v1: its notice was never confirmed, so it waits for the user.
     write_plugin(&dir, v1)?;
-    let rollback = format!("/api/plugins/{ID}/rollback");
     let (status, back) = call(&d, Method::POST, &rollback, None).await?;
     assert_eq!(status, StatusCode::OK, "{back}");
     assert_eq!(back["record"]["version"], "1.0.0");

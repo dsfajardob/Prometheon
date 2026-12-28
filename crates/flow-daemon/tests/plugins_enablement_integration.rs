@@ -724,7 +724,7 @@ fn publish(work: &Path, remote: &Path, version: &str) -> TestResult {
 }
 
 #[tokio::test]
-async fn a_git_plugin_turned_on_for_a_project_is_fetched_there_and_follows_update_and_roll_back()
+async fn a_git_plugin_turned_on_for_a_project_is_fetched_there_and_stays_effective_through_update_and_roll_back()
 -> TestResult {
     let e = Env::boot().await?;
     let (ws, agent) = (e.project("ws", false).await?, e.agent("Worker").await?);
@@ -782,16 +782,16 @@ async fn a_git_plugin_turned_on_for_a_project_is_fetched_there_and_follows_updat
         got[0]
     );
 
-    // The roll back moves the copy back too. The notice the user confirmed is 2.0.0's, so
-    // 1.0.0 waits for its own notice and no run uses it meanwhile.
+    // The roll back moves the copy back too, and 1.0.0's notice, confirmed at install, holds
+    // again: no new confirmation, and a run uses it.
     let rollback = format!("/api/plugins/{ID}/rollback");
     let (status, back) = e.call(Method::POST, &rollback, None).await?;
     assert_eq!(status, StatusCode::OK, "{back}");
-    assert_eq!(back["state"], "needs_approval", "{back}");
+    assert_ne!(back["state"], "needs_approval", "{back}");
     assert_eq!(version()?, json!("1.0.0"));
     let (_, got) = e.run(&ws, &[("work", &agent)]).await?;
     assert!(
-        !got[0].contains("server.mjs"),
+        got[0].contains("server.mjs"),
         "after the roll back: {}",
         got[0]
     );

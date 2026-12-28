@@ -267,6 +267,7 @@ fn default_settings(p: &CheckedPackage) -> Option<EffectivePlugin> {
         manifest: None,
         content_hash: None,
         confirmed_notice_hash: None,
+        previous_confirmed_notice_hash: None,
         grants: None,
         project_grants: std::collections::BTreeMap::new(),
     };

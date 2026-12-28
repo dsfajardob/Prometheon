@@ -1079,6 +1079,7 @@ fn approved_record(
         manifest: Some(p.manifest.clone()),
         content_hash: Some(p.content_hash.clone()),
         confirmed_notice_hash,
+        previous_confirmed_notice_hash: None,
         grants: None,
         project_grants: BTreeMap::new(),
     }
@@ -1793,8 +1794,9 @@ fn source_request(
 }
 
 /// Moves the installed plugin to the package `p` at `pin`, approved as it is now with the notice
-/// `confirmed`, on or off as before, keeping the pin it leaves for a roll back and the answers to
-/// the grants the new version still asks for. 409 when the record moved meanwhile.
+/// `confirmed`, on or off as before, keeping the pin it leaves and that version's confirmed
+/// notice for a roll back, and the answers to the grants the new version still asks for. 409
+/// when the record moved meanwhile.
 fn switch(
     store: &LibraryConfigStore,
     from: &InstalledPluginRecord,
@@ -1806,13 +1808,16 @@ fn switch(
         PluginPin::Commit { commit } => Some(commit.clone()),
         PluginPin::ContentHash { .. } => None,
     };
-    let previous_pin = if pin == from.pin {
-        from.previous_pin.clone()
+    // The confirmed notice goes with the pin it belongs to.
+    let (previous_pin, previous_notice) = if pin == from.pin {
+        let notice = from.previous_confirmed_notice_hash.clone();
+        (from.previous_pin.clone(), notice)
     } else {
-        Some(from.pin.clone())
+        (Some(from.pin.clone()), from.confirmed_notice_hash.clone())
     };
     let mut next = approved_record(p, pin, from.source_id.clone(), confirmed);
     next.previous_pin = previous_pin;
+    next.previous_confirmed_notice_hash = previous_notice;
     let requested = requested_host_grants(&p.manifest);
     let saved = store.mutate(|c| {
         let mut list = c.installed_plugins.iter_mut().flatten();
@@ -1966,10 +1971,14 @@ async fn rollback_plugin(
     ensure_unused(&st, &id, gone, false)
         .await
         .map_err(spec_err)?;
-    // Only a notice the user confirmed is kept as confirmed: the one of the version left. The
-    // earlier version, whose notice may never have been shown (installed before the notice
-    // existed), waits for the user unless its notice is that same one.
-    let confirmed = record.confirmed_notice_hash.clone();
+    // Only a notice the user confirmed counts: the earlier version's, when the record kept it
+    // and it is that version's notice. Otherwise (a version installed before the notice
+    // existed) the version left keeps its hash, and the earlier one waits for the user.
+    let notice = plugin_third_party_notice(&p.manifest, &p.review).notice_hash;
+    let confirmed = match &record.previous_confirmed_notice_hash {
+        Some(hash) if *hash == notice => Some(notice),
+        Some(_) | None => record.confirmed_notice_hash.clone(),
+    };
     let next = switch(&store, &record, &p, previous, confirmed)?;
     reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
