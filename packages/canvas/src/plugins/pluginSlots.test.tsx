@@ -1,13 +1,14 @@
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { PluginViewUnreadable } from '@prometheon/contracts';
 import type {
   PluginHostApi, PluginListEntry, PluginScopeEntry, PluginState, PluginSurfaceDef, PluginToolResult, PluginUiPlugin, PluginViewData, PrometheonPluginManifest,
 } from '@prometheon/contracts';
 import { createPluginsApiClient, usePluginsStore, useProjectStore } from '@prometheon/domain';
 import { PluginViewBody, PluginViewRenderer } from '@prometheon/inspectors';
 import { AppSidebar } from '../AppSidebar';
-import { PluginSlotHost } from './PluginSlotHost';
+import { PluginSlotHost, createPluginHostApi } from './PluginSlotHost';
 
 const REVIEW = { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: false, script_files: [] };
 const surface = (id: string, extra: Partial<PluginSurfaceDef> = {}): PluginSurfaceDef => ({ id, title: `Surface ${id}`, slot: 'app_page', view: 'text', data_file: `${id}.json`, ...extra });
@@ -84,12 +85,23 @@ describe('plugin slots (1440x900)', () => {
     await waitFor(() => { expect(screen.getByRole('status').textContent).toBe('Go finished.'); });
   });
 
-  it('disables an action whose arguments need a form, keeps defaulted ones sendable, and reads the data again after it ran', async () => {
+  it('opens the form of an action whose arguments have no default, checks it, sends its values, and reads the data again after an action ran', async () => {
     const field = { key: 'q', label: 'Q', field_type: 'string' } as const;
-    const formOnly = { id: 'ask', label: 'Ask', tool: 't', arguments: [field] };
-    const { unmount } = render(<PluginViewRenderer surface={surface('f')} actions={[formOnly]} confirmActions={false} host={host()} />);
-    expect(screen.getByTestId<HTMLButtonElement>('plugin-action-ask').disabled).toBe(true);
-    expect(screen.getByTestId('plugin-action-needs-form-ask').textContent).toBe('Ask: This action needs a form that is not built yet.');
+    const formOnly = { id: 'ask', label: 'Ask', tool: 't', arguments: [field, { key: 'n', label: 'N', field_type: 'integer', min: 1 } as const] };
+    const asked = vi.fn(() => Promise.resolve(ok));
+    const { unmount } = render(<PluginViewRenderer surface={surface('f')} actions={[formOnly]} confirmActions={false} host={host({ runAction: asked })} />);
+    fireEvent.click(screen.getByTestId('plugin-action-ask'));
+    expect(screen.getByTestId('plugin-action-form')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    expect((await screen.findByTestId('plugin-form-error-q')).textContent).toBe('Fill this in.');
+    fireEvent.change(screen.getByTestId('plugin-form-field-q'), { target: { value: 'hello' } });
+    fireEvent.change(screen.getByTestId('plugin-form-field-n'), { target: { value: '0' } });
+    expect(screen.getByTestId('plugin-form-error-n').textContent).toBe('At least 1.');
+    expect(asked).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('plugin-form-field-n'), { target: { value: '2' } });
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(asked).toHaveBeenCalledWith('ask', { q: 'hello', n: 2 }); });
+    await waitFor(() => { expect(screen.queryByTestId('plugin-action-form')).toBeNull(); });
     unmount();
     let reads = 0;
     const loadData = vi.fn(() => Promise.resolve<PluginViewData>({ kind: 'text', text: `read ${String(++reads)}` }));
@@ -99,6 +111,40 @@ describe('plugin slots (1440x900)', () => {
     fireEvent.click(screen.getByTestId('plugin-action-go'));
     expect(await screen.findByText('read 2')).toBeTruthy();
     expect(runAction).toHaveBeenCalledWith('go', {});
+  });
+
+  it('reads views and action results through one parser: every part kept, host_event known, a view over a cap or of another kind not drawn', async () => {
+    const view: PluginViewData = {
+      kind: 'table', columns: ['A'], rows: [['x']], empty_text: 'none',
+      column_formats: [{ format: 'mono', description: 'd', truncate: true, sortable: true }],
+      row_extras: [{ tone: 'danger', badges: [{ label: 'b', tone: 'info' }], note: 'n', actions: [{ action: 'go', label: 'Go', arguments: null, confirm: null, tone: null, disabled_reason: null }], open: null }],
+      filter: { column: 0, placeholder: 'f', prefix: true },
+    };
+    const cells = Array.from({ length: 2001 }, (_, i) => ({ row: `r${String(i)}`, column: 'c' }));
+    const tooMany = { kind: 'matrix', columns: [{ id: 'c', label: 'C' }], rows: cells.map((c) => ({ id: c.row, label: c.row })), cells };
+    const result = { plugin_id: 'p', tool: 't', reason: 'host_event', duration_ms: 1, outcome: 'ok', content: [{ type: 'text', text: '{}' }], is_error: false };
+    const bodies = new Map<string, unknown>([['/data/t.json', view], ['/data/m.json', tooMany], ['/actions/go', result]]);
+    const fetchMock = vi.fn((url: string) => {
+      const hit = [...bodies].find(([k]) => url.includes(k));
+      return Promise.resolve(new Response(JSON.stringify(hit?.[1] ?? null), { status: hit === undefined ? 404 : 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const api = createPluginHostApi('http://daemon.test', 'p', 'proj', vi.fn());
+      expect(await api.loadData(surface('t', { view: 'table', data_file: 't.json' }))).toEqual(view);
+      await expect(api.loadData(surface('t', { view: 'text', data_file: 't.json' }))).rejects.toBeInstanceOf(PluginViewUnreadable);
+      await expect(api.loadData(surface('m', { view: 'matrix', data_file: 'm.json' }))).rejects.toMatchObject({ problem: 'too_many_cells' });
+      expect(await api.loadJson?.('absent.json')).toBeNull();
+      const ran = await api.runAction('go', { a: 1 });
+      expect(ran.reason).toBe('host_event');
+      expect(fetchMock).toHaveBeenLastCalledWith('http://daemon.test/api/plugins/p/actions/go', expect.objectContaining({ method: 'POST', body: JSON.stringify({ project_id: 'proj', arguments: { a: 1 } }) }));
+      // What cannot be read draws nothing of it, and says so.
+      render(<PluginViewRenderer surface={surface('m', { view: 'matrix', data_file: 'm.json' })} actions={[]} confirmActions={false} host={api} />);
+      expect((await screen.findByTestId('plugin-view-error')).textContent).toBe("This plugin's data can't be shown.");
+      expect(screen.queryByTestId('plugin-view-matrix')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('lists a plugin page in the sidebar only while its plugin is on', async () => {

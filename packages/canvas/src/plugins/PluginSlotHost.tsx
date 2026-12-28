@@ -1,127 +1,80 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { selectPluginSurfaces } from '@prometheon/contracts';
+import { PluginViewUnreadable, parsePluginViewData, selectPluginSurfaces } from '@prometheon/contracts';
 import type {
-  PluginCallReason,
+  AgentProfile,
+  PluginChoice,
+  PluginChoiceRequest,
   PluginHostApi,
   PluginListEntry,
   PluginSlot,
   PluginSurfaceScope,
   PluginSurfaceSource,
-  PluginToolResult,
   PluginUiModule,
   PluginUiPlugin,
-  PluginViewData,
   ProjectId,
   SelectedPluginSurface,
   Value,
 } from '@prometheon/contracts';
-import { parseJsonValue } from '@prometheon/domain';
+import { PluginsApiError, createPluginSurfaceApiClient, createSpec002ApiClient, parseJsonValue } from '@prometheon/domain';
 import { getLocale, translate } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { PluginViewRenderer } from '@prometheon/inspectors';
 import { findPluginUi, loadPluginUi } from './pluginUiRegistry';
 
-type Obj = { readonly [key: string]: Value };
-function bad(): never {
-  throw new Error(translate(getLocale(), 'pluginSlot.badData'));
-}
-const obj = (v: Value | undefined): Obj => (typeof v === 'object' && v !== null && !Array.isArray(v) ? v : bad());
-const arr = (v: Value | undefined): readonly Value[] => (Array.isArray(v) ? v : bad());
-const str = (v: Value | undefined): string => (typeof v === 'string' ? v : bad());
-const optStr = (v: Value | undefined): string | null => (v == null ? null : str(v));
-const num = (v: Value | undefined): number => (typeof v === 'number' ? v : bad());
-const REASONS: readonly PluginCallReason[] = ['action', 'context_provider', 'tool_relay'];
-
-/** A surface's data file, checked against the view kinds the host draws. */
-export function parsePluginViewData(raw: unknown): PluginViewData {
-  const r = obj(parseJsonValue(raw, 'PluginViewData'));
-  switch (str(r['kind'])) {
-    case 'table': return { kind: 'table', columns: arr(r['columns']).map(str), rows: arr(r['rows']).map((row) => [...arr(row)]) };
-    case 'key_value': return { kind: 'key_value', entries: arr(r['entries']).map((e) => ({ label: str(obj(e)['label']), value: str(obj(e)['value']) })) };
-    case 'cards': return {
-      kind: 'cards',
-      cards: arr(r['cards']).map(obj).map((c) => ({ title: str(c['title']), body: optStr(c['body']), badges: arr(c['badges'] ?? []).map(str) })),
-    };
-    case 'text': return { kind: 'text', text: str(r['text']) };
-    case 'diff': return { kind: 'diff', before: str(r['before']), after: str(r['after']), path: optStr(r['path']) };
-    case 'trace': return {
-      kind: 'trace',
-      steps: arr(r['steps']).map(obj).map((s) => ({ label: str(s['label']), detail: optStr(s['detail']), at_utc_ms: s['at_utc_ms'] == null ? null : num(s['at_utc_ms']) })),
-    };
-    case 'graph': return {
-      kind: 'graph',
-      nodes: arr(r['nodes']).map(obj).map((n) => ({ id: str(n['id']), label: str(n['label']) })),
-      edges: arr(r['edges']).map(obj).map((e) => ({ from: str(e['from']), to: str(e['to']), label: optStr(e['label']) })),
-    };
-    default: return bad();
-  }
-}
-
-function parseToolResult(raw: unknown): PluginToolResult {
-  const r = obj(parseJsonValue(raw, 'PluginToolResult'));
-  const base = {
-    plugin_id: str(r['plugin_id']), tool: str(r['tool']), duration_ms: num(r['duration_ms']),
-    reason: REASONS.find((x) => x === r['reason']) ?? bad(),
-  };
-  switch (str(r['outcome'])) {
-    case 'ok': return { ...base, outcome: 'ok', content: r['content'] ?? null, is_error: r['is_error'] === true };
-    case 'failed': return { ...base, outcome: 'failed', message: str(r['message']) };
-    case 'timed_out': return { ...base, outcome: 'timed_out' };
-    case 'cancelled': return { ...base, outcome: 'cancelled' };
-    case 'output_too_large': return { ...base, outcome: 'output_too_large' };
-    default: return bad();
-  }
-}
-
-/** The daemon's answer, or its refusal sentence (`ApiErrorEnvelope.detail`) as the error. */
-async function send(url: string, init: RequestInit): Promise<unknown> {
-  const res = await fetch(url, init);
-  const text = await res.text();
-  let body: unknown = null;
-  try { body = text.trim().length > 0 ? JSON.parse(text) : null; } catch { body = null; }
-  if (res.ok) return body;
-  throw refusal(body, res.status);
-}
-
-/** The daemon's refusal sentence as it gave it, else a coded one in the chosen language. */
-function refusal(body: unknown, status: number): Error {
-  const detail = typeof body === 'object' && body !== null && 'detail' in body && typeof body.detail === 'string' ? body.detail : '';
-  return new Error(detail.length > 0 ? detail : translate(getLocale(), 'pluginSlot.refused', { status: String(status) }));
+/** The settings of one agent a `definition_setting` field may pick: its prompts, then its model and effort. */
+function settingChoices(agent: AgentProfile, promptsOnly: boolean): PluginChoice[] {
+  const locale = getLocale();
+  const choice = (kind: 'agent_system_prompt' | 'agent_main_prompt' | 'agent_model' | 'agent_effort', key: MessageKey): PluginChoice => ({
+    value: { kind, agent_id: agent.id },
+    label: translate(locale, 'pluginView.choice.setting', { definition: agent.name, setting: translate(locale, key) }),
+  });
+  const prompts = [choice('agent_system_prompt', 'pluginView.setting.systemPrompt'), choice('agent_main_prompt', 'pluginView.setting.mainPrompt')];
+  return promptsOnly ? prompts : [...prompts, choice('agent_model', 'pluginView.setting.model'), choice('agent_effort', 'pluginView.setting.effort')];
 }
 
 /** What a surface of one plugin may ask, through the plugin routes, in one project. */
 export function createPluginHostApi(
   baseUrl: string, pluginId: string, projectId: ProjectId | null, openSurface: (surfaceId: string) => void, refreshTick?: number,
 ): PluginHostApi {
-  const at = `${baseUrl.replace(/\/+$/, '')}/api/plugins/${encodeURIComponent(pluginId)}`;
+  const client = createPluginSurfaceApiClient(baseUrl);
   const needProject = (): Promise<never> => Promise.reject(new Error(translate(getLocale(), 'pluginSlot.openProject')));
   return {
+    // One parser for every view (D-094): over a cap or of an unreadable shape, it throws and nothing is drawn.
     loadData: async (surface) => {
       if (projectId === null) return needProject();
-      const path = surface.data_file.split('/').map(encodeURIComponent).join('/');
-      const data = parsePluginViewData(await send(`${at}/data/${path}?project_id=${encodeURIComponent(projectId)}`, { method: 'GET' }));
-      return data.kind === surface.view ? data : bad();
+      const data = parsePluginViewData(await client.readData(pluginId, surface.data_file, projectId));
+      if (data.kind !== surface.view) throw new PluginViewUnreadable('shape', 'view.kind');
+      return data;
     },
     loadJson: async (relPath) => {
       if (projectId === null) return needProject();
-      const path = relPath.split('/').map(encodeURIComponent).join('/');
-      const res = await fetch(`${at}/data/${path}?project_id=${encodeURIComponent(projectId)}`, { method: 'GET' });
-      if (res.status === 404) return null;
-      const text = await res.text();
-      let body: unknown = null;
-      try { body = text.trim().length > 0 ? JSON.parse(text) : null; } catch { body = null; }
-      if (!res.ok) throw refusal(body, res.status);
-      return body === null ? null : parseJsonValue(body, relPath);
+      try {
+        const body = await client.readData(pluginId, relPath, projectId);
+        return body === null ? null : parseJsonValue(body, relPath);
+      } catch (err: unknown) {
+        if (err instanceof PluginsApiError && err.status === 404) return null;
+        throw err;
+      }
     },
     ...(refreshTick !== undefined ? { refreshTick } : {}),
-    runAction: async (actionId, args) => {
-      if (projectId === null) return needProject();
-      const body = JSON.stringify({ project_id: projectId, arguments: args });
-      return parseToolResult(await send(`${at}/actions/${encodeURIComponent(actionId)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }));
-    },
+    runAction: (actionId, args) => (projectId === null ? needProject() : client.runAction(pluginId, actionId, { project_id: projectId, arguments: isArgs(args) ? args : {} })),
     loadTraces: () => Promise.reject(new Error(translate(getLocale(), 'pluginSlot.tracesElsewhere'))),
     openSurface,
+    listChoices: async (request: PluginChoiceRequest): Promise<readonly PluginChoice[]> => {
+      // No route lists a project's recorded runs yet: the invocation picker offers none.
+      if (projectId === null || request.kind === 'invocation') return [];
+      const agents = (await createSpec002ApiClient(baseUrl).listAgents(projectId)).filter((a) => a.archived_at_utc_ms == null && a.deleted_at_utc_ms == null);
+      if (request.kind === 'definition_setting') return agents.flatMap((a) => settingChoices(a, request.promptsOnly));
+      return agents
+        .filter((a) => !request.cliOnly || a.runtime.runtime_kind === 'cli_harness')
+        .map((a) => ({ value: a.id, label: a.name, ...(a.runtime.runtime_kind === 'cli_harness' ? { detail: a.runtime.provider } : {}) }));
+    },
   };
+}
+
+function isArgs(v: Value): v is { [key: string]: Value } {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 export interface PluginSurfaceViewProps {
@@ -161,6 +114,7 @@ export function PluginSurfaceView(props: PluginSurfaceViewProps): ReactElement |
     <PluginViewRenderer
       surface={surface}
       actions={actions}
+      declaredActions={declared}
       confirmActions={entry.trust_review.spends_quota}
       host={host}
       unavailable={unavailable}
