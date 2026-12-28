@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import type { ThemePartTone } from '@prometheon/contracts';
 import { cn } from './classNames';
@@ -6,6 +6,9 @@ import { SlotArt } from './effects/SlotArt';
 import { part } from './theming/part';
 import type { PartStateFacet } from './theming/part';
 import { useProtectedLevel } from './theming/Protected';
+import { useThemeSlot } from './theming/runtime';
+
+const CardLegendContext = createContext<boolean>(false);
 
 export interface CardProps {
   readonly className?: string | undefined;
@@ -22,26 +25,37 @@ export interface CardRootProps extends CardProps {
 }
 
 export function Card(props: CardRootProps): ReactElement {
+  const isLegend = useThemeSlot('group.header') === 'legend';
+  const body = isLegend ? (
+    <CardLegendContext.Provider value={true}>{props.children}</CardLegendContext.Provider>
+  ) : (
+    props.children
+  );
+
   return (
     <div
       {...part('card', { state: props.state })}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
         'flex flex-col rounded-lg border border-border bg-card text-card-foreground shadow-card',
+        isLegend ? 'relative mt-2' : undefined,
         props.className,
       )}
     >
-      {props.children}
+      {body}
     </div>
   );
 }
 
 export function CardHeader(props: CardProps): ReactElement {
+  const isLegend = useContext(CardLegendContext);
   return (
     <div
       {...part('card-header')}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
-      className={cn('flex flex-col gap-1 px-4 pt-4', props.className)}
+      className={cn('flex flex-col gap-1 px-4', isLegend ? 'pt-3' : 'pt-4', props.className)}
     >
       {props.children}
     </div>
@@ -49,10 +63,19 @@ export function CardHeader(props: CardProps): ReactElement {
 }
 
 export function CardTitle(props: CardProps): ReactElement {
+  const isLegend = useContext(CardLegendContext);
   return (
     <h3
+      {...(isLegend ? part('legend') : undefined)}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
-      className={cn('text-sm font-semibold tracking-tight text-card-foreground', props.className)}
+      className={cn(
+        'text-sm font-semibold tracking-tight text-card-foreground',
+        isLegend
+          ? 'absolute top-0 left-3 max-w-[calc(100%-1.5rem)] -translate-y-1/2 truncate bg-card px-1.5'
+          : undefined,
+        props.className,
+      )}
     >
       {props.children}
     </h3>

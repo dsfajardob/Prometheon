@@ -1,9 +1,31 @@
 import type { ReactElement } from 'react';
-import { Icon, SlotArt } from '@prometheon/ui';
+import { Icon, SlotArt, useThemeSlot } from '@prometheon/ui';
 import type { NavSectionProps } from './navPageMeta';
 
 /** The product's mark and name, the same in both orientations; the mark alone in compact form. */
 export function NavBrand(props: NavSectionProps): ReactElement {
+  const brandModel = useThemeSlot('brand.model');
+  if (brandModel === 'wordmark') {
+    if (props.compact) {
+      return (
+        <span
+          data-brand-model="wordmark"
+          title="Prometheon"
+          aria-label="Prometheon"
+          className="max-w-full truncate font-display text-mid font-semibold tracking-tight text-sidebar-foreground"
+        >
+          Prometheon
+        </span>
+      );
+    }
+    return (
+      <div data-brand-model="wordmark" className="flex min-w-0 items-center">
+        <span className="truncate font-display text-heading-2 font-semibold tracking-tight text-sidebar-foreground">
+          Prometheon
+        </span>
+      </div>
+    );
+  }
   const defaultMark = (
     <span
       aria-hidden="true"
