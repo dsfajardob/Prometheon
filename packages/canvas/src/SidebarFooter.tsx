@@ -1,7 +1,7 @@
 import type { ReactElement, ReactNode } from 'react';
 import { useConnectionStore, useDisclaimerStore, useNavigationStore } from '@prometheon/domain';
 import type { ConnectionReach } from '@prometheon/domain';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, StatusIndicator, ThemeToggle, useI18n } from '@prometheon/ui';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, StatusIndicator, ThemeToggle, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, StatusShape } from '@prometheon/ui';
 import { openKeyboardShortcuts } from './search/KeyboardShortcutsModal';
 
@@ -29,7 +29,9 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
   const { t } = useI18n();
   const link = (item: typeof PLANS_LINK | typeof SETTINGS_LINK): ReactElement => (
     <button
-      key={item.page} type="button" data-testid={item.testId} aria-label={t(item.label)} title={t(item.label)}
+      key={item.page} type="button"
+      {...part('nav-item', { variant: 'sidebar', state: { current: activePage === item.page } })}
+      data-testid={item.testId} aria-label={t(item.label)} title={t(item.label)}
       {...(activePage === item.page ? { 'aria-current': 'page' as const } : {})}
       onClick={(): void => { useNavigationStore.getState().setActivePage(item.page); }}
       className={activePage === item.page

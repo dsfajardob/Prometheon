@@ -224,7 +224,12 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
       key={place.key} type="button" role="menuitem" data-testid={place.testId}
       {...part('menu-item', { tone: 'neutral', state: place.isActive ? 'checked' : undefined })}
       {...(place.isActive ? { 'aria-current': 'page' as const } : {})}
-      onClick={(): void => { setMoreOpen(false); place.onSelect(); }}
+      onClick={(): void => {
+        // Focus the trigger before closing/opening a dialog so focus returns cleanly on close.
+        document.querySelector<HTMLElement>('[data-testid="topbar-more-trigger"]')?.focus();
+        setMoreOpen(false);
+        place.onSelect();
+      }}
       className={cn(
         'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
         place.isActive ? 'bg-primary/14 font-medium text-foreground [&>svg]:text-primary' : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',

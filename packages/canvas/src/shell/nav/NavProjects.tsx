@@ -10,7 +10,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { Icon, StatusIndicator, useI18n } from '@prometheon/ui';
+import { Icon, StatusIndicator, part, useI18n } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../../origin';
 import { FolderUnavailableNote } from '../../workspace/FolderUnavailableNote';
@@ -41,7 +41,9 @@ export function PinToggle(props: { readonly pinned: boolean; readonly name: stri
   const label = t(props.pinned ? 'shell.sidebar.unpin' : 'shell.sidebar.pin', { name: props.name });
   return (
     <button
-      type="button" data-testid={props.testId} aria-pressed={props.pinned} aria-label={label} title={label} onClick={props.onToggle}
+      type="button"
+      {...part('button', { variant: 'ghost', size: 'icon-sm' })}
+      data-testid={props.testId} aria-pressed={props.pinned} aria-label={label} title={label} onClick={props.onToggle}
       className={props.pinned
         ? 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-foreground transition-colors hover:bg-sidebar-accent'
         : 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded-sm text-muted-foreground opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100'}
@@ -69,7 +71,9 @@ export function ProjectRowDetail(props: {
         const done = session.cards.filter((card) => card.column === 'Done').length;
         return (
           <button
-            key={session.id} type="button" data-testid={`sidebar-session-${session.id}`}
+            key={session.id} type="button"
+            {...part('row')}
+            data-testid={`sidebar-session-${session.id}`}
             onClick={(): void => { useNavigationStore.getState().openSession(session.id); }} className={ROW_LINK}
           >
             <StatusIndicator shape={SESSION_SHAPE[session.status]} testId={`sidebar-session-status-${session.id}`} />
@@ -84,7 +88,9 @@ export function ProjectRowDetail(props: {
       })}
       {total > shown.length ? (
         <button
-          type="button" data-testid={`sidebar-project-show-all-${project.id}`} className={`${ROW_LINK} text-primary`}
+          type="button"
+          {...part('row')}
+          data-testid={`sidebar-project-show-all-${project.id}`} className={`${ROW_LINK} text-primary`}
           onClick={(): void => { useProjectStore.getState().setActiveTab('sessions'); onOpenProject(project.id); }}
         >
           {t('shell.sidebar.showAll', { count: total })}
@@ -92,7 +98,9 @@ export function ProjectRowDetail(props: {
       ) : null}
       {triggers.map((trigger) => (
         <button
-          key={trigger.id} type="button" data-testid={`sidebar-trigger-${trigger.id}`} data-enabled={trigger.enabled ? 'true' : 'false'}
+          key={trigger.id} type="button"
+          {...part('row')}
+          data-testid={`sidebar-trigger-${trigger.id}`} data-enabled={trigger.enabled ? 'true' : 'false'}
           onClick={(): void => { useProjectStore.getState().focusTrigger(trigger.id); onOpenProject(project.id); }} className={ROW_LINK}
         >
           <Icon name="zap" className={trigger.enabled ? 'h-3 w-3 shrink-0 text-status-accent' : 'h-3 w-3 shrink-0'} aria-hidden="true" />
@@ -193,6 +201,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
       <div className="flex flex-col items-center px-2">
         <button
           type="button"
+          {...part('nav-item', { variant: 'sidebar' })}
           data-testid="projects-expand-button"
           aria-label={t('shell.sidebar.expandToBrowse')}
           title={t('shell.sidebar.projects')}
@@ -217,6 +226,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
         <span className="text-2xs font-medium text-muted-foreground/80">{t('shell.sidebar.projects')}</span>
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
           data-testid="sidebar-all-workspaces-button"
           title={t('shell.sidebar.openFolderTitle')}
           onClick={(): void => {
@@ -234,6 +244,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
           <Icon name="search" className="pointer-events-none absolute left-2.5 h-3 w-3 text-muted-foreground" aria-hidden="true" />
           <input
             type="text"
+            {...part('field', { size: 'sm' })}
             data-testid="sidebar-search-input"
             aria-label={t('shell.sidebar.search')}
             value={query}
@@ -249,6 +260,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
       {projects.length === 0 ? (
         <button
           type="button"
+          {...part('nav-item', { variant: 'sidebar' })}
           data-testid="sidebar-open-folder-button"
           onClick={(): void => {
             onOpenProject(null);
@@ -274,6 +286,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
             <div className="group flex items-start gap-0.5">
               <button
                 type="button"
+                {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                 data-testid={`sidebar-project-expand-${workspaceProject.id}`}
                 aria-expanded={expanded}
                 aria-label={t(expanded ? 'shell.sidebar.hideSessions' : 'shell.sidebar.showSessions', { name: workspaceProject.name })}
@@ -286,6 +299,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
               </button>
               <button
                 type="button"
+                {...part('nav-item', { variant: 'sidebar', state: { current: isWorkspaceActive } })}
                 data-testid={`workspace-switcher-item-${workspaceProject.id}`}
                 data-active={isWorkspaceActive ? 'true' : 'false'}
                 data-available={

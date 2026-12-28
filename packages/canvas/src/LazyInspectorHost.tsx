@@ -53,7 +53,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, ErrorBoundary, Icon, cn, getLocale, toast, translate, trapTab, useFocusReturn, useI18n, useThemeSlot } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBoundary, Icon, cn, getLocale, part, toast, translate, trapTab, useFocusReturn, useI18n, useThemeSlot } from '@prometheon/ui';
 
 export interface LazyInspectorHostProps {
   readonly node: FlowNode;
@@ -408,6 +408,7 @@ export function LazyInspectorHost(
       className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
     >
       <div
+        {...part('toolbar')}
         data-testid="inspector-host-mode-bar"
         className={cn(
           'flex flex-wrap items-center justify-between gap-1.5 border-border bg-background px-3 pt-2.5 pb-1',
@@ -422,12 +423,14 @@ export function LazyInspectorHost(
         />
         <div
           role="tablist"
+          {...part('tabs')}
           aria-label={t('lazyInspector.mode')}
           className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
             type="button"
             role="tab"
+            {...part('tab', { state: { selected: effectiveMode === 'inspect' } })}
             aria-selected={effectiveMode === 'inspect'}
             data-testid="inspector-host-tab-inspect"
             onClick={(): void => {
@@ -447,6 +450,7 @@ export function LazyInspectorHost(
             <button
               type="button"
               role="tab"
+              {...part('tab', { state: { selected: effectiveMode === 'config' } })}
               aria-selected={effectiveMode === 'config'}
               data-testid="inspector-host-tab-config"
               onClick={(): void => {
@@ -467,6 +471,7 @@ export function LazyInspectorHost(
             <button
               type="button"
               role="tab"
+              {...part('tab', { state: { selected: effectiveMode === 'replace' } })}
               aria-selected={effectiveMode === 'replace'}
               data-testid="inspector-host-tab-replace"
               onClick={(): void => {
@@ -487,6 +492,7 @@ export function LazyInspectorHost(
         <div className="flex shrink-0 items-center gap-0.5">
           {effectiveMode === 'inspect' && matchingInspectors.length > 1 ? (
             <select
+              {...part('field', { size: 'sm' })}
               aria-label={t('lazyInspector.plugin')}
               data-testid="inspector-plugin-select"
               value={activeInspector?.id ?? ''}

@@ -8,7 +8,7 @@ import {
   useNavigationStore,
   useProjectStore,
 } from '@prometheon/domain';
-import { Icon, useI18n } from '@prometheon/ui';
+import { Icon, part, useI18n } from '@prometheon/ui';
 import type { NavSectionProps } from './navPageMeta';
 import { PinToggle } from './NavProjects';
 
@@ -49,6 +49,7 @@ export function NavAgentLibrary(props: NavAgentLibraryProps): ReactElement | nul
   return (
     <button
       type="button"
+      {...part('nav-item', { variant: 'sidebar', state: { current: activePage === 'agents' } })}
       data-testid="sidebar-global-agent-library"
       onClick={handleOpenGlobalAgentLibrary}
       className={
@@ -98,6 +99,7 @@ export function NavFlows(props: NavFlowsProps): ReactElement | null {
         <div key={flow.id} data-archived={flow.archived_at_utc_ms != null ? 'true' : 'false'} className="group flex items-center gap-0.5">
           <button
             type="button"
+            {...part('nav-item', { variant: 'sidebar', state: { current: activePage === 'flows' && flow.id === activeFlowId } })}
             data-testid={`sidebar-flow-${flow.id}`}
             onClick={(): void => {
               onSelectFlow(flow.id);
@@ -137,6 +139,7 @@ export function NavShowArchived(props: NavShowArchivedProps): ReactElement | nul
   return (
     <button
       type="button"
+      {...part('button', { variant: 'ghost', size: 'sm' })}
       data-testid="sidebar-show-archived"
       aria-pressed={showArchived}
       onClick={(): void => { useNavigationStore.getState().setShowArchived(!showArchived); }}
