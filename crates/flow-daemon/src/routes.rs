@@ -334,8 +334,19 @@ fn single_header<'a>(
 }
 
 fn is_immutable_asset_path(path: &str) -> bool {
-    path.strip_prefix("/api/assets/")
-        .is_some_and(|hash| validate_blake3_hash(&Blake3Hash::new(hash)).is_ok())
+    if let Some(hash) = path.strip_prefix("/api/assets/") {
+        return validate_blake3_hash(&Blake3Hash::new(hash)).is_ok();
+    }
+    let Some(rest) = path.strip_prefix("/api/themes/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let (Some(id), Some("assets"), Some(file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    crate::themes_routes::is_theme_asset_file(id, file)
 }
 
 /// `/api/sessions/<id>/assets/<asset id>/scene/<file>`: a file of a kept scene. Its own page is
@@ -727,6 +738,7 @@ pub fn build_router(
         .merge(crate::overrides_routes::overrides_router())
         .merge(crate::library_routes::library_router())
         .merge(crate::plugins_routes::plugins_router())
+        .merge(crate::themes_routes::themes_router())
         .merge(crate::plugin_host_routes::plugin_host_router())
         .merge(crate::plugin_modules::modules_router(&state))
         .merge(builder_mcp_router())
@@ -1597,6 +1609,36 @@ mod tests {
                 Some("same-site"),
                 false,
                 true,
+            ),
+            (
+                "same-site GET theme asset link without Origin",
+                Method::GET,
+                "/api/themes/kiln/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                true,
+            ),
+            (
+                "same-site GET theme compiled without Origin is blocked",
+                Method::GET,
+                "/api/themes/kiln/compiled",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                false,
+            ),
+            (
+                "same-site GET theme asset with bad extension without Origin is blocked",
+                Method::GET,
+                "/api/themes/kiln/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.html",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                false,
             ),
             (
                 "DNS rebinding Host on GET asset link",

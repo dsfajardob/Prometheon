@@ -33,8 +33,16 @@ pub fn check_theme_pack(
 ) -> R<CheckedThemePack> {
     let c = cx.contract;
     let limits = c.assets.limits;
-    let files: BTreeMap<&str, &ThemePackEntry<'_>> =
-        entries.iter().rev().map(|e| (e.path, e)).collect();
+    let mut files: BTreeMap<&str, &ThemePackEntry<'_>> = BTreeMap::new();
+    for entry in entries {
+        if files.insert(entry.path, entry).is_some() {
+            secret_in("pack", entry.path)?;
+            return Err(unreadable(format!(
+                "The pack holds more than one file at {}.",
+                clip(entry.path)
+            )));
+        }
+    }
     let mut notes = Notes::default();
 
     let manifest_entry = files
@@ -255,10 +263,13 @@ pub fn check_theme_pack(
     let mut ignored = notes.ignored;
     ignored.sort();
     ignored.dedup();
+    let mut report_ignored = ignored.clone();
+    report_ignored.truncate(THEME_REPORT_MAX_LISTED);
     let report = ThemePackReport {
         applied,
         unknown: unknown_count,
         unknown_names: unknown,
+        ignored: report_ignored,
         aliased,
         aliases,
         contrast: Vec::new(),
@@ -295,4 +306,52 @@ pub fn check_theme_pack(
         report,
         ignored,
     })
+}
+
+#[cfg(test)]
+mod entry_path_tests {
+    use super::*;
+    use crate::theme_contract::ThemeContract;
+
+    #[test]
+    fn duplicate_entry_paths_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let contract = ThemeContract::from_slice(include_bytes!(
+            "../../../../definitions/theme-contract.json"
+        ))?;
+        let base: ThemePackTheme = serde_json::from_slice(include_bytes!(
+            "../../../../definitions/themes/base/theme.json"
+        ))?;
+        let cx = ThemeCheckContext {
+            contract: &contract,
+            base: &base,
+            core_version: "0.1.0",
+            builtin: false,
+            installed: false,
+        };
+        let manifest = br#"{"schema_version":1,"id":"dup","name":"Dup","version":"1.0.0","author":"Ada","core":{"min":"0.1.0"},"contract":1,"modes":["dark"],"theme":"theme.json","touches":["tokens"]}"#;
+        let theme = br#"{"tokens":{"shared":{"radius":{"md":4}}}}"#;
+        let entries = [
+            ThemePackEntry {
+                path: THEME_MANIFEST_FILE,
+                bytes: manifest,
+                link: false,
+            },
+            ThemePackEntry {
+                path: "theme.json",
+                bytes: theme,
+                link: false,
+            },
+            ThemePackEntry {
+                path: "theme.json",
+                bytes: theme,
+                link: false,
+            },
+        ];
+        let err = check_theme_pack(&entries, &cx);
+        assert!(
+            matches!(err, Err(ThemePackRefusal::Unreadable { ref detail }) if detail.contains("more than one file")),
+            "{err:?}"
+        );
+        Ok(())
+    }
 }

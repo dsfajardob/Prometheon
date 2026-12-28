@@ -329,6 +329,10 @@ pub struct ThemePackReport {
     pub unknown: u32,
     /// Their paths, in path order.
     pub unknown_names: Vec<String>,
+    /// Entries checked and left out because this core never draws them (a guarded surface, a
+    /// token block for a mode the pack does not have), as JSON paths in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
     pub aliased: u32,
     pub aliases: Vec<ThemeAliasUse>,
     /// The pairs measured, lowest ratio first. Each meets its floor: one that does not is a
@@ -827,6 +831,7 @@ mod tests {
         let report = json!({
             "applied": [{ "layer": "tokens", "applied": 3 }, { "layer": "layout", "applied": 2 }],
             "unknown": 1, "unknown_names": ["theme.json#/slots/later.slot"],
+            "ignored": ["theme.json#/slots/question.layout"],
             "aliased": 1, "aliases": [{ "path": "icons.json#/sets/default/icons/house",
                                         "name": "home" }],
             "contrast": [pair, { "mode": "dark", "color": "foreground",

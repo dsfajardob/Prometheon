@@ -14526,6 +14526,11 @@ export type ThemePackReport = {
 	unknown: number,
 	/**  Their paths, in path order. */
 	unknown_names: string[],
+	/**
+	 *  Entries checked and left out because this core never draws them (a guarded surface, a
+	 *  token block for a mode the pack does not have), as JSON paths in order.
+	 */
+	ignored?: string[],
 	aliased: number,
 	aliases: ThemeAliasUse[],
 	/**

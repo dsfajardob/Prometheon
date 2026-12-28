@@ -52,6 +52,35 @@ pub(super) fn reads_as<T: DeserializeOwned>(value: &Value) -> bool {
     serde_json::from_value::<T>(value.clone()).is_ok()
 }
 
+/// Unicode general category Cf (bidirectional controls, zero-width characters, tag characters,
+/// BOM) plus line/paragraph separators: invisible or reordering characters that could spoof a
+/// theme's name, author or other text shown in the consent notice.
+pub(super) fn is_bidi_or_format(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xAD | 0x600..=0x605
+            | 0x61C
+            | 0x6DD
+            | 0x70F
+            | 0x890..=0x891
+            | 0x8E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
 pub(super) fn manifest_text(c: &ThemeContract, field: &str, text: &str) -> R<()> {
     check_pack_text(text, text_cap(c, field)).map_err(|problem| match problem {
         PackTextProblem::Secret { pattern_id } => ThemePackRefusal::SecretFound {
@@ -61,7 +90,14 @@ pub(super) fn manifest_text(c: &ThemeContract, field: &str, text: &str) -> R<()>
         PackTextProblem::Empty | PackTextProblem::TooLong | PackTextProblem::ControlCharacter => {
             manifest_invalid(field, problem.sentence())
         }
-    })
+    })?;
+    if text.chars().any(is_bidi_or_format) {
+        return Err(manifest_invalid(
+            field,
+            "It holds a hidden or bidirectional format character.",
+        ));
+    }
+    Ok(())
 }
 
 /// The core's own rule for the folder a pack is installed in: `^[a-z][a-z0-9_-]{1,39}$`, and
@@ -366,4 +402,37 @@ pub(super) fn read_manifest(
         ));
     }
     Ok((raw, manifest))
+}
+
+#[cfg(test)]
+mod notice_text_tests {
+    use super::*;
+
+    #[test]
+    fn bidi_and_format_characters_are_refused_in_manifest_texts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let contract = ThemeContract::from_slice(include_bytes!(
+            "../../../../definitions/theme-contract.json"
+        ))?;
+        assert_eq!(manifest_text(&contract, "author", "Ada Lovelace"), Ok(()));
+        assert_eq!(manifest_text(&contract, "name", "España 日本語"), Ok(()));
+        for bad in [
+            "Ada\u{202E}Lovelace",
+            "Ada\u{2066}Lovelace",
+            "Ada\u{200F}Lovelace",
+            "Ada\u{061C}Lovelace",
+            "Ada\u{200B}Lovelace",
+            "\u{FEFF}Ada",
+            "Ada\u{2028}Lovelace",
+        ] {
+            assert!(
+                matches!(
+                    manifest_text(&contract, "author", bad),
+                    Err(ThemePackRefusal::InvalidManifest { ref field, .. }) if field == "author"
+                ),
+                "{bad:?}"
+            );
+        }
+        Ok(())
+    }
 }

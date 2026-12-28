@@ -27,10 +27,10 @@ use flow_contracts::{
     ArtReferenceId, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX,
     FlowGraph, FlowId, FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile,
-    HarnessDetection, HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project,
-    ProjectFlowBinding, ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus,
-    RunDetailsResponse, RunStatus, SceneFile, SceneManifest, Session, StartRunResponse, TurnId,
-    WorkspacePaths, default_ports_for_kind,
+    HarnessDetection, HarnessOverview, InstalledThemePack, LoginState, NodeId, NodeKind,
+    NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail, ReviewComment,
+    ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus, SceneFile, SceneManifest, Session,
+    StartRunResponse, ThemePackPreview, TurnId, WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -679,6 +679,35 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .await?;
     seed_db.pool().close().await;
     drop(seed_db);
+
+    // Seed one installed theme pack so all four theme GET routes return 200 OK read-only.
+    let sentinel_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/themes/sentinel");
+    let (theme_prev_st, theme_prev): (_, ThemePackPreview) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes/preview",
+        Some(json!({ "kind": "folder", "path": sentinel_dir })),
+    )
+    .await?;
+    assert_eq!(theme_prev_st, StatusCode::OK);
+    let (theme_inst_st, theme_inst): (_, InstalledThemePack) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes",
+        Some(json!({
+            "source": { "kind": "folder", "path": sentinel_dir },
+            "confirmed_notice_hash": theme_prev.notice.notice_hash,
+        })),
+    )
+    .await?;
+    assert_eq!(theme_inst_st, StatusCode::CREATED);
+    assert_eq!(theme_inst.manifest.id.0, "sentinel");
+    let sentinel_tile_hash = blake3::hash(&std::fs::read(
+        data_dir.join("themes/sentinel/assets/sentinel-tile.png"),
+    )?)
+    .to_hex()
+    .to_string();
 
     // Remove disk config files so GET /config-file proves it renders in memory without writing.
     let _ = tokio::fs::remove_file(agent_config_path(&data_dir, &agent.id)).await;
@@ -1614,6 +1643,22 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/previews/{id}/logs",
             "/api/previews/prv_missing/logs".to_owned(),
             StatusCode::NOT_FOUND,
+        ),
+        ("/api/themes", "/api/themes".to_owned(), StatusCode::OK),
+        (
+            "/api/themes/{id}",
+            "/api/themes/sentinel".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/themes/{id}/compiled",
+            "/api/themes/sentinel/compiled".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/themes/{id}/assets/{file}",
+            format!("/api/themes/sentinel/assets/{sentinel_tile_hash}.png"),
+            StatusCode::OK,
         ),
     ];
 
