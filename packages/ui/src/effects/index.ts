@@ -17,3 +17,10 @@ export {
   useAutoEffectsProbe, useDragLook,
 } from './effectsLevel';
 export type { EffectsProbeOptions, EnsureEffectsLevelOptions, UseDragLookResult } from './effectsLevel';
+export {
+  ANNOTATION_MESSAGE_KEYS, Annotation, AnnotationBudgetProvider, annotationFitsLayout,
+  resolveAnnotationText, turnProgressAnchor,
+} from './Annotation';
+export type {
+  AnnotationArrowDirection, AnnotationBudgetProviderProps, AnnotationProps, TurnProgressAnchor,
+} from './Annotation';

@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
-import type { ThemePartTone } from '@prometheon/contracts';
+import type { ThemeAnnotationAnchor, ThemePartTone } from '@prometheon/contracts';
 import { cn } from './classNames';
+import { Annotation } from './effects/Annotation';
 import { SlotArt } from './effects/SlotArt';
 import { part } from './theming/part';
 import type { PartStateFacet } from './theming/part';
@@ -198,6 +199,8 @@ export type EmptyArtSlot = 'empty.default' | 'empty.sessions';
 export interface EmptyRootProps extends EmptyProps {
   /** Theme art slot rendered above the empty state; defaults to `'empty.default'`. */
   readonly artSlot?: EmptyArtSlot | undefined;
+  /** Optional margin-note anchor; defaults to `'empty.sessions'` when `artSlot` is `'empty.sessions'`. */
+  readonly annotationAnchor?: ThemeAnnotationAnchor | undefined;
 }
 
 const EMPTY_ART_CLASS = 'pointer-events-none max-h-32 max-w-48 shrink-0';
@@ -205,6 +208,8 @@ const EMPTY_ART_CLASS = 'pointer-events-none max-h-32 max-w-48 shrink-0';
 export function Empty(props: EmptyRootProps): ReactElement {
   const protectedLevel = useProtectedLevel();
   const artSlot: EmptyArtSlot = props.artSlot ?? 'empty.default';
+  const annotationAnchor: ThemeAnnotationAnchor | null =
+    props.annotationAnchor ?? (artSlot === 'empty.sessions' ? 'empty.sessions' : null);
 
   return (
     <div
@@ -228,6 +233,9 @@ export function Empty(props: EmptyRootProps): ReactElement {
         />
       ) : null}
       {props.children}
+      {protectedLevel === null && annotationAnchor !== null ? (
+        <Annotation anchor={annotationAnchor} arrow="up" repeatsVisibleText />
+      ) : null}
     </div>
   );
 }
