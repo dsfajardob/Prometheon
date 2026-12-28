@@ -1,0 +1,13 @@
+/* A made-up palette for the theme tools' tests; no proposal's values. */
+@theme {
+  --color-light-surface: #fafafa;
+  --color-dark-surface: #141414;
+  --color-light-on-surface: #202020;
+  --color-dark-on-surface: #e0e0e0;
+  --color-light-grid-dot: #c8c8c8;
+  --color-dark-grid-dot: #303030;
+  --color-light-primary: #e05a00;
+  --color-dark-primary: #ff7a20;
+  --font-heading: "Plain Mono", monospace;
+  --font-screen-title: "Quick Hand", cursive;
+}
