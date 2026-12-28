@@ -8,10 +8,15 @@
  * A source is a folder of .svg files (one icon each, named by its file), one .svg file (a sprite of
  * <symbol id> elements, or one icon named by its file), or a lucide-react package folder (the icon
  * data of dist/esm/icons, read as text). Paths, lines, circles, ellipses, rects, polylines and
- * polygons are scaled into the box 0 0 grid grid and written as absolute path data. An icon takes
- * the contract name the map file gives it ({ "source name": "contract name" }), else its own
- * name, else the contract alias of its name. stderr lists the contract names left unfilled, the
- * source names the contract lacks, and every icon the contract's bounds refuse (exit 1).
+ * polygons, with their transforms and the elements a <use> repeats, are scaled into the box 0 0
+ * grid grid and written as absolute path data in the form the app writes back. An icon takes the contract name the map file gives it
+ * ({ "source name": "contract name" }), else its own name, else the contract alias of its name.
+ *
+ * An icon is refused, and keeps the built-in icon, when part of it would be lost: text, an image,
+ * a <use> of a symbol, a nested <svg>, an unknown transform, an even-odd fill, a translucent shape,
+ * or path data the engine's rule refuses. A clip-path, mask or filter is noted, not applied. Other
+ * contexts already in --out are kept. stderr lists the contract names left unfilled, the source
+ * names the contract lacks and every refused icon (exit 1).
  *
  * Plain Node, no dependency. The SVG and path helpers here are shared by the other theme tools.
  */
@@ -23,8 +28,8 @@ export const DEFAULT_CONTRACT = fileURLToPath(new URL('../../definitions/theme-c
 export const loadContract = (file = DEFAULT_CONTRACT) => JSON.parse(readFileSync(file, 'utf8'));
 export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
-/** `--name value` options; anything else is a positional argument. Exits 2 on an unknown option. */
-export function parseArgs(argv, names, usage) {
+/** `--name value` options and `count` positional arguments (any number when count is 0). Exits 2 otherwise. */
+export function parseArgs(argv, names, usage, count = 0) {
   const opts = {};
   const rest = [];
   for (let i = 0; i < argv.length; i += 1) {
@@ -32,7 +37,7 @@ export function parseArgs(argv, names, usage) {
     else if (names.includes(argv[i].slice(2)) && i + 1 < argv.length) opts[argv[i].slice(2)] = argv[(i += 1)];
     else exitUsage(`unknown or incomplete option ${argv[i]}`, usage);
   }
-  if (rest.length === 0) exitUsage('no input given', usage);
+  if (rest.length === 0 || (count > 0 && rest.length !== count)) exitUsage(rest.length === 0 ? 'no input given' : `takes ${count} input`, usage);
   return { opts, rest };
 }
 
@@ -49,7 +54,16 @@ export function writeJson(value, out) {
   return Buffer.byteLength(text);
 }
 
-export const isMain = (url) => process.argv[1] !== undefined && url === pathToFileURL(process.argv[1]).href;
+/** Runs a tool's main when the file is the command, turning a thrown error into one line and exit 2. */
+export function runMain(url, run) {
+  if (process.argv[1] === undefined || url !== pathToFileURL(process.argv[1]).href) return;
+  try {
+    run();
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(2);
+  }
+}
 
 /** A number with at most `decimals` decimals, never an exponent or -0. */
 export function fmt(value, decimals = 2) {
@@ -113,15 +127,43 @@ export function parsePath(d) {
   return segs;
 }
 
+/** Segments as text, one space before each command: the form the app writes back, so its length is the one checked. */
 export const formatPath = (segs, decimals = 2) =>
-  segs.map((s) => s.c + s.p.map((v, k) => (s.c === 'A' && (k === 3 || k === 4) ? String(v) : fmt(v, decimals))).join(' ')).join('');
+  segs.map((s) => s.c + s.p.map((v, k) => (s.c === 'A' && (k === 3 || k === 4) ? String(v) : fmt(v, decimals))).join(' ')).join(' ');
 
-/** Segments scaled by s and moved by (tx, ty). */
-export const transformPath = (segs, s, tx, ty) =>
-  segs.map(({ c, p }) => ({
-    c,
-    p: c === 'A' ? [p[0] * s, p[1] * s, p[2], p[3], p[4], p[5] * s + tx, p[6] * s + ty] : p.map((v, k) => v * s + (k % 2 ? ty : tx)),
-  }));
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+const multiply = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+
+/** An SVG transform list as a matrix [a b c d e f], or null when it is not one. */
+export function parseTransform(text) {
+  let m = IDENTITY;
+  const rest = text.replace(/(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/g, (_, name, args) => {
+    const v = args.trim().split(/[\s,]+/).filter(Boolean).map(Number);
+    const [cos, sin, tan] = [Math.cos((v[0] * Math.PI) / 180), Math.sin((v[0] * Math.PI) / 180), Math.tan((v[0] * Math.PI) / 180)];
+    const turn = (cx = 0, cy = 0) => multiply(multiply([1, 0, 0, 1, cx, cy], [cos, sin, -sin, cos, 0, 0]), [1, 0, 0, 1, -cx, -cy]);
+    const step = { matrix: v.length === 6 ? v : [NaN], translate: [1, 0, 0, 1, v[0], v[1] ?? 0], scale: [v[0], 0, 0, v[1] ?? v[0], 0, 0], rotate: turn(v[1], v[2]), skewX: [1, 0, tan, 1, 0, 0], skewY: [1, tan, 0, 1, 0, 0] }[name];
+    m = multiply(m, step.length === 6 ? step : [NaN, 0, 0, 0, 0, 0]);
+    return ' ';
+  });
+  return rest.replace(/[\s,]/g, '') === '' && m.every(Number.isFinite) ? m : null;
+}
+
+/** Segments under an affine matrix; an arc's ellipse is carried through it (2x2 SVD), its sweep flipped by a mirror. */
+export function applyMatrix(segs, [a, b, c, d, e, f]) {
+  const pt = (x, y) => [a * x + c * y + e, b * x + d * y + f];
+  return segs.map(({ c: cmd, p }) => {
+    if (cmd !== 'A') return { c: cmd, p: p.flatMap((_, k) => (k % 2 ? [] : pt(p[k], p[k + 1]))) };
+    const [rx, ry, rotation, large, sweep, x, y] = p;
+    const [ct, st] = [Math.cos((rotation * Math.PI) / 180), Math.sin((rotation * Math.PI) / 180)];
+    const [m00, m10, m01, m11] = [(a * ct + c * st) * rx, (b * ct + d * st) * rx, (c * ct - a * st) * ry, (d * ct - b * st) * ry];
+    const [E, F, G, H] = [(m00 + m11) / 2, (m00 - m11) / 2, (m10 + m01) / 2, (m10 - m01) / 2];
+    const [Q, R] = [Math.hypot(E, H), Math.hypot(F, G)];
+    const turn = (((Math.atan2(H, E) + Math.atan2(G, F)) / 2) * 180) / Math.PI;
+    const end = pt(x, y);
+    if (Q + R === 0 || Math.abs(Q - R) < 1e-12) return { c: 'L', p: end };
+    return { c: 'A', p: [Q + R, Math.abs(Q - R), R < 1e-9 || Math.abs(turn) < 1e-9 ? 0 : turn, large, a * d - b * c < 0 ? 1 - sweep : sweep, ...end] };
+  });
+}
 
 /** One list of segments per subpath, each starting with M. */
 export function subpaths(segs) {
@@ -133,44 +175,136 @@ export function subpaths(segs) {
   return out;
 }
 
-/** Joins subpath strings greedily into as few path strings as fit in maxBytes each. */
+/** Joins subpath strings greedily into as few path strings as fit in maxBytes each (as written back, with a space between). */
 export function packPaths(parts, maxBytes) {
   const out = [];
   for (const part of parts) {
-    if (out.length > 0 && out[out.length - 1].length + part.length <= maxBytes) out[out.length - 1] += part;
+    if (out.length > 0 && out[out.length - 1].length + 1 + part.length <= maxBytes) out[out.length - 1] += ` ${part}`;
     else out.push(part);
   }
   return out;
 }
 
-/** The contract's rule for path data (value_types.path): size, grammar, points inside the box, arcs. */
-export function checkPath(d, [bx, by, bw, bh], maxBytes) {
-  const problems = Buffer.byteLength(d) > maxBytes ? [`path data of ${Buffer.byteLength(d)} bytes, over ${maxBytes}`] : [];
-  let segs;
-  try {
-    segs = parsePath(d);
-  } catch (error) {
-    return [...problems, error.message];
+// The engine's rule for path data, ported from crates/flow-engine/src/theme_values.rs (PathData::parse
+// and arc_inside): numbers in ten-thousandths, no exponent, every end, control and mirrored control
+// point inside the box, arc radii and rotation bounded, arc extremes inside, and the size as read
+// and as the app writes it back.
+
+const TICKS = 10_000;
+const ticksOf = (v) => Math.sign(v) * Math.round(Math.abs(v) * TICKS);
+const decimalText = (t) => `${t < 0 ? '-' : ''}${Math.floor(Math.abs(t) / TICKS)}${Math.abs(t) % TICKS ? `.${String(Math.abs(t) % TICKS).padStart(4, '0').replace(/0+$/, '')}` : ''}`;
+const turnOf = (v) => ((v % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+
+function arcInside(box, from, to, [rx0, ry0, rotation, large, sweep]) {
+  const [x1, y1, x2, y2] = [...from, ...to].map((t) => t / TICKS);
+  let [rx, ry] = [rx0 / TICKS, ry0 / TICKS];
+  if (rx === 0 || ry === 0 || (from[0] === to[0] && from[1] === to[1])) return;
+  const [sin, cos] = [Math.sin((rotation / TICKS) * (Math.PI / 180)), Math.cos((rotation / TICKS) * (Math.PI / 180))];
+  const [dx, dy] = [(x1 - x2) / 2, (y1 - y2) / 2];
+  const [px, py] = [cos * dx + sin * dy, cos * dy - sin * dx];
+  const stretch = (px * px) / (rx * rx) + (py * py) / (ry * ry);
+  if (stretch > 1) [rx, ry] = [rx * Math.sqrt(stretch), ry * Math.sqrt(stretch)];
+  const [rx2, ry2] = [rx * rx, ry * ry];
+  let root = Math.sqrt(Math.max(0, (rx2 * ry2 - rx2 * py * py - ry2 * px * px) / (rx2 * py * py + ry2 * px * px)));
+  if ((large === 0) === (sweep === 0)) root = -root;
+  const [qx, qy] = [(root * rx * py) / ry, (-root * ry * px) / rx];
+  const [cx, cy] = [cos * qx - sin * qy + (x1 + x2) / 2, sin * qx + cos * qy + (y1 + y2) / 2];
+  const start = Math.atan2((py - qy) / ry, (px - qx) / rx);
+  let delta = turnOf(Math.atan2((-py - qy) / ry, (-px - qx) / rx) - start);
+  if (sweep === 0 && delta > 0) delta -= 2 * Math.PI;
+  const [tx, ty] = [Math.atan2(-ry * sin, rx * cos), Math.atan2(ry * cos, rx * sin)];
+  const [lo, hi] = [box.slice(0, 2).map((t) => t / TICKS), [box[0] + box[2], box[1] + box[3]].map((t) => t / TICKS)];
+  for (const t of [tx, tx + Math.PI, ty, ty + Math.PI]) {
+    if ((delta >= 0 ? turnOf(t - start) : turnOf(start - t)) > Math.abs(delta)) continue;
+    const point = [cx + rx * cos * Math.cos(t) - ry * sin * Math.sin(t), cy + rx * sin * Math.cos(t) + ry * cos * Math.sin(t)];
+    if (point.some((v, axis) => v < lo[axis] - 0.001 || v > hi[axis] + 0.001)) throw new Error(`arc extreme ${fmt(point[0], 3)},${fmt(point[1], 3)} lies outside the view box`);
   }
-  const eps = 1e-6;
-  for (const { c, p } of segs) {
-    const pts = c === 'A' ? p.slice(5) : p;
-    for (let k = 0; k + 1 < pts.length; k += 2) {
-      if (pts[k] < bx - eps || pts[k] > bx + bw + eps || pts[k + 1] < by - eps || pts[k + 1] > by + bh + eps) {
-        problems.push(`point ${fmt(pts[k], 3)},${fmt(pts[k + 1], 3)} lies outside the view box`);
-        return problems;
-      }
-    }
-    if (c === 'A' && (Math.max(p[0], p[1]) > Math.max(bw, bh) || Math.abs(p[2]) > 360)) problems.push('arc radius or rotation out of bounds');
-  }
-  return problems;
 }
 
-// SVG documents: drawings of { id, viewBox, elements: [{ d, style }] }, presentation inherited.
+function enginePath(text, viewBox, maxBytes) {
+  if (Buffer.byteLength(text) > maxBytes) throw new Error(`path data of ${Buffer.byteLength(text)} bytes, over ${maxBytes}`);
+  if (/[^\x20-\x7e\t\n\r]|[\\;@"'`!<>{}(]|\/\*/.test(text)) throw new Error('path data holds a character the app refuses');
+  const box = viewBox.map(ticksOf);
+  let i = 0;
+  const digit = () => /[0-9]/.test(text[i] ?? '');
+  const skip = () => {
+    while (i < text.length && ' \t\n\r,'.includes(text[i])) i += 1;
+  };
+  const number = () => {
+    skip();
+    const sign = text[i] === '-' ? -1 : 1;
+    if (text[i] === '-' || text[i] === '+') i += 1;
+    let [whole, frac, places, any] = [0, 0, 0, false];
+    for (; digit(); i += 1, any = true) if ((whole = whole * 10 + Number(text[i])) > 1_000_000) throw new Error('a number over 1000000 in path data');
+    if (text[i] === '.') for (i += 1; digit(); i += 1, any = true) if (places < 5) [frac, places] = [frac * 10 + Number(text[i]), places + 1];
+    if (!any) throw new Error(`bad path data at character ${i}`);
+    if (/[eE]/.test(text[i] ?? '') && /[0-9+-]/.test(text[i + 1] ?? '')) throw new Error('an exponent in path data');
+    return sign * (whole * TICKS + Math.floor((frac * 10 ** (5 - places) + 5) / 10));
+  };
+  const flag = () => {
+    skip();
+    if (text[i] === '0' || text[i] === '1') return Number(text[(i += 1) - 1]) * TICKS;
+    throw new Error(`bad arc flag at character ${i}`);
+  };
+  const holds = ([x, y]) => {
+    if (x < box[0] || x > box[0] + box[2] || y < box[1] || y > box[1] + box[3]) throw new Error(`point ${decimalText(x)},${decimalText(y)} lies outside the view box`);
+    return [x, y];
+  };
+  const written = [];
+  let [pen, start, last, cubic, quad] = [[0, 0], [0, 0], null, null, null];
+  for (skip(); i < text.length; skip()) {
+    let letter = last?.toUpperCase() === 'M' ? (last === 'M' ? 'L' : 'l') : last;
+    if (/[A-Za-z]/.test(text[i])) letter = text[(i += 1) - 1];
+    else if (last === null || last.toUpperCase() === 'Z') throw new Error(`a number without a command at ${i}`);
+    const up = letter.toUpperCase();
+    const rel = letter !== up;
+    if (!(up in ARITY)) throw new Error(`path command ${letter} is not allowed`);
+    if (written.length === 0 && up !== 'M') throw new Error('path data must start with M');
+    const a = Array.from({ length: ARITY[up] }, (_, k) => (up === 'A' && (k === 3 || k === 4) ? flag() : number()));
+    const point = (x, y) => holds(rel ? [pen[0] + x, pen[1] + y] : [x, y]);
+    const mirror = (c) => holds(c ? [2 * pen[0] - c[0], 2 * pen[1] - c[1]] : pen);
+    let [next, control] = [start, null];
+    if (up === 'H') next = [point(a[0], rel ? 0 : pen[1])[0], pen[1]];
+    else if (up === 'V') next = [pen[0], point(rel ? 0 : pen[0], a[0])[1]];
+    else if (up === 'M' || up === 'L') next = point(a[0], a[1]);
+    else if (up === 'T') [control, next] = [mirror(quad), point(a[0], a[1])];
+    else if (up === 'Q') [control, next] = [point(a[0], a[1]), point(a[2], a[3])];
+    else if (up === 'S') [, control, next] = [mirror(cubic), point(a[0], a[1]), point(a[2], a[3])];
+    else if (up === 'C') [, control, next] = [point(a[0], a[1]), point(a[2], a[3]), point(a[4], a[5])];
+    else if (up === 'A') {
+      const side = Math.max(box[2], box[3]);
+      if (a[0] < 0 || a[0] > side || a[1] < 0 || a[1] > side) throw new Error('an arc radius over the larger side of the view box');
+      if (Math.abs(a[2]) > 360 * TICKS) throw new Error('an arc rotation outside -360 to 360');
+      next = point(a[5], a[6]);
+      arcInside(box, pen, next, [a[0], a[1], a[2], a[3] / TICKS, a[4] / TICKS]);
+    }
+    cubic = up === 'C' || up === 'S' ? control : null;
+    quad = up === 'Q' || up === 'T' ? control : null;
+    pen = next;
+    if (up === 'M') start = pen;
+    written.push(letter + a.map(decimalText).join(' '));
+    last = letter;
+  }
+  if (written.length === 0) throw new Error('empty path data');
+  if (written.join(' ').length > maxBytes) throw new Error(`path data of ${written.join(' ').length} bytes as the app writes it back, over ${maxBytes}`);
+}
+
+/** The problems the app's path rule finds in path data over a view box: none, or the first, as it reports one. */
+export function checkPath(d, viewBox, maxBytes) {
+  try {
+    enginePath(d, viewBox, maxBytes);
+    return [];
+  } catch (error) {
+    return [error.message];
+  }
+}
+
+// SVG documents: drawings of { id, viewBox, elements: [{ d, style }], problems }, presentation inherited.
 
 const SHAPES = new Set(['path', 'line', 'polyline', 'polygon', 'circle', 'ellipse', 'rect']);
+const CONTAINERS = new Set(['svg', 'g', 'symbol', 'a']);
 const UNDRAWN = new Set(['defs', 'metadata', 'title', 'desc', 'style', 'clipPath', 'mask', 'pattern', 'linearGradient', 'radialGradient', 'filter', 'marker', 'script']);
-const STYLE = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'opacity', 'fill-opacity', 'stroke-opacity', 'display', 'visibility'];
+const STYLE = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'fill-opacity', 'stroke-opacity', 'fill-rule', 'display', 'visibility'];
 
 function parseAttrs(raw) {
   const attrs = {};
@@ -214,43 +348,91 @@ export function shapePath(tag, a) {
   return `M${x + rx} ${y}H${x + w - rx}${arc(x + w, y + ry)}V${y + h - ry}${arc(x + w - rx, y + h)}H${x + rx}${arc(x, y + h - ry)}V${y + ry}${arc(x + rx, y)}Z`;
 }
 
-/** Each <symbol id> of the document as a drawing, or else the document itself, named `name`. */
+/**
+ * Each <symbol id> of the document as a drawing, or else the document itself, named `name`. Shapes
+ * under transforms, and the elements a <use> repeats, are carried into the drawing's own
+ * coordinates; what cannot be carried (text, an image, a <use> of a symbol, an unknown transform,
+ * a stroke under an uneven scale) becomes a problem of its drawing, never a silent loss.
+ */
 export function parseSvg(text, name) {
   const body = text.replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<!DOCTYPE[^>]*>/g, '');
-  const [symbols, warnings, stack] = [[], [], []];
+  const tags = [...body.matchAll(/<(\/?)([A-Za-z][\w:.-]*)([^>]*?)(\/?)>/g)].map((m) => ({ closing: m[1] === '/', tag: m[2], attrs: parseAttrs(m[3]), selfClosing: m[4] === '/' }));
+  const [ends, byId, open] = [[], new Map(), []];
+  tags.forEach((t, i) => {
+    if (t.closing) ends[open.pop() ?? i] = i;
+    else if (t.selfClosing) ends[i] = i;
+    else open.push(i);
+    if (!t.closing && t.attrs.id) byId.set(t.attrs.id, i);
+  });
+  for (const i of open) ends[i] = tags.length - 1;
+  const [symbols, warnings] = [[], []];
   let doc = null;
-  for (const [, closing, tag, raw, selfClosing] of body.matchAll(/<(\/?)([A-Za-z][\w:.-]*)([^>]*?)(\/?)>/g)) {
-    if (closing) {
-      stack.pop();
-      continue;
+  const walk = (from, to, top, depth) => {
+    const stack = [top];
+    for (let i = from; i <= to; i += 1) {
+      const { closing, tag, attrs, selfClosing } = tags[i];
+      if (closing) {
+        stack.pop();
+        continue;
+      }
+      const parent = stack[stack.length - 1];
+      const style = { ...parent?.style };
+      for (const key of STYLE) if (attrs[key] !== undefined) style[key] = attrs[key];
+      if (attrs.opacity !== undefined) style.opacity = String(Number(parent?.style.opacity ?? 1) * Number(attrs.opacity));
+      const hidden = (parent?.hidden && tag !== 'symbol') || UNDRAWN.has(tag) || tag.includes(':') || (tag === 'symbol' && depth > 0);
+      let drawing = parent?.drawing ?? null;
+      if (!hidden && tag === 'svg' && doc === null) doc = drawing = { id: name, viewBox: viewBoxOf(attrs), elements: [], problems: [] };
+      else if (!hidden && tag === 'symbol' && depth === 0) symbols.push((drawing = { id: attrs.id ?? '', viewBox: viewBoxOf(attrs), elements: [], problems: [] }));
+      const own = attrs.transform === undefined ? IDENTITY : parseTransform(attrs.transform);
+      const matrix = own && multiply(tag === 'symbol' ? IDENTITY : (parent?.matrix ?? IDENTITY), own);
+      const lose = (what) => (drawing ? drawing.problems : warnings).push(`${what} would be lost`);
+      const effects = ['clip-path', 'mask', 'filter'].filter((k) => attrs[k] && attrs[k] !== 'none');
+      if (!hidden && effects.length > 0) warnings.push(`${drawing?.id ?? name}: the ${effects.join(' and ')} of a <${tag}> is not applied`);
+      if (hidden) {
+        // Not drawn on its own: definitions, metadata, clip paths.
+      } else if (!matrix) lose(`<${tag}> with the transform "${attrs.transform}"`);
+      else if (tag === 'svg' && parent) lose('a nested <svg>');
+      else if (tag === 'use') {
+        const ref = byId.get((attrs.href ?? attrs['xlink:href'] ?? '').replace(/^#/, ''));
+        const [x, y] = [Number.parseFloat(attrs.x ?? '0'), Number.parseFloat(attrs.y ?? '0')];
+        if (ref === undefined || ['symbol', 'svg'].includes(tags[ref].tag) || depth >= 8 || !Number.isFinite(x + y)) lose(`<use href="${attrs.href ?? attrs['xlink:href'] ?? ''}">`);
+        else walk(ref, ends[ref], { style, drawing, hidden: false, matrix: multiply(matrix, [1, 0, 0, 1, x, y]) }, depth + 1);
+      } else if (SHAPES.has(tag) && drawing) {
+        const d = shapePath(tag, attrs);
+        try {
+          const segs = parsePath(d ?? 'M0 0');
+          const plain = matrix.every((v, k) => v === IDENTITY[k]);
+          const even = Math.abs(matrix[0] ** 2 + matrix[1] ** 2 - matrix[2] ** 2 - matrix[3] ** 2) < 1e-9 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) < 1e-9;
+          if (!even && paintOf(style).stroke) drawing.problems.push(`a stroke on a <${tag}> under an uneven scale or skew would be lost`);
+          if (!plain) style['stroke-width'] = String(Number.parseFloat(style['stroke-width'] ?? '1') * Math.sqrt(Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2])));
+          if (d) drawing.elements.push({ d: plain ? d : formatPath(applyMatrix(segs, matrix), 4), style });
+        } catch (error) {
+          drawing.problems.push(`<${tag}>: ${error.message}`);
+        }
+      } else if (!CONTAINERS.has(tag)) lose(`<${tag}>`);
+      if (!selfClosing) stack.push({ style, drawing, hidden, matrix });
     }
-    const attrs = parseAttrs(raw);
-    const parent = stack[stack.length - 1];
-    const style = { ...parent?.style };
-    for (const key of STYLE) if (attrs[key] !== undefined) style[key] = attrs[key];
-    let drawing = parent?.drawing ?? null;
-    let hidden = (parent?.hidden && tag !== 'symbol') || UNDRAWN.has(tag);
-    if (!hidden && attrs.transform !== undefined) {
-      warnings.push(`${drawing?.id ?? name}: <${tag}> has a transform, left out`);
-      hidden = true;
-    } else if (!hidden && tag === 'svg' && doc === null) doc = drawing = { id: name, viewBox: viewBoxOf(attrs), elements: [] };
-    else if (!hidden && tag === 'symbol') symbols.push((drawing = { id: attrs.id ?? '', viewBox: viewBoxOf(attrs), elements: [] }));
-    else if (!hidden && SHAPES.has(tag) && drawing) {
-      const d = shapePath(tag, attrs);
-      if (d) drawing.elements.push({ d, style });
-    } else if (!hidden && tag !== 'g' && tag !== 'svg') warnings.push(`${drawing?.id ?? name}: <${tag}> is not drawn`);
-    if (!selfClosing) stack.push({ style, drawing, hidden });
-  }
+  };
+  walk(0, tags.length - 1, undefined, 0);
+  if (symbols.length > 0 && doc && doc.elements.length + doc.problems.length > 0) warnings.push(`${name}: ${doc.elements.length} shapes outside any <symbol> left out`);
   return { drawings: symbols.length > 0 ? symbols : doc ? [doc] : [], warnings, sprite: symbols.length > 0 };
 }
 
-/** Whether a shape paints, and how: { fill, stroke } as booleans. */
+/** Whether a shape paints, and how: { fill, stroke } as booleans. A stroke width that is not a number still strokes. */
 export function paintOf(style) {
   if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity ?? 1) === 0) return { fill: false, stroke: false };
   return {
     fill: (style.fill ?? 'black') !== 'none',
-    stroke: (style.stroke ?? 'none') !== 'none' && Number.parseFloat(style['stroke-width'] ?? '1') > 0,
+    stroke: (style.stroke ?? 'none') !== 'none' && Number.parseFloat(style['stroke-width'] ?? '1') !== 0,
   };
+}
+
+/** What a shape's paint would lose in a pack: the problems shared by icons and drawings. */
+export function paintProblems(style, paint) {
+  const problems = [];
+  if (paint.fill && style['fill-rule'] === 'evenodd') problems.push('an even-odd fill (the app fills nonzero; redraw its holes against the outline)');
+  if (paint.stroke && !Number.isFinite(Number.parseFloat(style['stroke-width'] ?? '1'))) problems.push(`stroke width "${style['stroke-width']}" is not a number`);
+  return problems;
 }
 
 // Icons
@@ -267,13 +449,15 @@ function readLucide(dir, contract) {
       file = join(dir, 'dist', 'esm', 'icons', m[1]);
       text = readFileSync(file, 'utf8');
     }
-    const elements = [];
+    const [elements, problems] = [[], []];
     for (const [, tag, raw] of text.matchAll(/\[\s*"(\w+)",\s*\{([^}]*)\}\s*\]/g)) {
       const attrs = Object.fromEntries([...raw.matchAll(/([\w-]+):\s*"([^"]*)"/g)].map((m) => [m[1], m[2]]));
       const d = SHAPES.has(tag) ? shapePath(tag, attrs) : null;
-      if (d) elements.push({ d, style: LUCIDE_STYLE });
+      const style = { ...LUCIDE_STYLE, ...Object.fromEntries(STYLE.filter((k) => attrs[k] !== undefined).map((k) => [k, attrs[k]])) };
+      if (d) elements.push({ d, style });
+      else problems.push(`<${tag}> would be lost`);
     }
-    if (elements.length > 0) drawings.push({ id: name, viewBox: [0, 0, 24, 24], elements });
+    if (elements.length > 0) drawings.push({ id: name, viewBox: [0, 0, 24, 24], elements, problems });
   }
   return { drawings, warnings: [] };
 }
@@ -311,8 +495,8 @@ export function buildIconSet(drawings, contract, options = {}) {
       const paint = paintOf(style);
       tally.fill += paint.fill && !paint.stroke ? 1 : 0;
       tally.stroke += paint.stroke ? 1 : 0;
-      const width = paint.stroke ? fmt(Number.parseFloat(style['stroke-width'] ?? '1') * scale(drawing), 2) : null;
-      if (width) tally.widths.set(width, (tally.widths.get(width) ?? 0) + 1);
+      const width = paint.stroke ? Number.parseFloat(style['stroke-width'] ?? '1') * scale(drawing) : NaN;
+      if (Number.isFinite(width)) tally.widths.set(fmt(width, 2), (tally.widths.get(fmt(width, 2)) ?? 0) + 1);
     }
   }
   const style = options.style || (tally.stroke >= tally.fill ? 'stroke' : 'fill');
@@ -322,22 +506,26 @@ export function buildIconSet(drawings, contract, options = {}) {
   for (const [name, { drawing }] of [...chosen].sort(([a], [b]) => a.localeCompare(b))) {
     const [vx, vy, vw, vh] = boxOf(drawing);
     const s = scale(drawing);
+    const problems = [...drawing.problems];
     const parts = [];
     for (const element of drawing.elements) {
       const paint = paintOf(element.style);
       if (!paint.fill && !paint.stroke) continue;
-      if (style === 'stroke' ? !paint.stroke : paint.stroke && !paint.fill) warnings.push(`${name}: a ${style === 'stroke' ? 'filled' : 'stroked'} shape in a ${style} set`);
+      if (style === 'stroke' ? paint.fill : paint.stroke) warnings.push(`${name}: a ${style === 'stroke' ? 'filled shape in a stroke set draws as its outline' : 'stroked shape in a fill set draws filled'}`);
+      problems.push(...paintProblems(element.style, paint));
+      if (['opacity', 'fill-opacity', 'stroke-opacity'].some((k) => Number(element.style[k] ?? 1) < 1)) problems.push('a translucent shape (icons are drawn opaque)');
       try {
-        const segs = transformPath(parsePath(element.d), s, (grid - vw * s) / 2 - vx * s, (grid - vh * s) / 2 - vy * s);
+        const segs = applyMatrix(parsePath(element.d), [s, 0, 0, s, (grid - vw * s) / 2 - vx * s, (grid - vh * s) / 2 - vy * s]);
         parts.push(...subpaths(segs).map((sub) => formatPath(sub, 2)));
       } catch (error) {
-        (refused[name] ??= []).push(error.message);
+        problems.push(error.message);
       }
     }
     const paths = packPaths(parts, maxBytes);
-    if (paths.length === 0 || paths.length > format.max_paths) (refused[name] ??= []).push(`${paths.length} paths, allowed 1 to ${format.max_paths}`);
-    for (const d of paths) for (const problem of checkPath(d, [0, 0, grid, grid], maxBytes)) (refused[name] ??= []).push(problem);
-    if (!refused[name]) icons[name] = paths;
+    if (paths.length === 0 || paths.length > format.max_paths) problems.push(`${paths.length} paths, allowed 1 to ${format.max_paths}`);
+    for (const d of paths) problems.push(...checkPath(d, [0, 0, grid, grid], maxBytes));
+    if (problems.length > 0) refused[name] = problems;
+    else icons[name] = paths;
   }
   const bounds = format.set;
   if (grid < bounds.grid.min || grid > bounds.grid.max || !Number.isInteger(grid)) refused['(set)'] = [`grid ${grid} out of bounds`];
@@ -347,16 +535,30 @@ export function buildIconSet(drawings, contract, options = {}) {
   return { set, unfilled, notInContract, refused, warnings };
 }
 
-/** The summary every icon tool prints on stderr. */
-export function reportIcons(result, bytes, limit) {
-  const lines = [`icons: ${Object.keys(result.set.icons).length} written (${bytes} bytes), ${result.unfilled.length} contract names unfilled`];
+/**
+ * Writes one context of icons.json, keeping the other contexts of the file already at `out` and
+ * of `others` (which win); the context written replaces its old copy. Returns the bytes and the
+ * contexts kept.
+ */
+export function writeIconSet(out, context, set, others = {}) {
+  const existing = out && existsSync(out) ? readJson(out).sets : {};
+  if (typeof existing !== 'object' || existing === null) throw new Error(`${out} is not an icons.json; not written over`);
+  const sets = { ...existing, ...others, [context]: set };
+  const kept = Object.keys(sets).filter((c) => c !== context);
+  return { bytes: writeJson({ sets }, out), kept };
+}
+
+/** The summary every icon tool prints on stderr; the exit code. */
+export function reportIcons(result, written, limit) {
+  const lines = [`icons: ${Object.keys(result.set.icons).length} written (${written.bytes} bytes), ${result.unfilled.length} contract names unfilled`];
+  if (written.kept.length > 0) lines.push(`other contexts kept: ${written.kept.join(' ')}`);
   if (result.unfilled.length > 0) lines.push(`unfilled: ${result.unfilled.join(' ')}`);
   if (result.notInContract?.length > 0) lines.push(`not in the contract, left out: ${result.notInContract.join(' ')}`);
   for (const [name, problems] of Object.entries(result.refused)) lines.push(`REFUSED ${name}: ${[...new Set(problems)].join('; ')}`);
   for (const warning of new Set(result.warnings)) lines.push(`note: ${warning}`);
-  if (bytes > limit) lines.push(`REFUSED: icons.json of ${bytes} bytes, over ${limit}`);
+  if (written.bytes > limit) lines.push(`REFUSED: icons.json of ${written.bytes} bytes, over ${limit}`);
   process.stderr.write(`${lines.join('\n')}\n`);
-  return Object.keys(result.refused).length > 0 || bytes > limit ? 1 : 0;
+  return Object.keys(result.refused).length > 0 || written.bytes > limit ? 1 : 0;
 }
 
 function main() {
@@ -371,8 +573,7 @@ function main() {
   const options = { map: opts.map ? readJson(opts.map) : {}, style: opts.style, grid: opts.grid && Number(opts.grid) };
   const result = buildIconSet(sources.flatMap((s) => s.drawings), contract, { ...options, strokeWidth: opts['stroke-width'] });
   result.warnings.unshift(...sources.flatMap((s) => s.warnings));
-  const bytes = writeJson({ sets: { [context]: result.set } }, opts.out);
-  process.exitCode = reportIcons(result, bytes, contract.assets.limits.icons_bytes);
+  process.exitCode = reportIcons(result, writeIconSet(opts.out, context, result.set), contract.assets.limits.icons_bytes);
 }
 
-if (isMain(import.meta.url)) main();
+runMain(import.meta.url, main);

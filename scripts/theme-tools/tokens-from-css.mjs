@@ -4,17 +4,19 @@
  *
  *   node scripts/theme-tools/tokens-from-css.mjs <theme.css> [--map map.json] [--out draft.json] [--contract file]
  *
- * Every custom property becomes a row: its block (shared, light or dark, from a `-light-` or
- * `-dark-` part of its name or from a .dark / prefers-color-scheme block), its kind and role, its
- * value, the value in OKLCH when it is a color, and the contract tokens it suggests. A property
- * named like a contract token's CSS variable maps to that token; otherwise the role table below
- * suggests, and the map file ({ "--color-light-glass": ["color.popover"], "color:tile": [...] })
- * overrides both. `tokens` is the suggested part in the theme.json shape (tokens.<block>.<group>.
- * <key>), each value checked against the contract's bounds; `unset_colors` lists the color tokens
- * no block sets. A draft for the theme's author to finish, not a theme. Plain Node, no dependency.
+ * Every custom property becomes a row: its block (light or dark from a `-light-` or `-dark-` part
+ * of its name, else shared), its kind and role, its value, the value in OKLCH when it is a color,
+ * and the contract tokens it suggests: the map file's ({ "--color-light-glass": ["color.popover"],
+ * "color:tile": [...] }), else the role table's below, else the token whose CSS variable the
+ * property is named like. When two rows want one token the map wins, then the role table in its
+ * order, then a name match; the losing row says which row took the token. `tokens` is the
+ * suggested part in the theme.json shape (tokens.<block>.<group>.<key>), each value checked
+ * against the contract's bounds; `unset_colors` lists the color tokens no block sets. A draft for
+ * the theme's author to finish, not a theme. Plain Node, no dependency.
  */
 import { readFileSync } from 'node:fs';
-import { fmt, isMain, loadContract, parseArgs, readJson, writeJson } from './icons-from-svg.mjs';
+import { basename } from 'node:path';
+import { fmt, loadContract, parseArgs, readJson, runMain, writeJson } from './icons-from-svg.mjs';
 
 // Colors: any sRGB or OKLCH form to OKLab { L, a, b, alpha }.
 
@@ -102,32 +104,15 @@ const ROLES = Object.fromEntries(
 );
 const ROLE_ORDER = Object.keys(ROLES);
 
-/** Every custom property with the selectors and at-rules around it. */
-export function cssDeclarations(text) {
-  const [out, stack] = [[], []];
-  let buffer = '';
-  for (const part of text.replace(/\/\*[\s\S]*?\*\//g, '').split(/([{};])/)) {
-    if (part === '{') {
-      stack.push(buffer.trim());
-      buffer = '';
-    } else if (part === '}' || part === ';') {
-      const m = /^\s*(--[\w-]+)\s*:\s*([\s\S]*?)\s*$/.exec(buffer);
-      if (m) out.push({ name: m[1], value: m[2], context: stack.join(' ') });
-      buffer = '';
-      if (part === '}') stack.pop();
-    } else buffer += part;
-  }
-  return out;
-}
+/** Every custom property of the stylesheet, in order. */
+export const cssDeclarations = (text) =>
+  [...text.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(?:^|[{;])\s*(--[\w-]+)\s*:\s*([^;{}]*?)\s*(?=[;}])/g)].map((m) => ({ name: m[1], value: m[2] }));
 
-function classify({ name, context }) {
-  const ctx = context.toLowerCase();
-  let block = /\.dark\b|prefers-color-scheme:\s*dark|data-(?:theme|mode)=["']?dark/.test(ctx) ? 'dark' : /\.light\b|prefers-color-scheme:\s*light|data-(?:theme|mode)=["']?light/.test(ctx) ? 'light' : 'shared';
+function classify(name) {
   const m = /^--(color|font-weight|font|text|leading|tracking|radius|spacing|shadow)-(.+)$/.exec(name);
-  let [kind, role] = m ? [m[1], m[2]] : ['other', name.slice(2)];
+  const [kind, role] = m ? [m[1], m[2]] : ['other', name.slice(2)];
   const mode = /^(light|dark)-(.+)$/.exec(role);
-  if (mode) [block, role] = [mode[1], mode[2]];
-  return { block, kind, role };
+  return mode ? { block: mode[1], kind, role: mode[2] } : { block: 'shared', kind, role };
 }
 
 /** The value of a token type drafted from a row, or { problem }. */
@@ -153,25 +138,31 @@ export function draftTokens(text, contract, map = {}) {
   for (const [group, tokens] of Object.entries(contract.tokens)) for (const [key, def] of Object.entries(tokens)) byCss.set(def.css, `${group}.${key}`);
   const rank = new Map();
   const rows = cssDeclarations(text).map((decl) => {
-    const { block, kind, role } = classify(decl);
+    const { block, kind, role } = classify(decl.name);
     const row = { property: decl.name, block, kind, role, value: decl.value };
     const color = parseColor(decl.value);
     if (color) row.oklch = oklchText(color);
     const given = map[decl.name] ?? map[`${kind}:${role}`];
-    row.tokens = [given ?? byCss.get(decl.name) ?? ROLES[`${kind}:${role}`] ?? []].flat();
-    rank.set(row, given || byCss.has(decl.name) ? -1 : ROLE_ORDER.indexOf(`${kind}:${role}`));
+    row.tokens = [given ?? ROLES[`${kind}:${role}`] ?? byCss.get(decl.name) ?? []].flat();
+    rank.set(row, given ? -1 : ROLES[`${kind}:${role}`] ? ROLE_ORDER.indexOf(`${kind}:${role}`) : ROLE_ORDER.length);
     return row;
   });
-  const tokens = { shared: {}, light: {}, dark: {} };
+  const [tokens, takenBy] = [{ shared: {}, light: {}, dark: {} }, new Map()];
   for (const row of [...rows].sort((x, y) => rank.get(x) - rank.get(y))) {
     for (const name of row.tokens) {
       const [group, key] = [name.slice(0, name.indexOf('.')), name.slice(name.indexOf('.') + 1)];
       const def = contract.tokens[group]?.[key];
+      const taken = takenBy.get(`${row.block} ${name}`);
       if (!def) row.problem = `${name} is not a contract token`;
-      if (!def || tokens[row.block][group]?.[key] !== undefined) continue;
+      else if (taken) (row.lost ??= []).push(`${name} (${row.block}) taken by ${taken}`);
+      if (!def || taken) continue;
       const value = draftValue(def, key, row, contract);
-      if (value?.problem) row.problem = value.problem;
-      else (tokens[row.block][group] ??= {})[key] = value;
+      if (value?.problem) {
+        row.problem = value.problem;
+        continue;
+      }
+      (tokens[row.block][group] ??= {})[key] = value;
+      takenBy.set(`${row.block} ${name}`, row.property);
     }
   }
   for (const block of ['light', 'dark']) {
@@ -185,14 +176,15 @@ export function draftTokens(text, contract, map = {}) {
 
 function main() {
   const usage = 'tokens-from-css.mjs <theme.css> [--map map.json] [--out draft.json] [--contract file]';
-  const { opts, rest } = parseArgs(process.argv.slice(2), ['map', 'out', 'contract'], usage);
+  const { opts, rest } = parseArgs(process.argv.slice(2), ['map', 'out', 'contract'], usage, 1);
   const draft = draftTokens(readFileSync(rest[0], 'utf8'), loadContract(opts.contract), opts.map ? readJson(opts.map) : {});
-  writeJson({ source: rest[0], ...draft }, opts.out);
+  writeJson({ source: basename(rest[0]), ...draft }, opts.out);
   const set = ['shared', 'light', 'dark'].map((b) => `${b} ${Object.values(draft.tokens[b]).reduce((n, g) => n + Object.keys(g).length, 0)}`);
   const lines = [`tokens: ${draft.rows.length} properties; suggested ${set.join(', ')}; ${draft.rows.filter((r) => r.tokens.length === 0).length} rows without a token`];
   for (const row of draft.rows.filter((r) => r.problem)) lines.push(`problem ${row.property}: ${row.problem}`);
+  for (const row of draft.rows.filter((r) => r.lost)) lines.push(`not taken ${row.property}: ${row.lost.join(', ')}`);
   lines.push(`color tokens no block sets: ${draft.unset_colors.join(' ')}`);
   process.stderr.write(`${lines.join('\n')}\n`);
 }
 
-if (isMain(import.meta.url)) main();
+runMain(import.meta.url, main);

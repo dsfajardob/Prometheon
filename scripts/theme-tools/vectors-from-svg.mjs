@@ -7,23 +7,26 @@
  *
  * Each SVG document becomes one drawing named by its file: its view box, and one path per shape
  * with fill, stroke, width, dash, cap and join, the path data rewritten as absolute commands. A
- * pack names colors by token only, so every color is mapped to a contract color token: first by
- * the colors file ({ "#d3d3d2": "canvas-dots" }), else to the nearest color the proposal's
- * theme.css suggests for a token (tokens-from-css), looked up in the file's own mode when its name
- * ends in -light or -dark, and taken only within a small distance. A -light and -dark pair that
- * comes out the same is written once under the name without the suffix, since the host resolves
- * tokens per mode. Sprites of <symbol> icons are left to icons-from-svg. stderr lists every match,
- * and exit 1 marks an unmapped color or a drawing the contract's bounds refuse. Plain Node, no dependency.
+ * pack names colors by token only, so every color must name a contract color token: the colors
+ * file names it ({ "#d3d3d2": "canvas-dots", "#ff7a2f66": "primary" }), or the proposal's
+ * theme.css gives a token exactly that color (tokens-from-css), in the file's own mode when its
+ * name ends in -light or -dark. Opacity counts as part of the color. Any other color refuses its
+ * drawing (exit 1) with the nearest token as a hint; a near color is never taken. So does a shape
+ * that would be lost (as icons-from-svg refuses it) or path data the engine refuses. A -light and
+ * -dark pair that comes out the same is written once under the name without the suffix, since the
+ * host resolves tokens per mode. Sprites of <symbol> icons are left to icons-from-svg. stderr lists
+ * every match. Plain Node, no dependency.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
-import { checkPath, fmt, formatPath, isMain, loadContract, packPaths, paintOf, parseArgs, parsePath, parseSvg, readJson, subpaths, writeJson } from './icons-from-svg.mjs';
+import { checkPath, fmt, formatPath, loadContract, packPaths, paintOf, paintProblems, parseArgs, parsePath, parseSvg, readJson, runMain, subpaths, writeJson } from './icons-from-svg.mjs';
 import { colorDistance, draftTokens, parseColor } from './tokens-from-css.mjs';
 
-/** The farthest an unnamed color may lie from a token's color (OKLab) and still take its name. */
-export const NEAREST = 0.03;
+/** How far apart (OKLab, and alpha) two colors may be and still be the same color: hex and four-decimal rounding. */
+export const EXACT = 5e-4;
+const same = (x, y) => colorDistance(x, y) < EXACT && Math.abs(x.alpha - y.alpha) < 0.005;
 
-/** The colors a theme.css suggests for color tokens, in the order tokens-from-css prefers them. */
+/** The colors a theme.css gives color tokens, in the order tokens-from-css prefers them. */
 export function paletteFromCss(text, contract) {
   const { tokens } = draftTokens(text, contract);
   return Object.entries(tokens).flatMap(([block, groups]) =>
@@ -31,19 +34,24 @@ export function paletteFromCss(text, contract) {
   );
 }
 
-/** A drawing's color as a vector color (a token key, current or none), with how it was found. */
-function nameColor(value, mode, { palette, colors }) {
+/** A drawing's color, under its opacity, as a vector color (a token key, current or none), or { problem }. */
+function nameColor(value, opacity, mode, { palette, colors }) {
   if (value === undefined || value === 'none') return { name: 'none' };
-  if (value === 'currentColor') return { name: 'current' };
-  const lab = parseColor(value);
-  if (!lab) return { problem: `color ${value} is not understood` };
-  const given = Object.entries(colors).find(([key]) => parseColor(key) && colorDistance(parseColor(key), lab) < 5e-4);
-  if (given) return { name: given[1], how: `${value} -> ${given[1]} (colors file)` };
+  const shown = opacity < 1 ? `${value} at opacity ${fmt(opacity, 3)}` : value;
+  if (value === 'currentColor') return opacity < 1 ? { problem: `${shown} would lose its opacity` } : { name: 'current' };
+  const base = parseColor(value);
+  if (!base) return { problem: `color ${value} is not understood` };
+  const lab = { ...base, alpha: base.alpha * opacity };
+  const given = Object.entries(colors).find(([key]) => parseColor(key) && same(parseColor(key), lab));
+  if (given) return { name: given[1], how: `${shown} -> ${given[1]} (colors file)` };
   const candidates = palette.filter((p) => !mode || p.block === mode || p.block === 'shared');
+  const exact = [...new Set(candidates.filter((p) => same(p.lab, lab)).map((p) => p.token))];
+  if (exact.length > 0) return { name: exact[0], how: `${shown} -> ${exact[0]}${exact.length > 1 ? ` (the same color: ${exact.slice(1).join(' ')})` : ''}` };
+  const where = mode ? ` in ${mode} mode` : '';
   const best = candidates.map((p) => ({ ...p, d: colorDistance(p.lab, lab) })).sort((a, b) => a.d - b.d)[0];
-  if (!best || best.d > NEAREST) return { problem: `color ${value} matches no token${best ? ` (nearest ${best.token}, ${fmt(best.d, 3)} away)` : ''}` };
-  const how = `${value} -> ${best.token}${best.d > 5e-4 ? ` (nearest, ${fmt(best.d, 3)} away from ${best.value})` : ''}`;
-  return { name: best.token, how, alphaLost: Math.abs(lab.alpha - best.lab.alpha) > 0.01 };
+  if (best && best.d < EXACT) return { problem: `${shown} would lose its alpha as ${best.token}; name it in --colors to accept` };
+  const hint = best ? `; nearest ${best.token} (${best.value}), ${fmt(best.d, 3)} away` : '';
+  return { problem: `color ${shown} is no token's color${where}${hint}; name it in --colors` };
 }
 
 /** One drawing of vectors.json from a parsed SVG drawing, or { problems }. */
@@ -52,19 +60,20 @@ export function buildDrawing(drawing, contract, lookup) {
   const maxBytes = contract.value_types.path.max_bytes;
   const vb = contract.value_types['view-box'];
   const mode = /-(light|dark)$/.exec(drawing.id)?.[1];
-  const [problems, notes, paths] = [[], [], []];
+  const [problems, notes, paths] = [[...drawing.problems], [], []];
   const box = drawing.viewBox;
   const fields = [vb.min_x, vb.min_y, vb.width, vb.height];
   if (!box || box.some((v, k) => v < fields[k].min || v > fields[k].max)) return { problems: [`view box ${box ?? 'missing'} out of bounds`], notes };
   for (const { d, style } of drawing.elements) {
     const paint = paintOf(style);
     if (!paint.fill && !paint.stroke) continue;
+    problems.push(...paintProblems(style, paint));
     const entry = {};
     for (const [field, on] of [['fill', paint.fill], ['stroke', paint.stroke]]) {
-      const color = on ? nameColor(style[field] ?? 'black', mode, lookup) : { name: 'none' };
+      const opacity = Number(style.opacity ?? 1) * Number(style[`${field}-opacity`] ?? 1);
+      const color = on ? nameColor(style[field] ?? 'black', opacity, mode, lookup) : { name: 'none' };
       if (color.problem) problems.push(color.problem);
       if (color.how) notes.push(color.how);
-      if (on && (color.alphaLost || Number(style[`${field}-opacity`] ?? style.opacity ?? 1) < 1)) notes.push(`${field} alpha dropped: a vector color has none`);
       if (color.name && color.name !== 'none') entry[field] = color.name;
       if (entry[field] && !contract.tokens.color[entry[field]] && !/^(current|custom\.[a-z][a-z0-9_-]*)$/.test(entry[field])) problems.push(`${entry[field]} is not a color token`);
     }
@@ -93,6 +102,7 @@ export function buildDrawing(drawing, contract, lookup) {
 
 /** The drawing id a file name gives, kept to the contract's pattern. */
 const idOf = (name) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 64);
+const uncolored = (drawing) => JSON.stringify(drawing.paths.map((path) => ({ ...path, fill: undefined, stroke: undefined })));
 
 export function buildVectors(files, contract, lookup) {
   const [built, refused, notes] = [{}, {}, []];
@@ -117,6 +127,9 @@ export function buildVectors(files, contract, lookup) {
     const twin = m && built[`${m[1]}-${m[2] === 'light' ? 'dark' : 'light'}`];
     if (twin && JSON.stringify(twin) === JSON.stringify(built[id]) && !built[m[1]]) drawings[m[1]] = built[id];
     else drawings[id] = built[id];
+    if (twin && m[2] === 'light' && JSON.stringify(twin) !== JSON.stringify(built[id]) && uncolored(twin) === uncolored(built[id])) {
+      notes.push(`${m[1]}-light and ${m[1]}-dark differ only in their token names: one token in --colors writes one drawing for both modes`);
+    }
   }
   if (Object.keys(drawings).length > contract.assets.vectors.max_drawings) refused['(file)'] = [`${Object.keys(drawings).length} drawings, allowed ${contract.assets.vectors.max_drawings}`];
   return { drawings, refused, notes };
@@ -138,4 +151,4 @@ function main() {
   process.exitCode = Object.keys(refused).length > 0 || bytes > limit ? 1 : 0;
 }
 
-if (isMain(import.meta.url)) main();
+runMain(import.meta.url, main);

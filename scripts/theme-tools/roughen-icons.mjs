@@ -7,17 +7,20 @@
  *
  * Each subpath of a stroke set is redrawn the way ink's pen draws (theme-proposals/ink/assets/
  * icons.svg): sampled every `step` grid units, moved off the line by a slow seeded wave of about
- * `wobble` units, its ends running on or stopping a little short, a closed shape overlapping its
- * start, then written as quadratic curves through the samples with one decimal. The defaults are
- * ink's pen (INK_PEN); the same seed draws the same icons. With --onto, only the names the drawn
- * set lacks are roughened, and the output is the drawn set (its grid and stroke width) with them
- * added. Plain Node, no dependency.
+ * `wobble` units (fewer waves on a short stroke), its ends running on or stopping a little short,
+ * a closed shape overlapping its start, then written as quadratic curves through the samples with
+ * one decimal. The defaults are ink's pen (INK_PEN); the same seed draws the same icons. With
+ * --onto, only the names the drawn set lacks are roughened, and the output is the drawn set (its
+ * grid and stroke width) with them added. The other contexts of --onto and of an existing --out
+ * are kept. Plain Node, no dependency.
  */
-import { checkPath, exitUsage, fmt, isMain, loadContract, packPaths, parseArgs, parsePath, readJson, reportIcons, subpaths, writeJson } from './icons-from-svg.mjs';
+import { checkPath, exitUsage, fmt, loadContract, packPaths, parseArgs, parsePath, readJson, reportIcons, runMain, subpaths, writeIconSet } from './icons-from-svg.mjs';
 
 /**
  * Ink's pen, fitted on its 48 drawn contract icons against their Lucide originals: samples 1.47
- * units apart, points a mean 0.21 (p90 0.40) units off the clean line, one subpath per element.
+ * units apart, points a mean 0.21 (p90 0.40) units off the clean line, one subpath per element,
+ * and on straight runs about one crossing of the clean line per 10 units: a stroke under 8 units
+ * long is one shallow bow, a longer one a slow wave.
  */
 export const INK_PEN = { wobble: 0.45, step: 1.47 };
 
@@ -109,7 +112,7 @@ function pointAt(pts, cum, s, closed) {
 export function drawStroke({ points, closed }, rand, { wobble, step, grid }) {
   const out = (q, d) => `${fmt(Math.min(grid, Math.max(0, q[0])), d)} ${fmt(Math.min(grid, Math.max(0, q[1])), d)}`;
   const total = polyLength(points);
-  if (points.length < 2 || total < step) return `M${out(points[0], 2)}L${out(points[points.length - 1], 2)}`;
+  if (points.length < 2 || total < step) return `M${out(points[0], 2)} L${out(points[points.length - 1], 2)}`;
   const cum = [0];
   for (let i = 1; i < points.length; i += 1) cum.push(cum[i - 1] + dist(points[i - 1], points[i]));
   const short = Math.min(1, total / (4 * step));
@@ -118,7 +121,8 @@ export function drawStroke({ points, closed }, rand, { wobble, step, grid }) {
     : [-(rand() * 0.5 - 0.15) * step * short, total + (rand() * 0.5 - 0.15) * step * short];
   const n = Math.max(2, Math.round((b - a) / step));
   const amp = wobble * Math.min(1, Math.sqrt((b - a) / (6 * step)));
-  const [f1, f2, p1, p2] = [0.6 + 0.8 * rand(), 1.6 + 1.6 * rand(), 2 * Math.PI * rand(), 2 * Math.PI * rand()];
+  const waves = Math.min(1, (b - a) / 8);
+  const [f1, f2, p1, p2] = [(0.5 + 0.7 * rand()) * waves, (1.4 + 1.4 * rand()) * waves, 2 * Math.PI * rand(), 2 * Math.PI * rand()];
   const q = Array.from({ length: n + 1 }, (_, i) => {
     const [s, t] = [a + ((b - a) * i) / n, i / n];
     const [before, after] = [pointAt(points, cum, s - 0.5, closed), pointAt(points, cum, s + 0.5, closed)];
@@ -128,7 +132,7 @@ export function drawStroke({ points, closed }, rand, { wobble, step, grid }) {
     return [here[0] - ((after[1] - before[1]) / len) * shift, here[1] + ((after[0] - before[0]) / len) * shift];
   });
   const curves = q.slice(1, -1).map((c, i) => `Q${out(c, 1)} ${out(lerp(c, q[i + 2], 0.5), 1)}`);
-  return `M${out(q[0], 1)}${curves.join('')}L${out(q[n], 1)}`;
+  return [`M${out(q[0], 1)}`, ...curves, `L${out(q[n], 1)}`].join(' ');
 }
 
 /** The named icons of a stroke set, redrawn; an icon that breaks the contract's bounds is refused. */
@@ -152,12 +156,13 @@ export function roughenIcons(icons, names, { grid, seed, wobble, step, maxBytes,
 
 function main() {
   const usage = 'roughen-icons.mjs <icons.json> [--onto drawn.json] [--seed text] [--context default|nav] [--wobble N] [--step N] [--out icons.json] [--contract file]';
-  const { opts, rest } = parseArgs(process.argv.slice(2), ['onto', 'seed', 'context', 'wobble', 'step', 'out', 'contract'], usage);
+  const { opts, rest } = parseArgs(process.argv.slice(2), ['onto', 'seed', 'context', 'wobble', 'step', 'out', 'contract'], usage, 1);
   const contract = loadContract(opts.contract);
   const context = opts.context ?? 'default';
   const source = readJson(rest[0]).sets?.[context];
   if (source?.style !== 'stroke') exitUsage(`${rest[0]} has no stroke set "${context}"`, usage);
-  const onto = opts.onto ? readJson(opts.onto).sets?.[context] : null;
+  const ontoSets = opts.onto ? (readJson(opts.onto).sets ?? {}) : {};
+  const onto = opts.onto ? ontoSets[context] : null;
   if (opts.onto && (onto?.grid !== source.grid || onto.style !== 'stroke')) exitUsage(`${opts.onto} has no stroke set "${context}" on the grid ${source.grid}`, usage);
   const [wobble, step] = [Number(opts.wobble ?? INK_PEN.wobble), Number(opts.step ?? INK_PEN.step)];
   if (!(wobble >= 0 && wobble <= 3 && step >= 0.25 && step <= 8)) exitUsage('--wobble takes 0 to 3, --step 0.25 to 8', usage);
@@ -175,8 +180,8 @@ function main() {
   const set = { ...base, icons: Object.fromEntries(Object.keys(merged).sort().map((name) => [name, merged[name]])) };
   const unfilled = contract.icons.names.filter((name) => !set.icons[name]);
   const warnings = [`${Object.keys(icons).length} roughened, ${Object.keys(base.icons).length} kept as drawn`];
-  const bytes = writeJson({ sets: { [context]: set } }, opts.out);
-  process.exitCode = reportIcons({ set, unfilled, refused, warnings }, bytes, contract.assets.limits.icons_bytes);
+  const written = writeIconSet(opts.out, context, set, ontoSets);
+  process.exitCode = reportIcons({ set, unfilled, refused, warnings }, written, contract.assets.limits.icons_bytes);
 }
 
-if (isMain(import.meta.url)) main();
+runMain(import.meta.url, main);
