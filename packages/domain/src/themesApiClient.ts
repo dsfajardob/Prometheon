@@ -158,10 +158,12 @@ function parseRawCssReport(v: unknown, f: string): ThemeRawCssReport {
 
 function parseReport(v: unknown, f: string): ThemePackReport {
   const r = expectRecord(v, f);
+  const ignored = r['ignored'] == null ? [] : expectStringArray(r['ignored'], `${f}.ignored`);
   const advisories = optItems(r, 'advisories', f, parseContrast);
   return {
     applied: items(r, 'applied', f, parseLayerCount), unknown: num(r, 'unknown', f),
     unknown_names: expectStringArray(r['unknown_names'], `${f}.unknown_names`),
+    ...(ignored.length > 0 ? { ignored } : {}),
     aliased: num(r, 'aliased', f), aliases: items(r, 'aliases', f, parseAlias), contrast: items(r, 'contrast', f, parseContrast),
     ...(advisories.length > 0 ? { advisories } : {}), assets: items(r, 'assets', f, parseAssetReport),
     ...(r['raw_css'] != null ? { raw_css: parseRawCssReport(r['raw_css'], `${f}.raw_css`) } : {}),

@@ -110,6 +110,7 @@ pub mod orphan_reaper;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod pack_store;
 pub mod picture_requests_db;
 pub mod picture_requests_routes;
 pub mod plans_db;
@@ -167,6 +168,7 @@ pub(crate) mod stored_files;
 pub mod subflow_driver;
 pub mod subflow_routes;
 pub mod test_results_db;
+pub mod themes_routes;
 pub mod timeline_routes;
 pub mod tool_service;
 pub mod trial_runs;
@@ -527,6 +529,8 @@ async fn start_daemon_inner(
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
     definition_trash::sweep_expired_trash(&config.data_dir, flow_contracts::now_utc_ms()).await?;
+    // A theme pack write the last run did not finish is put back before any route answers.
+    themes_routes::recover_theme_packs(&config.data_dir).await;
 
     // The one Git configuration of every identity read and commit of the daemon's Git drivers.
     let identity_env = config

@@ -16,6 +16,7 @@ const MANIFEST: ThemePackManifest = {
 const PAIR = { mode: 'dark', color: 'card-foreground', surface: 'card', part: 'stat-value', ratio: 12.4, floor: 3 } as const;
 const REPORT: ThemePackReport = {
   applied: [{ layer: 'tokens', applied: 3 }], unknown: 1, unknown_names: ['theme.json#/slots/later.slot'],
+  ignored: ['theme.json#/slots/question.layout'],
   aliased: 1, aliases: [{ path: 'icons.json#/sets/default/icons/house', name: 'home' }],
   contrast: [{ ...PAIR }], advisories: [{ mode: 'dark', color: 'term-ansi-4', surface: 'term-background', ratio: 2.1, floor: 3 }],
   assets: [{ id: 'grid', kind: 'image', bytes: 2048 }], raw_css: { bytes: 17, used: false },

@@ -76,6 +76,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writeln!(code, "];\n")?;
     }
 
+    for (const_name, rel_path) in [
+        ("THEME_CONTRACT", "theme-contract.json"),
+        ("BASE_THEME_MANIFEST", "themes/base/prometheon-theme.json"),
+        ("BASE_THEME_JSON", "themes/base/theme.json"),
+    ] {
+        let file_path = defs_root.join(rel_path);
+        if !file_path.is_file() {
+            return Err(format!("missing definition file: {}", file_path.display()).into());
+        }
+        println!("cargo::rerun-if-changed={}", file_path.display());
+        let abs_path = file_path
+            .to_str()
+            .ok_or_else(|| format!("non-UTF-8 definition path: {}", file_path.display()))?;
+        writeln!(
+            code,
+            "pub(super) const {const_name}: &str = include_str!({abs_path:?});\n"
+        )?;
+    }
+
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     let out_path = out_dir.join("embedded_definitions.rs");
     let needs_write = match fs::read_to_string(&out_path) {
