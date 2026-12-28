@@ -29,7 +29,7 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { Badge, Icon, formatNumber, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, formatNumber, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
@@ -593,6 +593,7 @@ export function FlowGraphListView(
           <div className="flex flex-wrap items-center gap-1.5">
             {defaultAgent !== undefined ? (
               <button
+                {...part('button', { variant: 'secondary', size: 'md' })}
                 type="button"
                 data-testid="flow-list-quick-add-agent"
                 onClick={(): void => {
@@ -606,6 +607,7 @@ export function FlowGraphListView(
             ) : null}
 
             <button
+              {...part('button', { variant: 'ghost', size: 'md' })}
               type="button"
               data-testid="flow-list-tidy-layout"
               title={t('flowList.tidyTitle')}
@@ -619,11 +621,13 @@ export function FlowGraphListView(
             </button>
 
             <div
+              {...part('toggle-group', { size: 'sm' })}
               role="group"
               aria-label={t('flowList.viewMode')}
               className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
             >
               <button
+                {...part('toggle-item', { size: 'sm', state: { pressed: false } })}
                 type="button"
                 data-testid="flow-list-back-to-graph"
                 aria-pressed={false}
@@ -636,6 +640,7 @@ export function FlowGraphListView(
                 <span>{t('flowCanvas.graph')}</span>
               </button>
               <button
+                {...part('toggle-item', { size: 'sm', state: { pressed: true } })}
                 type="button"
                 data-testid="flow-list-mode-active"
                 aria-pressed={true}
@@ -672,7 +677,7 @@ export function FlowGraphListView(
               </span>
             ) : null}
           </div>
-          <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-card">
+          <div {...part('table')} className="overflow-x-auto rounded-lg border border-border bg-card shadow-card">
             <table
               data-testid="flow-list-nodes-table"
               className="w-full border-collapse text-left text-xs"
@@ -754,6 +759,7 @@ export function FlowGraphListView(
                           </span>
                         ) : (
                           <button
+                            {...part('link')}
                             type="button"
                             data-testid={`flow-list-inspect-node-${node.id}`}
                             onClick={(): void => {
@@ -837,6 +843,7 @@ export function FlowGraphListView(
                         ) : (
                           <>
                             <select
+                              {...part('field', { size: 'sm' })}
                               aria-label={t('flowList.turnFor', { name: node.label })}
                               data-testid={`flow-list-node-turn-${node.id}`}
                               value={node.ui_meta?.turn_id ?? ''}
@@ -868,6 +875,7 @@ export function FlowGraphListView(
                         <div className="inline-flex items-center justify-end gap-1.5">
                           {!isEnd ? (
                             <button
+                              {...part('button', { variant: 'ghost', size: 'sm' })}
                               type="button"
                               data-testid={`flow-list-connect-next-${node.id}`}
                               onClick={(): void => {
@@ -881,6 +889,7 @@ export function FlowGraphListView(
                           ) : null}
                           {!isStartOrEnd ? (
                             <button
+                              {...part('button', { variant: 'ghost', size: 'sm' })}
                               type="button"
                               data-testid={`flow-list-remove-node-${node.id}`}
                               onClick={(): void => {
@@ -926,6 +935,7 @@ export function FlowGraphListView(
                 className="flex flex-wrap items-center gap-1.5"
               >
                 <select
+                  {...part('field', { size: 'sm' })}
                   aria-label={t('flowList.manualSource')}
                   data-testid="flow-list-connect-source"
                   value={effectiveSourceId}
@@ -945,6 +955,7 @@ export function FlowGraphListView(
                   aria-hidden="true"
                 />
                 <select
+                  {...part('field', { size: 'sm' })}
                   aria-label={t('flowList.manualTarget')}
                   data-testid="flow-list-connect-target"
                   value={effectiveTargetId}
@@ -960,6 +971,7 @@ export function FlowGraphListView(
                   ))}
                 </select>
                 <select
+                  {...part('field', { size: 'sm' })}
                   aria-label={t('flowList.manualMode')}
                   data-testid="flow-list-connect-mode"
                   value={manualMode}
@@ -977,6 +989,7 @@ export function FlowGraphListView(
                   <option value="LoopBack">{t('flowCanvas.loopBack')}</option>
                 </select>
                 <button
+                  {...part('button', { variant: 'secondary', size: 'sm' })}
                   type="button"
                   data-testid="flow-list-connect-submit"
                   onClick={handleCreateManualConnection}
@@ -993,7 +1006,7 @@ export function FlowGraphListView(
               {t('flowList.noConnections')}
             </p>
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-card">
+            <div {...part('table')} className="overflow-x-auto rounded-lg border border-border bg-card shadow-card">
               <table
                 data-testid="flow-list-edges-table"
                 className="w-full border-collapse text-left text-xs"
@@ -1046,6 +1059,7 @@ export function FlowGraphListView(
                         </td>
                         <td className="px-4 py-2.5">
                           <select
+                            {...part('field', { size: 'sm' })}
                             aria-label={t('flowList.edgeModeFor', { source: sourceLabel, target: targetLabel })}
                             data-testid={`flow-list-edge-mode-${edge.id}`}
                             value={modeValue}
@@ -1072,6 +1086,7 @@ export function FlowGraphListView(
                         </td>
                         <td className="px-4 py-2.5 text-right">
                           <button
+                            {...part('button', { variant: 'ghost', size: 'sm' })}
                             type="button"
                             data-testid={`flow-list-remove-edge-${edge.id}`}
                             onClick={(): void => {

@@ -4,7 +4,7 @@ import type {
   DisabledImpactSeverity,
   DisabledNodeEffect,
 } from '@prometheon/contracts';
-import { Badge, Button, Icon, formatNumber, getLocale, translate } from '@prometheon/ui';
+import { Badge, Button, Icon, formatNumber, getLocale, part, translate } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
@@ -121,7 +121,7 @@ export function DisableImpactConfirmModal(
       aria-labelledby="disable-impact-confirm-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
+      <div {...part('dialog', { state: 'open' })} className="w-full max-w-lg rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2.5">
             <Icon name="alert-triangle"
@@ -146,6 +146,7 @@ export function DisableImpactConfirmModal(
           </div>
 
           <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
             type="button"
             aria-label={say('disableImpact.close')}
             onClick={onCancel}
@@ -157,11 +158,11 @@ export function DisableImpactConfirmModal(
 
         <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto pr-1">
           {loading && effects.length === 0 ? (
-            <p className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
+            <p {...part('well')} className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
               {say('disableImpact.checking')}
             </p>
           ) : effects.length === 0 ? (
-            <p className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
+            <p {...part('well')} className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
               {say('disableImpact.noDetails')}
             </p>
           ) : (
@@ -169,6 +170,7 @@ export function DisableImpactConfirmModal(
               const severityMeta = getSeverityMeta(effect.severity);
               return (
                 <div
+                  {...part('card')}
                   key={effect.node_id}
                   data-testid={`disable-impact-effect-${effect.node_id}`}
                   className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs"
@@ -196,6 +198,7 @@ export function DisableImpactConfirmModal(
                       </span>
                       {effect.affected_downstream.map((downstreamId) => (
                         <span
+                          {...part('chip', { tone: 'neutral' })}
                           key={downstreamId}
                           className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground"
                         >

@@ -23,7 +23,7 @@ import {
   usePluginsStore,
 } from '@prometheon/domain';
 import type { FlowApiClient } from '@prometheon/domain';
-import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, cn, getLocale, part, translate, useI18n, useThemeSlot } from '@prometheon/ui';
+import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, cn, getLocale, part, translate, useDragLook, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { FlowChoiceList } from './FromFlowsWizardModal';
 import { groupPluginAgents } from './paletteHelpers';
@@ -498,6 +498,61 @@ export interface FlowPaletteNodesSectionProps {
   readonly hideHeader?: boolean | undefined;
 }
 
+function PaletteNodeItem(props: {
+  readonly option: PaletteNodeOption;
+  readonly isHorizontal: boolean;
+  readonly flowClient: FlowGraphPaletteSidebarProps['flowClient'];
+  readonly onAddSubFlow: FlowGraphPaletteSidebarProps['onAddSubFlow'];
+  readonly openFlowPicker: FlowPaletteState['openFlowPicker'];
+  readonly onAddNodeKind: FlowGraphPaletteSidebarProps['onAddNodeKind'];
+}): ReactElement {
+  const { option, isHorizontal, flowClient, onAddSubFlow, openFlowPicker, onAddNodeKind } = props;
+  const { t } = useI18n();
+  const dragLook = useDragLook<HTMLButtonElement>();
+  return (
+    <button
+      {...part('row', { state: dragLook.dragState })}
+      type="button"
+      draggable
+      data-testid={option.testId}
+      onDragStart={(event): void => {
+        setPaletteDragPayload(event, {
+          type: 'node',
+          kind: option.kind,
+        });
+        dragLook.onDragStart(event);
+      }}
+      onDragEnd={dragLook.onDragEnd}
+      onClick={(): void => {
+        if (option.kind === 'SubFlow' && flowClient !== undefined && onAddSubFlow !== undefined) openFlowPicker(flowClient);
+        else onAddNodeKind(option.kind);
+      }}
+      className={cn(
+        'group flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+        isHorizontal ? 'w-auto shrink-0 border border-border/60' : 'w-full',
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        {option.icon}
+        <div className="min-w-0">
+          <div className="truncate text-xs font-medium text-sidebar-foreground">
+            {t(option.label)}
+          </div>
+          {!isHorizontal ? (
+            <div className="truncate text-3xs text-muted-foreground">
+              {t(option.subtitle)}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <Icon name="plus"
+        className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
 export function FlowPaletteNodesSection(
   props: FlowPaletteNodesSectionProps,
 ): ReactElement {
@@ -532,44 +587,15 @@ export function FlowPaletteNodesSection(
         )}
       >
         {PALETTE_NODE_OPTIONS.map((option) => (
-          <button
+          <PaletteNodeItem
             key={option.kind}
-            type="button"
-            draggable
-            data-testid={option.testId}
-            onDragStart={(event): void => {
-              setPaletteDragPayload(event, {
-                type: 'node',
-                kind: option.kind,
-              });
-            }}
-            onClick={(): void => {
-              if (option.kind === 'SubFlow' && flowClient !== undefined && onAddSubFlow !== undefined) openFlowPicker(flowClient);
-              else onAddNodeKind(option.kind);
-            }}
-            className={cn(
-              'group flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-              isHorizontal ? 'w-auto shrink-0 border border-border/60' : 'w-full',
-            )}
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              {option.icon}
-              <div className="min-w-0">
-                <div className="truncate text-xs font-medium text-sidebar-foreground">
-                  {t(option.label)}
-                </div>
-                {!isHorizontal ? (
-                  <div className="truncate text-3xs text-muted-foreground">
-                    {t(option.subtitle)}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-            <Icon name="plus"
-              className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
-              aria-hidden="true"
-            />
-          </button>
+            option={option}
+            isHorizontal={isHorizontal}
+            flowClient={flowClient}
+            onAddSubFlow={onAddSubFlow}
+            openFlowPicker={openFlowPicker}
+            onAddNodeKind={onAddNodeKind}
+          />
         ))}
       </div>
     </section>
@@ -594,6 +620,7 @@ export function FlowPaletteAgentsSearch(
         aria-hidden="true"
       />
       <input
+        {...part('field', { size: 'sm' })}
         type="text"
         aria-label={t('palette.searchAria')}
         data-testid="palette-agent-search"
@@ -616,6 +643,131 @@ export interface FlowPaletteAgentsSectionProps {
   readonly hideSearch?: boolean | undefined;
 }
 
+function PaletteAgentRow(props: {
+  readonly agent: AgentProfile;
+  readonly isHorizontal: boolean;
+  readonly usedTurnCount: number;
+  readonly isCardOpen: boolean;
+  readonly cardPayload: AgentPerformanceCardPayload;
+  readonly onToggleCard: () => void;
+  readonly onAddAgent: (agent: AgentProfile) => void;
+}): ReactElement {
+  const { agent, isHorizontal, usedTurnCount, isCardOpen, cardPayload, onToggleCard, onAddAgent } = props;
+  const { t } = useI18n();
+  const dragLook = useDragLook<HTMLDivElement>();
+  const outputKind = resolveOutputKind(agent.output_contract);
+  const dotColor = resolveAgentDotColor(agent.ui_meta?.icon_color);
+  const runtimeSummary =
+    agent.runtime.runtime_kind === 'cli_harness'
+      ? `${agent.runtime.provider} · ${agent.runtime.model}`
+      : agent.runtime.source_path;
+
+  return (
+    <div
+      className={cn('space-y-1', isHorizontal ? 'w-52 shrink-0' : null)}
+    >
+      <div
+        {...part('row', { state: dragLook.dragState })}
+        data-testid={`palette-drag-agent-${agent.id}`}
+        draggable
+        onDragStart={(event): void => {
+          setPaletteDragPayload(event, { type: 'agent', agentId: agent.id });
+          dragLook.onDragStart(event);
+        }}
+        onDragEnd={dragLook.onDragEnd}
+        className={cn(
+          'group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent active:cursor-grabbing',
+          isHorizontal ? 'border border-border/60' : null,
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <span
+            aria-hidden="true"
+            style={{ backgroundColor: dotColor }}
+            className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="truncate text-xs font-medium text-sidebar-foreground">
+                {agent.name}
+              </span>
+              <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+                {outputKind}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-1.5">
+              <p
+                title={runtimeSummary}
+                className="min-w-0 truncate font-mono text-3xs text-muted-foreground/85"
+              >
+                {runtimeSummary}
+              </p>
+              {usedTurnCount > 0 ? (
+                <span
+                  data-testid={`palette-agent-turns-${agent.id}`}
+                  className="shrink-0 text-3xs tabular-nums text-muted-foreground"
+                >
+                  {usedTurnCount === 1
+                    ? t('palette.inSteps.one', { n: usedTurnCount })
+                    : t('palette.inSteps.other', { n: usedTurnCount })}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm', state: { pressed: isCardOpen } })}
+            type="button"
+            data-testid={`palette-agent-card-toggle-${agent.id}`}
+            aria-label={t('palette.previewAria', { name: agent.name })}
+            aria-expanded={isCardOpen}
+            title={t('palette.preview', { name: agent.name })}
+            onClick={(event): void => {
+              event.stopPropagation();
+              onToggleCard();
+            }}
+            className={`inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[opacity,background-color,color] hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${isCardOpen ? 'opacity-100 bg-card text-foreground' : 'opacity-0 group-hover:opacity-100'}`}
+          >
+            <Icon name="info" className="h-3 w-3" aria-hidden="true" />
+          </button>
+
+          <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
+            type="button"
+            data-testid={`palette-click-agent-${agent.id}`}
+            aria-label={t('palette.add', { name: agent.name })}
+            title={t('palette.add', { name: agent.name })}
+            onClick={(): void => {
+              onAddAgent(agent);
+            }}
+            className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <Icon name="plus" className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {isCardOpen ? (
+        <div className="px-1 pb-1">
+          <AgentPerformanceCardPreview
+            card={cardPayload}
+            compact
+            {...(agent.runtime.runtime_kind === 'cli_harness'
+              ? {
+                  systemPromptPreview: agent.runtime.system_prompt,
+                  mainPromptPreview: agent.runtime.main_prompt,
+                }
+              : {})}
+            testId={`palette-agent-card-${agent.id}`}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function FlowPaletteAgentsSection(
   props: FlowPaletteAgentsSectionProps,
 ): ReactElement {
@@ -636,122 +788,20 @@ export function FlowPaletteAgentsSection(
     cardsByAgentId,
   } = state;
 
-  const renderAgentRow = (agent: AgentProfile): ReactElement => {
-    const outputKind = resolveOutputKind(agent.output_contract);
-    const dotColor = resolveAgentDotColor(agent.ui_meta?.icon_color);
-    const usedTurnCount = activeTurnCountByAgentId.get(agent.id) ?? 0;
-    const runtimeSummary =
-      agent.runtime.runtime_kind === 'cli_harness'
-        ? `${agent.runtime.provider} · ${agent.runtime.model}`
-        : agent.runtime.source_path;
-
-    const isCardOpen = expandedCardAgentId === agent.id;
-    const cardPayload =
-      cardsByAgentId[agent.id] ?? synthesizeOfflineAgentCard(agent);
-
-    return (
-      <div
-        key={agent.id}
-        className={cn('space-y-1', isHorizontal ? 'w-52 shrink-0' : null)}
-      >
-        <div
-          data-testid={`palette-drag-agent-${agent.id}`}
-          draggable
-          onDragStart={(event): void => {
-            setPaletteDragPayload(event, { type: 'agent', agentId: agent.id });
-          }}
-          className={cn(
-            'group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent active:cursor-grabbing',
-            isHorizontal ? 'border border-border/60' : null,
-          )}
-        >
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <span
-              aria-hidden="true"
-              style={{ backgroundColor: dotColor }}
-              className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="truncate text-xs font-medium text-sidebar-foreground">
-                  {agent.name}
-                </span>
-                <span className="shrink-0 font-mono text-3xs text-muted-foreground">
-                  {outputKind}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-1.5">
-                <p
-                  title={runtimeSummary}
-                  className="min-w-0 truncate font-mono text-3xs text-muted-foreground/85"
-                >
-                  {runtimeSummary}
-                </p>
-                {usedTurnCount > 0 ? (
-                  <span
-                    data-testid={`palette-agent-turns-${agent.id}`}
-                    className="shrink-0 text-3xs tabular-nums text-muted-foreground"
-                  >
-                    {usedTurnCount === 1
-                      ? t('palette.inSteps.one', { n: usedTurnCount })
-                      : t('palette.inSteps.other', { n: usedTurnCount })}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              data-testid={`palette-agent-card-toggle-${agent.id}`}
-              aria-label={t('palette.previewAria', { name: agent.name })}
-              aria-expanded={isCardOpen}
-              title={t('palette.preview', { name: agent.name })}
-              onClick={(event): void => {
-                event.stopPropagation();
-                setExpandedCardAgentId((prev) =>
-                  prev === agent.id ? null : agent.id,
-                );
-              }}
-              className={`inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[opacity,background-color,color] hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${isCardOpen ? 'opacity-100 bg-card text-foreground' : 'opacity-0 group-hover:opacity-100'}`}
-            >
-              <Icon name="info" className="h-3 w-3" aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              data-testid={`palette-click-agent-${agent.id}`}
-              aria-label={t('palette.add', { name: agent.name })}
-              title={t('palette.add', { name: agent.name })}
-              onClick={(): void => {
-                onAddAgent(agent);
-              }}
-              className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              <Icon name="plus" className="h-3 w-3" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-
-        {isCardOpen ? (
-          <div className="px-1 pb-1">
-            <AgentPerformanceCardPreview
-              card={cardPayload}
-              compact
-              {...(agent.runtime.runtime_kind === 'cli_harness'
-                ? {
-                    systemPromptPreview: agent.runtime.system_prompt,
-                    mainPromptPreview: agent.runtime.main_prompt,
-                  }
-                : {})}
-              testId={`palette-agent-card-${agent.id}`}
-            />
-          </div>
-        ) : null}
-      </div>
-    );
-  };
+  const renderAgentRow = (agent: AgentProfile): ReactElement => (
+    <PaletteAgentRow
+      key={agent.id}
+      agent={agent}
+      isHorizontal={isHorizontal}
+      usedTurnCount={activeTurnCountByAgentId.get(agent.id) ?? 0}
+      isCardOpen={expandedCardAgentId === agent.id}
+      cardPayload={cardsByAgentId[agent.id] ?? synthesizeOfflineAgentCard(agent)}
+      onToggleCard={(): void => {
+        setExpandedCardAgentId((prev) => (prev === agent.id ? null : agent.id));
+      }}
+      onAddAgent={onAddAgent}
+    />
+  );
 
   return (
     <section

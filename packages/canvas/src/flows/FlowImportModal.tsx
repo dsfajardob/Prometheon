@@ -18,7 +18,7 @@ import {
   turnRoundFlowEngine,
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient, ImportFlowResult } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, formatNumber, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { validationErrorText } from './validationWords';
 
@@ -93,7 +93,7 @@ function QuarantineSection(props: {
 }): ReactElement {
   const { testId, title, count, tone = 'warning', hint, children } = props;
   return (
-    <section data-testid={testId} className="space-y-2 rounded-lg border border-border bg-card p-3.5">
+    <section {...part('card')} data-testid={testId} className="space-y-2 rounded-lg border border-border bg-card p-3.5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold text-card-foreground">{title}</h3>
         <Badge tone={tone} className="tabular-nums">{count}</Badge>
@@ -129,7 +129,7 @@ function QuarantineChecklistContent(props: {
         <QuarantineSection testId="quarantine-unreviewed-code-section" title={t('flows.import.codeNodes')} count={quarantine.unreviewed_code_node_ids.length}>
           <ul className="space-y-1.5">
             {quarantine.unreviewed_code_node_ids.map((nodeId) => (
-              <li key={nodeId} data-testid={`quarantine-code-node-${nodeId}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+              <li {...part('well')} key={nodeId} data-testid={`quarantine-code-node-${nodeId}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="truncate font-medium text-foreground">{getNodeLabel(review.result.flow, nodeId)}</span>
                   <code className="truncate font-mono text-2xs text-muted-foreground">{nodeId}</code>
@@ -149,9 +149,9 @@ function QuarantineChecklistContent(props: {
             {quarantine.requested_brain_write_node_ids.map((nodeId) => {
               const granted = review.brainWriteGrants[nodeId] === true;
               return (
-                <li key={nodeId} className="rounded-md border border-border bg-muted/40 px-3 py-2">
+                <li {...part('well')} key={nodeId} className="rounded-md border border-border bg-muted/40 px-3 py-2">
                   <label className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground">
-                    <input type="checkbox" data-testid={`quarantine-brain-write-checkbox-${nodeId}`} checked={granted} onChange={(e): void => { onToggleBrainWrite(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-ring" />
+                    <input {...part('checkbox', { state: { checked: granted } })} type="checkbox" data-testid={`quarantine-brain-write-checkbox-${nodeId}`} checked={granted} onChange={(e): void => { onToggleBrainWrite(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-ring" />
                     <span className="font-medium">{getNodeLabel(review.result.flow, nodeId)}</span>
                     <code className="font-mono text-2xs text-muted-foreground">{nodeId}</code>
                     <Badge tone={granted ? 'success' : 'neutral'}>{t(granted ? 'flows.import.brainWriteOn' : 'flows.import.brainWriteOff')}</Badge>
@@ -202,7 +202,7 @@ function BundleReviewContent(props: { readonly result: BundledFlowImportResponse
   const nodeList = (items: ReturnType<typeof itemsOf>, badge: string): ReactElement => (
     <ul className="space-y-1.5">
       {items.map((item) => (
-        <li key={item.key} data-testid={`bundle-quarantine-item-${item.key}`} className="flex items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
+        <li {...part('well')} key={item.key} data-testid={`bundle-quarantine-item-${item.key}`} className="flex items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
           <span className="truncate font-medium text-foreground">{item.flow}</span>
           <code className="truncate font-mono text-2xs text-muted-foreground">{item.nodeId}</code>
           <Badge tone="neutral">{badge}</Badge>
@@ -477,7 +477,7 @@ export function FlowImportModal(
   const inQuarantineMode = bundleReview !== null || inSingleReview;
   const importedRenamed = renamed !== null && !inQuarantineMode;
   const renameNotice = renamed === null ? null : (
-    <p data-testid="flow-import-renamed-notice" className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">
+    <p {...part('well')} data-testid="flow-import-renamed-notice" className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">
       {t('flows.import.renamedNotice', { to: renamed.to, from: renamed.from })}
     </p>
   );
@@ -490,7 +490,7 @@ export function FlowImportModal(
       aria-labelledby="flow-import-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
+      <div {...part('dialog', { state: 'open' })} className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
         <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
           <div className="min-w-0">
             <h2
@@ -505,6 +505,7 @@ export function FlowImportModal(
           </div>
 
           <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm', state: { disabled: isSubmitting } })}
             type="button"
             aria-label={t('flows.import.close')}
             data-testid="flow-import-close"
@@ -553,6 +554,7 @@ export function FlowImportModal(
             </label>
             <div className="flex flex-wrap items-center gap-2.5">
               <input
+                {...part('field', { size: 'sm', state: { disabled: isSubmitting } })}
                 id="flow-import-file-input"
                 type="file"
                 accept=".json,application/json"
@@ -577,6 +579,7 @@ export function FlowImportModal(
               {t('flows.import.paste')}
             </label>
             <textarea
+              {...part('field', { state: { disabled: isSubmitting } })}
               id="flow-import-json-textarea"
               data-testid="flow-import-json-textarea"
               value={rawJson}
@@ -596,6 +599,7 @@ export function FlowImportModal(
 
           {isBundle ? null : <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-popover-foreground">
             <input
+              {...part('checkbox', { state: { checked: asTemplate, disabled: isSubmitting } })}
               type="checkbox"
               data-testid="flow-import-as-template"
               checked={asTemplate}

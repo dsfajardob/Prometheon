@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { FlowNode, FlowTurnDef, ValidationDiagnostic } from '@prometheon/contracts';
 import type { ValidationFinding } from '@prometheon/domain';
-import { Badge, Icon, formatNumber, useI18n } from '@prometheon/ui';
+import { Badge, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
 import { diagnosticText } from './validationWords';
 
 export interface FlowValidationPanelProps {
@@ -33,7 +33,7 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
   const count = (n: number, noun: 'errors' | 'warnings'): string => t(`flowGraph.validation.${noun}.${n === 1 ? 'one' : 'other'}`, { count: formatNumber(n, locale) });
 
   return (
-    <aside data-testid="flow-validation-panel" aria-label={t('flowGraph.validation.label')} className="flex max-h-[420px] w-96 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-pop backdrop-blur-md">
+    <aside {...part('panel')} data-testid="flow-validation-panel" aria-label={t('flowGraph.validation.label')} className="flex max-h-[420px] w-96 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-pop backdrop-blur-md">
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-xs font-semibold text-foreground">{t('flowGraph.validation.title')}</span>
@@ -41,7 +41,7 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
           <Badge tone={warnings.length > 0 ? 'warning' : 'neutral'} testId="validation-panel-warning-count" className="tabular-nums">{count(warnings.length, 'warnings')}</Badge>
           {isValidating ? <span className="text-3xs text-muted-foreground">{t('flowGraph.validation.checking')}</span> : null}
         </div>
-        <button type="button" data-testid="flow-validation-panel-close" aria-label={t('flowGraph.validation.close')} onClick={onClose} className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button {...part('button', { variant: 'ghost', size: 'icon-sm' })} type="button" data-testid="flow-validation-panel-close" aria-label={t('flowGraph.validation.close')} onClick={onClose} className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           <Icon name="x" className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
@@ -60,6 +60,7 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
               return (
                 <li key={`${d.code}-${d.node_id ?? d.edge_id ?? d.turn_id ?? d.loop_id ?? String(idx)}-${String(idx)}`}>
                   <button
+                    {...part('row', { state: { disabled: !clickable } })}
                     type="button" data-testid={`validation-diagnostic-${String(idx)}`} data-severity={d.severity} data-code={d.code}
                     disabled={!clickable} onClick={(): void => { onSelectDiagnostic(d); }}
                     className={`flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${isErr ? 'border-status-error/35 bg-status-error/8 hover:bg-status-error/14' : 'border-status-warning/35 bg-status-warning/8 hover:bg-status-warning/14'} ${clickable ? 'cursor-pointer' : 'cursor-default'}`}

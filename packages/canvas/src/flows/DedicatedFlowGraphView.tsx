@@ -65,6 +65,7 @@ import {
   formatNumber,
   isDialogOpen,
   isEditableElementFocused,
+  part,
   toast,
   translate,
   useI18n,
@@ -182,7 +183,7 @@ function lastRunSnapshot(runNodes: Readonly<Record<string, NodeRuntimeState>>): 
 
 function folderDisplayName(folderPath: string): string {
   const trimmed = folderPath.trim().replace(/[\\/]+$/, '');
-  const parts = trimmed.split(/[\\/]/).filter((part) => part.length > 0);
+  const parts = trimmed.split(/[\\/]/).filter((piece) => piece.length > 0);
   return parts[parts.length - 1] ?? (folderPath.trim() || '/');
 }
 
@@ -271,6 +272,14 @@ export function DedicatedFlowGraphView(
   >(null);
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
   const [isPaletteCollapsed, setIsPaletteCollapsed] = useState<boolean>(false);
+  const rightCornerRightClass =
+    rightCornerTopClass === 'top-14' &&
+    paletteModel === 'floating' &&
+    !isPaletteCollapsed
+      ? paletteSide === 'left'
+        ? 'right-64'
+        : 'right-56'
+      : 'right-3';
   const [activeRoundFilter, setActiveRoundFilter] = useState<string | null>(
     null,
   );
@@ -836,7 +845,7 @@ export function DedicatedFlowGraphView(
       {/* The flow's name is an editable field in the toolbar; screen readers get it as the page title. */}
       <h1 className="sr-only">{flowName.trim().length > 0 ? flowName : t('flowGraph.editor')}</h1>
       {isDraftMode ? (
-        <div data-testid="builder-draft-editor-banner" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 py-2 text-card-foreground">
+        <div {...part('alert', { tone: 'warning' })} data-testid="builder-draft-editor-banner" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 py-2 text-card-foreground">
           <div className="flex items-center gap-2">
             <Badge tone="warning" testId="builder-draft-editor-pill">{t('flowGraph.draftPill')}</Badge>
             <span className="text-xs text-muted-foreground">{t('flowGraph.draftSync')}</span>
@@ -961,6 +970,7 @@ export function DedicatedFlowGraphView(
           >
             {viewMode === 'graph' && paletteModel === 'column' ? (
               <button
+                {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                 type="button"
                 data-testid="flow-toggle-palette-sidebar"
                 aria-label={
@@ -1027,7 +1037,7 @@ export function DedicatedFlowGraphView(
                 {backTrail.length > 0 || focusTrail.length > 0 || foldedCount > 0 ? (
                   <div className="pointer-events-none absolute inset-x-0 top-14 z-20 flex flex-col items-center gap-1 px-4">
                     {backTrail.length > 0 || focusTrail.length > 0 ? (
-                      <nav aria-label={t('flowGraph.path')} data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
+                      <nav {...part('hud')} aria-label={t('flowGraph.path')} data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
                         {[
                           ...backTrail.map((flow, i) => ({ key: `flow-${String(i)}`, label: flow.name, go: (): void => { goToFlow(flow.id, backTrail.slice(0, i), null); } })),
                           { key: 'here', label: flowName, go: focusTrail.length > 0 ? (): void => { useFlowGraphStore.getState().focusFrame(null); } : undefined },
@@ -1043,7 +1053,7 @@ export function DedicatedFlowGraphView(
                       </nav>
                     ) : null}
                     {foldedCount > 0 ? (
-                      <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-2xs text-muted-foreground shadow-pop backdrop-blur-md">
+                      <p {...part('hud')} data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-2xs text-muted-foreground shadow-pop backdrop-blur-md">
                         {t(foldedCount === 1 ? 'flowGraph.folded.one' : 'flowGraph.folded.other', { limit: formatNumber(EXPANDED_PIPELINE_AUTO_FOLD_NODES, locale), count: formatNumber(foldedCount, locale) })}
                       </p>
                     ) : null}
@@ -1077,14 +1087,14 @@ export function DedicatedFlowGraphView(
             ) : null}
 
             {isValidationPanelOpen ? (
-              <div className={`absolute ${rightCornerTopClass} right-3 z-30`}>
+              <div className={`absolute ${rightCornerTopClass} ${rightCornerRightClass} z-30`}>
                 <FlowValidationPanel
                   diagnostics={validationDiagnostics} findings={validationFindings} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
                   onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
                 />
               </div>
             ) : !isDraftMode ? (
-              <div className={`absolute ${rightCornerTopClass} right-3 z-20`}>
+              <div className={`absolute ${rightCornerTopClass} ${rightCornerRightClass} z-20`}>
                 <Button
                   variant="secondary"
                   size="sm"

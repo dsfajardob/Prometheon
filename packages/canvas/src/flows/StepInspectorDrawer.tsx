@@ -37,7 +37,7 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type { FlowGraphStoreState, FlowStepPatch, OverridesApiClient } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, FieldErrorText, Icon, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, formatNumber, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FieldErrorText, Icon, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, formatNumber, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
@@ -308,6 +308,7 @@ function StepTakesControl(props: {
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <input
+                    {...part('checkbox', { state: { checked: selectedFields.includes(field.name) } })}
                     type="checkbox"
                     checked={selectedFields.includes(field.name)}
                     data-testid={`${testId}-field-${field.name}`}
@@ -333,6 +334,7 @@ function StepTakesControl(props: {
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <input
+                    {...part('checkbox', { state: 'checked' })}
                     type="checkbox"
                     checked={true}
                     data-testid={`${testId}-field-${fieldName}`}
@@ -809,6 +811,7 @@ export function StepInspectorDrawer(
               {t('stepInspector.stepTitle')}
             </label>
             <input
+              {...part('field', { size: 'sm', state: { invalid: titleError !== null } })}
               id="step-inspector-title-input"
               type="text"
               data-testid="step-inspector-title-input"
@@ -840,6 +843,7 @@ export function StepInspectorDrawer(
               <span className="text-2xs text-muted-foreground">{t('stepInspector.waitBefore')} <TermHint term="round">{t('stepInspector.waitRound')}</TermHint>{t('stepInspector.waitAfter')}</span>
             </span>
             <input
+              {...part('switch', { state: { checked: stepWaitsForMe(step) } })}
               type="checkbox"
               role="switch"
               checked={stepWaitsForMe(step)}
@@ -859,6 +863,7 @@ export function StepInspectorDrawer(
               <span className="text-2xs text-muted-foreground">{t('stepInspector.mayRunFlowHint')}</span>
             </span>
             <input
+              {...part('switch', { state: { checked: step.allow_subflow !== false } })}
               type="checkbox"
               role="switch"
               checked={step.allow_subflow !== false}
@@ -878,6 +883,7 @@ export function StepInspectorDrawer(
               {t('stepInspector.purpose')}
             </label>
             <textarea
+              {...part('field')}
               id="step-inspector-description-input"
               rows={2}
               data-testid="step-inspector-description-input"
@@ -901,7 +907,7 @@ export function StepInspectorDrawer(
           <div className="space-y-1.5">
             <span className="block text-xs font-medium text-muted-foreground">{t('stepInspector.takes')}</span>
 
-            <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
+            <div {...part('well')} className="space-y-0.5 rounded-md bg-muted/50 p-1">
               <div className="flex items-start justify-between gap-2 py-1 pl-2">
                 <span className="flex min-w-0 items-center gap-2 py-1">
                   <Icon name="message-square-text" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -913,6 +919,7 @@ export function StepInspectorDrawer(
                 <div key={src.key} className="space-y-0.5 pb-1">
                   <div className="flex items-center gap-1">
                     <button
+                      {...part('row')}
                       type="button"
                       data-testid={`step-inspector-upstream-${src.key}`}
                       onClick={(): void => {
@@ -984,6 +991,7 @@ export function StepInspectorDrawer(
             </div>
 
             <input
+              {...part('field', { size: 'sm' })}
               id="step-inspector-output-name"
               type="text"
               data-testid="step-inspector-output-name"
@@ -1005,6 +1013,7 @@ export function StepInspectorDrawer(
             />
 
             <div
+              {...part('toggle-group', { size: 'xs' })}
               role="radiogroup"
               aria-label={t('stepInspector.outputType')}
               className="grid grid-cols-4 gap-0.5 rounded-md bg-muted p-0.5"
@@ -1013,6 +1022,7 @@ export function StepInspectorDrawer(
                 const isActive = resolvedOutput.kind === kind;
                 return (
                   <button
+                    {...part('toggle-item', { size: 'xs', state: { pressed: isActive } })}
                     key={kind}
                     type="button"
                     role="radio"
@@ -1048,6 +1058,7 @@ export function StepInspectorDrawer(
           </h3>
           <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
             <input
+              {...part('checkbox', { state: { checked: step.conversations_allowed ?? true } })}
               type="checkbox"
               checked={step.conversations_allowed ?? true}
               data-testid="step-inspector-conversations-allowed"
@@ -1069,7 +1080,7 @@ export function StepInspectorDrawer(
           />
 
           {loopNodes.length > 0 ? (
-            <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
+            <div {...part('well')} className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {loopNodes.map((loopNode) => {
                 const maxRounds =
                   'LoopController' in loopNode.kind
@@ -1082,6 +1093,7 @@ export function StepInspectorDrawer(
                     className="flex items-center gap-1 rounded-sm pr-1 transition-colors hover:bg-accent"
                   >
                     <button
+                      {...part('row')}
                       type="button"
                       data-testid={`step-inspector-select-loop-${loopNode.id}`}
                       onClick={(): void => {
@@ -1119,11 +1131,13 @@ export function StepInspectorDrawer(
           ) : (
             <div className="space-y-2.5">
               <div
+                {...part('toggle-group', { size: 'xs' })}
                 role="radiogroup"
                 aria-label={t('stepInspector.executionMode')}
                 className="grid grid-cols-2 gap-0.5 rounded-md bg-muted p-0.5"
               >
                 <button
+                  {...part('toggle-item', { size: 'xs', state: { pressed: !isConversationMode } })}
                   type="button"
                   role="radio"
                   aria-checked={!isConversationMode}
@@ -1143,6 +1157,7 @@ export function StepInspectorDrawer(
                   {t('stepInspector.singlePass')}
                 </button>
                 <button
+                  {...part('toggle-item', { size: 'xs', state: { pressed: isConversationMode } })}
                   type="button"
                   role="radio"
                   aria-checked={isConversationMode}
@@ -1179,6 +1194,7 @@ export function StepInspectorDrawer(
                     {t('flowCanvas.conversationTurns')}
                   </label>
                   <input
+                    {...part('field', { size: 'sm' })}
                     id="step-inspector-conversation-turns"
                     type="number"
                     min={2}
@@ -1217,7 +1233,7 @@ export function StepInspectorDrawer(
               {t('stepInspector.noAgents')}
             </p>
           ) : (
-            <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
+            <div {...part('well')} className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {workingMemberNodes.map((member) => {
                 const isInputMember = 'Input' in member.kind;
                 const agentInfo = isInputMember
@@ -1245,6 +1261,7 @@ export function StepInspectorDrawer(
                   <div key={member.id} className="space-y-1 rounded-sm p-1 transition-colors hover:bg-accent/40">
                     <div className="flex items-center gap-1">
                       <button
+                        {...part('row')}
                         type="button"
                         data-testid={`step-inspector-member-${member.id}`}
                         onClick={(): void => { onSelectNode(member.id); }}
@@ -1314,6 +1331,7 @@ export function StepInspectorDrawer(
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-2xs font-medium text-muted-foreground">{t('stepInspector.stepOutput')}</span>
                           <select
+                            {...part('field', { size: 'xs' })}
                             aria-label={t('stepInspector.outputTypeFor', { name: memberTitle, step: step.title })}
                             data-testid={`step-turn-task-output-${member.id}-${step.id}`}
                             value={activeTask?.output_kind ?? ''}
@@ -1325,6 +1343,7 @@ export function StepInspectorDrawer(
                           </select>
                         </div>
                         <textarea
+                          {...part('field')}
                           rows={2}
                           aria-label={t('stepInspector.taskFor', { name: memberTitle, step: step.title })}
                           data-testid={`step-turn-task-prompt-${member.id}-${step.id}`}
