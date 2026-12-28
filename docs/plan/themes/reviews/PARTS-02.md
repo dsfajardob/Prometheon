@@ -156,7 +156,7 @@ Scope and size: 7 files, all of them in the row, +352 −18. Without the test, 1
 - At 14 px it is identical except `xs` at Compact, 16.797 → 18 px.
 - The author's live probe (`PARTS-02/probe/roots.json`: 6 screens, roots of 14, 16 and 20 px, both densities) shows the same. Its only mismatches are eight `xs` buttons at 14 px Compact, 18 px against 16.797.
 
-**Finding 2, closed.** The comment (`classNames.ts:35-38`) now says what happens.
+**Finding 2, closed.** The comment (`classNames.ts:34-37`) now says what happens.
 - Measured at 16 px: a larger override loses. `md` with `h-9` or `h-[36px]` draws 32 px, `sm` with `h-8` draws 28 and `icon` with `size-10` draws 32. `h-auto` still wins.
 - The test's comment points to that rule.
 
@@ -171,7 +171,7 @@ Scope and size: 7 files, all of them in the row, +352 −18. Without the test, 1
 2. **It never shows by default.** It appears only when the browser's default font is set below 16 px. It never shows in the desktop app or at a browser's default settings.
 3. **Nothing gets worse.** Controls only grow, nothing clips, and click targets get larger.
 
-It reaches further than the comment says (`classNames.ts:32-33`: "only at Compact under a root of 15px or less, where xs stops at 18px"). Measured:
+It reaches further than the comment says (`classNames.ts:31-32`: "only at Compact under a root of 15px or less, where xs stops at 18px"). Measured:
 - At a 12 px root (Chrome's "Small" preset) and Compact: `sm` goes 16.8 → 18 and `xs` 14.4 → 18; `md` stays at 19.2.
 - At 9 px ("Very small"): all three draw 18 px in both densities and in the canvas. The base gave 13.5 to 18 at Comfortable and 10.8 to 14.4 at Compact.
 - The same three reasons hold there.
