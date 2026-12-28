@@ -843,4 +843,29 @@ describe('the theme contract', () => {
     expect(THEME_PART_VARIANTS['node-card']).toEqual(['standard', 'banner']);
     expect(THEME_TOKEN_VARS['color.primary']).toBe('--primary');
   });
+
+  it('generates a valid draft 2020-12 JSON Schema covering theme.json and the starter template', () => {
+    const schema = record(JSON.parse(source('definitions', 'theme.schema.json')), 'theme.schema.json');
+    expect(schema['$schema']).toBe('https://json-schema.org/draft/2020-12/schema');
+    const props = record(schema['properties'], 'schema.properties');
+    expect(Object.keys(props)).toEqual([
+      'tokens', 'parts', 'slots', 'graph', 'terminal', 'art', 'sprites', 'annotations', 'sounds',
+    ]);
+    expect(Object.keys(record(record(props['parts'], 'schema.parts')['properties'], 'parts.props'))).toEqual(Object.keys(parts));
+    expect(Object.keys(record(record(props['slots'], 'schema.slots')['properties'], 'slots.props'))).toEqual(Object.keys(slots));
+    expect(Object.keys(record(record(props['art'], 'schema.art')['properties'], 'art.props'))).toEqual(Object.keys(artSlots));
+
+    // Starter template is a valid token-only copy of kiln with matching manifest touches.
+    const templateManifest = record(JSON.parse(source('docs', 'theme-template', 'prometheon-theme.json')), 'template manifest');
+    const templateTheme = record(JSON.parse(source('docs', 'theme-template', 'theme.json')), 'template theme');
+    expect(templateManifest['schema_version']).toBe(1);
+    expect(templateManifest['contract']).toBe(1);
+    expect(templateManifest['touches']).toEqual(['tokens', 'fonts']);
+    expect(Object.keys(templateTheme)).toEqual(['tokens']);
+    const shared = record(record(templateTheme['tokens'], 'tokens')['shared'], 'tokens.shared');
+    expect(shared['font-variation']).toBeUndefined();
+    const sharedFonts = record(shared['font'], 'tokens.shared.font');
+    expect(record(sharedFonts['sans'], 'font.sans')['faces']).toBeUndefined();
+    expect(record(sharedFonts['mono'], 'font.mono')['faces']).toBeUndefined();
+  });
 });

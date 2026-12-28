@@ -7,15 +7,17 @@
  * TypeScript this script writes from it (`packages/contracts/src/themeContract.generated.ts`),
  * so a wrong part, slot or icon name does not compile.
  *
- *   node scripts/export-theme-contract.mjs                       write the TypeScript
- *   node scripts/export-theme-contract.mjs --check               exit 1 when the TypeScript is stale, or the
- *                                                                contract is not in its canonical layout
+ *   node scripts/export-theme-contract.mjs                       write the TypeScript and JSON Schema
+ *   node scripts/export-theme-contract.mjs --check               exit 1 when the TypeScript or JSON Schema
+ *                                                                is stale, or the contract is not in its
+ *                                                                canonical layout
  *
  * Every mode exits 1, and writes nothing, when the contract holds a name twice in one object.
  *   node scripts/export-theme-contract.mjs --scan-icons          rewrite the contract's icon names from the
  *                                                                `lucide-react` imports of packages/<pkg>/src
  *                                                                and the icons the host draws itself
  *                                                                (`icons.drawn`), then write the TypeScript
+ *                                                                and JSON Schema
  *   node scripts/export-theme-contract.mjs --scan-icons --check  exit 1 when the icon names are stale
  *   node scripts/export-theme-contract.mjs --format              rewrite the contract in its canonical layout
  *
@@ -29,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(import.meta.dirname, '..');
 export const CONTRACT_PATH = join(ROOT, 'definitions', 'theme-contract.json');
 export const GENERATED_PATH = join(ROOT, 'packages', 'contracts', 'src', 'themeContract.generated.ts');
+export const SCHEMA_PATH = join(ROOT, 'definitions', 'theme.schema.json');
 
 /** The widest line of the contract file and of the generated TypeScript. */
 const WIDTH = 120;
@@ -584,6 +587,554 @@ export function renderTypes(contract) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The JSON Schema (draft 2020-12) for `theme.json`, derived directly from the contract.
+// ---------------------------------------------------------------------------------------------
+
+/** Turns a bounded numeric descriptor into a JSON Schema number or integer. */
+function numericSchema(spec, extra = {}) {
+  const out = { type: spec.type === 'integer' ? 'integer' : 'number', ...extra };
+  if (typeof spec.min === 'number') out.minimum = spec.min;
+  if (typeof spec.max === 'number') out.maximum = spec.max;
+  if (spec.default !== undefined && typeof spec.default === 'number') out.default = spec.default;
+  return out;
+}
+
+/** A number or a string ending in `unit`, optionally accepting `{custom.<name>}`. */
+function lengthOrTimeSchema(spec, allowCustomRef = true) {
+  const unit = spec.unit ?? 'px';
+  const unitPattern = unit === '%' ? '%' : unit;
+  const num = numericSchema(spec);
+  const str = { type: 'string', pattern: `^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)${unitPattern}$` };
+  const oneOf = [num, str];
+  if (allowCustomRef && unit === 'px') oneOf.push({ $ref: '#/$defs/custom-ref' });
+  return { oneOf, ...(spec.default !== undefined ? { default: spec.default } : {}) };
+}
+
+/** Turns a contract field/property descriptor into a JSON Schema node. */
+function descriptorToSchema(spec, contract, opts = {}) {
+  if (spec === null || typeof spec !== 'object') return {};
+  if (spec.effect !== undefined) {
+    return effectToSchema(spec.effect, contract);
+  }
+  const type = spec.type;
+  const wrapNone = (schema) => (spec.none === true ? { oneOf: [{ const: 'none' }, schema] } : schema);
+  if (type === 'number') {
+    if (opts.allowCustomRef === false) return wrapNone(numericSchema(spec));
+    return wrapNone({ oneOf: [numericSchema(spec), { $ref: '#/$defs/custom-ref' }] });
+  }
+  if (type === 'integer') return wrapNone(numericSchema(spec));
+  if (type === 'boolean') {
+    const out = { type: 'boolean' };
+    if (typeof spec.default === 'boolean') out.default = spec.default;
+    return out;
+  }
+  if (type === 'choice') {
+    const out = { enum: [...spec.values] };
+    if (spec.default !== undefined) out.default = spec.default;
+    return out;
+  }
+  if (type === 'length' || type === 'time') {
+    return lengthOrTimeSchema(spec, opts.allowCustomRef !== false);
+  }
+  if (type === 'corners') {
+    const single = lengthOrTimeSchema({ ...spec, type: 'length' }, false);
+    return {
+      oneOf: [
+        single,
+        { type: 'array', items: single, minItems: 4, maxItems: 4 },
+      ],
+    };
+  }
+  if (type === 'color') return { $ref: '#/$defs/color' };
+  if (type === 'token-color') return { $ref: '#/$defs/token-color' };
+  if (type === 'vector-color') return { $ref: '#/$defs/vector-color' };
+  if (type === 'easing') return { $ref: '#/$defs/easing' };
+  if (type === 'animation') return { $ref: '#/$defs/animation' };
+  if (type === 'shadow') return wrapNone({ $ref: '#/$defs/shadow' });
+  if (type === 'gradient') return wrapNone({ $ref: '#/$defs/gradient' });
+  if (type === 'font') return { $ref: '#/$defs/font' };
+  if (type === 'font-family') return { $ref: '#/$defs/font-family' };
+  if (type === 'font-weight') return { $ref: '#/$defs/font-weight' };
+  if (type === 'font-axes') return { $ref: '#/$defs/font-axes' };
+  if (type === 'asset') return spec.per_mode ? perModeSchema({ $ref: '#/$defs/pack-name' }) : { $ref: '#/$defs/pack-name' };
+  if (type === 'vector') return { $ref: '#/$defs/pack-name' };
+  if (type === 'sprite') return { $ref: '#/$defs/pack-name' };
+  if (type === 'list') {
+    const out = {
+      type: 'array',
+      items: descriptorToSchema(spec.items ?? {}, contract, { allowCustomRef: false }),
+    };
+    if (typeof spec.min_items === 'number') out.minItems = spec.min_items;
+    if (typeof spec.max_items === 'number') out.maxItems = spec.max_items;
+    if (Array.isArray(spec.default)) out.default = spec.default;
+    return out;
+  }
+  if (type === 'object') {
+    return fieldsObjectSchema(spec.fields ?? {}, contract, spec.exactly_one_of, opts);
+  }
+  if (type === 'one-of') {
+    const forms = Object.values(spec.forms ?? {}).map((form) =>
+      descriptorToSchema(form, contract, opts),
+    );
+    return { oneOf: forms };
+  }
+  return {};
+}
+
+function perModeSchema(inner) {
+  return {
+    oneOf: [
+      inner,
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['light', 'dark'],
+        properties: { light: inner, dark: inner },
+      },
+    ],
+  };
+}
+
+function fieldsObjectSchema(fields, contract, exactlyOneOf, opts = {}) {
+  const properties = {};
+  const required = [];
+  for (const [key, spec] of Object.entries(fields)) {
+    const base = descriptorToSchema(spec, contract, opts);
+    properties[key] = spec.per_mode && spec.type !== 'asset' ? perModeSchema(base) : base;
+    if (spec.required === true) required.push(key);
+  }
+  const out = { type: 'object', properties, additionalProperties: true };
+  if (required.length > 0) out.required = required;
+  if (Array.isArray(exactlyOneOf) && exactlyOneOf.length > 0) {
+    out.oneOf = exactlyOneOf.map((k) => ({ required: [k] }));
+  }
+  return out;
+}
+
+function effectToSchema(name, contract) {
+  const spec = contract.effects[name];
+  if (spec === undefined) return {};
+  if (spec.fields !== undefined) {
+    return fieldsObjectSchema(spec.fields, contract, spec.exactly_one_of);
+  }
+  if (spec.value !== undefined) {
+    return descriptorToSchema(spec.value, contract);
+  }
+  return { type: 'object' };
+}
+
+function renderTokenGroupProps(contract) {
+  const groups = {};
+  for (const [group, entries] of Object.entries(contract.tokens)) {
+    const properties = {};
+    for (const [key, spec] of Object.entries(entries)) {
+      properties[key] = descriptorToSchema(spec, contract, { allowCustomRef: false });
+    }
+    groups[group] = {
+      type: 'object',
+      properties,
+      additionalProperties: true,
+    };
+  }
+  groups.custom = { $ref: '#/$defs/custom-tokens' };
+  return groups;
+}
+
+function renderPartEntrySchema(partSpec, stateRef) {
+  const props = {
+    base: { $ref: '#/$defs/style-block' },
+  };
+  for (const state of partSpec.states ?? []) {
+    props[state] = { $ref: '#/$defs/style-block' };
+  }
+  const facet = (list) => {
+    if (!Array.isArray(list) || list.length === 0) return undefined;
+    const properties = {};
+    for (const item of list) properties[item] = { $ref: stateRef };
+    return { type: 'object', properties, additionalProperties: true };
+  };
+  const variant = facet(partSpec.variants);
+  if (variant !== undefined) props.variant = variant;
+  const size = facet(partSpec.sizes);
+  if (size !== undefined) props.size = size;
+  const tone = facet(partSpec.tones);
+  if (tone !== undefined) props.tone = tone;
+  const kind = facet(partSpec.kinds);
+  if (kind !== undefined) props.kind = kind;
+  const status = facet(partSpec.statuses);
+  if (status !== undefined) props.status = status;
+  return {
+    type: 'object',
+    properties: props,
+    additionalProperties: true,
+  };
+}
+
+/** Generates the JSON Schema (draft 2020-12) for `theme.json` from `definitions/theme-contract.json`. */
+export function renderSchema(contract) {
+  const packNamePattern = contract.naming.pack_names.pattern;
+  const packNameMax = contract.naming.pack_names.max_bytes;
+  const fontAxesSpec = contract.value_types['font-axes'];
+  const fontAxesProps = {};
+  for (const [axis, spec] of Object.entries(fontAxesSpec.axes)) {
+    fontAxesProps[axis] = numericSchema({ ...spec, type: spec.integer ? 'integer' : 'number' });
+  }
+
+  const colorTokenKeys = Object.keys(contract.tokens.color).sort(byName);
+  const shadowDef = contract.value_types.shadow;
+  const shadowLayerProps = {};
+  const shadowLayerReq = [];
+  for (const [k, v] of Object.entries(shadowDef.layer)) {
+    shadowLayerProps[k] = descriptorToSchema(v, contract, { allowCustomRef: false });
+    if (v.required === true) shadowLayerReq.push(k);
+  }
+
+  const gradientDef = contract.value_types.gradient;
+  const gradStopProps = {};
+  const gradStopReq = [];
+  for (const [k, v] of Object.entries(gradientDef.stops.stop)) {
+    gradStopProps[k] = descriptorToSchema(v, contract, { allowCustomRef: false });
+    if (v.required === true) gradStopReq.push(k);
+  }
+  const gradStop = {
+    type: 'object',
+    properties: gradStopProps,
+    ...(gradStopReq.length > 0 ? { required: gradStopReq } : {}),
+    additionalProperties: true,
+  };
+  const gradStops = {
+    type: 'array',
+    items: gradStop,
+    minItems: gradientDef.stops.min_items,
+    maxItems: gradientDef.stops.max_items,
+  };
+  const gradientForms = Object.entries(gradientDef.kinds).map(([kind, fields]) => {
+    const props = { kind: { const: kind }, stops: gradStops };
+    for (const [fk, fv] of Object.entries(fields)) {
+      props[fk] = descriptorToSchema(fv, contract, { allowCustomRef: false });
+    }
+    return {
+      type: 'object',
+      required: ['kind', 'stops'],
+      properties: props,
+      additionalProperties: true,
+    };
+  });
+
+  const animDef = contract.value_types.animation;
+  const easingDef = contract.value_types.easing;
+  const fontDef = contract.value_types.font;
+  const tokenBlockProps = renderTokenGroupProps(contract);
+
+  const styleBlockProps = {};
+  for (const [prop, spec] of Object.entries(contract.part_style.properties)) {
+    styleBlockProps[prop] = descriptorToSchema(spec, contract);
+  }
+  for (const eff of Object.keys(contract.effects)) {
+    if (styleBlockProps[eff] === undefined) {
+      styleBlockProps[eff] = effectToSchema(eff, contract);
+    }
+  }
+
+  const partsProps = {};
+  for (const [partName, partSpec] of Object.entries(contract.parts)) {
+    partsProps[partName] = renderPartEntrySchema(partSpec, '#/$defs/state-style-map');
+  }
+
+  const slotsProps = {};
+  for (const [slotName, slotSpec] of Object.entries(contract.slots)) {
+    slotsProps[slotName] = Array.isArray(slotSpec.values)
+      ? { enum: [...slotSpec.values], default: slotSpec.values[0] }
+      : numericSchema(slotSpec);
+  }
+
+  const edgePathForms = Object.entries(contract.graph.edge.path.forms).map(([kind, form]) => {
+    const props = { kind: { const: kind } };
+    const req = ['kind'];
+    for (const [fk, fv] of Object.entries(form.fields ?? {})) {
+      props[fk] = descriptorToSchema(fv, contract, { allowCustomRef: false });
+      if (fv.required === true) req.push(fk);
+    }
+    return {
+      oneOf: [
+        { const: kind },
+        { type: 'object', required: req, properties: props, additionalProperties: true },
+      ],
+    };
+  });
+
+  const edgePaintProps = {};
+  for (const [pk, pv] of Object.entries(contract.graph.edge.paint)) {
+    edgePaintProps[pk] = descriptorToSchema(pv, contract, { allowCustomRef: false });
+  }
+  const edgeEntryProps = {
+    path: { oneOf: edgePathForms },
+    ...edgePaintProps,
+  };
+  for (const state of contract.graph.edge_states) {
+    edgeEntryProps[state] = { $ref: '#/$defs/edge-paint' };
+  }
+  const edgePaintSchema = { type: 'object', properties: edgePaintProps, additionalProperties: true };
+  const edgeEntrySchema = { type: 'object', properties: edgeEntryProps, additionalProperties: true };
+  const edgesProps = { [contract.graph.edge_all.key]: { $ref: '#/$defs/edge-entry' } };
+  for (const kind of contract.graph.edge_kinds) edgesProps[kind] = { $ref: '#/$defs/edge-entry' };
+
+  const terminalProps = {};
+  for (const [tk, tv] of Object.entries(contract.terminal.fields)) {
+    terminalProps[tk] = descriptorToSchema(tv, contract, { allowCustomRef: false });
+  }
+
+  const artForms = contract.assets.art.forms;
+  const pictureArtProps = {
+    ...fieldsObjectSchema(contract.assets.picture.fields, contract, undefined, { allowCustomRef: false }).properties,
+  };
+  const backdropArtProps = {
+    ...pictureArtProps,
+    ...fieldsObjectSchema(contract.assets.backdrop.fields, contract, undefined, { allowCustomRef: false }).properties,
+  };
+  const backdropSlotSet = new Set(Object.keys(contract.assets.backdrop.surfaces));
+  const artProps = {};
+  for (const [slotName, slotSpec] of Object.entries(contract.assets.slots.images)) {
+    const forms = [];
+    for (const take of slotSpec.takes) {
+      if (take === 'picture') {
+        const props = backdropSlotSet.has(slotName) ? backdropArtProps : pictureArtProps;
+        forms.push({ type: 'object', required: ['image'], properties: props, additionalProperties: true });
+      } else if (artForms[take]?.fields !== undefined) {
+        forms.push(fieldsObjectSchema(artForms[take].fields, contract, undefined, { allowCustomRef: false }));
+      }
+    }
+    artProps[slotName] = forms.length === 1 ? forms[0] : { oneOf: forms };
+  }
+
+  const soundProps = {};
+  for (const slotName of Object.keys(contract.assets.slots.sounds)) {
+    soundProps[slotName] = { $ref: '#/$defs/pack-name' };
+  }
+
+  const schema = {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'https://prometheon.local/schemas/theme.schema.json',
+    title: 'Prometheon Theme (theme.json)',
+    description:
+      `JSON Schema for a Prometheon theme pack's theme.json, generated from definitions/theme-contract.json (contract version ${contract.version}). ` +
+      'Unknown keys are reported and ignored by the daemon unless --strict is passed.',
+    type: 'object',
+    additionalProperties: true,
+    properties: {
+      tokens: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          shared: { $ref: '#/$defs/token-block' },
+          light: { $ref: '#/$defs/token-block' },
+          dark: { $ref: '#/$defs/token-block' },
+        },
+      },
+      parts: {
+        type: 'object',
+        additionalProperties: true,
+        properties: partsProps,
+      },
+      slots: {
+        type: 'object',
+        additionalProperties: true,
+        properties: slotsProps,
+      },
+      graph: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          background: fieldsObjectSchema(contract.graph.background, contract, undefined, { allowCustomRef: false }),
+          edges: {
+            type: 'object',
+            additionalProperties: true,
+            properties: edgesProps,
+          },
+          ports: fieldsObjectSchema(contract.graph.port, contract, undefined, { allowCustomRef: false }),
+          charts: {
+            type: 'object',
+            additionalProperties: true,
+            properties: {
+              series: descriptorToSchema(contract.graph.charts.series, contract, { allowCustomRef: false }),
+              fills: {
+                type: 'array',
+                items: { enum: [...contract.graph.charts.fills] },
+              },
+            },
+          },
+        },
+      },
+      terminal: {
+        type: 'object',
+        additionalProperties: true,
+        properties: terminalProps,
+      },
+      art: {
+        type: 'object',
+        additionalProperties: true,
+        properties: artProps,
+      },
+      sprites: {
+        type: 'object',
+        patternProperties: {
+          [contract.assets.sprite.id.pattern]: fieldsObjectSchema(
+            contract.assets.sprite.fields,
+            contract,
+            undefined,
+            { allowCustomRef: false },
+          ),
+        },
+        additionalProperties: false,
+      },
+      annotations: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          anchors: {
+            type: 'array',
+            items: { enum: Object.keys(contract.annotations.anchors) },
+          },
+        },
+      },
+      sounds: {
+        type: 'object',
+        additionalProperties: true,
+        properties: soundProps,
+      },
+    },
+    $defs: {
+      'pack-name': {
+        type: 'string',
+        pattern: packNamePattern,
+        maxLength: packNameMax,
+      },
+      'custom-ref': {
+        type: 'string',
+        pattern: '^\\{custom\\.[a-z][a-z0-9_-]*\\}$',
+      },
+      'token-color': {
+        type: 'string',
+        pattern: '^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?))?$',
+        maxLength: contract.value_rules.max_bytes,
+      },
+      color: {
+        type: 'string',
+        maxLength: contract.value_rules.max_bytes,
+        description:
+          'oklch(L C H [/ A]), #rgb/#rgba/#rrggbb/#rrggbbaa, rgb()/rgba(), transparent, {color.<token>} [/ A], or {custom.<name>} [/ A].',
+        oneOf: [
+          { const: 'transparent' },
+          { pattern: '^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$' },
+          { pattern: '^oklch\\(\\s*[0-9.]+\\s+[0-9.]+\\s+[0-9.]+(?:\\s*/\\s*[0-9.]+)?\\s*\\)$' },
+          { pattern: '^rgba?\\(\\s*[0-9.,/\\s]+\\)$' },
+          { pattern: '^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?))?$' },
+        ],
+      },
+      'vector-color': {
+        type: 'string',
+        maxLength: contract.value_rules.max_bytes,
+        oneOf: [
+          { enum: ['current', 'none', ...colorTokenKeys] },
+          { pattern: '^custom\\.[a-z][a-z0-9_-]*$' },
+        ],
+      },
+      easing: {
+        type: 'string',
+        maxLength: contract.value_rules.max_bytes,
+        oneOf: [
+          { enum: [...easingDef.keywords] },
+          { pattern: '^cubic-bezier\\(\\s*-?[0-9.]+\\s*,\\s*-?[0-9.]+\\s*,\\s*-?[0-9.]+\\s*,\\s*-?[0-9.]+\\s*\\)$' },
+          { pattern: '^steps\\(\\s*(?:[1-9]|[12][0-9]|3[0-2])\\s*\\)$' },
+        ],
+      },
+      animation: {
+        oneOf: [
+          { enum: [...animDef.fields.name.values] },
+          fieldsObjectSchema(animDef.fields, contract, undefined, { allowCustomRef: false }),
+        ],
+      },
+      shadow: {
+        type: 'array',
+        maxItems: shadowDef.max_layers,
+        items: {
+          type: 'object',
+          properties: shadowLayerProps,
+          ...(shadowLayerReq.length > 0 ? { required: shadowLayerReq } : {}),
+          additionalProperties: true,
+        },
+      },
+      gradient: {
+        oneOf: gradientForms,
+      },
+      'font-family': {
+        type: 'string',
+        pattern: contract.value_types['font-family'].pattern,
+        maxLength: contract.value_types['font-family'].max_bytes,
+      },
+      'font-weight': numericSchema(contract.value_types['font-weight']),
+      'font-axes': {
+        type: 'object',
+        properties: fontAxesProps,
+        additionalProperties: false,
+      },
+      font: {
+        oneOf: [
+          { enum: Object.keys(contract.tokens.font).map((role) => `{font.${role}}`) },
+          fieldsObjectSchema(fontDef.fields, contract, undefined, { allowCustomRef: false }),
+        ],
+      },
+      'custom-tokens': {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          color: {
+            type: 'object',
+            patternProperties: { [packNamePattern]: { $ref: '#/$defs/color' } },
+            additionalProperties: false,
+          },
+          number: {
+            type: 'object',
+            patternProperties: { [packNamePattern]: { type: 'number' } },
+            additionalProperties: false,
+          },
+          length: {
+            type: 'object',
+            patternProperties: {
+              [packNamePattern]: lengthOrTimeSchema({ type: 'length', unit: 'px' }, false),
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      'token-block': {
+        type: 'object',
+        additionalProperties: true,
+        properties: tokenBlockProps,
+      },
+      'style-block': {
+        type: 'object',
+        additionalProperties: true,
+        properties: styleBlockProps,
+      },
+      'state-style-map': {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          base: { $ref: '#/$defs/style-block' },
+          ...Object.fromEntries(
+            Object.keys(contract.states).map((state) => [state, { $ref: '#/$defs/style-block' }]),
+          ),
+        },
+      },
+      'edge-paint': edgePaintSchema,
+      'edge-entry': edgeEntrySchema,
+    },
+  };
+  return `${JSON.stringify(schema, null, 2)}\n`;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The command line.
 // ---------------------------------------------------------------------------------------------
 
@@ -634,9 +1185,12 @@ function main(args) {
   }
 
   const rendered = renderTypes(contract);
+  const renderedSchema = renderSchema(contract);
   if (!check) {
     writeFileSync(GENERATED_PATH, rendered);
     console.log(`${show(GENERATED_PATH)}: written`);
+    writeFileSync(SCHEMA_PATH, renderedSchema);
+    console.log(`${show(SCHEMA_PATH)}: written`);
     return 0;
   }
   const problems = [];
@@ -652,7 +1206,16 @@ function main(args) {
   if (current !== rendered) {
     problems.push(`${show(GENERATED_PATH)} is stale (run node scripts/export-theme-contract.mjs)`);
   }
-  console.log(problems.length === 0 ? `${show(GENERATED_PATH)} is up to date` : problems.join('\n'));
+  let currentSchema = '';
+  try {
+    currentSchema = readFileSync(SCHEMA_PATH, 'utf8');
+  } catch {
+    currentSchema = '';
+  }
+  if (currentSchema !== renderedSchema) {
+    problems.push(`${show(SCHEMA_PATH)} is stale (run node scripts/export-theme-contract.mjs)`);
+  }
+  console.log(problems.length === 0 ? `${show(GENERATED_PATH)} and ${show(SCHEMA_PATH)} are up to date` : problems.join('\n'));
   return problems.length === 0 ? 0 : 1;
 }
 
