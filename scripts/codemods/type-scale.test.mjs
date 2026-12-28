@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { inClassString, openingTags, run, sourceFiles, transform } from './type-scale.mjs';
+import { inClassString, run, sourceFiles, transform } from './type-scale.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, 'type-scale.mjs');
 const scratch = mkdtempSync(join(tmpdir(), 'type-scale-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-const out = (src, file = 'packages/ui/src/X.tsx') => transform(src, file).out;
+const out = (src) => transform(src).out;
 
 void test('maps each exact step and keeps variants and the important mark', () => {
   assert.equal(out('<p className="text-[9px] text-[10px] text-[11px] text-[13px]" />'), '<p className="text-4xs text-3xs text-2xs text-mid" />');
@@ -24,7 +24,7 @@ void test('maps each exact step and keeps variants and the important mark', () =
 
 void test('leaves sizes and radii that have no exact step, and lists them', () => {
   const src = '<p className="text-[10.5px] text-[9.5px] text-[12px] text-[0.9em] rounded-[2px] rounded-[1.5px] rounded-[5px] text-[11px]/4" />';
-  const r = transform(src, 'packages/ui/src/X.tsx');
+  const r = transform(src);
   assert.equal(r.out, src);
   assert.deepEqual(r.left.map((x) => x.token), ['text-[10.5px]', 'text-[9.5px]', 'text-[12px]', 'text-[0.9em]', 'rounded-[2px]', 'rounded-[1.5px]', 'rounded-[5px]']);
   assert.equal(r.replaced.length, 0);
@@ -32,10 +32,10 @@ void test('leaves sizes and radii that have no exact step, and lists them', () =
 
 void test('--round moves the values with no exact step to the nearest step, and keeps 0.9em', () => {
   const src = '<p className="text-[9.5px] md:text-[10.5px] text-[11.5px] text-[12px] text-[0.9em] rounded-[1.5px] rounded-[2px] rounded-[5px] text-[11px]" />';
-  const r = transform(src, 'packages/ui/src/X.tsx', { round: true });
+  const r = transform(src, { round: true });
   assert.equal(r.out, '<p className="text-3xs md:text-2xs text-2xs text-xs text-[0.9em] rounded-xs rounded-xs rounded-sm text-2xs" />');
   assert.deepEqual(r.left.map((x) => x.token), ['text-[0.9em]']);
-  assert.equal(transform(r.out, 'packages/ui/src/X.tsx', { round: true }).out, r.out);
+  assert.equal(transform(r.out, { round: true }).out, r.out);
   assert.equal(out(src), src.replace('text-[11px]', 'text-2xs'));
 });
 
@@ -54,28 +54,6 @@ void test('maps a bare rounded only inside a class string', () => {
   for (const src of kept) assert.equal(out(src), src, src);
   assert.equal(inClassString('x = "flex rounded";', 10, 17), true);
   assert.equal(inClassString('x = flex rounded;', 9, 16), false);
-});
-
-void test('keeps the held classes: Badge’s own size, and a rounded passed to PopoverTrigger in FlowCanvas', () => {
-  const badge = "className={cn('rounded-pill border px-2 text-[11px] leading-4', className)}";
-  assert.equal(out(badge, 'packages/ui/src/Badge.tsx'), badge);
-  assert.equal(transform(badge, 'packages/ui/src/Badge.tsx').held.length, 1);
-  assert.equal(out(badge, 'packages/ui/src/Other.tsx'), badge.replace('text-[11px]', 'text-2xs'));
-
-  const canvas = [
-    '<Badge className="max-w-full px-1.5 text-[10px]">x</Badge>',
-    '<PopoverTrigger testId="t" className={open ? \'h-[15px] rounded px-1 font-mono\' : \'h-[15px] rounded px-0.5\'} onClick={() => { a > b; }}>',
-    '<button className="shrink-0 rounded p-1 text-muted-foreground" />',
-  ].join('\n');
-  const r = transform(canvas, 'packages/canvas/src/FlowCanvas.tsx');
-  assert.equal(r.out, [
-    '<Badge className="max-w-full px-1.5 text-3xs">x</Badge>',
-    '<PopoverTrigger testId="t" className={open ? \'h-[15px] rounded px-1 font-mono\' : \'h-[15px] rounded px-0.5\'} onClick={() => { a > b; }}>',
-    '<button className="shrink-0 rounded-sm p-1 text-muted-foreground" />',
-  ].join('\n'));
-  assert.deepEqual(r.held.map((x) => x.line), [2, 2]);
-  const [[a, b]] = openingTags(canvas, 'PopoverTrigger');
-  assert.equal(canvas.slice(a, b).endsWith('}}>'), true);
 });
 
 /** A small tree with sources, a test file and a stylesheet under the four roots. */

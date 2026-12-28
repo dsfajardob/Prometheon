@@ -372,7 +372,7 @@ function ListNodeTurnTasks(props: {
       {items.map((entry) => {
         const title = turnTitleById.get(entry.turnId) ?? entry.turnId;
         return (
-          <Badge key={`${node.id}-${entry.turnId}`} tone="accent" title={entry.taskPrompt ?? title} className="px-1.5 py-0 text-3xs">
+          <Badge key={`${node.id}-${entry.turnId}`} tone="accent" title={entry.taskPrompt ?? title} className="px-1.5 py-0">
             {entry.outputKind !== null ? `${title} · ${entry.outputKind}` : title}
           </Badge>
         );
@@ -389,17 +389,17 @@ function ListEdgeConditionBadges(props: { readonly edge: FlowEdge }): ReactEleme
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1">
       {trimmedWhen.length > 0 ? (
-        <Badge tone="accent" testId={`flow-list-edge-when-${edge.id}`} className="px-1.5 py-0 font-mono text-3xs">
+        <Badge tone="accent" testId={`flow-list-edge-when-${edge.id}`} className="px-1.5 py-0 font-mono">
           {`when: ${trimmedWhen}`}
         </Badge>
       ) : null}
       {presentation.isDefault ? (
-        <Badge tone="neutral" testId={`flow-list-edge-default-${edge.id}`} className="px-1.5 py-0 font-mono text-3xs">
+        <Badge tone="neutral" testId={`flow-list-edge-default-${edge.id}`} className="px-1.5 py-0 font-mono">
           default
         </Badge>
       ) : null}
       {presentation.isFanOut ? (
-        <Badge tone="warning" testId={`flow-list-edge-fanout-${edge.id}`} className="px-1.5 py-0 font-mono text-3xs">
+        <Badge tone="warning" testId={`flow-list-edge-fanout-${edge.id}`} className="px-1.5 py-0 font-mono">
           fan_out
         </Badge>
       ) : null}
@@ -773,7 +773,7 @@ export function FlowGraphListView(
                           </button>
                         )}
                         {isDisabled ? (
-                          <Badge tone="neutral" testId={`flow-list-node-disabled-${node.id}`} className="ml-1.5 px-1.5 py-0 text-3xs">
+                          <Badge tone="neutral" testId={`flow-list-node-disabled-${node.id}`} className="ml-1.5 px-1.5 py-0">
                             {t('flowCanvas.disabled')}
                           </Badge>
                         ) : null}

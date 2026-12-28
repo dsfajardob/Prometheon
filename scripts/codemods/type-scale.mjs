@@ -7,8 +7,8 @@
  *   node scripts/codemods/type-scale.mjs [--round] [--check] [--list] [<repo root>]
  *
  * Rewrites the non-test `.ts` and `.tsx` files of packages/{ui,nodes,inspectors,canvas}/src in
- * place, then prints how many classes it replaced, held and left. `--check` writes nothing and exits
- * 1 when a file would change. `--list` also names every class it held or left, with its file and line.
+ * place, then prints how many classes it replaced and left. `--check` writes nothing and exits 1
+ * when a file would change. `--list` also names every class it left, with its file and line.
  * `--round` also moves the values with no exact step to the nearest step (ROUNDINGS, spec §5.4).
  *
  * Only exact steps, so nothing moves under today's tokens (packages/canvas/src/styles.css):
@@ -23,12 +23,13 @@
  * (an identifier, a word in a comment). A bare `rounded` counts as a class only inside a quoted
  * string on one line whose every word reads as a utility class.
  *
- * Held (see HOLDS): a class whose step would change which of two classes wins on one element.
- * Tailwind writes the utilities of one property in name order and the later one wins: `text-[10px]`
- * comes before `text-[11px]`, but `text-2xs` comes before `text-3xs`, every step but `text-mid`
- * comes before every bracket value, and a bare `rounded` comes before every other radius. Where an
- * element gets two sizes or two radii (a primitive's own class and one its caller passes), a step
- * can turn today's loser into the winner; those classes stay as they are.
+ * Mind two classes of one property on one element (a primitive's own class and one its caller
+ * passes): Tailwind writes the utilities of one property in name order and the later one wins, and
+ * the order changes with the names (`text-[10px]` before `text-[11px]`, but `text-2xs` before
+ * `text-3xs`; every step but `text-mid` before every bracket value; a bare `rounded` before every
+ * other radius). The first run held two such classes; TOKENS-02 then removed the callers' classes
+ * that never won (seven text-[10px] on Badge, eight rounded on PopoverTrigger in FlowCanvas.tsx),
+ * so no hold is left.
  *
  * Deterministic (files in sorted order, no clock, no randomness) and idempotent: a second run finds
  * nothing to replace. Plain Node, no dependency.
@@ -64,27 +65,6 @@ export const ROUNDINGS = new Map([
   ['rounded-[2px]', 'rounded-xs'],
   ['rounded-[5px]', 'rounded-sm'],
 ]);
-
-/**
- * Classes kept as they are because their step would change what an element shows.
- * `file` is relative to the repo root; `inside`, when given, limits the hold to the opening tags of
- * that component in the file.
- */
-export const HOLDS = [
-  {
-    file: 'packages/ui/src/Badge.tsx',
-    token: 'text-[11px]',
-    why: 'seven callers pass text-[10px] (FlowCanvas.tsx 1, flows/FlowGraphListView.tsx 5, flows/StepInspectorDrawer.tsx 1), '
-      + 'which loses to text-[11px] today; it would win over text-2xs and those badges would drop to 10px',
-  },
-  {
-    file: 'packages/canvas/src/FlowCanvas.tsx',
-    token: 'rounded',
-    inside: 'PopoverTrigger',
-    why: 'PopoverTrigger draws rounded-md, which wins over a passed rounded today; rounded-sm would win '
-      + 'and the four node-card triggers would go from 6px to 4px corners',
-  },
-];
 
 /** A size or radius class, with its prefix kept out: the class must start a word or follow `:` or `!`. */
 const CLASS = /(?<=^|[\s'"`{}:!])(text-\[[^\]\s'"`]*\]|rounded(?:-\[[^\]\s'"`]*\])?)(?=$|[\s'"`}!])/gm;
@@ -130,39 +110,14 @@ export function inClassString(src, start, end) {
   return words.length > 1 && words.every((w) => WORD.test(w) && (/[-:[/]/.test(w) || PLAIN_WORDS.has(w.replace(/!/g, ''))));
 }
 
-/** The [start, end) ranges of the opening tags `<name ...>` in `src`, braces and strings skipped. */
-export function openingTags(src, name) {
-  const ranges = [];
-  const head = new RegExp(`<${name}(?![\\w.])`, 'g');
-  for (let m = head.exec(src); m; m = head.exec(src)) {
-    let i = m.index + m[0].length;
-    let depth = 0;
-    let quote = null;
-    for (; i < src.length; i += 1) {
-      const c = src[i];
-      if (quote) {
-        if (c === '\\') i += 1;
-        else if (c === quote) quote = null;
-      } else if (c === "'" || c === '"' || c === '`') quote = c;
-      else if (c === '{') depth += 1;
-      else if (c === '}') depth -= 1;
-      else if (c === '>' && depth === 0) break;
-    }
-    ranges.push([m.index, i + 1]);
-  }
-  return ranges;
-}
-
 const lineAt = (src, index) => src.slice(0, index).split('\n').length;
 
 /**
- * Rewrites one file. `file` is its path relative to the repo root (it selects the holds); `round`
- * also applies ROUNDINGS. Returns the new text and what was replaced, held and left, each with its line.
+ * Rewrites the text of one file; `round` also applies ROUNDINGS. Returns the new text and what was
+ * replaced and left, each with its line.
  */
-export function transform(src, file, { round = false } = {}) {
-  const holds = HOLDS.filter((h) => h.file === file).map((h) => ({ ...h, ranges: h.inside ? openingTags(src, h.inside) : null }));
+export function transform(src, { round = false } = {}) {
   const replaced = [];
-  const held = [];
   const left = [];
   const notClasses = [];
   let out = '';
@@ -175,25 +130,22 @@ export function transform(src, file, { round = false } = {}) {
     const step = STEPS.get(token) ?? (round ? ROUNDINGS.get(token) : undefined);
     if (step === undefined) { left.push({ token, line }); continue; }
     if (token === 'rounded' && !inClassString(src, start, end)) { notClasses.push({ token, line }); continue; }
-    const hold = holds.find((h) => h.token === token && (h.ranges === null || h.ranges.some(([a, b]) => start >= a && end <= b)));
-    if (hold) { held.push({ token, line, why: hold.why }); continue; }
     out += src.slice(last, start) + step;
     last = end;
     replaced.push({ token, step, line });
   }
   out += src.slice(last);
-  return { out, replaced, held, left, notClasses };
+  return { out, replaced, left, notClasses };
 }
 
 /** Runs the codemod over `root`; writes only when `write` is true. Returns the totals and the lists. */
 export function run(root, { write, round = false }) {
-  const report = { changed: [], replaced: new Map(), held: [], left: [], notClasses: [] };
+  const report = { changed: [], replaced: new Map(), left: [], notClasses: [] };
   for (const file of sourceFiles(root)) {
     const path = join(root, file);
     const src = readFileSync(path, 'utf8');
-    const r = transform(src, file, { round });
+    const r = transform(src, { round });
     for (const x of r.replaced) report.replaced.set(`${x.token} -> ${x.step}`, (report.replaced.get(`${x.token} -> ${x.step}`) ?? 0) + 1);
-    report.held.push(...r.held.map((x) => ({ file, ...x })));
     report.left.push(...r.left.map((x) => ({ file, ...x })));
     report.notClasses.push(...r.notClasses.map((x) => ({ file, ...x })));
     if (r.out !== src) {
@@ -219,11 +171,9 @@ function main(argv) {
   console.log(`${check ? 'would replace' : 'replaced'} ${total} classes in ${report.changed.length} files`);
   for (const [k, n] of [...report.replaced].sort(byKey)) console.log(`  ${k}: ${n}`);
   const counts = (list) => [...list.reduce((m, x) => m.set(x.token, (m.get(x.token) ?? 0) + 1), new Map())].sort(byKey).map(([t, n]) => `${t} ${n}`).join(', ');
-  console.log(`held ${report.held.length}${report.held.length ? ` (${counts(report.held)})` : ''}`);
   console.log(`left ${report.left.length} with no exact step${report.left.length ? ` (${counts(report.left)})` : ''}`);
   console.log(`skipped ${report.notClasses.length} bare "rounded" outside a class string`);
   if (flags.has('--list')) {
-    for (const x of report.held) console.log(`held  ${x.file}:${x.line} ${x.token}: ${x.why}`);
     for (const x of report.left) console.log(`left  ${x.file}:${x.line} ${x.token}`);
     for (const x of report.notClasses) console.log(`skip  ${x.file}:${x.line} ${x.token}`);
   }

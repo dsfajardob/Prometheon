@@ -362,7 +362,7 @@ function StepTakesControl(props: {
                 <Badge
                   tone="warning"
                   testId={`${testId}-undeclared-${fieldName}`}
-                  className="shrink-0 px-1.5 py-0 text-3xs"
+                  className="shrink-0 px-1.5 py-0"
                 >
                   {t('stepInspector.notDeclared')}
                 </Badge>

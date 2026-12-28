@@ -686,8 +686,8 @@ function AgentDataInputsFooter(
           ariaLabel={t('flowCanvas.configureInputs', { node: nodeLabel })}
           className={
             inputs.length === 0 || showCountOnly
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {inputs.length === 0 ? (
@@ -844,8 +844,8 @@ function InputDataFeedsFooter(
           ariaLabel={t('flowCanvas.configureFeeds', { node: nodeLabel })}
           className={
             feeds.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {feeds.length === 0 ? (
@@ -1152,15 +1152,15 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ariaLabel={t('flowCanvas.configureTalk', { node: nodeLabel })}
           className={
             partners.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
               : compact
                 ? cn(
-                    '!border-0 !shadow-none h-[15px] gap-0.5 rounded px-1 text-3xs font-normal leading-none tabular-nums',
+                    '!border-0 !shadow-none h-[15px] gap-0.5 px-1 text-3xs font-normal leading-none tabular-nums',
                     hasHighlightedPartner
                       ? '!bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
                       : '!bg-transparent text-status-accent/90 hover:!bg-status-accent/12 hover:text-status-accent',
                   )
-                : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
+                : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
           }
         >
           {partners.length === 0 ? (
@@ -1376,7 +1376,7 @@ const PrometheonCanvasNode: ComponentType<
     >
       {alsoInTitles.length > 0 ? (
         <div className="pointer-events-none absolute -top-2.5 left-2 z-20 max-w-[172px]">
-          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={t('flowCanvas.alsoActive', { titles: alsoInTitles.join(', ') })} className="max-w-full truncate px-1.5 py-0 text-3xs">
+          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={t('flowCanvas.alsoActive', { titles: alsoInTitles.join(', ') })} className="max-w-full truncate px-1.5 py-0">
             {t('flowCanvas.alsoIn', { titles: alsoInTitles.join(', ') })}
           </Badge>
         </div>
@@ -1503,7 +1503,7 @@ function StepOutputEditorPopover(
         <PopoverTrigger
           testId={`step-output-trigger-${turn.id}`}
           ariaLabel={t('flowCanvas.configureOutput', { step: turn.title })}
-          className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 rounded px-1.5 font-mono text-3xs font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
+          className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 px-1.5 font-mono text-3xs font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
         >
           <span className="font-sans text-3xs font-normal text-muted-foreground">
             {t('flowCanvas.out')}
