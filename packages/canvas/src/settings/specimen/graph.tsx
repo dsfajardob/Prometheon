@@ -51,7 +51,7 @@ function GraphSpecimen(): ReactElement {
           const width = typeof entry.width === 'number' && Number.isFinite(entry.width) ? entry.width : 1.75;
           const opacity = typeof entry.opacity === 'number' && Number.isFinite(entry.opacity) ? entry.opacity : 1;
           return (
-            <div key={kind} className="flex items-center gap-2 rounded-sm bg-card/70 px-2 py-1">
+            <div key={kind} {...part('well')} className="flex items-center gap-2 rounded-sm bg-card/70 px-2 py-1">
               <svg aria-hidden="true" viewBox="0 0 44 10" className="h-2.5 w-11 shrink-0 overflow-visible">
                 <line x1={0} y1={5} x2={36} y2={5} stroke={color} strokeWidth={width} strokeDasharray={edgeDash(entry)} opacity={opacity} />
                 <polygon points="36,2 43,5 36,8" fill={color} opacity={opacity} />
