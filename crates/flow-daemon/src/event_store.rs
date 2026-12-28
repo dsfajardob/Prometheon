@@ -41,6 +41,13 @@ pub const WS_CLOSE_CODE_LAGGED: u16 = 1013;
 const SELECT_EVENT_COLS: &str = "seq, ts_utc_ms, session_id, run_id, turn_id, card_id, \
     node_id, invocation_id, top_session_id, session_path_json, payload_json";
 
+/// Retired `events.kind` values whose payloads no longer exist in [`EventPayload`].
+/// Old workspace databases can still hold these rows (no destructive schema migration),
+/// so replay queries skip them rather than failing deserialization.
+const RETIRED_EVENT_KINDS: [&str; 2] = ["session.proposal_made", "session.proposal_settled"];
+const NOT_RETIRED_KIND_SQL: &str =
+    "kind NOT IN ('session.proposal_made', 'session.proposal_settled')";
+
 /// Pure classification of an [`EventPayload`] into its stored `events.kind` tag.
 #[must_use]
 pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
@@ -379,7 +386,8 @@ impl WorkspaceEventStore {
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {SELECT_EVENT_COLS} FROM events \
-             WHERE invocation_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3"
+             WHERE invocation_id = ?1 AND seq > ?2 AND {NOT_RETIRED_KIND_SQL} \
+             ORDER BY seq ASC LIMIT ?3"
         )))
         .bind(invocation_id)
         .bind(since_i64)
@@ -655,7 +663,7 @@ impl WorkspaceEventStore {
     /// # Errors
     /// A database error or a stored payload that does not parse.
     pub async fn latest_of_kind(&self, kind: &str, limit: u32) -> ContractResult<Vec<StoredEvent>> {
-        if limit == 0 {
+        if limit == 0 || RETIRED_EVENT_KINDS.contains(&kind) {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1086,7 +1094,8 @@ impl EventStore for WorkspaceEventStore {
         let limit_i64 = i64::from(limit);
         let q = |w: &str| {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {SELECT_EVENT_COLS} FROM events WHERE {w} ORDER BY seq ASC LIMIT ?"
+                "SELECT {SELECT_EVENT_COLS} FROM events \
+                 WHERE {w} AND {NOT_RETIRED_KIND_SQL} ORDER BY seq ASC LIMIT ?"
             )))
         };
         let query = match (filter.run_id.as_ref(), filter.session_id.as_ref()) {
@@ -1658,6 +1667,96 @@ mod tests {
                 .iter()
                 .any(|(_, _, _, detail)| detail.contains("idx_events_kind_seq")),
             "expected idx_events_kind_seq in query plan, got: {plan_rows:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replay_skips_retired_proposal_event_rows() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store();
+        let sid = SessionId::from("ses_legacy_proposals");
+        let inv = "inv_legacy_proposals";
+
+        let first = store
+            .append(
+                NewEvent::session(sid.clone(), None, SessionEvent::RoundStarted { round: 1 })
+                    .with_invocation(inv),
+            )
+            .await?;
+
+        for (kind, payload_json) in [
+            (
+                "session.proposal_made",
+                r#"{"stream":"session","event":{"type":"proposal_made","proposal_id":"prp_old_1","target":{"kind":"agent_main_prompt","agent_id":"agt_1"},"summary":"old"}}"#,
+            ),
+            (
+                "session.proposal_settled",
+                r#"{"stream":"session","event":{"type":"proposal_settled","proposal_id":"prp_old_1","status":"accepted"}}"#,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO events (ts_utc_ms, session_id, invocation_id, kind, payload_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .bind(1_760_000_000_000_i64)
+            .bind(sid.as_str())
+            .bind(inv)
+            .bind(kind)
+            .bind(payload_json)
+            .execute(ws_db.pool())
+            .await?;
+        }
+
+        let last = store
+            .append(
+                NewEvent::session(
+                    sid.clone(),
+                    None,
+                    SessionEvent::SessionFinished {
+                        status: flow_contracts::SessionStatus::Completed,
+                    },
+                )
+                .with_invocation(inv),
+            )
+            .await?;
+        assert!(last.seq > first.seq + 2);
+
+        let session_filter = EventFilter {
+            session_id: Some(sid),
+            run_id: None,
+        };
+        // Full session replay skips the two retired rows without error and respects LIMIT.
+        let page1 = store.replay(&session_filter, 0, 1).await?;
+        assert_eq!(page1.len(), 1);
+        assert_eq!(page1[0].seq, first.seq);
+
+        let page2 = store.replay(&session_filter, page1[0].seq, 10).await?;
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].seq, last.seq);
+
+        // Unfiltered workspace replay and invocation replay also skip the retired rows.
+        let all = store.replay(&EventFilter::default(), 0, 10).await?;
+        let all_seqs: Vec<u64> = all.iter().map(|e| e.seq).collect();
+        assert_eq!(all_seqs, [first.seq, last.seq]);
+
+        let by_inv = store.replay_for_invocation(inv, 0, 10).await?;
+        let inv_seqs: Vec<u64> = by_inv.iter().map(|e| e.seq).collect();
+        assert_eq!(inv_seqs, [first.seq, last.seq]);
+
+        // latest_of_kind returns empty for retired kinds rather than failing JSON decode.
+        assert!(
+            store
+                .latest_of_kind("session.proposal_made", 10)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            store
+                .latest_of_kind("session.proposal_settled", 10)
+                .await?
+                .is_empty()
         );
         Ok(())
     }

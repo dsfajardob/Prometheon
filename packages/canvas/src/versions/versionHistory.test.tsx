@@ -13,6 +13,7 @@ import type {
   EntityVersionSummary,
   FlowGraph,
   HarnessOverview,
+  PromptTarget,
   VersionDiffResponse,
 } from '@prometheon/contracts';
 import {
@@ -22,6 +23,7 @@ import {
   createVersionsApiClient,
   findBuiltInFlowGraphTemplate,
   useFlowGraphStore,
+  usePluginsStore,
 } from '@prometheon/domain';
 import type { FlowApiClient, Spec002ApiClient, VersionsApiClient } from '@prometheon/domain';
 import { makeHarnessOverviewsFromDefinitions } from '@prometheon/domain/testing';
@@ -492,5 +494,137 @@ describe('VersionHistoryDrawer & VERSIONS-04 wiring (1440x900)', () => {
     expect(fetchMock.mock.calls[4]?.[0]).toBe(
       'http://127.0.0.1:4310/api/deleted-items/agent/agt_deleted',
     );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify([
+          {
+            revision: 2,
+            saved_at_utc_ms: 5000,
+            summary: 'Edited main prompt.',
+            origin: { kind: 'manual_edit' },
+            prompt_change: {
+              field: 'runtime.main_prompt',
+              before: 'Old prompt',
+              after: 'New prompt',
+            },
+          },
+        ]),
+        { status: 200 },
+      ),
+    );
+    const promptHistory = await client.listPromptHistory?.({
+      kind: 'agent_main_prompt',
+      agent_id: 'agt_1',
+    });
+    expect(promptHistory).toHaveLength(1);
+    expect(promptHistory?.[0]?.origin).toEqual({ kind: 'manual_edit' });
+    expect(promptHistory?.[0]?.prompt_change?.after).toBe('New prompt');
+    expect(fetchMock.mock.calls[5]?.[0]).toBe(
+      'http://127.0.0.1:4310/api/agents/agt_1/versions?prompt_target=agent_main_prompt',
+    );
+  });
+
+  it('mounts PromptHistoryPanel in VersionHistoryDrawer for agents with zero plugins installed and restores prompt versions', async () => {
+    usePluginsStore.setState({
+      installed: [],
+      available: [],
+      loaded: true,
+      error: null,
+    });
+
+    const initialVersions: EntityVersionSummary[] = [
+      {
+        revision: 2,
+        saved_at_utc_ms: 1_760_000_200_000,
+        summary: 'Accepted proposal for task prompt.',
+        origin: { kind: 'accepted_proposal', proposal_id: 'prp_1' },
+      },
+      {
+        revision: 1,
+        saved_at_utc_ms: 1_760_000_100_000,
+        summary: 'First kept version.',
+        origin: { kind: 'original' },
+      },
+    ];
+    const baseClient = makeStatefulVersionsClient(initialVersions, {});
+    const listPromptHistory = vi.fn(
+      async (target: PromptTarget): Promise<EntityVersionSummary[]> => {
+        if (target.kind === 'agent_main_prompt') {
+          return [
+            {
+              revision: 2,
+              saved_at_utc_ms: 1_760_000_200_000,
+              summary: 'Accepted proposal for task prompt.',
+              origin: { kind: 'accepted_proposal', proposal_id: 'prp_1' },
+              prompt_change: {
+                field: 'runtime.main_prompt',
+                before: 'Draft one',
+                after: 'Draft two',
+              },
+            },
+          ];
+        }
+        return [];
+      },
+    );
+    const client: VersionsApiClient = {
+      ...baseClient,
+      listPromptHistory,
+    };
+    const onRestored = vi.fn<(detail: EntityVersionDetail) => void>();
+
+    render(
+      <VersionHistoryDrawer
+        kind="agent"
+        entityId="agt_version_test_1"
+        entityName="Reviewer Alpha"
+        apiBaseUrl="http://127.0.0.1:4310"
+        versionsClient={client}
+        onClose={vi.fn()}
+        onRestored={onRestored}
+      />,
+    );
+
+    const promptSection = await screen.findByTestId(
+      'version-history-prompt-section',
+    );
+    expect(within(promptSection).getByTestId('prompt-history')).toBeDefined();
+
+    await waitFor(() => {
+      expect(listPromptHistory).toHaveBeenCalledWith({
+        kind: 'agent_system_prompt',
+        agent_id: 'agt_version_test_1',
+      });
+      expect(listPromptHistory).toHaveBeenCalledWith({
+        kind: 'agent_main_prompt',
+        agent_id: 'agt_version_test_1',
+      });
+    });
+
+    const promptVersion = await within(promptSection).findByTestId(
+      'prompt-version',
+    );
+    expect(
+      within(promptVersion).getByTestId('prompt-version-origin').textContent,
+    ).toContain('From an accepted proposal');
+    expect(
+      within(promptVersion).getByTestId('prompt-version-diff').textContent,
+    ).toContain('- Draft one');
+    expect(
+      within(promptVersion).getByTestId('prompt-version-diff').textContent,
+    ).toContain('+ Draft two');
+
+    fireEvent.click(
+      within(promptVersion).getByTestId('prompt-version-menu-2'),
+    );
+    fireEvent.click(screen.getByTestId('prompt-version-restore-2'));
+    fireEvent.click(await screen.findByTestId('prompt-restore-confirm'));
+
+    await waitFor(() => {
+      expect(onRestored).toHaveBeenCalledTimes(1);
+    });
+    expect(onRestored.mock.calls[0]?.[0].version.revision).toBe(3);
+    expect(onRestored.mock.calls[0]?.[0].version.restored_from).toBe(2);
   });
 });

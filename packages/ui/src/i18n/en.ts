@@ -4735,6 +4735,7 @@ export const en = {
   'versionHistory.loadFailed': 'Failed to load version history.',
   'versionHistory.loading': 'Loading version history...',
   'versionHistory.noDiff': 'No differences between v{from} and v{to}.',
+  'versionHistory.promptChanges': 'Prompt changes',
   'versionHistory.restore': 'Restore as a new version',
   'versionHistory.restoreFailed': 'Failed to restore selected version.',
   'versionHistory.restoreSelected': 'Restore selected version',
