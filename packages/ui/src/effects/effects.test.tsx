@@ -428,6 +428,30 @@ describe('effects primitives (FX-01)', () => {
       expect(screen.getByTestId('fb')).toBeTruthy();
       expect(screen.queryByTestId('missing')).toBeNull();
     });
+
+    it('prefers mode-specific compiled vector assets (<id>_light / <id>_dark) over bare id', () => {
+      const pack = makeArtPack(
+        { 'brand.mark': { vector: 'kiln-flame' } },
+        [
+          { id: 'kiln-flame_light', hash: 'hl', media_type: 'image/svg+xml', path: '/api/themes/fx_test/assets/kiln-flame-light.svg', generated: true },
+          { id: 'kiln-flame_dark', hash: 'hd', media_type: 'image/svg+xml', path: '/api/themes/fx_test/assets/kiln-flame-dark.svg', generated: true },
+        ],
+      );
+
+      const { rerender } = render(
+        <ThemePreviewProvider pack={pack} mode="light" effectsLevel="full">
+          <SlotArt slot="brand.mark" mode="light" alt="Kiln" testId="mark" />
+        </ThemePreviewProvider>,
+      );
+      expect(mustImg(screen.getByTestId('mark'), 'light vector').src).toContain('kiln-flame-light.svg');
+
+      rerender(
+        <ThemePreviewProvider pack={pack} mode="dark" effectsLevel="full">
+          <SlotArt slot="brand.mark" mode="dark" alt="Kiln" testId="mark" />
+        </ThemePreviewProvider>,
+      );
+      expect(mustImg(screen.getByTestId('mark'), 'dark vector').src).toContain('kiln-flame-dark.svg');
+    });
   });
 
   describe('GlassBudget', () => {

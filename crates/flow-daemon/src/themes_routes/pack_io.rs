@@ -253,6 +253,23 @@ pub(crate) struct RawFile {
     pub(crate) link: bool,
 }
 
+/// Root-level git/repository metadata and authoring files skipped when reading a theme pack
+/// directly from its git repository folder.
+///
+/// Applies ONLY at the pack root (`depth == 0`) to regular files and directories; files inside
+/// `assets/` or any other subfolder, arbitrary unknown root files, and symlinks anywhere in the
+/// pack are never skipped.
+pub(super) fn is_skipped_repo_root_entry(name: &str, is_dir: bool) -> bool {
+    if is_dir {
+        matches!(name, ".git" | "LICENSES" | "tools")
+    } else {
+        matches!(
+            name,
+            ".git" | ".gitignore" | "README.md" | "AGENTS.md" | "DESIGN.md" | "test.sh"
+        ) || (name.starts_with("LICENSE") && name != "LICENSES")
+    }
+}
+
 pub(crate) fn read_source_folder(
     path: &Path,
     contract: &ThemeContract,
@@ -281,7 +298,12 @@ pub(crate) fn read_source_folder(
         }
     }
     let walked = folder
-        .walk(MAX_FOLDER_ENTRIES, pack_cap, pack_cap)
+        .walk_skipping_root(
+            MAX_FOLDER_ENTRIES,
+            pack_cap,
+            pack_cap,
+            &is_skipped_repo_root_entry,
+        )
         .map_err(|problem| match problem {
             ReadProblem::TooLarge { bytes } => ThemePackRefusal::TooLarge {
                 path: String::new(),
@@ -706,4 +728,50 @@ pub(crate) fn compile_checked(
         scope,
     })
     .map_err(ThemePackRefusal::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_skipped_repo_root_entry;
+
+    #[test]
+    fn skipped_repo_root_entries_match_exact_root_metadata_only() {
+        for dir in [".git", "LICENSES", "tools"] {
+            assert!(is_skipped_repo_root_entry(dir, true), "dir {dir}");
+        }
+        for dir in ["assets", "docs", "README.md", "LICENSE", "test.sh"] {
+            assert!(
+                !is_skipped_repo_root_entry(dir, true),
+                "non-skipped dir {dir}"
+            );
+        }
+        for file in [
+            ".git",
+            ".gitignore",
+            "README.md",
+            "AGENTS.md",
+            "DESIGN.md",
+            "LICENSE",
+            "LICENSE.md",
+            "LICENSE-MIT",
+            "LICENSE-APACHE",
+            "test.sh",
+        ] {
+            assert!(is_skipped_repo_root_entry(file, false), "file {file}");
+        }
+        for file in [
+            "LICENSES",
+            "tools",
+            "prometheon-theme.json",
+            "theme.json",
+            "notes.txt",
+            ".env",
+            ".DS_Store",
+        ] {
+            assert!(
+                !is_skipped_repo_root_entry(file, false),
+                "non-skipped file {file}"
+            );
+        }
+    }
 }

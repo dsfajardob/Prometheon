@@ -654,3 +654,108 @@ async fn effective_theme_pack_default_resolution_effects_and_diagnostics() -> Te
     d.shutdown().await;
     Ok(())
 }
+
+#[test]
+fn theme_check_and_pack_skip_repo_root_metadata_but_refuse_unlisted_assets_and_symlinks()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let untouched_data = tmp.path().join("must-not-exist");
+    let repo = tmp.path().join("repo-theme");
+    minimal_pack(
+        &repo,
+        "repo-theme",
+        json!({
+            "tokens": { "shared": { "radius": { "md": 4 } } },
+            "art": { "brand.mark": { "vector": "emblem" } }
+        }),
+        Some(json!({
+            "modes": ["light", "dark"],
+            "vectors": "vectors.json",
+            "touches": ["tokens", "images"]
+        })),
+    )?;
+    fs::write(
+        repo.join("vectors.json"),
+        serde_json::to_vec_pretty(&json!({
+            "drawings": {
+                "emblem": {
+                    "view_box": [0, 0, 24, 24],
+                    "paths": [{ "d": "M4 4 H20 V20 H4 Z", "stroke": "primary", "width": 2 }]
+                }
+            }
+        }))?,
+    )?;
+    // Add full git/repo root metadata and authoring files.
+    fs::create_dir_all(repo.join(".git/objects"))?;
+    fs::write(repo.join(".git/HEAD"), b"ref: refs/heads/main\n")?;
+    fs::write(repo.join(".git/objects/packfile"), vec![b'0'; 4096])?;
+    fs::write(repo.join(".gitignore"), b"*.prometheon-theme-pack.json\n")?;
+    fs::write(repo.join("README.md"), b"# Repo Theme\n")?;
+    fs::write(repo.join("AGENTS.md"), b"# Agents\n")?;
+    fs::write(repo.join("DESIGN.md"), b"# Design\n")?;
+    fs::write(repo.join("LICENSE"), b"MIT\n")?;
+    fs::write(repo.join("LICENSE-APACHE"), b"Apache-2.0\n")?;
+    fs::create_dir_all(repo.join("LICENSES"))?;
+    fs::write(repo.join("LICENSES/OFL-1.1.txt"), b"OFL\n")?;
+    fs::create_dir_all(repo.join("tools"))?;
+    fs::write(repo.join("tools/generate-assets.mjs"), b"// gen\n")?;
+    fs::write(repo.join("test.sh"), b"#!/bin/sh\nexit 0\n")?;
+
+    // 1. Direct `theme check --strict --emit` on the repo folder exits 0 and emits vector SVGs.
+    let repo_arg = repo.to_string_lossy().into_owned();
+    let emit_dir = tmp.path().join("emit-repo");
+    let emit_arg = emit_dir.to_string_lossy().into_owned();
+    let (code, stdout, stderr) = run_cli(
+        &["theme", "check", &repo_arg, "--strict", "--emit", &emit_arg],
+        &untouched_data,
+    )?;
+    assert_eq!(code, Some(0), "stdout:{stdout}\nstderr:{stderr}");
+    let generated_svgs: Vec<_> = fs::read_dir(emit_dir.join("generated"))?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(generated_svgs.len(), 2, "expected light+dark vector SVGs");
+    assert!(generated_svgs.iter().all(|f| f.ends_with(".svg")));
+
+    // 2. Direct `theme pack` on the repo folder exits 0 and packages only manifest files.
+    let packed_file = tmp.path().join("repo-theme.prometheon-theme-pack.json");
+    let packed_arg = packed_file.to_string_lossy().into_owned();
+    let (code, stdout, stderr) = run_cli(
+        &["theme", "pack", &repo_arg, "-o", &packed_arg],
+        &untouched_data,
+    )?;
+    assert_eq!(code, Some(0), "stdout:{stdout}\nstderr:{stderr}");
+    let (code, stdout, stderr) = run_cli(
+        &["theme", "check", &packed_arg, "--strict"],
+        &untouched_data,
+    )?;
+    assert_eq!(code, Some(0), "packed\nstdout:{stdout}\nstderr:{stderr}");
+
+    // 3. Unlisted file under `assets/` (even named `README.md`) is STILL refused.
+    fs::create_dir_all(repo.join("assets"))?;
+    fs::write(repo.join("assets/README.md"), b"not allowed here")?;
+    let (code, _, stderr) = run_cli(&["theme", "check", &repo_arg, "--strict"], &untouched_data)?;
+    assert_eq!(code, Some(1), "stderr:{stderr}");
+    assert!(stderr.contains("bad_asset"), "{stderr}");
+    fs::remove_dir_all(repo.join("assets"))?;
+
+    // 4. Arbitrary unknown file at repo root is STILL refused.
+    fs::write(repo.join("notes.txt"), b"unlisted")?;
+    let (code, _, stderr) = run_cli(&["theme", "check", &repo_arg, "--strict"], &untouched_data)?;
+    assert_eq!(code, Some(1), "stderr:{stderr}");
+    assert!(stderr.contains("bad_asset"), "{stderr}");
+    fs::remove_file(repo.join("notes.txt"))?;
+
+    // 5. Symlink at repo root (even with a skipped name like `README.md`) is STILL refused.
+    #[cfg(unix)]
+    {
+        fs::remove_file(repo.join("README.md"))?;
+        std::os::unix::fs::symlink(repo.join("theme.json"), repo.join("README.md"))?;
+        let (code, _, stderr) =
+            run_cli(&["theme", "check", &repo_arg, "--strict"], &untouched_data)?;
+        assert_eq!(code, Some(1), "stderr:{stderr}");
+        assert!(stderr.contains("bad_asset"), "{stderr}");
+        assert!(stderr.contains("is a link"), "{stderr}");
+    }
+    Ok(())
+}

@@ -310,7 +310,7 @@ fn resolve_vector_color(name: &str, mv: &ModeValues, current: &Oklch) -> Option<
 }
 
 /// Renders a checked drawing from `vectors.json` into a safe `<path>`-only SVG.
-fn render_vector_svg(
+pub(crate) fn render_vector_svg(
     vectors: &Value,
     drawing_id: &str,
     mv: &ModeValues,

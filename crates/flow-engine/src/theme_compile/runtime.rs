@@ -1,6 +1,6 @@
 //! The runtime object: what of a theme a stylesheet cannot carry, each value written back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::ThemePackRuntime;
 use serde_json::{Map, Value};
@@ -9,7 +9,123 @@ use crate::theme_contract::{FieldSpec, ValueType};
 use crate::theme_values::{Decimal, Length, Oklch, PathData, Time, ViewBox, number_from_json};
 
 use super::tokens::{bounds, color_css, text_of, unit_of};
-use super::{C, Cx, name, unusable};
+use super::{C, Cx, GeneratedPicture, name, unusable};
+
+/// Compiles `vectors.json` drawings referenced by runtime art slots and graph backgrounds into
+/// safe `<path>`-only SVG assets, deduplicating shared drawings and avoiding asset id collisions.
+struct RuntimeVectors<'a> {
+    cx: &'a Cx<'a>,
+    reserved_ids: BTreeSet<String>,
+    compiled_by_drawing: BTreeMap<String, String>,
+    pictures: Vec<GeneratedPicture>,
+}
+
+impl<'a> RuntimeVectors<'a> {
+    fn new(cx: &'a Cx<'a>) -> Self {
+        let mut reserved_ids: BTreeSet<String> = cx.assets.keys().cloned().collect();
+        reserved_ids.extend(cx.pictures.iter().map(|p| p.id.clone()));
+        Self {
+            cx,
+            reserved_ids,
+            compiled_by_drawing: BTreeMap::new(),
+            pictures: Vec::new(),
+        }
+    }
+
+    /// Picks a free, grammar-valid asset base id: prefers `drawing_id` when it neither collides
+    /// with existing asset ids nor exceeds the 64-byte id limit with `_light`/`_dark` suffixes,
+    /// falling back to a deterministic `svg-<16-hex>` BLAKE3 id matching `theme_frames`.
+    fn allocate_base_id(
+        &self,
+        drawing_id: &str,
+        rendered: &[(&'static str, String)],
+        single_svg: bool,
+    ) -> String {
+        let fits_directly = if single_svg {
+            !self.reserved_ids.contains(drawing_id)
+        } else {
+            drawing_id.len() + 6 <= 64
+                && !self.reserved_ids.contains(drawing_id)
+                && rendered
+                    .iter()
+                    .all(|(mode, _)| !self.reserved_ids.contains(&format!("{drawing_id}_{mode}")))
+        };
+        if fits_directly {
+            return drawing_id.to_owned();
+        }
+        let mut salt: u32 = 0;
+        loop {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(drawing_id.as_bytes());
+            for (mode, svg) in rendered {
+                hasher.update(&[0]);
+                hasher.update(mode.as_bytes());
+                hasher.update(&[0]);
+                hasher.update(svg.as_bytes());
+            }
+            if salt > 0 {
+                hasher.update(&salt.to_le_bytes());
+            }
+            let hash = hasher.finalize().to_hex();
+            let prefix = hash.as_str().get(..16).unwrap_or("0000000000000000");
+            let candidate = format!("svg-{prefix}");
+            let free = !self.reserved_ids.contains(&candidate)
+                && (single_svg
+                    || rendered.iter().all(|(mode, _)| {
+                        !self.reserved_ids.contains(&format!("{candidate}_{mode}"))
+                    }));
+            if free {
+                return candidate;
+            }
+            salt = salt.saturating_add(1);
+        }
+    }
+
+    fn compile_drawing(&mut self, drawing_id: &str) -> C<String> {
+        if let Some(base_id) = self.compiled_by_drawing.get(drawing_id) {
+            return Ok(base_id.clone());
+        }
+        let drawing_id = name(drawing_id)?;
+        let vectors = self
+            .cx
+            .pack
+            .vectors
+            .as_ref()
+            .ok_or_else(|| unusable("a vector reference lacks vectors.json"))?;
+        let mut rendered: Vec<(&'static str, String)> = Vec::with_capacity(self.cx.modes.len());
+        for mv in &self.cx.modes {
+            let current = mv.token_color("foreground").unwrap_or(Oklch {
+                l: Decimal::ZERO,
+                c: Decimal::ZERO,
+                h: Decimal::ZERO,
+                alpha: Decimal::ONE,
+            });
+            let svg = crate::theme_frames::render_vector_svg(vectors, drawing_id, mv, &current)
+                .ok_or_else(|| unusable("a checked vector drawing does not render"))?;
+            rendered.push((mv.mode, svg));
+        }
+        let single_svg = rendered.len() <= 1 || rendered.windows(2).all(|w| w[0].1 == w[1].1);
+        let base_id = self.allocate_base_id(drawing_id, &rendered, single_svg);
+        self.reserved_ids.insert(base_id.clone());
+        if single_svg {
+            if let Some((_, svg)) = rendered.into_iter().next() {
+                self.pictures.push(GeneratedPicture {
+                    id: base_id.clone(),
+                    svg,
+                });
+            }
+        } else {
+            for (mode, svg) in rendered {
+                let mode_id = format!("{base_id}_{mode}");
+                self.reserved_ids.insert(mode_id.clone());
+                self.pictures.push(GeneratedPicture { id: mode_id, svg });
+            }
+        }
+        self.compiled_by_drawing
+            .insert(drawing_id.to_owned(), base_id.clone());
+        Ok(base_id)
+    }
+}
 
 fn number_value(d: Decimal) -> C<Value> {
     serde_json::to_value(d).map_err(|_| unusable("a number of the runtime object"))
@@ -129,7 +245,7 @@ fn section<'t>(cx: &'t Cx<'_>, key: &str) -> Option<&'t Map<String, Value>> {
     cx.theme.get(key).and_then(Value::as_object)
 }
 
-fn graph(cx: &Cx<'_>) -> C<Map<String, Value>> {
+fn graph(cx: &Cx<'_>, vectors: &mut RuntimeVectors<'_>) -> C<Map<String, Value>> {
     let c = cx.c;
     let mut out = Map::new();
     let Some(graph) = section(cx, "graph") else {
@@ -137,7 +253,27 @@ fn graph(cx: &Cx<'_>) -> C<Map<String, Value>> {
     };
     for (key, v) in graph {
         let value = match key.as_str() {
-            "background" => fields(cx, &c.graph.background, v)?,
+            "background" => {
+                let mut bg = fields(cx, &c.graph.background, v)?;
+                if let Value::Object(map) = &mut bg {
+                    if let Some(drawing_id) =
+                        map.get("vector").and_then(Value::as_str).map(str::to_owned)
+                    {
+                        let asset_id = vectors.compile_drawing(&drawing_id)?;
+                        map.insert("vector".to_owned(), Value::String(asset_id));
+                    }
+                    if let Some(Value::Object(overlay)) = map.get_mut("overlay")
+                        && let Some(drawing_id) = overlay
+                            .get("vector")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    {
+                        let asset_id = vectors.compile_drawing(&drawing_id)?;
+                        overlay.insert("vector".to_owned(), Value::String(asset_id));
+                    }
+                }
+                bg
+            }
             "ports" => fields(cx, &c.graph.port, v)?,
             "edges" => {
                 let mut edges = Map::new();
@@ -370,7 +506,7 @@ fn icons(cx: &Cx<'_>) -> C<Map<String, Value>> {
 }
 
 /// What fills each art slot: a picture with its fields, a drawing, or a sprite whole.
-fn art(cx: &Cx<'_>) -> C<Map<String, Value>> {
+fn art(cx: &Cx<'_>, vectors: &mut RuntimeVectors<'_>) -> C<Map<String, Value>> {
     let c = cx.c;
     let mut out = Map::new();
     let Some(art) = section(cx, "art") else {
@@ -392,11 +528,10 @@ fn art(cx: &Cx<'_>) -> C<Map<String, Value>> {
             }
             fields(cx, &specs, v)?
         } else if let Some(vector) = map.get("vector") {
+            let drawing_id = name(text_of(vector, "drawing")?)?;
+            let asset_id = vectors.compile_drawing(drawing_id)?;
             let mut m = Map::new();
-            m.insert(
-                "vector".to_owned(),
-                Value::String(name(text_of(vector, "drawing")?)?.to_owned()),
-            );
+            m.insert("vector".to_owned(), Value::String(asset_id));
             Value::Object(m)
         } else if let Some(sprite) = map.get("sprite") {
             let id = name(text_of(sprite, "sprite")?)?;
@@ -414,8 +549,12 @@ fn art(cx: &Cx<'_>) -> C<Map<String, Value>> {
     Ok(out)
 }
 
-pub(super) fn runtime(cx: &Cx<'_>, terminal_font: Option<String>) -> C<ThemePackRuntime> {
+pub(super) fn runtime(
+    cx: &Cx<'_>,
+    terminal_font: Option<String>,
+) -> C<(ThemePackRuntime, Vec<GeneratedPicture>)> {
     let c = cx.c;
+    let mut vectors = RuntimeVectors::new(cx);
     let mut slots = BTreeMap::new();
     for (slot, v) in section(cx, "slots").into_iter().flatten() {
         if let Some(spec) = c.slots.get(slot) {
@@ -451,13 +590,16 @@ pub(super) fn runtime(cx: &Cx<'_>, terminal_font: Option<String>) -> C<ThemePack
             );
         }
     }
-    Ok(ThemePackRuntime {
+    let graph_out = graph(cx, &mut vectors)?.into_iter().collect();
+    let art_out = art(cx, &mut vectors)?.into_iter().collect();
+    let runtime = ThemePackRuntime {
         slots,
         annotations,
-        graph: graph(cx)?.into_iter().collect(),
+        graph: graph_out,
         terminal: terminal(cx, terminal_font)?.into_iter().collect(),
         icons: icons(cx)?.into_iter().collect(),
-        art: art(cx)?.into_iter().collect(),
+        art: art_out,
         sounds,
-    })
+    };
+    Ok((runtime, vectors.pictures))
 }

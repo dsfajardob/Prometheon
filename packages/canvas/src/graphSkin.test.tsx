@@ -371,6 +371,34 @@ describe('graph skin runtime resolution (GRAPH-02)', () => {
     );
     const unsafeSkin = resolveGraphSkin(resolveThemeRuntime(unsafePack));
     expect(unsafeSkin.background.style).toBeUndefined();
+
+    // Mode-specific compiled vector assets (<id>_light / <id>_dark) resolve per active mode
+    const modePack = makePack(
+      {
+        graph: {
+          background: {
+            pattern: 'vector',
+            vector: 'paper_tile',
+            tile: 64,
+            overlay: { vector: 'cross_tile', tile: 240 },
+          },
+        },
+      },
+      {
+        assets: [
+          { id: 'paper_tile_light', hash: 'pl', media_type: 'image/svg+xml', path: 'data:image/svg+xml;base64,UExJR0hU', generated: true },
+          { id: 'paper_tile_dark', hash: 'pd', media_type: 'image/svg+xml', path: 'data:image/svg+xml;base64,UERBUks=', generated: true },
+          { id: 'cross_tile_light', hash: 'cl', media_type: 'image/svg+xml', path: 'data:image/svg+xml;base64,Q0xJR0hU', generated: true },
+          { id: 'cross_tile_dark', hash: 'cd', media_type: 'image/svg+xml', path: 'data:image/svg+xml;base64,Q0RBUks=', generated: true },
+        ],
+      },
+    );
+    const lightSkin = resolveGraphSkin(resolveThemeRuntime(modePack), undefined, 'light');
+    expect(lightSkin.background.style?.backgroundImage).toContain('Q0xJR0hU');
+    expect(lightSkin.background.style?.backgroundImage).toContain('UExJR0hU');
+    const darkSkin = resolveGraphSkin(resolveThemeRuntime(modePack), undefined, 'dark');
+    expect(darkSkin.background.style?.backgroundImage).toContain('Q0RBUks=');
+    expect(darkSkin.background.style?.backgroundImage).toContain('UERBUks=');
   });
 });
 
