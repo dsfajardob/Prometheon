@@ -262,7 +262,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
         }],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
-            requested_brain_write_node_ids: None,
+            unapproved_write_switch_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
                 segment: None,
@@ -469,8 +469,6 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
             archived: false,
             icon_glyph: None,
             icon_color: None,
-            brain_write: false,
-            knowledge_enabled: None,
             stop_on_repeat: false,
             fallback_models: Vec::new(),
             fallback_when_judging: false,
@@ -487,6 +485,7 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
             plugins: None,
             source_plugin_id: None,
             coordinator_commands: None,
+            legacy_fields: Default::default(),
         });
     meta.avatar_file = Some("worker.png".to_owned());
     meta.archived = true;

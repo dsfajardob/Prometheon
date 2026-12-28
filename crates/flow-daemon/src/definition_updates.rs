@@ -443,6 +443,7 @@ pub async fn install_agent_update(
     let source = (id.as_str(), label.as_str(), shipped.as_str());
     let indexed = index_agent_source(
         db,
+        data_dir,
         &existing,
         source,
         &content_hash(&shipped),

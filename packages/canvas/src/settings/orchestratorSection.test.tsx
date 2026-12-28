@@ -32,7 +32,7 @@ function agent(id: string, name: string, commands: CoordinatorCommandKind[] | nu
     id, project_id: projectId, name, role: '',
     runtime: { runtime_kind: 'cli_harness', provider: 'Alpha', model: 'Alpha-m1', system_prompt: '', main_prompt: '', tools: { read: true, edit: false, shell: false, web: false, library_item_ids: [] } },
     output_contract: { kind: 'text', expected_files: [] }, budgets: { timeout_secs: 60, max_turns: null, max_consults: null },
-    ui_meta: { category: 'Dev', archived: false, brain_write: false, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [], coordinator_commands: commands },
+    ui_meta: { category: 'Dev', archived: false, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [], coordinator_commands: commands },
     created_at_utc_ms: 0, updated_at_utc_ms: 0,
   };
 }

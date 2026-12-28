@@ -81,12 +81,11 @@ fn sample_payload(
         paths,
         model: Some("claude-sonnet-4-5".to_owned()),
         local_model_server_url: None,
-        brain_write: true,
     }
 }
 
 #[tokio::test]
-async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
+async fn work_and_consult_stdin_payloads_preserve_protocol_and_zero_keys()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let uv_bin = install_fake_uv_shim(&tmp.path().join("bin"))?;
@@ -99,7 +98,7 @@ async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
 
     let runner = CustomProgramRunner::with_uv_bin(&uv_bin);
 
-    // 1. Work invocation preserves brain_write = true and model name hint with zero secret fields.
+    // 1. Work invocation preserves model name hint with zero secret fields.
     let (tx_work, _rx_work) = mpsc::channel(16);
     let work_outcome = runner
         .run(
@@ -130,7 +129,6 @@ async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
     assert_eq!(echo_work["system_prompt"], "Return valid JSON output");
     assert_eq!(echo_work["inputs"]["dataset"], "q4_events");
     assert_eq!(echo_work["model"], "claude-sonnet-4-5");
-    assert_eq!(echo_work["brain_write"], true);
     assert_eq!(
         echo_work["paths"]["working_dir"],
         paths.working_dir.to_string_lossy().as_ref()
@@ -143,7 +141,6 @@ async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
         .map(String::as_str)
         .collect();
     let expected_keys: BTreeSet<&str> = [
-        "brain_write",
         "inputs",
         "iteration",
         "kind",
@@ -158,7 +155,7 @@ async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
     .collect();
     assert_eq!(keys, expected_keys);
 
-    // 2. Consult invocation forces brain_write = false even when caller sets brain_write = true.
+    // 2. Consult invocation marks kind = consult with zero secret fields.
     let (tx_consult, _rx_consult) = mpsc::channel(16);
     let consult_outcome = runner
         .run(
@@ -178,7 +175,6 @@ async fn work_and_consult_stdin_payloads_enforce_brain_write_and_zero_keys()
     let parsed_consult: Value = serde_json::from_str(&consult_outcome.stdout)?;
     let echo_consult = &parsed_consult["output"]["echo_stdin"];
     assert_eq!(echo_consult["kind"], "consult");
-    assert_eq!(echo_consult["brain_write"], false);
     Ok(())
 }
 

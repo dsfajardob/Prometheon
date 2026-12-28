@@ -79,9 +79,8 @@ pub struct PluginPermissions {
     pub network_hosts: Vec<String>,
     /// Host grants it asks for, by token: `runs.start`, `records.read` and
     /// `definitions.propose` ([`PluginHostGrant`]). Asking grants nothing: the user gives each
-    /// one after install. The two older tokens `brain_write` and `knowledge_enabled` are agent
-    /// switches, not host grants; a plugin declares its own in `contributes.agent_switches`
-    /// ([`PluginAgentSwitchDef`]).
+    /// one after install. Per-agent yes-or-no switches belong in `contributes.agent_switches`
+    /// ([`PluginAgentSwitchDef`]), not host grants.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses_grants: Vec<String>,
     /// It starts CLI runs, which spend the user's CLI subscription quota.
@@ -123,8 +122,7 @@ pub const PLUGIN_AGENT_SWITCHES_VAR: &str = "PROMETHEON_AGENT_SWITCHES_JSON";
 /// The most switches one plugin may declare.
 pub const PLUGIN_AGENT_SWITCHES_MAX: usize = 8;
 
-/// A yes-or-no switch a plugin adds to every agent: what the core's two fixed switches
-/// `brain_write` and `knowledge_enabled` become, so that the core knows no plugin's words.
+/// A yes-or-no switch a plugin adds to every agent, so that the core knows no plugin's words.
 ///
 /// The host draws the switch in the agent editor while the plugin is on, resolves it through
 /// the same layers as any agent setting (agent, flow step, project, session), hands the result
@@ -133,10 +131,9 @@ pub const PLUGIN_AGENT_SWITCHES_MAX: usize = 8;
 /// business; the host only stores and delivers a boolean.
 ///
 /// Where the answers are kept: on each layer's change to the plugin, as
-/// `PluginOverride::switches` (switch id to boolean), added with the task that moves the two
-/// fixed switches. Until then `brain_write` and `knowledge_enabled` keep their own fields on
-/// agents and overrides, and are read as the switches of those ids of the plugin that declares
-/// them.
+/// `PluginOverride::switches` (switch id to boolean). Older files that wrote top-level boolean
+/// fields on agents or overrides are read as the switches of those ids of the plugin that
+/// declares them, and written back in `PluginOverride::switches`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginAgentSwitchDef {
     /// 1 to 64 of `a-z 0-9 _`, unique in the plugin. Also the marker of the skill-text parts
@@ -667,6 +664,10 @@ pub struct PluginOverride {
     /// Context providers (by `PluginContextProviderDef::id`) this layer opts in to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_providers: Option<Vec<String>>,
+    /// This layer's answers to the plugin's declared agent switches (`contributes.agent_switches`),
+    /// by switch id. A switch left out is inherited from the layer below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switches: Option<PluginAgentSwitchValues>,
 }
 
 /// A plugin with every layer applied, for one run or screen.
@@ -682,6 +683,13 @@ pub struct EffectivePlugin {
     pub defaulted_keys: Vec<String>,
     /// Permission settings forced to their safe value (consult and trial runs).
     pub forced_safe_keys: Vec<String>,
+    /// Resolved values for this plugin's declared `agent_switches`, by switch id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub switches: BTreeMap<String, bool>,
+    /// Switch ids with `writes: true` forced to `false` (consult, trial, plugin-started run, or
+    /// unapproved imported definition).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forced_safe_switches: Vec<String>,
 }
 
 /// What kind of run a plugin's settings are resolved for: permission settings are forced safe
@@ -1126,7 +1134,7 @@ mod tests {
             m.insert(
                 "permissions".into(),
                 json!({ "runs": ["node"], "reads_env": ["HOME"], "writes": ["docs"],
-                        "network_hosts": ["example.org"], "uses_grants": ["brain_write"],
+                        "network_hosts": ["example.org"], "uses_grants": ["runs.start"],
                         "spends_quota": true }),
             );
             m.insert(
@@ -1142,8 +1150,8 @@ mod tests {
                                   "open_arguments": true, "presents": "drawer" }],
                     "host_listener": { "tool": "on_host_event", "timeout_seconds": 60 },
                     "agent_switches": [
-                        { "id": "brain_write", "label": "Write notes", "writes": true },
-                        { "id": "knowledge_enabled", "label": "Use the project's knowledge",
+                        { "id": "save_notes", "label": "Write notes", "writes": true },
+                        { "id": "use_notes", "label": "Use project notes",
                           "description": "Pinned notes open the prompt.", "default_on": true }],
                     "context_providers": [{ "id": "c", "label": "C", "tool": "t" }],
                     "data_globs": ["*.json"], "agents": ["agents/a.json"],
@@ -1186,7 +1194,9 @@ mod tests {
         let incompatible = json!({ "status": "incompatible",
             "reason": { "reason": "unknown_capability", "capability": "hooks" } });
         let effective = json!({ "plugin_id": "p", "enabled": true, "deciding_layer": "flow_node",
-            "settings": { "k": 1 }, "defaulted_keys": ["m"], "forced_safe_keys": ["allow_write"] });
+            "settings": { "k": 1 }, "defaulted_keys": ["m"], "forced_safe_keys": ["allow_write"],
+            "switches": { "save_notes": false, "use_notes": true },
+            "forced_safe_switches": ["save_notes"] });
         let result = json!({ "plugin_id": "p", "tool": "t", "reason": "action",
             "outcome": "ok", "content": { "n": 1 }, "is_error": false, "duration_ms": 12 });
         let log = json!({ "action_id": "a", "arguments": {}, "at_utc_ms": 5,
@@ -1273,7 +1283,8 @@ mod tests {
     #[test]
     fn existing_files_gain_optional_plugin_fields() {
         let plugins = json!({ "p": { "enabled": false, "settings": { "k": 2 },
-                                     "context_providers": ["c"] } });
+                                     "context_providers": ["c"],
+                                     "switches": { "save_notes": true } } });
         let sources = json!({ "schema_version": 1, "sources": [], "local_mcp_servers": [],
                               "plugin_settings": {} });
         let mut sources_v2 = sources.clone();

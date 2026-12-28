@@ -843,7 +843,7 @@ mod tests {
             manifest: Some(make_manifest(
                 "zeta",
                 "Zeta Lab",
-                vec!["definitions.propose", "runs.start", "brain_write"],
+                vec!["definitions.propose", "runs.start", "save_notes"],
             )),
             content_hash: None,
             confirmed_notice_hash: None,

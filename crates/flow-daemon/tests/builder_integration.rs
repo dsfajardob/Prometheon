@@ -761,7 +761,16 @@ async fn run_e2e_child() -> TestResult {
         }
         AgentRuntimeConfig::CustomProgram { .. } => return Err("unexpected CustomProgram".into()),
     }
-    assert!(!saved_qa.ui_meta.as_ref().is_some_and(|m| m.brain_write));
+    assert!(
+        saved_qa
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.plugins.as_ref())
+            .is_none_or(|p| p.values().all(|o| o
+                .switches
+                .as_ref()
+                .is_none_or(|s| s.0.values().all(|&v| !v))))
+    );
     assert!(matches!(
         saved_qa.output_contract,
         OutputContract::Code {

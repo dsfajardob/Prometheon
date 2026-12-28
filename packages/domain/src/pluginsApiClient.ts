@@ -213,6 +213,9 @@ const LAYERS: readonly PluginLayer[] = ['app', 'project', 'agent', 'flow_node', 
 const values = (v: unknown, f: string): Record<string, Value> =>
   Object.fromEntries(Object.entries(expectRecord(v, f)).map(([k, x]) => [k, parseJsonValue(x, `${f}.${k}`)]));
 
+const switchesMap = (v: unknown, f: string): Record<string, boolean> =>
+  Object.fromEntries(Object.entries(expectRecord(v, f)).map(([k, x]) => [k, expectBoolean(x, `${f}.${k}`)]));
+
 function parseOverride(v: unknown, f: string): PluginOverride | null {
   if (v == null) return null;
   const r = expectRecord(v, f);
@@ -220,6 +223,7 @@ function parseOverride(v: unknown, f: string): PluginOverride | null {
     ...(r['enabled'] != null ? { enabled: expectBoolean(r['enabled'], `${f}.enabled`) } : {}),
     ...(r['settings'] != null ? { settings: values(r['settings'], `${f}.settings`) } : {}),
     ...(r['context_providers'] != null ? { context_providers: strs(r, 'context_providers', f) } : {}),
+    ...(r['switches'] != null ? { switches: switchesMap(r['switches'], `${f}.switches`) } : {}),
   };
 }
 
@@ -230,6 +234,8 @@ function parseEffective(v: unknown, f: string): EffectivePlugin {
     plugin_id: str(r, 'plugin_id', f), enabled: expectBoolean(r['enabled'], `${f}.enabled`),
     ...(layer !== undefined ? { deciding_layer: layer } : {}),
     settings: values(r['settings'] ?? {}, `${f}.settings`), defaulted_keys: strs(r, 'defaulted_keys', f), forced_safe_keys: strs(r, 'forced_safe_keys', f),
+    ...(r['switches'] != null ? { switches: switchesMap(r['switches'], `${f}.switches`) } : {}),
+    ...(r['forced_safe_switches'] != null ? { forced_safe_switches: strs(r, 'forced_safe_switches', f) } : {}),
   };
 }
 

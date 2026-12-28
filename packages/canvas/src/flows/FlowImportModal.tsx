@@ -31,7 +31,7 @@ export interface FlowImportModalProps {
     | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly onOpenFlowInEditor?: ((flow: FlowGraph, config?: FlowConfigFile, asTemplate?: boolean) => void) | undefined;
-  readonly onGrantBrainWrite?: ((flow: FlowGraph, nodeId: NodeId, granted: boolean) => void | Promise<void>) | undefined;
+  readonly onApproveWriteSwitches?: ((flow: FlowGraph, nodeId: NodeId, approved: boolean) => void | Promise<void>) | undefined;
   /** Imports a bundle of flows (a flow with the flows it runs); defaults to the harness client. */
   readonly onImportFlowBundle?: ((bundle: FlowTreeBundle) => Promise<BundledFlowImportResponse>) | undefined;
 }
@@ -55,27 +55,55 @@ interface QuarantineReviewState {
   readonly result: ImportFlowResult;
   readonly config: FlowConfigFile;
   readonly asTemplate: boolean;
-  readonly brainWriteGrants: Readonly<Record<string, boolean>>;
+  readonly writeSwitchApprovals: Readonly<Record<string, boolean>>;
 }
 
-function applyBrainWriteGrants(review: QuarantineReviewState): { readonly flow: FlowGraph; readonly config: FlowConfigFile } {
-  const grantIds = new Set(review.result.quarantine?.requested_brain_write_node_ids ?? []);
+function forcePluginSwitchesOff(
+  ov: import('@prometheon/contracts').AgentOverride | null | undefined,
+): import('@prometheon/contracts').AgentOverride | undefined {
+  if (ov == null) return undefined;
+  if (ov.plugins == null) return ov;
+  const plugins = Object.fromEntries(
+    Object.entries(ov.plugins).map(([pid, entry]) => [
+      pid,
+      entry.switches != null
+        ? { ...entry, switches: Object.fromEntries(Object.entries(entry.switches).map(([sid]) => [sid, false])) }
+        : entry,
+    ]),
+  );
+  return { ...ov, plugins };
+}
+
+function applyWriteSwitchApprovals(review: QuarantineReviewState): { readonly flow: FlowGraph; readonly config: FlowConfigFile } {
+  const grantIds = new Set(review.result.quarantine?.requested_write_switch_node_ids ?? []);
   if (grantIds.size === 0) return { flow: review.result.flow, config: review.config };
+  const originalById = new Map(review.config.agents.map((a) => [a.node_id, a.overrides]));
+  const remainingUnapproved = [...grantIds].filter((id) => review.writeSwitchApprovals[id] !== true);
   const flow: FlowGraph = {
     ...review.result.flow,
-    nodes: review.result.flow.nodes.map((node) =>
-      'Agent' in node.kind && grantIds.has(node.id)
-        ? { ...node, kind: { Agent: { ...node.kind.Agent, overrides: { ...(node.kind.Agent.overrides ?? {}), brain_write: review.brainWriteGrants[node.id] === true } } } }
-        : node,
-    ),
+    ...(review.result.flow.ui_meta != null
+      ? {
+          ui_meta: {
+            ...review.result.flow.ui_meta,
+            unapproved_write_switch_node_ids: remainingUnapproved.length > 0 ? remainingUnapproved : null,
+          },
+        }
+      : {}),
+    nodes: review.result.flow.nodes.map((node) => {
+      if (!('Agent' in node.kind) || !grantIds.has(node.id)) return node;
+      const approved = review.writeSwitchApprovals[node.id] === true;
+      const nextOv = approved ? (originalById.get(node.id) ?? node.kind.Agent.overrides) : forcePluginSwitchesOff(node.kind.Agent.overrides);
+      return { ...node, kind: { Agent: { ...node.kind.Agent, ...(nextOv !== undefined ? { overrides: nextOv } : {}) } } };
+    }),
   };
   const config: FlowConfigFile = {
     ...review.config,
-    agents: review.config.agents.map((agent) =>
-      grantIds.has(agent.node_id)
-        ? { ...agent, overrides: { ...(agent.overrides ?? {}), brain_write: review.brainWriteGrants[agent.node_id] === true } }
-        : agent,
-    ),
+    agents: review.config.agents.map((agent) => {
+      if (!grantIds.has(agent.node_id)) return agent;
+      const approved = review.writeSwitchApprovals[agent.node_id] === true;
+      const nextOv = approved ? agent.overrides : forcePluginSwitchesOff(agent.overrides);
+      return { ...agent, ...(nextOv !== undefined ? { overrides: nextOv } : {}) };
+    }),
   };
   return { flow, config };
 }
@@ -108,9 +136,9 @@ function QuarantineSection(props: {
 function QuarantineChecklistContent(props: {
   readonly review: QuarantineReviewState;
   readonly onJumpToEditor: () => void;
-  readonly onToggleBrainWrite: (nodeId: NodeId, granted: boolean) => void;
+  readonly onToggleWriteSwitches: (nodeId: NodeId, approved: boolean) => void;
 }): ReactElement | null {
-  const { review, onJumpToEditor, onToggleBrainWrite } = props;
+  const { review, onJumpToEditor, onToggleWriteSwitches } = props;
   const { t } = useI18n();
   const quarantine = review.result.quarantine;
   if (quarantine === undefined) return null;
@@ -144,18 +172,18 @@ function QuarantineChecklistContent(props: {
           </ul>
         </QuarantineSection>
       ) : null}
-      {quarantine.requested_brain_write_node_ids.length > 0 ? (
-        <QuarantineSection testId="quarantine-brain-write-section" title={t('flows.import.brainWrite')} count={quarantine.requested_brain_write_node_ids.length} hint={t('flows.import.brainWriteHint')}>
+      {quarantine.requested_write_switch_node_ids.length > 0 ? (
+        <QuarantineSection testId="quarantine-write-switches-section" title={t('flows.import.writeSwitches')} count={quarantine.requested_write_switch_node_ids.length} hint={t('flows.import.writeSwitchesHint')}>
           <ul className="space-y-1.5">
-            {quarantine.requested_brain_write_node_ids.map((nodeId) => {
-              const granted = review.brainWriteGrants[nodeId] === true;
+            {quarantine.requested_write_switch_node_ids.map((nodeId) => {
+              const approved = review.writeSwitchApprovals[nodeId] === true;
               return (
                 <li key={nodeId} className="rounded-md border border-border bg-muted/40 px-3 py-2">
                   <label className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground">
-                    <input type="checkbox" data-testid={`quarantine-brain-write-checkbox-${nodeId}`} checked={granted} onChange={(e): void => { onToggleBrainWrite(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring" />
+                    <input type="checkbox" data-testid={`quarantine-write-switch-checkbox-${nodeId}`} checked={approved} onChange={(e): void => { onToggleWriteSwitches(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring" />
                     <span className="font-medium">{getNodeLabel(review.result.flow, nodeId)}</span>
                     <code className="font-mono text-[11px] text-muted-foreground">{nodeId}</code>
-                    <Badge tone={granted ? 'success' : 'neutral'}>{t(granted ? 'flows.import.brainWriteOn' : 'flows.import.brainWriteOff')}</Badge>
+                    <Badge tone={approved ? 'success' : 'neutral'}>{t(approved ? 'flows.import.writeSwitchesOn' : 'flows.import.writeSwitchesOff')}</Badge>
                   </label>
                 </li>
               );
@@ -212,7 +240,7 @@ function BundleReviewContent(props: { readonly result: BundledFlowImportResponse
     </ul>
   );
   const code = itemsOf((q) => q.unreviewed_code_node_ids);
-  const brainWrite = itemsOf((q) => q.requested_brain_write_node_ids);
+  const writeSwitches = itemsOf((q) => q.requested_write_switch_node_ids);
   const unique = (pick: (q: ImportQuarantineReport) => readonly string[]): readonly string[] => [...new Set(flows.flatMap((entry) => pick(entry.quarantine)))];
   return (
     <div data-testid="flow-import-bundle-review" className="space-y-4">
@@ -231,8 +259,8 @@ function BundleReviewContent(props: { readonly result: BundledFlowImportResponse
       {code.length > 0 ? (
         <QuarantineSection testId="quarantine-unreviewed-code-section" title={t('flows.import.codeNodes')} count={code.length}>{nodeList(code, t('flows.import.disabled'))}</QuarantineSection>
       ) : null}
-      {brainWrite.length > 0 ? (
-        <QuarantineSection testId="quarantine-brain-write-section" title={t('flows.import.brainWrite')} count={brainWrite.length} hint={t('flows.import.brainWriteBundleHint')}>{nodeList(brainWrite, t('flows.import.brainWriteOff'))}</QuarantineSection>
+      {writeSwitches.length > 0 ? (
+        <QuarantineSection testId="quarantine-write-switches-section" title={t('flows.import.writeSwitches')} count={writeSwitches.length} hint={t('flows.import.writeSwitchesBundleHint')}>{nodeList(writeSwitches, t('flows.import.writeSwitchesOff'))}</QuarantineSection>
       ) : null}
       <NameSections envNames={unique((q) => q.required_env_names)} agentNames={unique((q) => q.unresolved_agent_names ?? [])} />
     </div>
@@ -301,7 +329,7 @@ export function FlowImportModal(
     onImportValidatedFlow,
     harnessClient,
     onOpenFlowInEditor,
-    onGrantBrainWrite,
+    onApproveWriteSwitches,
     onImportFlowBundle,
   } = props;
 
@@ -447,7 +475,7 @@ export function FlowImportModal(
         ?? (importResult.flow.name !== resolvedConfig.name ? resolvedConfig.name : undefined);
       const rename = renamedFrom !== undefined ? { from: renamedFrom, to: importResult.flow.name } : null;
       if (hasQuarantineItems(importResult.quarantine)) {
-        setQuarantineReview({ result: importResult, config: resolvedConfig, asTemplate, brainWriteGrants: {} });
+        setQuarantineReview({ result: importResult, config: resolvedConfig, asTemplate, writeSwitchApprovals: {} });
         setRenamed(rename);
       } else if (rename !== null) {
         setRenamed(rename);
@@ -470,7 +498,7 @@ export function FlowImportModal(
     if (quarantineReview === null) {
       return;
     }
-    const { flow, config } = applyBrainWriteGrants(quarantineReview);
+    const { flow, config } = applyWriteSwitchApprovals(quarantineReview);
     openFlow(flow, config, quarantineReview.asTemplate);
   };
 
@@ -525,11 +553,11 @@ export function FlowImportModal(
             <QuarantineChecklistContent
               review={quarantineReview}
               onJumpToEditor={handleJumpToEditor}
-              onToggleBrainWrite={(nodeId, checked): void => {
+              onToggleWriteSwitches={(nodeId, checked): void => {
                 setQuarantineReview((prev) =>
-                  prev === null ? null : { ...prev, brainWriteGrants: { ...prev.brainWriteGrants, [nodeId]: checked } },
+                  prev === null ? null : { ...prev, writeSwitchApprovals: { ...prev.writeSwitchApprovals, [nodeId]: checked } },
                 );
-                void onGrantBrainWrite?.(quarantineReview.result.flow, nodeId, checked);
+                void onApproveWriteSwitches?.(quarantineReview.result.flow, nodeId, checked);
               }}
             />
           ) : (

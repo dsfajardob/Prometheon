@@ -345,7 +345,28 @@ fn safe_defaults(kind: DefKind, raw: &str) -> String {
     if let Some(o) = v.as_object_mut() {
         match kind {
             DefKind::Agents => {
-                o.remove("brain_write");
+                if let Some(plugins) = o.get_mut("plugins").and_then(Value::as_object_mut) {
+                    for entry in plugins.values_mut() {
+                        if let Some(switches) =
+                            entry.get_mut("switches").and_then(Value::as_object_mut)
+                        {
+                            for v in switches.values_mut() {
+                                if v.as_bool() == Some(true) {
+                                    *v = Value::Bool(false);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(parsed) = serde_json::from_value::<flow_contracts::AgentConfigFile>(
+                    Value::Object(o.clone()),
+                ) {
+                    for (k, v) in &parsed.extra {
+                        if v.as_bool() == Some(true) {
+                            o.remove(k);
+                        }
+                    }
+                }
             }
             DefKind::Flows => {
                 o.insert("is_template".to_owned(), Value::Bool(true));

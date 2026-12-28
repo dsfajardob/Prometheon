@@ -1387,6 +1387,8 @@ async fn code_nodes_and_their_test_runs_inherit_only_their_basics_and_what_they_
         settings: Default::default(),
         defaulted_keys: Vec::new(),
         forced_safe_keys: Vec::new(),
+        switches: Default::default(),
+        forced_safe_switches: Vec::new(),
     };
     let on = RunPlugin {
         plugin,

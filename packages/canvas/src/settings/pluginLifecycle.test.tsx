@@ -14,7 +14,7 @@ const EMPTY: PluginTrustReview = { runs: [], reads_env: [], writes: [], network_
 const FULL: PluginTrustReview = {
   runs: ['node server.js'], script_files: ['bin/index.sh'], host_module: 'graph_index', ui_module: 'graph_view',
   tools: ['action:sync->sync_notes', 'host_listener:->on_host_event'], definition_files: ['agents/note-taker.json'], reads_env: ['EMBED_URL'],
-  writes: ['.prometheon/plugins/notes'], network_hosts: ['embed.test'], uses_grants: ['brain_write', 'runs.start', 'records.read', 'definitions.propose'],
+  writes: ['.prometheon/plugins/notes'], network_hosts: ['embed.test'], uses_grants: ['save_notes', 'runs.start', 'records.read', 'definitions.propose'],
   permission_settings: [{ label: 'write_notes', value: 'false' }], spends_quota: true,
 };
 const manifest = (id: string, extra: Partial<PrometheonPluginManifest> = {}): PrometheonPluginManifest => ({ schema_version: 2, plugin_id: id, name: `Plugin ${id}`, version: '1.0.0', description: 't', capabilities: [], env_names: [], settings_schema: [], ...extra });
@@ -91,7 +91,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     const review = reviewEl.textContent;
     for (const s of ['It runs these commands:node server.js', 'scripts and programs:bin/index.sh', 'module built into the app:graph_index', 'screens built into the app from:graph_view',
       'call these tools:action:sync->sync_notes', 'runs or proposals change:on_host_event', 'session templates:agents/note-taker.json', 'never their values):EMBED_URL', 'It writes to:.prometheon/plugins/notes',
-      'contacts these hosts:embed.test', 'app grants:brain_write', 'safe value:write_notes = false', 'spend your CLI quota.']) expect(review).toContain(s);
+      'contacts these hosts:embed.test', 'app grants:save_notes', 'safe value:write_notes = false', 'spend your CLI quota.']) expect(review).toContain(s);
     expect(client.preview).toHaveBeenCalledWith(source);
     expect(client.install).not.toHaveBeenCalled();
     expect(FORBIDDEN_CLASSES.test(screen.getByTestId('plugins-dialog').outerHTML)).toBe(false);

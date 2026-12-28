@@ -739,12 +739,11 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
   });
 
-  it('keeps fallbacks, plugins, loop_guard, brain_write, context_mode, env_names and sort_index through AgentsTab import and Export .json', async () => {
+  it('keeps fallbacks, plugins (with switches), loop_guard, context_mode, env_names and sort_index through AgentsTab import and Export .json', async () => {
     const richFields = {
       fallbacks: [{ harness_id: 'Codex', model: 'gpt-5.4', effort: 'low' }],
-      plugins: { plg_notes: { enabled: false, settings: { depth: 2 }, context_providers: ['recent'] } },
+      plugins: { plg_notes: { enabled: false, settings: { depth: 2 }, context_providers: ['recent'], switches: { save_notes: true } } },
       loop_guard: { enabled: false, repeat_threshold: 4 },
-      brain_write: true,
       context_mode: 'resume' as const,
       env_names: ['HOME'],
       sort_index: 5,

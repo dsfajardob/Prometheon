@@ -1059,8 +1059,6 @@ function parseAgentUiMetadata(
     archived: expectBoolean(rec['archived'], `${field}.archived`),
     icon_glyph: expectNullableString(rec['icon_glyph'], `${field}.icon_glyph`),
     icon_color: expectNullableString(rec['icon_color'], `${field}.icon_color`),
-    brain_write: expectBoolean(rec['brain_write'], `${field}.brain_write`),
-    ...(typeof rec['knowledge_enabled'] === 'boolean' ? { knowledge_enabled: rec['knowledge_enabled'] } : {}),
     stop_on_repeat: expectBoolean(
       rec['stop_on_repeat'],
       `${field}.stop_on_repeat`,

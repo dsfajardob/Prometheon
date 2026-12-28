@@ -108,7 +108,7 @@ fn portable_flow_json(
     flow_id: &str,
     is_template: bool,
     agent_ref: Value,
-    brain_write: bool,
+    write_switch: bool,
 ) -> Value {
     json!({
         "schema_version": 1,
@@ -196,7 +196,7 @@ fn portable_flow_json(
                 "interaction": "OutputHandoff"
             }
         ],
-        "__brain_write_marker": brain_write
+        "__write_switch_marker": write_switch
     })
 }
 
@@ -442,7 +442,7 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
     );
     secret_flow
         .as_object_mut()
-        .map(|m| m.remove("__brain_write_marker"));
+        .map(|m| m.remove("__write_switch_marker"));
     let (sec_st, _): (_, Value) = send_json(
         &daemon,
         Method::POST,
@@ -453,8 +453,8 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
     assert_eq!(sec_st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // 2. Import with ?include_quarantine=true: resolves agent by case-insensitive agent_name,
-    //    tracks unresolved agent names, forces code reviewed=false & brain_write=false, strips
-    //    env_names to bare names, checks env presence as booleans only, and writes v1 history.
+    //    tracks unresolved agent names, forces code reviewed=false & plugin write switches=false,
+    //    strips env_names to bare names, checks env presence as booleans only, and writes v1 history.
     let mut payload = portable_flow_json(
         "flw_imported_quarantine",
         false,
@@ -466,18 +466,18 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
             "turn_id": "step_1",
             "position": { "x": 340.0, "y": 160.0 },
             "overrides": {
-                "brain_write": true,
+                "plugins": { "notes": { "switches": { "save_notes": true } } },
                 "env_names": ["PATH=ignored_val", "PROMETHEON_MISSING_AGENT_ENV_XYZ"]
             },
             "override_patch": {
-                "brain_write": true
+                "plugins": { "notes": { "switches": { "save_notes": true } } }
             }
         }),
         true,
     );
     payload
         .as_object_mut()
-        .map(|m| m.remove("__brain_write_marker"));
+        .map(|m| m.remove("__write_switch_marker"));
     if let Some(agents) = payload.get_mut("agents").and_then(Value::as_array_mut) {
         agents.push(json!({
             "node_id": "agent-2",
@@ -512,7 +512,7 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
     let imported: ImportFlowResponse = serde_json::from_slice(&imp_bytes)?;
     assert_eq!(imported.flow.id, FlowId::from("flw_imported_quarantine"));
 
-    // Agent 1 resolved by case-insensitive agent_name to local_agent.id and brain_write forced false.
+    // Agent 1 resolved by case-insensitive agent_name to local_agent.id and switch forced false.
     let node_1 = imported
         .flow
         .nodes
@@ -527,8 +527,15 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
     else {
         return Err(format!("expected Agent node, got {:?}", node_1.kind).into());
     };
+    let switch_of = |ov: Option<&flow_contracts::AgentOverride>| {
+        ov.and_then(|o| o.plugins.as_ref())
+            .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+            .and_then(|p| p.switches.as_ref())
+            .and_then(|s| s.0.get("save_notes"))
+            .copied()
+    };
     assert_eq!(agent_id.as_ref(), Some(&local_agent.id));
-    assert_eq!(overrides.as_ref().and_then(|o| o.brain_write), Some(false));
+    assert_eq!(switch_of(overrides.as_ref()), Some(false));
     assert_eq!(
         overrides.as_ref().and_then(|o| o.env_names.clone()),
         Some(vec![
@@ -537,11 +544,12 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
         ])
     );
     assert_eq!(
-        node_1
-            .ui_meta
-            .as_ref()
-            .and_then(|m| m.override_patch.as_ref())
-            .and_then(|p| p.brain_write),
+        switch_of(
+            node_1
+                .ui_meta
+                .as_ref()
+                .and_then(|m| m.override_patch.as_ref())
+        ),
         Some(false)
     );
 
@@ -587,7 +595,7 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
         vec![flow_contracts::NodeId::from("code-1")]
     );
     assert_eq!(
-        imported.quarantine.requested_brain_write_node_ids,
+        imported.quarantine.requested_write_switch_node_ids,
         vec![flow_contracts::NodeId::from("agent-1")]
     );
     assert_eq!(
@@ -632,7 +640,7 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
     assert_eq!(v1_st, StatusCode::OK);
     assert_eq!(v1.definition["code_nodes"][0]["reviewed"], json!(false));
     assert_eq!(
-        v1.definition["agents"][0]["overrides"]["brain_write"],
+        v1.definition["agents"][0]["overrides"]["plugins"]["notes"]["switches"]["save_notes"],
         json!(false)
     );
 
@@ -646,13 +654,13 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
             "label": "portable reviewer",
             "turn_id": "step_1",
             "position": { "x": 340.0, "y": 160.0 },
-            "overrides": { "brain_write": true }
+            "overrides": { "plugins": { "notes": { "switches": { "save_notes": true } } } }
         }),
         true,
     );
     default_payload
         .as_object_mut()
-        .map(|m| m.remove("__brain_write_marker"));
+        .map(|m| m.remove("__write_switch_marker"));
     let (def_st, def_graph): (_, FlowGraph) = send_json(
         &daemon,
         Method::POST,
@@ -676,7 +684,7 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
         return Err(format!("expected Agent node, got {:?}", def_agent.kind).into());
     };
     assert_eq!(agent_id.as_ref(), Some(&local_agent.id));
-    assert_eq!(overrides.as_ref().and_then(|o| o.brain_write), Some(false));
+    assert_eq!(switch_of(overrides.as_ref()), Some(false));
 
     // 4. Template import also applies quarantine and returns ImportFlowResponse with ?include_quarantine=true.
     let mut tpl_payload = portable_flow_json(
@@ -687,13 +695,13 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
             "label": "PORTABLE REVIEWER",
             "turn_id": "step_1",
             "position": { "x": 340.0, "y": 160.0 },
-            "overrides": { "brain_write": true }
+            "overrides": { "plugins": { "notes": { "switches": { "save_notes": true } } } }
         }),
         true,
     );
     tpl_payload
         .as_object_mut()
-        .map(|m| m.remove("__brain_write_marker"));
+        .map(|m| m.remove("__write_switch_marker"));
     let (tpl_st, tpl_resp): (_, ImportFlowResponse) = send_json(
         &daemon,
         Method::POST,
@@ -711,7 +719,7 @@ async fn import_resolves_agent_names_enforces_quarantine_checks_env_presence_and
     assert!(
         tpl_resp
             .quarantine
-            .requested_brain_write_node_ids
+            .requested_write_switch_node_ids
             .contains(&flow_contracts::NodeId::from("agent-1"))
     );
 

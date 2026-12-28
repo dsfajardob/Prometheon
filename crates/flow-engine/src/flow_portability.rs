@@ -401,12 +401,37 @@ fn is_unsafe_cli_token(raw: &str) -> bool {
 
 fn sanitize_override_common(
     ov: &mut AgentOverride,
-    force_brain_write_false: bool,
+    force_switches_false: bool,
     env_sink: Option<&mut BTreeSet<String>>,
 ) -> bool {
-    let requested_brain_write = ov.brain_write == Some(true);
-    if force_brain_write_false && ov.brain_write.is_some() {
-        ov.brain_write = Some(false);
+    let mut requested_switch = false;
+    if let Some(ref mut plugins) = ov.plugins {
+        for p in plugins.values_mut() {
+            if let Some(ref mut switches) = p.switches {
+                for val in switches.0.values_mut() {
+                    if *val {
+                        requested_switch = true;
+                        if force_switches_false {
+                            *val = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let legacy_true_keys: Vec<String> = ov
+        .legacy_fields
+        .iter()
+        .filter(|(_, v)| v.as_bool() == Some(true))
+        .map(|(k, _)| k.clone())
+        .collect();
+    if !legacy_true_keys.is_empty() {
+        requested_switch = true;
+        if force_switches_false {
+            for k in legacy_true_keys {
+                ov.legacy_fields.remove(&k);
+            }
+        }
     }
     if ov.model.as_deref().is_some_and(is_unsafe_cli_token) {
         ov.model = None;
@@ -430,7 +455,7 @@ fn sanitize_override_common(
         }
         *env_names = cleaned;
     }
-    requested_brain_write
+    requested_switch
 }
 
 /// Prepares a [`FlowConfigFile`] for portable export by stripping `=VALUE` suffixes from
@@ -532,15 +557,15 @@ fn push_unique_node_id(list: &mut Vec<NodeId>, node_id: &NodeId) {
 }
 
 /// Quarantines an imported [`FlowConfigFile`] by forcing all `code_nodes` to `reviewed = false`,
-/// forcing `brain_write` permissions to `false`, stripping `=VALUE` from `env_names`, and
-/// reporting unreviewed code nodes, `brain_write` requests, and deduplicated required env names.
+/// forcing plugin write switches to `false`, stripping `=VALUE` from `env_names`, and
+/// reporting unreviewed code nodes, switch requests, and deduplicated required env names.
 #[must_use]
 pub fn quarantine_imported_flow(
     config: &FlowConfigFile,
 ) -> (FlowConfigFile, ImportQuarantineReport) {
     let mut sanitized = config.clone();
     let mut unreviewed_code_node_ids = Vec::new();
-    let mut requested_brain_write_node_ids = Vec::new();
+    let mut requested_write_switch_node_ids = Vec::new();
     let mut required_env_set = BTreeSet::new();
 
     for code in sanitized.code_nodes.iter_mut().flatten() {
@@ -561,13 +586,13 @@ pub fn quarantine_imported_flow(
             requested |= sanitize_override_common(ov, true, Some(&mut required_env_set));
         }
         if requested {
-            push_unique_node_id(&mut requested_brain_write_node_ids, &agent.node_id);
+            push_unique_node_id(&mut requested_write_switch_node_ids, &agent.node_id);
         }
     }
 
     let report = ImportQuarantineReport {
         unreviewed_code_node_ids,
-        requested_brain_write_node_ids,
+        requested_write_switch_node_ids,
         required_env_names: required_env_set.into_iter().collect(),
         unresolved_agent_names: None,
         missing_env_names: None,
@@ -580,7 +605,7 @@ pub fn quarantine_imported_flow(
 pub fn quarantine_imported_graph(graph: &FlowGraph) -> (FlowGraph, ImportQuarantineReport) {
     let mut sanitized = graph.clone();
     let mut unreviewed_code_node_ids = Vec::new();
-    let mut requested_brain_write_node_ids = Vec::new();
+    let mut requested_write_switch_node_ids = Vec::new();
     let mut required_env_set = BTreeSet::new();
 
     for node in &mut sanitized.nodes {
@@ -609,7 +634,7 @@ pub fn quarantine_imported_graph(graph: &FlowGraph) -> (FlowGraph, ImportQuarant
                     requested |= sanitize_override_common(patch, true, Some(&mut required_env_set));
                 }
                 if requested {
-                    push_unique_node_id(&mut requested_brain_write_node_ids, &node_id);
+                    push_unique_node_id(&mut requested_write_switch_node_ids, &node_id);
                 }
             }
             NodeKind::Start {}
@@ -622,15 +647,15 @@ pub fn quarantine_imported_graph(graph: &FlowGraph) -> (FlowGraph, ImportQuarant
         }
     }
 
-    if !requested_brain_write_node_ids.is_empty() {
+    if !requested_write_switch_node_ids.is_empty() {
         sanitized
             .ui_meta
             .get_or_insert_with(Default::default)
-            .requested_brain_write_node_ids = Some(requested_brain_write_node_ids.clone());
+            .unapproved_write_switch_node_ids = Some(requested_write_switch_node_ids.clone());
     }
     let report = ImportQuarantineReport {
         unreviewed_code_node_ids,
-        requested_brain_write_node_ids,
+        requested_write_switch_node_ids,
         required_env_names: required_env_set.into_iter().collect(),
         unresolved_agent_names: None,
         missing_env_names: None,
@@ -796,7 +821,22 @@ mod tests {
     }
 
     #[test]
-    fn quarantine_imported_flow_resets_code_review_and_brain_write_and_reports_env() {
+    fn quarantine_imported_flow_resets_code_review_and_plugin_switches_and_reports_env() {
+        use flow_contracts::{PluginAgentSwitchValues, PluginId, PluginOverride};
+        use std::collections::BTreeMap;
+
+        let switch_on = || {
+            Some(BTreeMap::from([(
+                PluginId::new("notes"),
+                PluginOverride {
+                    switches: Some(PluginAgentSwitchValues(BTreeMap::from([(
+                        "save_notes".to_owned(),
+                        true,
+                    )]))),
+                    ..PluginOverride::default()
+                },
+            )]))
+        };
         let mut config = minimal_flow_config();
         config.agents.push(FlowAgentBindingDef {
             node_id: NodeId::from("agent-writer"),
@@ -811,12 +851,12 @@ mod tests {
             output_globs: None,
             position: NodePosition { x: 100.0, y: 100.0 },
             overrides: Some(AgentOverride {
-                brain_write: Some(true),
+                plugins: switch_on(),
                 env_names: Some(vec!["Z_KEY=secret".to_owned(), "A_KEY".to_owned()]),
                 ..Default::default()
             }),
             override_patch: Some(AgentOverride {
-                brain_write: Some(true),
+                plugins: switch_on(),
                 env_names: Some(vec!["A_KEY=dup".to_owned()]),
                 ..Default::default()
             }),
@@ -848,18 +888,19 @@ mod tests {
             quarantined.code_nodes.as_ref().map(|c| c[0].reviewed),
             Some(false)
         );
+        let switch_val = |ov: Option<&AgentOverride>| {
+            ov.and_then(|o| o.plugins.as_ref())
+                .and_then(|m| m.get(&PluginId::new("notes")))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes"))
+                .copied()
+        };
         assert_eq!(
-            quarantined.agents[0]
-                .overrides
-                .as_ref()
-                .and_then(|o| o.brain_write),
+            switch_val(quarantined.agents[0].overrides.as_ref()),
             Some(false)
         );
         assert_eq!(
-            quarantined.agents[0]
-                .override_patch
-                .as_ref()
-                .and_then(|o| o.brain_write),
+            switch_val(quarantined.agents[0].override_patch.as_ref()),
             Some(false)
         );
         assert_eq!(
@@ -867,7 +908,7 @@ mod tests {
             vec![NodeId::from("code-1")]
         );
         assert_eq!(
-            report.requested_brain_write_node_ids,
+            report.requested_write_switch_node_ids,
             vec![NodeId::from("agent-writer")]
         );
         assert_eq!(

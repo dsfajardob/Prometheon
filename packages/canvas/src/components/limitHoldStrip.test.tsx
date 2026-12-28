@@ -31,7 +31,7 @@ const agent = (id: string, provider: string, fallbacks: FallbackEntry[] = []): A
   id, project_id: null, name: `Agent ${id}`, role: 'Works', avatar_cas_hash: null,
   runtime: { runtime_kind: 'cli_harness', provider, model: 'held-m', system_prompt: '', main_prompt: 'Do it', tools: { read: true, edit: true, shell: false, web: false, library_item_ids: [] } },
   output_contract: { kind: 'any' }, budgets: { timeout_secs: 60, max_turns: null, max_consults: null },
-  ui_meta: { category: 'Dev', archived: false, brain_write: false, stop_on_repeat: true, fallback_models: [], fallback_when_judging: false, quota_windows: [], fallbacks },
+  ui_meta: { category: 'Dev', archived: false, stop_on_repeat: true, fallback_models: [], fallback_when_judging: false, quota_windows: [], fallbacks },
   created_at_utc_ms: 1, updated_at_utc_ms: 1,
 });
 const HOLD: LimitHoldSummary = {

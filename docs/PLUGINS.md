@@ -305,13 +305,11 @@ Some plugins need one yes-or-no answer per agent: may this agent write notes, do
 
 A plugin declares at most 8 switches. While the plugin is on, the host:
 
-- draws each switch in the agent editor, and lets a flow step, a project and a session change it, like any agent setting (the most specific one wins);
+- draws each switch in the agent editor, and lets a flow step, a project and a session change it, like any agent setting (the most specific one wins), stored in `PluginOverride::switches` (`plugins.<plugin_id>.switches.<switch_id>`);
 - hands the result to the plugin's server as `PROMETHEON_AGENT_SWITCHES_JSON`, one object from switch id to `true` or `false`, holding only this plugin's switches;
-- keeps or cuts the parts of the plugin's skill text marked with a switch's id.
+- keeps or cuts the parts of the plugin's skill text wrapped in `<!-- prometheon:switch:<id> -->` … `<!-- /prometheon:switch:<id> -->` (and still reads legacy `<!-- prometheon:grant:<id> -->` … `<!-- /prometheon:grant:<id> -->` markers).
 
 What a switch means is the plugin's business. The host stores and delivers a boolean and nothing more. A switch is not a host grant: it asks nothing of the host, and the user sets it per agent, not per plugin.
-
-> **Not built yet.** Today the two switches still have their own fields on agents (`brain_write`, `knowledge_enabled`), and reach a plugin that names them in `uses_grants` as `PROMETHEON_PLUGIN_GRANTS_JSON`. The move to declared switches is a task of its own.
 
 ## 7. The Host API (host API 2, D-093)
 

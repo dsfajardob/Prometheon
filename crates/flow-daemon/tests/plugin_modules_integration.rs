@@ -292,6 +292,8 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
             settings: Default::default(),
             defaulted_keys: Vec::new(),
             forced_safe_keys: Vec::new(),
+            switches: Default::default(),
+            forced_safe_switches: Vec::new(),
         },
         source_id: LibrarySourceId::new(source_id),
     };

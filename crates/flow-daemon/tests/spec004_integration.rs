@@ -569,8 +569,6 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         archived: false,
         icon_glyph: Some("cpu".to_owned()),
         icon_color: Some("#10b981".to_owned()),
-        brain_write: false,
-        knowledge_enabled: None,
         stop_on_repeat: true,
         fallback_models: vec!["claude-opus-4-6".to_owned()],
         fallback_when_judging: false,
@@ -587,6 +585,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         plugins: None,
         source_plugin_id: None,
         coordinator_commands: None,
+        legacy_fields: Default::default(),
     };
 
     let create_req = CreateAgentProfileRequest {
@@ -1638,7 +1637,6 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
             budgets: old_raw.budgets.clone(),
             ui_meta: Some(AgentUiMetadata {
                 archived: true,
-                brain_write: true,
                 quota_windows: quota.clone(),
                 ..AgentUiMetadata::default()
             }),
@@ -1697,7 +1695,7 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
     .await?;
     assert_eq!(agent_main_prompt(&got_arch), Some("ARCHIVED_EDITED_V2"));
     let got_meta = got_arch.ui_meta.ok_or("missing ui_meta")?;
-    assert!(got_meta.archived && got_meta.brain_write);
+    assert!(got_meta.archived);
     assert_eq!(got_meta.quota_windows, quota);
 
     d2.shutdown().await;

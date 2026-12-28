@@ -281,7 +281,7 @@ fn free_name(name: &str, taken: &mut BTreeSet<String>) -> String {
 
 /// Checks `raw`, a `FlowTreeBundle` as it arrived, as its TypeScript twin does and in its
 /// sentences (no credential anywhere, every flow a valid flow file), and plans its write: each
-/// flow quarantined (`quarantine_imported_flow`: code not reviewed, no `brain_write`); one whose
+/// flow quarantined (`quarantine_imported_flow`: code not reviewed, no write switches); one whose
 /// id is in `taken_ids` under a new `flw_<ulid>`, one whose name is in `taken_names` (case
 /// ignored) under the first free "Name 2", "Name 3"…; the flow steps of the bundle that run a
 /// flow with a new id run it under that id.
@@ -641,7 +641,8 @@ mod tests {
         let mut art = raw("art", &["outside"]);
         art["name"] = json!("Art");
         art["agents"] = json!([{ "node_id": "writer", "label": "Writer", "agent_id": "agt_writer",
-            "turn_id": "make", "position": { "x": 100, "y": 0 }, "overrides": { "brain_write": true } }]);
+            "turn_id": "make", "position": { "x": 100, "y": 0 },
+            "overrides": { "plugins": { "notes": { "switches": { "save_notes": true } } } } }]);
         art["code_nodes"] = json!([{ "node_id": "shape", "label": "Shape", "language": "Shell",
             "script": "echo hi", "output_kind": "Text", "reviewed": true, "turn_id": "make",
             "position": { "x": 200, "y": 0 } }]);
@@ -692,15 +693,19 @@ mod tests {
             vec![flow_contracts::NodeId::from("shape")]
         );
         assert_eq!(
-            quarantine.requested_brain_write_node_ids,
+            quarantine.requested_write_switch_node_ids,
             vec![flow_contracts::NodeId::from("writer")]
         );
         let code = art.config.code_nodes.iter().flatten().map(|c| c.reviewed);
-        let agents = art
-            .config
-            .agents
-            .iter()
-            .map(|a| a.overrides.as_ref().and_then(|o| o.brain_write));
+        let agents = art.config.agents.iter().map(|a| {
+            a.overrides
+                .as_ref()
+                .and_then(|o| o.plugins.as_ref())
+                .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes"))
+                .copied()
+        });
         assert_eq!(
             (code.collect::<Vec<_>>(), agents.collect::<Vec<_>>()),
             (vec![false], vec![Some(false)])

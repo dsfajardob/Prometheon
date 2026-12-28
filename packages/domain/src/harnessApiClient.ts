@@ -2,6 +2,7 @@ import type {
   AgentConfigFile,
   AgentConfigFileDocument,
   AgentId,
+  AgentOverride,
   AgentProfile,
   ArchiveFlowResponse,
   BundledFlowImportResponse,
@@ -533,8 +534,6 @@ export function parseAgentConfigFile(
     ...(rec['context_mode'] !== undefined ? { context_mode: parseContextMode(rec['context_mode'], `${field}.context_mode`) } : {}),
     ...(rec['env_names'] !== undefined ? { env_names: orNull(rec['env_names'], `${field}.env_names`, expectStringArray) } : {}),
     ...(rec['sort_index'] !== undefined ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) } : {}),
-    ...(rec['brain_write'] !== undefined ? { brain_write: orNull(rec['brain_write'], `${field}.brain_write`, expectBoolean) } : {}),
-    ...(rec['knowledge_enabled'] !== undefined ? { knowledge_enabled: orNull(rec['knowledge_enabled'], `${field}.knowledge_enabled`, expectBoolean) } : {}),
     ...(rec['runtime_kind'] !== undefined ? { runtime_kind: expectNullableString(rec['runtime_kind'], `${field}.runtime_kind`) } : {}),
     ...(rec['source_path'] !== undefined ? { source_path: expectNullableString(rec['source_path'], `${field}.source_path`) } : {}),
     ...(rec['approved_hash'] !== undefined ? { approved_hash: expectNullableString(rec['approved_hash'], `${field}.approved_hash`) } : {}),
@@ -1188,7 +1187,7 @@ export function deriveQuarantineReportFromFlowConfig(
   knownAgents?: readonly AgentProfile[],
 ): ImportQuarantineReport {
   const unreviewedCodeNodeIds: NodeId[] = [];
-  const requestedBrainWriteNodeIds: NodeId[] = [];
+  const requestedWriteSwitchNodeIds: NodeId[] = [];
   const requiredEnvNames: string[] = [];
   const seenEnv = new Set<string>();
   const agentById = new Map<AgentId, AgentProfile>((knownAgents ?? []).map((a) => [a.id, a]));
@@ -1196,10 +1195,12 @@ export function deriveQuarantineReportFromFlowConfig(
     const p = agentId != null ? agentById.get(agentId) : undefined;
     return p?.runtime.runtime_kind === 'custom_program' && (!p.runtime.enabled || p.runtime.approved_hash == null);
   };
+  const hasEnabledSwitch = (ov: AgentOverride | null | undefined): boolean =>
+    Object.values(ov?.plugins ?? {}).some((p) => Object.values(p.switches ?? {}).some(Boolean));
   for (const agent of config.agents) {
     if (isUnreviewedCustom(agent.agent_id)) unreviewedCodeNodeIds.push(agent.node_id);
-    if (agent.overrides?.brain_write === true || agent.override_patch?.brain_write === true) {
-      requestedBrainWriteNodeIds.push(agent.node_id);
+    if (hasEnabledSwitch(agent.overrides) || hasEnabledSwitch(agent.override_patch)) {
+      requestedWriteSwitchNodeIds.push(agent.node_id);
     }
     for (const rawName of [...(agent.overrides?.env_names ?? []), ...(agent.override_patch?.env_names ?? [])]) {
       const trimmed = rawName.trim();
@@ -1216,7 +1217,7 @@ export function deriveQuarantineReportFromFlowConfig(
   }
   return {
     unreviewed_code_node_ids: unreviewedCodeNodeIds,
-    requested_brain_write_node_ids: requestedBrainWriteNodeIds,
+    requested_write_switch_node_ids: requestedWriteSwitchNodeIds,
     required_env_names: requiredEnvNames,
   };
 }
@@ -1225,7 +1226,7 @@ export function hasQuarantineItems(report: ImportQuarantineReport | undefined): 
   if (report === undefined) return false;
   return (
     report.unreviewed_code_node_ids.length > 0 ||
-    report.requested_brain_write_node_ids.length > 0 ||
+    report.requested_write_switch_node_ids.length > 0 ||
     report.required_env_names.length > 0 ||
     (report.unresolved_agent_names?.length ?? 0) > 0
   );
@@ -1245,7 +1246,7 @@ function parseImportQuarantineReport(value: unknown, field: string): ImportQuara
   const rawUnresolved = rec['unresolved_agent_names'];
   return {
     unreviewed_code_node_ids: expectStringArray(rec['unreviewed_code_node_ids'], `${field}.unreviewed_code_node_ids`),
-    requested_brain_write_node_ids: expectStringArray(rec['requested_brain_write_node_ids'], `${field}.requested_brain_write_node_ids`),
+    requested_write_switch_node_ids: expectStringArray(rec['requested_write_switch_node_ids'], `${field}.requested_write_switch_node_ids`),
     required_env_names: expectStringArray(rec['required_env_names'], `${field}.required_env_names`),
     ...(rawUnresolved !== undefined && rawUnresolved !== null
       ? { unresolved_agent_names: expectStringArray(rawUnresolved, `${field}.unresolved_agent_names`) }

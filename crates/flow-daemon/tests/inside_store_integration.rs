@@ -354,7 +354,7 @@ async fn a_store_of_the_version_before_upgrades_and_its_rows_read_not_recorded()
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(db.pool())
         .await?;
-    assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+    assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
     assert_eq!(
         snapshot(db.pool().clone()).await?,
         before,

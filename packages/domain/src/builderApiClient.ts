@@ -69,7 +69,7 @@ export interface BuilderApiClient {
 }
 
 const MESSAGE_ROLES: readonly BuilderMessageRole[] = ['user', 'assistant', 'system'];
-const PERMISSION_KINDS: readonly BuilderPermissionKind[] = ['shell', 'edit', 'web', 'brain_write', 'code_node', 'custom_program'];
+const PERMISSION_KINDS: readonly BuilderPermissionKind[] = ['shell', 'edit', 'web', 'plugin_write_switch', 'code_node', 'custom_program'];
 
 function parseEnum<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
   for (const candidate of allowed) { if (value === candidate) return candidate; }

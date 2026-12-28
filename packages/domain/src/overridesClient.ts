@@ -121,8 +121,6 @@ function parseResolvedAgentSettings(value: unknown, field = 'ResolvedAgentSettin
     tools: parseToolPermissions(r['tools'], `${field}.tools`),
     sub_agents: expectBoolean(r['sub_agents'], `${field}.sub_agents`),
     library_item_ids: expectStringArray(r['library_item_ids'], `${field}.library_item_ids`),
-    knowledge_enabled: expectBoolean(r['knowledge_enabled'], `${field}.knowledge_enabled`),
-    brain_write: expectBoolean(r['brain_write'], `${field}.brain_write`),
     budgets: parseInvocationBudgets(r['budgets'], `${field}.budgets`),
     fallback_models: expectStringArray(r['fallback_models'], `${field}.fallback_models`),
     context_mode: parseRequiredContextMode(r['context_mode'], `${field}.context_mode`),

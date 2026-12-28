@@ -1,5 +1,10 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
+import {
+  clearPluginSwitch,
+  getPluginSwitchValue,
+  setPluginSwitch,
+} from '@prometheon/contracts';
 import type {
   AgentConfigFileDocument,
   AgentId,
@@ -16,6 +21,9 @@ import type {
   FallbackEntry,
   InvocationPreviewRequest,
   ModelCatalogOverridesFile,
+  PluginId,
+  PluginOverride,
+  PluginSwitchOption,
   PrepareCustomAgentResponse,
   ProjectId,
   RunHarnessCommandRequest,
@@ -188,53 +196,68 @@ function LoopGuardFields(props: {
   );
 }
 
-function AgentPluginGrantsSection(props: {
-  readonly showBrainWrite: boolean;
-  readonly showKnowledge: boolean;
-  readonly brainWrite: boolean;
-  readonly knowledgeEnabled: boolean;
+function AgentPluginSwitchesSection(props: {
+  readonly pluginSwitches: readonly PluginSwitchOption[];
+  readonly plugins: Readonly<Record<string, PluginOverride>> | undefined;
   readonly submitting: boolean;
-  readonly onChangeBrainWrite: (next: boolean) => void;
-  readonly onChangeKnowledgeEnabled: (next: boolean) => void;
+  readonly onChangeSwitch: (pluginId: PluginId, switchId: string, next: boolean) => void;
+  readonly onResetSwitch: (pluginId: PluginId, switchId: string) => void;
 }): ReactElement | null {
-  const { showBrainWrite, showKnowledge, brainWrite, knowledgeEnabled, submitting, onChangeBrainWrite, onChangeKnowledgeEnabled } = props;
+  const { pluginSwitches, plugins, submitting, onChangeSwitch, onResetSwitch } = props;
   const { t } = useI18n();
-  if (!showBrainWrite && !showKnowledge) return null;
+  if (pluginSwitches.length === 0) return null;
   const agentLayer = formatOverrideLayerLabel('agent');
-  const rows = [
-    ...(showBrainWrite ? [{
-      id: 'agent-brain-write-toggle', label: t('agentForm.brainWrite'), checked: brainWrite, isOverridden: brainWrite,
-      provTestId: 'agent-brain-write-provenance', resetTestId: 'agent-brain-write-reset',
-      onChange: onChangeBrainWrite, onReset: (): void => { onChangeBrainWrite(false); },
-    }] : []),
-    ...(showKnowledge ? [{
-      id: 'agent-knowledge-enabled-toggle', label: t('agentForm.knowledge'), checked: knowledgeEnabled, isOverridden: !knowledgeEnabled,
-      provTestId: 'agent-knowledge-enabled-provenance', resetTestId: 'agent-knowledge-enabled-reset',
-      onChange: onChangeKnowledgeEnabled, onReset: (): void => { onChangeKnowledgeEnabled(true); },
-    }] : []),
-  ];
   return (
-    <section data-testid="agent-plugin-grants-section" className="space-y-3">
+    <section data-testid="agent-plugin-switches-section" className="space-y-3">
       <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentForm.pluginPermissions')}</h2>
       <div className="flex flex-col gap-2">
-        {rows.map((row) => (
-          <div key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
-            <label htmlFor={row.id} className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground">
-              <input id={row.id} data-testid={row.id} type="checkbox" disabled={submitting} checked={row.checked}
-                onChange={(e): void => { row.onChange(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
-              />
-              <span className="font-medium text-foreground">{row.label}</span>
-            </label>
-            <div className="flex items-center gap-1.5">
-              <Badge variant="outline" testId={row.provTestId}>{row.isOverridden ? agentLayer : t('agentForm.default')}</Badge>
-              {row.isOverridden ? (
-                <Button type="button" variant="link" size="xs" disabled={submitting} testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-[11px]">
-                  <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
-                </Button>
-              ) : null}
+        {pluginSwitches.map(({ pluginId, switchDef }) => {
+          const explicit = getPluginSwitchValue(plugins, pluginId, switchDef.id);
+          const checked = explicit ?? (switchDef.default_on === true);
+          const isOverridden = explicit !== undefined;
+          const slug = `${pluginId}-${switchDef.id}`;
+          const inputId = `agent-switch-toggle-${slug}`;
+          return (
+            <div key={slug} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
+              <label htmlFor={inputId} className="flex cursor-pointer items-start gap-2.5 text-xs text-foreground">
+                <input
+                  id={inputId}
+                  data-testid={inputId}
+                  type="checkbox"
+                  disabled={submitting}
+                  checked={checked}
+                  onChange={(e): void => { onChangeSwitch(pluginId, switchDef.id, e.currentTarget.checked); }}
+                  className="mt-0.5 h-3.5 w-3.5 accent-primary"
+                />
+                <span className="flex flex-col">
+                  <span className="font-medium text-foreground">{switchDef.label}</span>
+                  {switchDef.description != null && switchDef.description.length > 0 ? (
+                    <span className="text-[11px] text-muted-foreground">{switchDef.description}</span>
+                  ) : null}
+                </span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <Badge variant="outline" testId={`agent-switch-provenance-${slug}`}>
+                  {isOverridden ? agentLayer : t('agentForm.default')}
+                </Badge>
+                {isOverridden ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    disabled={submitting}
+                    testId={`agent-switch-reset-${slug}`}
+                    onClick={(): void => { onResetSwitch(pluginId, switchDef.id); }}
+                    className="h-auto px-0 py-0 text-[11px]"
+                  >
+                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t('ui.setting.reset')}</span>
+                  </Button>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );
@@ -281,14 +304,8 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly catalog?: ModelCatalogOverridesFile | null | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
-  /** True while an enabled plugin declares the `brain_write` host grant. */
-  readonly showBrainWriteGrant?: boolean | undefined;
-  /** True while an enabled plugin declares the `knowledge_enabled` host grant. */
-  readonly showKnowledgeGrant?: boolean | undefined;
-  /** Controlled value for 'Project knowledge' (defaults to true). */
-  readonly knowledgeEnabled?: boolean | undefined;
-  /** Called when the user toggles or resets 'Project knowledge'. */
-  readonly onKnowledgeEnabledChange?: ((enabled: boolean) => void) | undefined;
+  /** Declared agent switches of currently enabled plugins. */
+  readonly pluginSwitches?: readonly PluginSwitchOption[] | undefined;
   /** The project the agent is opened in, for an asset worker's folders. */
   readonly assetFolderHost?: AssetFolderHost | undefined;
   readonly className?: string | undefined;
@@ -322,10 +339,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     catalog,
     librarySkills = [],
     mcpServers = [],
-    showBrainWriteGrant = false,
-    showKnowledgeGrant = false,
-    knowledgeEnabled: knowledgeEnabledProp,
-    onKnowledgeEnabledChange,
+    pluginSwitches = [],
     onLoadCustomCode,
     onEnableCustomAgent,
     onPrepareCustomAgent,
@@ -368,7 +382,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   const [localModelHint, setLocalModelHint] = useState<string>(() => initialLocalModelHint(initialAgent));
   const [loopGuard, setLoopGuard] = useState<LoopGuardDraft>(() => initialLoopGuard(initialAgent));
-  const [localKnowledgeEnabled, setLocalKnowledgeEnabled] = useState<boolean>(knowledgeEnabledProp ?? true);
 
   // Rich editor UI state
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
@@ -419,7 +432,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setLocalErrors({});
     setLocalModelHint(initialLocalModelHint(initialAgent));
     setLoopGuard(initialLoopGuard(initialAgent));
-    setLocalKnowledgeEnabled(knowledgeEnabledProp ?? true);
     setUploadingAvatar(false);
     setFallbacks(initialAgent?.ui_meta?.fallbacks ?? []);
     setHeldTestNotice(null);
@@ -977,18 +989,15 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         />
       </fieldset>
 
-      <AgentPluginGrantsSection
-        showBrainWrite={showBrainWriteGrant}
-        showKnowledge={showKnowledgeGrant && onKnowledgeEnabledChange !== undefined}
-        brainWrite={values.brainWrite}
-        knowledgeEnabled={knowledgeEnabledProp ?? localKnowledgeEnabled}
+      <AgentPluginSwitchesSection
+        pluginSwitches={pluginSwitches}
+        plugins={values.plugins}
         submitting={submitting}
-        onChangeBrainWrite={(next): void => {
-          setValues((prev) => ({ ...prev, brainWrite: next }));
+        onChangeSwitch={(pluginId, switchId, next): void => {
+          setValues((prev) => ({ ...prev, plugins: setPluginSwitch(prev.plugins, pluginId, switchId, next) }));
         }}
-        onChangeKnowledgeEnabled={(next): void => {
-          setLocalKnowledgeEnabled(next);
-          onKnowledgeEnabledChange?.(next);
+        onResetSwitch={(pluginId, switchId): void => {
+          setValues((prev) => ({ ...prev, plugins: clearPluginSwitch(prev.plugins, pluginId, switchId) }));
         }}
       />
 

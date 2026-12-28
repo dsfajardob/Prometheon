@@ -80,7 +80,7 @@ describe('Project run environment (1440x900)', () => {
   });
 
   it('does not offer an archived agent for names of its own', async () => {
-    const archived: AgentProfile = { ...agent('a2', 'Old helper', 'Codex'), ui_meta: { category: 'Dev', archived: true, brain_write: false, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [] } };
+    const archived: AgentProfile = { ...agent('a2', 'Old helper', 'Codex'), ui_meta: { category: 'Dev', archived: true, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [] } };
     useAgentRosterStore.setState({ agents: [agent('a1', 'Reviewer', 'Codex'), archived] });
     const { client } = fakeClient(respond({ strict_mode: false, pass: [], hold_back: [], agents: {}, check: null, preview: null, billing_opt_in: [] }));
     render(<ProjectEnvironmentPanel projectId="p1" client={client} />);

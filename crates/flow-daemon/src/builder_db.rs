@@ -739,7 +739,6 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
-            knowledge_enabled: None,
             definition_version: None,
             extra: Default::default(),
             plugins: None,
@@ -778,7 +777,6 @@ mod tests {
             context_mode: None,
             env_names: None,
             sort_index: None,
-            brain_write: None,
             runtime_kind: None,
             source_path: None,
             approved_hash: None,

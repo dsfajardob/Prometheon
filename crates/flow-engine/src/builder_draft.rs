@@ -259,7 +259,6 @@ pub fn draft_agent_to_provisional_profile(c: &AgentConfigFile, now: i64) -> Agen
     };
     let ui = AgentUiMetadata {
         category: c.category,
-        brain_write: c.brain_write.unwrap_or(false),
         stop_on_repeat: true,
         fallback_models: c.fallback_models.clone(),
         fallback_when_judging: c.fallback_when_judging,
@@ -268,6 +267,7 @@ pub fn draft_agent_to_provisional_profile(c: &AgentConfigFile, now: i64) -> Agen
         context_mode: c.context_mode,
         env_names: c.env_names.clone().or_else(|| c.declared_env_names.clone()),
         sort_index: c.sort_index,
+        plugins: c.plugins.clone(),
         ..AgentUiMetadata::default()
     };
     AgentProfile {
@@ -412,6 +412,37 @@ pub fn validate_builder_draft(
     }
 }
 
+fn has_enabled_plugin_switch(
+    plugins: Option<&BTreeMap<flow_contracts::PluginId, flow_contracts::PluginOverride>>,
+    legacy: &flow_contracts::UnknownKeys,
+) -> bool {
+    let in_plugins = plugins.into_iter().flatten().any(|(_, ov)| {
+        ov.switches
+            .as_ref()
+            .is_some_and(|s| s.0.values().any(|&v| v))
+    });
+    let in_legacy = legacy.values().any(|v| v.as_bool() == Some(true));
+    in_plugins || in_legacy
+}
+
+fn disable_plugin_switches(
+    plugins: Option<&mut BTreeMap<flow_contracts::PluginId, flow_contracts::PluginOverride>>,
+    legacy: &mut flow_contracts::UnknownKeys,
+) {
+    if let Some(map) = plugins {
+        for ov in map.values_mut() {
+            if let Some(switches) = &mut ov.switches {
+                for v in switches.0.values_mut() {
+                    if *v {
+                        *v = false;
+                    }
+                }
+            }
+        }
+    }
+    legacy.retain(|_, v| v.as_bool() != Some(true));
+}
+
 fn extract_perms(snap: &BuilderDraftSnapshot) -> Vec<BuilderProposedPermission> {
     use BuilderPermissionKind as P;
     let mut out = Vec::new();
@@ -420,7 +451,7 @@ fn extract_perms(snap: &BuilderDraftSnapshot) -> Vec<BuilderProposedPermission> 
             P::Shell => ("shell", "Run shell"),
             P::Edit => ("edit", "Edit files"),
             P::Web => ("web", "Web access"),
-            P::BrainWrite => ("brain_write", "Write brain"),
+            P::PluginWriteSwitch => ("plugin_write_switch", "Plugin write switch"),
             P::CodeNode => ("code_node", "Code check"),
             P::CustomProgram => ("custom_program", "Custom program"),
         };
@@ -456,7 +487,10 @@ fn extract_perms(snap: &BuilderDraftSnapshot) -> Vec<BuilderProposedPermission> 
             (a.config.tools.shell, P::Shell),
             (a.config.tools.edit, P::Edit),
             (a.config.tools.web, P::Web),
-            (a.config.brain_write == Some(true), P::BrainWrite),
+            (
+                has_enabled_plugin_switch(a.config.plugins.as_ref(), &a.config.extra),
+                P::PluginWriteSwitch,
+            ),
             (code, P::CodeNode),
             (cust, P::CustomProgram),
         ] {
@@ -476,7 +510,12 @@ fn extract_perms(snap: &BuilderDraftSnapshot) -> Vec<BuilderProposedPermission> 
                         add(ok, &pfx, t, pk);
                     }
                 }
-                add(ov.brain_write == Some(true), &pfx, t, P::BrainWrite);
+                add(
+                    has_enabled_plugin_switch(ov.plugins.as_ref(), &ov.legacy_fields),
+                    &pfx,
+                    t,
+                    P::PluginWriteSwitch,
+                );
             }
         }
     }
@@ -725,8 +764,10 @@ pub fn build_atomic_save_plan(
         }
         let (mut cfg, pfx) = (da.config.clone(), format!("agent:{}", da.agent_id));
         strip_tools(&mut cfg.tools, &pfx, &ok);
-        if cfg.brain_write == Some(true) && !ok.contains(format!("{pfx}:brain_write").as_str()) {
-            cfg.brain_write = Some(false);
+        if has_enabled_plugin_switch(cfg.plugins.as_ref(), &cfg.extra)
+            && !ok.contains(format!("{pfx}:plugin_write_switch").as_str())
+        {
+            disable_plugin_switches(cfg.plugins.as_mut(), &mut cfg.extra);
         }
         if !ok.contains(format!("{pfx}:code_node").as_str()) {
             if let OutputContract::Code { check_command } = &mut cfg.output_contract {
@@ -780,10 +821,10 @@ pub fn build_atomic_save_plan(
                 if let Some(t) = &mut ov.tools {
                     strip_tools(t, &pfx, &ok);
                 }
-                if ov.brain_write == Some(true)
-                    && !ok.contains(format!("{pfx}:brain_write").as_str())
+                if has_enabled_plugin_switch(ov.plugins.as_ref(), &ov.legacy_fields)
+                    && !ok.contains(format!("{pfx}:plugin_write_switch").as_str())
                 {
-                    ov.brain_write = Some(false);
+                    disable_plugin_switches(ov.plugins.as_mut(), &mut ov.legacy_fields);
                 }
             }
         }
@@ -861,10 +902,18 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
-            knowledge_enabled: None,
             definition_version: None,
             extra: Default::default(),
-            plugins: None,
+            plugins: Some(BTreeMap::from([(
+                flow_contracts::PluginId::new("notes"),
+                flow_contracts::PluginOverride {
+                    switches: Some(flow_contracts::PluginAgentSwitchValues(BTreeMap::from([(
+                        "save_notes".to_owned(),
+                        true,
+                    )]))),
+                    ..flow_contracts::PluginOverride::default()
+                },
+            )])),
             coordinator_commands: None,
             schema_version: 1,
             agent_id: AgentId::new(id),
@@ -902,7 +951,6 @@ mod tests {
             context_mode: None,
             env_names: None,
             sort_index: None,
-            brain_write: Some(true),
             runtime_kind: None,
             source_path: None,
             approved_hash: None,
@@ -1002,7 +1050,15 @@ mod tests {
                         web: false,
                         library_item_ids: Vec::new(),
                     }),
-                    brain_write: Some(true),
+                    plugins: Some(BTreeMap::from([(
+                        flow_contracts::PluginId::new("notes"),
+                        flow_contracts::PluginOverride {
+                            switches: Some(flow_contracts::PluginAgentSwitchValues(
+                                BTreeMap::from([("save_notes".to_owned(), true)]),
+                            )),
+                            ..flow_contracts::PluginOverride::default()
+                        },
+                    )])),
                     ..flow_contracts::AgentOverride::default()
                 }),
                 override_patch: None,
@@ -1351,7 +1407,7 @@ mod tests {
         assert!(kinds.contains(&BuilderPermissionKind::Shell));
         assert!(kinds.contains(&BuilderPermissionKind::Edit));
         assert!(kinds.contains(&BuilderPermissionKind::Web));
-        assert!(kinds.contains(&BuilderPermissionKind::BrainWrite));
+        assert!(kinds.contains(&BuilderPermissionKind::PluginWriteSwitch));
         assert!(kinds.contains(&BuilderPermissionKind::CodeNode));
         assert!(kinds.contains(&BuilderPermissionKind::CustomProgram));
         assert!(
@@ -1417,19 +1473,32 @@ mod tests {
                 && !saved_agent.config.tools.shell
                 && !saved_agent.config.tools.web
         );
-        assert_eq!(saved_agent.config.brain_write, Some(false));
+        assert_eq!(
+            saved_agent
+                .config
+                .plugins
+                .as_ref()
+                .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes")),
+            Some(&false)
+        );
         assert_eq!(
             saved_agent.config.output_contract,
             OutputContract::Code {
                 check_command: None
             }
         );
-        assert!(
+        assert_eq!(
             saved_agent
                 .profile
                 .ui_meta
                 .as_ref()
-                .is_some_and(|m| !m.brain_write)
+                .and_then(|m| m.plugins.as_ref())
+                .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes")),
+            Some(&false)
         );
 
         let saved_flow = &plan.flows[0];
@@ -1446,9 +1515,15 @@ mod tests {
             .iter()
             .find(|n| n.id.as_str() == "node-build")
             .ok_or("missing node-build")?;
-        assert!(
-            matches!(&graph_node.kind, flow_contracts::NodeKind::Agent { overrides: Some(ov), .. } if ov.tools.as_ref().is_some_and(|t| !t.shell) && ov.brain_write == Some(false))
-        );
+        assert!(matches!(
+            &graph_node.kind,
+            flow_contracts::NodeKind::Agent { overrides: Some(ov), .. }
+            if ov.tools.as_ref().is_some_and(|t| !t.shell)
+                && ov.plugins.as_ref()
+                    .and_then(|m| m.get(&flow_contracts::PluginId::new("notes")))
+                    .and_then(|p| p.switches.as_ref())
+                    .and_then(|s| s.0.get("save_notes")) == Some(&false)
+        ));
 
         let mut bad_draft = draft;
         bad_draft.current.agents[0].config.model.clear();

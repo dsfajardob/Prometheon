@@ -778,7 +778,7 @@ pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&Fl
         (None, Some(yolo)) => {
             graph.ui_meta = Some(FlowGraphUiMeta {
                 default_yolo: Some(yolo),
-                requested_brain_write_node_ids: None,
+                unapproved_write_switch_node_ids: None,
                 ..FlowGraphUiMeta::default()
             });
         }
@@ -1453,7 +1453,30 @@ fn parse_valid_flow_config(config: FlowConfigFile) -> Result<(FlowConfigFile, Fl
     Ok((config, graph))
 }
 
+fn migrate_flow_config_legacy_switches(data_dir: &Path, config: &mut FlowConfigFile) {
+    for agent in &mut config.agents {
+        for ov in [&mut agent.overrides, &mut agent.override_patch]
+            .into_iter()
+            .flatten()
+        {
+            let _ = crate::plugin_context::migrate_legacy_for_installed(
+                data_dir,
+                &mut ov.legacy_fields,
+                &mut ov.plugins,
+            );
+        }
+    }
+}
+
 pub(crate) fn parse_valid_flow_config_value(
+    raw_value: serde_json::Value,
+    force_is_template: Option<bool>,
+) -> Result<(FlowConfigFile, FlowGraph), String> {
+    parse_valid_flow_config_value_with_dir(None, raw_value, force_is_template)
+}
+
+fn parse_valid_flow_config_value_with_dir(
+    data_dir: Option<&Path>,
     raw_value: serde_json::Value,
     force_is_template: Option<bool>,
 ) -> Result<(FlowConfigFile, FlowGraph), String> {
@@ -1463,6 +1486,9 @@ pub(crate) fn parse_valid_flow_config_value(
     }
     let mut config: FlowConfigFile =
         serde_json::from_value(raw_value).map_err(|err| err.to_string())?;
+    if let Some(dir) = data_dir {
+        migrate_flow_config_legacy_switches(dir, &mut config);
+    }
     if let Some(is_template) = force_is_template {
         config.is_template = is_template;
     }
@@ -1558,7 +1584,8 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
             &raw_json,
             json_flow_id,
             |raw_val: serde_json::Value| {
-                parse_valid_flow_config_value(raw_val, Some(false)).map(|(_, g)| g)
+                parse_valid_flow_config_value_with_dir(Some(data_dir), raw_val, Some(false))
+                    .map(|(_, g)| g)
             },
         ) {
             let _ = db.upsert_flow_with_hash(&graph, &hash).await?;
@@ -1630,7 +1657,7 @@ async fn valid_flow_templates(
             let (label, raw) = source?;
             let (cfg, graph) =
                 validate_definition_source(&stem, &label, &raw, json_flow_id, |v| {
-                    parse_valid_flow_config_value(v, None)
+                    parse_valid_flow_config_value_with_dir(Some(&data_dir), v, None)
                 })?;
             Some((cfg, graph, plugin_definitions::source_plugin_id(&label)))
         });
@@ -1970,6 +1997,7 @@ pub(crate) async fn prepare_imported_flow(
     let local_agents = collect_local_agents_for_flow_inputs(state, &config).await?;
     let unresolved = resolve_imported_agent_refs(&mut config, &raw_agent_names, &local_agents);
     validate_protected_documents_declared(&config, &local_agents)?;
+    migrate_flow_config_legacy_switches(&state.data_dir, &mut config);
     let (mut quarantined, mut report) = quarantine_imported_flow(&config);
     if !unresolved.is_empty() {
         report.unresolved_agent_names = Some(unresolved);
@@ -1987,11 +2015,12 @@ pub(crate) async fn prepare_imported_flow(
     let mut graph = TurnRoundFlowEngine
         .compile_config_to_graph(&quarantined)
         .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
-    if !report.requested_brain_write_node_ids.is_empty() {
+    if !report.requested_write_switch_node_ids.is_empty() {
         graph
             .ui_meta
             .get_or_insert_with(Default::default)
-            .requested_brain_write_node_ids = Some(report.requested_brain_write_node_ids.clone());
+            .unapproved_write_switch_node_ids =
+            Some(report.requested_write_switch_node_ids.clone());
     }
     if let Err(errors) = validate_authored_flow(&graph) {
         return Err(DaemonError::Validation(errors));
@@ -2188,7 +2217,7 @@ pub(crate) fn parse_create_flow_payload(
             let step_id = StepId::from("turn_1");
             Some(FlowGraphUiMeta {
                 default_yolo: None,
-                requested_brain_write_node_ids: None,
+                unapproved_write_switch_node_ids: None,
                 turns: vec![FlowTurnDef {
                     wait_for_me: None,
                     segment: None,

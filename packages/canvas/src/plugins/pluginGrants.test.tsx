@@ -1,18 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type {
-  AgentCategory,
-  AgentConfigFile,
-  AgentProfile,
-  FlowConfigFile,
-  FlowGraph,
-  FlowNode,
-  HarnessOverview,
-  PluginListEntry,
-  PluginState,
-  Project,
-  ProjectAgentOverridesResponse,
-  UpsertProjectAgentOverridesRequest,
+import {
+  activePluginSwitches,
+  type AgentCategory,
+  type AgentConfigFile,
+  type AgentProfile,
+  type FlowConfigFile,
+  type FlowGraph,
+  type FlowNode,
+  type HarnessOverview,
+  type PluginAgentSwitchDef,
+  type PluginListEntry,
+  type PluginState,
+  type Project,
+  type ProjectAgentOverridesResponse,
+  type UpsertProjectAgentOverridesRequest,
 } from '@prometheon/contracts';
 import {
   agentConfigFileToProfile,
@@ -25,10 +27,7 @@ import { createDefaultPluginRegistry } from '../registry';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { FlowImportModal } from '../flows/FlowImportModal';
 import { NewSessionModal } from '../session/NewSessionModal';
-import {
-  ProjectAgentsOverridesView,
-  deriveActivePluginGrants,
-} from '../workspace/ProjectAgentsOverridesView';
+import { ProjectAgentsOverridesView } from '../workspace/ProjectAgentsOverridesView';
 
 const HARNESS: HarnessOverview = {
   descriptor: {
@@ -41,21 +40,50 @@ const HARNESS: HarnessOverview = {
     commands: [],
     capabilities: { mcp: true, resume: true, local_model_server: false },
   },
-  detection: { harness_id: 'ClaudeCode', installed: true, version: '1.0.0', resolved_path: '/usr/bin/claude', login: 'signed_in' },
+  detection: {
+    harness_id: 'ClaudeCode',
+    installed: true,
+    version: '1.0.0',
+    resolved_path: '/usr/bin/claude',
+    login: 'signed_in',
+  },
 };
 
-function makePlugin(state: PluginState, trustGrants: string[], manifestGrants: string[] = []): PluginListEntry {
+const SAVE_NOTES_SWITCH: PluginAgentSwitchDef = {
+  id: 'save_notes',
+  label: 'May save notes',
+  description: 'Allows saving new notes in the plugin store.',
+  default_on: false,
+  writes: true,
+};
+
+const USE_NOTES_SWITCH: PluginAgentSwitchDef = {
+  id: 'use_notes',
+  label: 'Read notes',
+  description: 'Allows reading existing notes from the plugin store.',
+  default_on: true,
+  writes: false,
+};
+
+function makePlugin(
+  state: PluginState,
+  switches: readonly PluginAgentSwitchDef[] = [SAVE_NOTES_SWITCH, USE_NOTES_SWITCH],
+  pluginId = 'notes',
+): PluginListEntry {
   return {
     manifest: {
       schema_version: 2,
-      plugin_id: 'test-plugin',
-      name: 'Test Plugin',
+      plugin_id: pluginId,
+      name: 'Notes Plugin',
       version: '1.0.0',
-      description: 'Test',
+      description: 'Test notes plugin',
       capabilities: ['mcp_tools'],
       env_names: [],
       settings_schema: [],
-      permissions: { runs: ['node'], reads_env: [], writes: [], network_hosts: [], uses_grants: manifestGrants },
+      contributes: {
+        agent_switches: [...switches],
+      },
+      permissions: { runs: ['node'], reads_env: [], writes: [], network_hosts: [], uses_grants: [] },
     },
     state,
     compatibility: { status: 'compatible' },
@@ -64,7 +92,7 @@ function makePlugin(state: PluginState, trustGrants: string[], manifestGrants: s
       reads_env: [],
       writes: [],
       network_hosts: [],
-      uses_grants: trustGrants,
+      uses_grants: [],
       spends_quota: false,
       script_files: [],
     },
@@ -96,7 +124,6 @@ function makeAgent(id = 'agt_dev', category: AgentCategory = 'Dev'): AgentProfil
       archived: false,
       icon_glyph: 'EN',
       icon_color: null,
-      brain_write: false,
       stop_on_repeat: true,
       fallback_models: [],
       fallback_when_judging: false,
@@ -107,7 +134,7 @@ function makeAgent(id = 'agt_dev', category: AgentCategory = 'Dev'): AgentProfil
   };
 }
 
-function makeCodeNode(brainWrite?: boolean, knowledgeEnabled?: boolean): FlowNode {
+function makeCodeNode(switches?: Record<string, boolean>): FlowNode {
   return {
     id: 'code_1',
     label: 'Lint Check',
@@ -125,12 +152,11 @@ function makeCodeNode(brainWrite?: boolean, knowledgeEnabled?: boolean): FlowNod
     },
     inputs: [],
     outputs: [],
-    ...(brainWrite !== undefined || knowledgeEnabled !== undefined
+    ...(switches !== undefined
       ? {
           ui_meta: {
             override_patch: {
-              ...(brainWrite !== undefined ? { brain_write: brainWrite } : {}),
-              ...(knowledgeEnabled !== undefined ? { knowledge_enabled: knowledgeEnabled } : {}),
+              plugins: { notes: { switches } },
             },
           },
         }
@@ -138,7 +164,7 @@ function makeCodeNode(brainWrite?: boolean, knowledgeEnabled?: boolean): FlowNod
   };
 }
 
-describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
+describe('Plugin-declared agent switches (1440x900)', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
@@ -151,7 +177,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
     vi.restoreAllMocks();
   });
 
-  it('defaults brain_write to false for every agent category in agentConfigFileToProfile (HC1)', () => {
+  it('preserves plugins.switches through agentConfigFileToProfile with none set by default', () => {
     const categories: readonly AgentCategory[] = ['Dev', 'Product', 'Qa', 'Research', 'Artist', 'Writer', 'Cli', 'None'];
     for (const category of categories) {
       const cfg: AgentConfigFile = {
@@ -172,31 +198,19 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         capabilities: [],
         budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
       };
-      expect(agentConfigFileToProfile(cfg, 100).ui_meta?.brain_write).toBe(false);
+      expect(agentConfigFileToProfile(cfg, 100).ui_meta?.plugins).toBeUndefined();
     }
   });
 
-  it('derives active grants strictly from enabled plugins (off/absent hide toggles)', () => {
-    expect(deriveActivePluginGrants([])).toEqual({ brainWrite: false, knowledgeEnabled: false });
-    expect(deriveActivePluginGrants([makePlugin('off', ['brain_write', 'knowledge_enabled'])])).toEqual({
-      brainWrite: false,
-      knowledgeEnabled: false,
-    });
-    expect(deriveActivePluginGrants([makePlugin('needs_approval', ['brain_write'])])).toEqual({
-      brainWrite: false,
-      knowledgeEnabled: false,
-    });
-    expect(deriveActivePluginGrants([makePlugin('on', ['brain_write'])])).toEqual({
-      brainWrite: true,
-      knowledgeEnabled: false,
-    });
-    expect(deriveActivePluginGrants([makePlugin('on', [], ['knowledge_enabled'])])).toEqual({
-      brainWrite: false,
-      knowledgeEnabled: true,
-    });
+  it('derives active switches strictly from enabled plugins (off/needs_approval hide switches)', () => {
+    expect(activePluginSwitches([])).toEqual([]);
+    expect(activePluginSwitches([makePlugin('off')])).toEqual([]);
+    expect(activePluginSwitches([makePlugin('needs_approval')])).toEqual([]);
+    const active = activePluginSwitches([makePlugin('on')]);
+    expect(active.map((o) => `${o.pluginId}:${o.switchDef.id}`)).toEqual(['notes:save_notes', 'notes:use_notes']);
   });
 
-  it('gates AgentProfileForm toggles on canvas props, defaults off/on, shows provenance and resets', () => {
+  it('gates AgentProfileForm switches on active pluginSwitches, defaults off/on, shows provenance, resets, and submits ui_meta.plugins', () => {
     const onSubmit = vi.fn();
     const { rerender } = render(
       <AgentProfileForm
@@ -207,44 +221,51 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         onCancel={vi.fn()}
       />,
     );
-    expect(screen.queryByLabelText('May write to the Brain')).toBeNull();
-    expect(screen.queryByLabelText('Project knowledge')).toBeNull();
+    expect(screen.queryByTestId('agent-plugin-switches-section')).toBeNull();
 
-    const onKnowledgeEnabledChange = vi.fn();
+    const switches = activePluginSwitches([makePlugin('on')]);
     rerender(
       <AgentProfileForm
         initialAgent={makeAgent()}
         harnesses={[HARNESS]}
         existingAgents={[makeAgent()]}
-        showBrainWriteGrant={true}
-        showKnowledgeGrant={true}
-        onKnowledgeEnabledChange={onKnowledgeEnabledChange}
+        pluginSwitches={switches}
         onSubmit={onSubmit}
         onCancel={vi.fn()}
       />,
     );
-    const bw = screen.getByTestId<HTMLInputElement>('agent-brain-write-toggle');
-    const kn = screen.getByTestId<HTMLInputElement>('agent-knowledge-enabled-toggle');
-    expect(bw.checked).toBe(false);
-    expect(kn.checked).toBe(true);
-    expect(screen.getByTestId('agent-brain-write-provenance').textContent).toBe('Default');
-    expect(screen.getByTestId('agent-knowledge-enabled-provenance').textContent).toBe('Default');
+    const saveToggle = screen.getByTestId<HTMLInputElement>('agent-switch-toggle-notes-save_notes');
+    const useToggle = screen.getByTestId<HTMLInputElement>('agent-switch-toggle-notes-use_notes');
+    expect(saveToggle.checked).toBe(false);
+    expect(useToggle.checked).toBe(true);
+    expect(screen.getByTestId('agent-switch-provenance-notes-save_notes').textContent).toBe('Default');
+    expect(screen.getByTestId('agent-switch-provenance-notes-use_notes').textContent).toBe('Default');
 
-    fireEvent.click(bw);
-    fireEvent.click(kn);
-    expect(bw.checked).toBe(true);
-    expect(kn.checked).toBe(false);
-    expect(screen.getByTestId('agent-brain-write-provenance').textContent).toBe('Agent');
-    expect(screen.getByTestId('agent-knowledge-enabled-provenance').textContent).toBe('Agent');
+    fireEvent.click(saveToggle);
+    fireEvent.click(useToggle);
+    expect(saveToggle.checked).toBe(true);
+    expect(useToggle.checked).toBe(false);
+    expect(screen.getByTestId('agent-switch-provenance-notes-save_notes').textContent).toBe('Agent');
+    expect(screen.getByTestId('agent-switch-provenance-notes-use_notes').textContent).toBe('Agent');
 
-    fireEvent.click(screen.getByTestId('agent-brain-write-reset'));
-    fireEvent.click(screen.getByTestId('agent-knowledge-enabled-reset'));
-    expect(bw.checked).toBe(false);
-    expect(kn.checked).toBe(true);
-    expect(screen.queryByTestId('agent-brain-write-reset')).toBeNull();
+    fireEvent.submit(screen.getByTestId('agent-profile-form'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      ui_meta: {
+        plugins: {
+          notes: { switches: { save_notes: true, use_notes: false } },
+        },
+      },
+    });
+
+    fireEvent.click(screen.getByTestId('agent-switch-reset-notes-save_notes'));
+    fireEvent.click(screen.getByTestId('agent-switch-reset-notes-use_notes'));
+    expect(saveToggle.checked).toBe(false);
+    expect(useToggle.checked).toBe(true);
+    expect(screen.queryByTestId('agent-switch-reset-notes-save_notes')).toBeNull();
   });
 
-  it('passes grant flags from LazyInspectorHost to CodeNodeInspector with provenance and reset', async () => {
+  it('passes active plugin switches from LazyInspectorHost to CodeNodeInspector with provenance and reset', async () => {
     const registry = createDefaultPluginRegistry();
     let currentNode = makeCodeNode();
     const onUpdateNode = vi.fn((updated: FlowNode) => {
@@ -252,7 +273,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
     });
 
     // Disabled plugin -> hidden
-    usePluginsStore.setState({ installed: [makePlugin('off', ['brain_write', 'knowledge_enabled'])] });
+    usePluginsStore.setState({ installed: [makePlugin('off')] });
     const { rerender } = render(
       <LazyInspectorHost
         node={currentNode}
@@ -263,11 +284,11 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
       />,
     );
     await screen.findByTestId('code-node-inspector');
-    expect(screen.queryByTestId('code-node-grants-panel')).toBeNull();
+    expect(screen.queryByTestId('code-node-switches-panel')).toBeNull();
 
     // Enabled plugin -> shown with defaults off / on
     act(() => {
-      usePluginsStore.setState({ installed: [makePlugin('on', ['brain_write', 'knowledge_enabled'])] });
+      usePluginsStore.setState({ installed: [makePlugin('on')] });
     });
     rerender(
       <LazyInspectorHost
@@ -278,14 +299,14 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         onUpdateNode={onUpdateNode}
       />,
     );
-    const bw = await screen.findByTestId<HTMLInputElement>('code-node-brain-write-toggle');
-    const kn = screen.getByTestId<HTMLInputElement>('code-node-knowledge-enabled-toggle');
-    expect(bw.checked).toBe(false);
-    expect(kn.checked).toBe(true);
-    expect(screen.getByTestId('code-node-brain-write-provenance').textContent).toBe('Default');
+    const saveToggle = await screen.findByTestId<HTMLInputElement>('code-node-switch-toggle-notes-save_notes');
+    const useToggle = screen.getByTestId<HTMLInputElement>('code-node-switch-toggle-notes-use_notes');
+    expect(saveToggle.checked).toBe(false);
+    expect(useToggle.checked).toBe(true);
+    expect(screen.getByTestId('code-node-switch-provenance-notes-save_notes').textContent).toBe('Default');
 
-    fireEvent.click(bw);
-    expect(currentNode.ui_meta?.override_patch?.brain_write).toBe(true);
+    fireEvent.click(saveToggle);
+    expect(currentNode.ui_meta?.override_patch?.plugins?.['notes']?.switches?.['save_notes']).toBe(true);
     rerender(
       <LazyInspectorHost
         node={currentNode}
@@ -295,18 +316,18 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         onUpdateNode={onUpdateNode}
       />,
     );
-    expect(screen.getByTestId('code-node-brain-write-provenance').textContent).toBe('Flow node');
-    fireEvent.click(screen.getByTestId('code-node-brain-write-reset'));
+    expect(screen.getByTestId('code-node-switch-provenance-notes-save_notes').textContent).toBe('Flow node');
+    fireEvent.click(screen.getByTestId('code-node-switch-reset-notes-save_notes'));
     expect(currentNode.ui_meta?.override_patch).toBeNull();
   });
 
-  it('renders grant toggles with layer provenance and one-click reset in ProjectAgentsOverridesView only while enabled', async () => {
+  it('renders switch toggles with layer provenance and one-click reset in ProjectAgentsOverridesView only while enabled', async () => {
     const agent = makeAgent();
     let state: ProjectAgentOverridesResponse = {
       all_agents: {
         scope_key: '__all__',
         agent_id: null,
-        override_patch: { knowledge_enabled: false },
+        override_patch: { plugins: { notes: { switches: { use_notes: false } } } },
         revision: 1,
         updated_at_utc_ms: 1,
       },
@@ -314,7 +335,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         {
           scope_key: agent.id,
           agent_id: agent.id,
-          override_patch: { brain_write: true },
+          override_patch: { plugins: { notes: { switches: { save_notes: true } } } },
           revision: 2,
           updated_at_utc_ms: 2,
         },
@@ -327,9 +348,18 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
           if (u.agent_id != null) {
             state = {
               ...state,
-              agent_overrides: Object.keys(u.override_patch).length === 0
-                ? []
-                : [{ scope_key: u.agent_id, agent_id: u.agent_id, override_patch: u.override_patch, revision: 3, updated_at_utc_ms: 3 }],
+              agent_overrides:
+                Object.keys(u.override_patch).length === 0
+                  ? []
+                  : [
+                      {
+                        scope_key: u.agent_id,
+                        agent_id: u.agent_id,
+                        override_patch: u.override_patch,
+                        revision: 3,
+                        updated_at_utc_ms: 3,
+                      },
+                    ],
             };
           }
         }
@@ -354,13 +384,15 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         showLibraryPanel={false}
       />,
     );
-    await waitFor(() => { expect(getSpy).toHaveBeenCalled(); });
-    expect(screen.queryByTestId(`override-brain-write-toggle-${agent.id}`)).toBeNull();
-    expect(screen.queryByTestId(`override-knowledge-enabled-toggle-${agent.id}`)).toBeNull();
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalled();
+    });
+    expect(screen.queryByTestId(`override-switch-toggle-notes-save_notes-${agent.id}`)).toBeNull();
+    expect(screen.queryByTestId(`override-switch-toggle-notes-use_notes-${agent.id}`)).toBeNull();
 
     // Enabled plugin -> visible with provenance & reset
     act(() => {
-      usePluginsStore.setState({ installed: [makePlugin('on', ['brain_write', 'knowledge_enabled'])] });
+      usePluginsStore.setState({ installed: [makePlugin('on')] });
     });
     rerender(
       <ProjectAgentsOverridesView
@@ -371,14 +403,18 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         showLibraryPanel={false}
       />,
     );
-    const agentBw = await screen.findByTestId<HTMLInputElement>(`override-brain-write-toggle-${agent.id}`);
-    const agentKn = screen.getByTestId<HTMLInputElement>(`override-knowledge-enabled-toggle-${agent.id}`);
-    expect(agentBw.checked).toBe(true);
-    expect(agentKn.checked).toBe(false);
-    expect(screen.getByTestId(`override-brain-write-provenance-${agent.id}`).textContent).toBe('Project');
-    expect(screen.getByTestId(`override-knowledge-enabled-provenance-${agent.id}`).textContent).toBe('All agents');
+    const agentSave = await screen.findByTestId<HTMLInputElement>(
+      `override-switch-toggle-notes-save_notes-${agent.id}`,
+    );
+    const agentUse = screen.getByTestId<HTMLInputElement>(
+      `override-switch-toggle-notes-use_notes-${agent.id}`,
+    );
+    expect(agentSave.checked).toBe(true);
+    expect(agentUse.checked).toBe(false);
+    expect(screen.getByTestId(`override-switch-provenance-notes-save_notes-${agent.id}`).textContent).toBe('Project');
+    expect(screen.getByTestId(`override-switch-provenance-notes-use_notes-${agent.id}`).textContent).toBe('All agents');
 
-    fireEvent.click(screen.getByTestId(`override-brain-write-reset-${agent.id}`));
+    fireEvent.click(screen.getByTestId(`override-switch-reset-notes-save_notes-${agent.id}`));
     await waitFor(() => {
       expect(upsertSpy).toHaveBeenCalledWith('prj_1', {
         updates: [{ agent_id: agent.id, override_patch: {}, expected_revision: 2, replace: true }],
@@ -386,7 +422,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
     });
   });
 
-  it('shows grant toggles with Session provenance and reset in NewSessionModal only while enabled', () => {
+  it('shows switch toggles with Session provenance and reset in NewSessionModal only while enabled', () => {
     const project: Project = {
       id: 'prj_1',
       name: 'Demo',
@@ -430,10 +466,10 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
     );
     fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: flow.id } });
     fireEvent.click(screen.getByTestId('new-session-change-toggle'));
-    expect(screen.queryByTestId('new-session-node-brain-write-agt_node_1')).toBeNull();
+    expect(screen.queryByTestId('new-session-node-switch-notes-save_notes-agt_node_1')).toBeNull();
 
     act(() => {
-      usePluginsStore.setState({ installed: [makePlugin('on', ['brain_write', 'knowledge_enabled'])] });
+      usePluginsStore.setState({ installed: [makePlugin('on')] });
     });
     rerender(
       <NewSessionModal
@@ -446,26 +482,26 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         onCreated={vi.fn()}
       />,
     );
-    const bw = screen.getByTestId<HTMLInputElement>('new-session-node-brain-write-agt_node_1');
-    const kn = screen.getByTestId<HTMLInputElement>('new-session-node-knowledge-agt_node_1');
-    expect(bw.checked).toBe(false);
-    expect(kn.checked).toBe(true);
-    expect(screen.getByTestId('new-session-node-brain-write-provenance-agt_node_1').textContent).toBe('Agent');
+    const saveToggle = screen.getByTestId<HTMLInputElement>('new-session-node-switch-notes-save_notes-agt_node_1');
+    const useToggle = screen.getByTestId<HTMLInputElement>('new-session-node-switch-notes-use_notes-agt_node_1');
+    expect(saveToggle.checked).toBe(false);
+    expect(useToggle.checked).toBe(true);
+    expect(screen.getByTestId('new-session-node-switch-notes-save_notes-provenance-agt_node_1').textContent).toBe('Agent');
 
-    fireEvent.click(bw);
-    expect(bw.checked).toBe(true);
-    expect(screen.getByTestId('new-session-node-brain-write-provenance-agt_node_1').textContent).toBe('Session');
-    fireEvent.click(screen.getByTestId('new-session-node-brain-write-reset-agt_node_1'));
-    expect(bw.checked).toBe(false);
-    expect(screen.getByTestId('new-session-node-brain-write-provenance-agt_node_1').textContent).toBe('Agent');
+    fireEvent.click(saveToggle);
+    expect(saveToggle.checked).toBe(true);
+    expect(screen.getByTestId('new-session-node-switch-notes-save_notes-provenance-agt_node_1').textContent).toBe('Session');
+    fireEvent.click(screen.getByTestId('new-session-node-switch-notes-save_notes-reset-agt_node_1'));
+    expect(saveToggle.checked).toBe(false);
+    expect(screen.getByTestId('new-session-node-switch-notes-save_notes-provenance-agt_node_1').textContent).toBe('Agent');
   });
 
-  it('keeps FlowImportModal asking before granting requested brain_write', async () => {
+  it('keeps FlowImportModal asking before granting requested plugin write switches', async () => {
     const flowConfig: FlowConfigFile = {
       schema_version: 1,
-      flow_id: 'flw_imported_brain',
-      name: 'Imported Brain Flow',
-      description: 'Requests brain_write',
+      flow_id: 'flw_imported_notes',
+      name: 'Imported Notes Flow',
+      description: 'Requests save_notes',
       engine_class: 'TurnRoundFlowEngine',
       is_template: false,
       start_node: { node_id: 'start_1', label: 'Start', position: { x: 0, y: 0 } },
@@ -476,11 +512,11 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
       agents: [
         {
           node_id: 'writer_1',
-          label: 'Brain Writer',
+          label: 'Note Writer',
           turn_id: 'step_1',
           position: { x: 200, y: 0 },
           output_globs: [],
-          overrides: { brain_write: true },
+          overrides: { plugins: { notes: { switches: { save_notes: true } } } },
         },
       ],
       connections: [{ id: 'e1', from_node: 'start_1', from_port: 'out', to_node: 'writer_1', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff' }],
@@ -490,7 +526,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
       flow: graph,
       quarantine: {
         unreviewed_code_node_ids: [],
-        requested_brain_write_node_ids: ['writer_1'],
+        requested_write_switch_node_ids: ['writer_1'],
         required_env_names: [],
         unresolved_agent_names: [],
       },
@@ -508,12 +544,16 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
     });
     fireEvent.click(screen.getByTestId('flow-import-submit'));
 
-    const checkbox = await screen.findByTestId<HTMLInputElement>('quarantine-brain-write-checkbox-writer_1');
+    const checkbox = await screen.findByTestId<HTMLInputElement>('quarantine-write-switch-checkbox-writer_1');
     expect(checkbox.checked).toBe(false);
     fireEvent.click(screen.getByTestId('quarantine-review-in-flow'));
     expect(onOpenFlowInEditor).toHaveBeenCalledTimes(1);
     const openedFlow = onOpenFlowInEditor.mock.calls[0]?.[0];
     const openedNode = openedFlow?.nodes.find((n) => n.id === 'writer_1');
-    expect(openedNode !== undefined && 'Agent' in openedNode.kind && openedNode.kind.Agent.overrides?.brain_write).toBe(false);
+    expect(
+      openedNode !== undefined && 'Agent' in openedNode.kind
+        ? openedNode.kind.Agent.overrides?.plugins?.['notes']?.switches?.['save_notes']
+        : undefined,
+    ).toBe(false);
   });
 });

@@ -901,13 +901,6 @@ pub struct AgentConfigFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
-    /// Whether the agent may write notes to the project brain. Defaults to false when omitted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub brain_write: Option<bool>,
-    /// Lets the agent use the project's knowledge: pinned context files open its main prompt
-    /// (on when missing).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -990,11 +983,6 @@ pub struct AgentUiMetadata {
     pub archived: bool,
     pub icon_glyph: Option<String>,
     pub icon_color: Option<String>,
-    pub brain_write: bool,
-    /// The agent file's `knowledge_enabled`: `false` keeps the project's pinned context files out
-    /// of this agent's prompts. On when missing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_enabled: Option<bool>,
     pub stop_on_repeat: bool,
     pub fallback_models: Vec<String>,
     pub fallback_when_judging: bool,
@@ -1030,6 +1018,11 @@ pub struct AgentUiMetadata {
     /// file. `None`: the file has no such key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinator_commands: Option<Vec<crate::CoordinatorCommandKind>>,
+    /// Legacy top-level keys from older files or rows (such as pre-switch booleans); read for
+    /// migration to `plugins[*].switches`, never written back.
+    #[serde(flatten, skip_serializing)]
+    #[specta(skip)]
+    pub legacy_fields: crate::storage::UnknownKeys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

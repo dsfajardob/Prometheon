@@ -26,6 +26,10 @@ import type {
   NodeRunStatus,
   OutputCheckResult,
   OutputKind,
+  PluginAgentSwitchDef,
+  PluginId,
+  PluginListEntry,
+  PluginOverride,
   PortDataType,
   PortSpec,
   ProjectId,
@@ -126,10 +130,8 @@ export interface InspectorPanelProps {
   readonly invocationId?: string | null | undefined;
   /** Reads an invocation's stored record (stuck details, fallback move); null fetches nothing. */
   readonly loadInvocation?: ((invocationId: string) => Promise<InvocationRecord>) | null | undefined;
-  /** True while an enabled plugin declares the `brain_write` host grant. */
-  readonly showBrainWriteGrant?: boolean | undefined;
-  /** True while an enabled plugin declares the `knowledge_enabled` host grant. */
-  readonly showKnowledgeGrant?: boolean | undefined;
+  /** Declared agent switches of currently enabled plugins. */
+  readonly pluginSwitches?: readonly PluginSwitchOption[] | undefined;
   /** The flows a flow step may run, for its picker; injected by the canvas. */
   readonly availableFlows?: readonly FlowSummary[] | undefined;
   /** Reads a flow's saved versions, newest first; null fetches nothing. */
@@ -618,6 +620,98 @@ export function createDefaultPortsForKind(kind: NodeKind): {
     };
   }
   return kind satisfies never;
+}
+
+/** One declared agent switch of an enabled plugin, ready for an editor or override panel to draw. */
+export interface PluginSwitchOption {
+  readonly pluginId: PluginId;
+  readonly pluginName: string;
+  readonly switchDef: PluginAgentSwitchDef;
+}
+
+/**
+ * Collects every declared `agent_switches` entry from plugins whose `state === 'on'`,
+ * in plugin order then declaration order. Off, unapproved, or incompatible plugins contribute none.
+ */
+export function activePluginSwitches(
+  installed: readonly PluginListEntry[],
+): readonly PluginSwitchOption[] {
+  return installed.flatMap((entry) =>
+    entry.state === 'on'
+      ? (entry.manifest.contributes?.agent_switches ?? []).map((switchDef) => ({
+          pluginId: entry.manifest.plugin_id,
+          pluginName: entry.manifest.name,
+          switchDef,
+        }))
+      : [],
+  );
+}
+
+/** Reads one switch's explicit value from a `plugins` override map; `undefined` when inherited. */
+export function getPluginSwitchValue(
+  plugins: Readonly<Record<string, PluginOverride>> | null | undefined,
+  pluginId: PluginId,
+  switchId: string,
+): boolean | undefined {
+  const val = plugins?.[pluginId]?.switches?.[switchId];
+  return typeof val === 'boolean' ? val : undefined;
+}
+
+/** Returns a new `plugins` override map with `pluginId.switches[switchId]` set to `value`. */
+export function setPluginSwitch(
+  plugins: Readonly<Record<string, PluginOverride>> | null | undefined,
+  pluginId: PluginId,
+  switchId: string,
+  value: boolean,
+): Record<string, PluginOverride> {
+  const existing = plugins?.[pluginId];
+  return {
+    ...(plugins ?? {}),
+    [pluginId]: {
+      ...(existing ?? {}),
+      switches: {
+        ...(existing?.switches ?? {}),
+        [switchId]: value,
+      },
+    },
+  };
+}
+
+/**
+ * Returns a new `plugins` override map with `pluginId.switches[switchId]` removed, pruning empty
+ * `switches`, empty plugin entries, and returning `undefined` when nothing remains.
+ */
+export function clearPluginSwitch(
+  plugins: Readonly<Record<string, PluginOverride>> | null | undefined,
+  pluginId: PluginId,
+  switchId: string,
+): Record<string, PluginOverride> | undefined {
+  const existing = plugins?.[pluginId];
+  if (existing?.switches == null || !(switchId in existing.switches)) {
+    return plugins != null ? { ...plugins } : undefined;
+  }
+  const restSwitches: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(existing.switches)) {
+    if (k !== switchId) restSwitches[k] = v;
+  }
+  const nextEntry: PluginOverride = { ...existing };
+  if (Object.keys(restSwitches).length > 0) {
+    nextEntry.switches = restSwitches;
+  } else {
+    delete nextEntry.switches;
+  }
+  const nextPlugins: Record<string, PluginOverride> = { ...(plugins ?? {}) };
+  if (
+    nextEntry.enabled !== undefined ||
+    nextEntry.settings !== undefined ||
+    nextEntry.context_providers !== undefined ||
+    nextEntry.switches !== undefined
+  ) {
+    nextPlugins[pluginId] = nextEntry;
+  } else {
+    delete nextPlugins[pluginId];
+  }
+  return Object.keys(nextPlugins).length > 0 ? nextPlugins : undefined;
 }
 
 export function createPluginRegistry(
