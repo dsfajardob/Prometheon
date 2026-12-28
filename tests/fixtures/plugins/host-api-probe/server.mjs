@@ -76,7 +76,11 @@ process.stdin.on('data', (chunk) => {
     } else if (msg.method === 'tools/call') {
       const tool = tools[msg.params?.name];
       if (!tool) send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'unknown tool' } });
-      else Promise.resolve(tool(msg.params.arguments ?? {})).then((result) => send({ jsonrpc: '2.0', id: msg.id, result }));
+      else {
+        const done = (result) => send({ jsonrpc: '2.0', id: msg.id, result });
+        const failed = (e) => send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String(e) } });
+        void Promise.resolve(tool(msg.params.arguments ?? {})).then(done, failed);
+      }
     }
   }
 });
