@@ -556,11 +556,9 @@ pub fn compile_theme(input: &CompileInput<'_>) -> C<CompiledTheme> {
 
     let stylesheet = stylesheet(&cx, &tokens, &parts)?;
     let max = c.assets.limits.compiled_bytes;
-    if stylesheet.len() as u64 > max {
-        return Err(CompileError::TooLarge {
-            size: stylesheet.len() as u64,
-            max,
-        });
+    let size = measured_stylesheet_bytes(&stylesheet, &cx.scope);
+    if size > max {
+        return Err(CompileError::TooLarge { size, max });
     }
     check_output(&stylesheet, &cx.scope)?;
 
@@ -745,6 +743,39 @@ fn name_version(version: &str) -> &str {
     } else {
         "?"
     }
+}
+
+/// The stylesheet size held against `assets.limits.compiled_bytes`.
+///
+/// In [`CompileScope::Preview`], packaged assets and generated pictures are inlined as base64
+/// `data:` URLs rather than served at `/api/themes/<id>/assets/<hash>.<ext>`. Packaged assets
+/// are already held to their own byte caps (`2 MiB` font / `4 MiB` image / `16 MiB` pack), so
+/// preview compiles subtract each inline `data:` URL's byte excess over its root asset URL
+/// length while keeping actual CSS rules strictly bounded by `compiled_bytes`.
+fn measured_stylesheet_bytes(css: &str, scope: &Scope) -> u64 {
+    if scope.kind != CompileScope::Preview {
+        return css.len() as u64;
+    }
+    // Root asset URL shape: `/api/themes/<id>/assets/<64-hex-blake3>.<ext>`
+    let route_base = "/api/themes/".len() + scope.id.len() + "/assets/".len() + 64 + 1;
+    let mut excess: usize = 0;
+    let mut rest = css;
+    while let Some(at) = rest.find("url(\"data:") {
+        let after_prefix = rest.get(at + 5..).unwrap_or_default();
+        let Some(end_quote) = after_prefix.find('"') else {
+            break;
+        };
+        let data_url = after_prefix.get(..end_quote).unwrap_or_default();
+        let ext_len = data_url
+            .strip_prefix("data:")
+            .and_then(|s| s.split_once(";base64,"))
+            .and_then(|(media_type, _)| extension(media_type).ok())
+            .map_or(4, str::len);
+        let route_len = route_base + ext_len;
+        excess = excess.saturating_add(data_url.len().saturating_sub(route_len));
+        rest = after_prefix.get(end_quote + 1..).unwrap_or_default();
+    }
+    css.len().saturating_sub(excess) as u64
 }
 
 /// The rules every stylesheet the compiler returns keeps, checked on the finished text: no

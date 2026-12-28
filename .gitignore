@@ -7,5 +7,6 @@ dist/
 *.tsbuildinfo
 .worktrees/
 crates/flow-tauri/gen/
+crates/flow-tauri/bundled-themes/
 .env
 .env.*
