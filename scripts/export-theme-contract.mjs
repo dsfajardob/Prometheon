@@ -9,7 +9,9 @@
  *
  *   node scripts/export-theme-contract.mjs                       write the TypeScript
  *   node scripts/export-theme-contract.mjs --check               exit 1 when the TypeScript is stale, or the
- *                                                                contract is not in its layout (a name written twice)
+ *                                                                contract is not in its canonical layout
+ *
+ * Every mode exits 1, and writes nothing, when the contract holds a name twice in one object.
  *   node scripts/export-theme-contract.mjs --scan-icons          rewrite the contract's icon names from the
  *                                                                `lucide-react` imports of packages/<pkg>/src,
  *                                                                then write the TypeScript
@@ -101,14 +103,54 @@ const NOT_ICONS = new Set(['LucideIcon', 'LucideProps', 'IconNode', 'Icon', 'cre
 
 /**
  * The contract name of an imported icon: `Trash2` is `trash-2`, `ArrowDownRight` is
- * `arrow-down-right`. Lucide's doubled spellings (`ImageIcon`, `LucideImage`) are the icon itself.
+ * `arrow-down-right`, `XCircle` is `x-circle`. Lucide's doubled spellings (`ImageIcon`,
+ * `LucideImage`) are the icon itself.
  */
 export function iconName(identifier) {
   const base = identifier.replace(/^Lucide(?=[A-Z])/, '').replace(/(?<=[a-z0-9])Icon$/, '');
   return base
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1-$2')
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
     .replace(/([A-Za-z])([0-9])/g, '$1-$2')
     .toLowerCase();
+}
+
+/**
+ * The names written twice inside one object of a JSON text, as dotted paths. `JSON.parse` keeps
+ * only the last of the two, so nothing downstream can see the loss.
+ */
+export function duplicateKeys(source) {
+  const found = [];
+  const open = []; // one entry per open object or list: its keys (null for a list) and its path
+  let pending = null; // the key just read: the path of the value that follows
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '"') {
+      let end = i + 1;
+      while (source[end] !== '"') end += source[end] === '\\' ? 2 : 1;
+      const text = source.slice(i + 1, end);
+      i = end + 1;
+      let next = i;
+      while (next < source.length && /\s/.test(source[next])) next += 1;
+      const top = open.at(-1);
+      if (top !== undefined && top.keys !== null && source[next] === ':') {
+        if (top.keys.has(text)) found.push(`${top.path}${text}`);
+        top.keys.add(text);
+        pending = text;
+      }
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      const parent = open.at(-1)?.path ?? '';
+      open.push({ keys: ch === '{' ? new Set() : null, path: pending === null ? parent : `${parent}${pending}.` });
+      pending = null;
+    } else if (ch === '}' || ch === ']') {
+      open.pop();
+    }
+    i += 1;
+  }
+  return found;
 }
 
 function sourceFiles(dir, found) {
@@ -243,6 +285,7 @@ export function renderTypes(contract) {
       '// After changing the contract: node scripts/export-theme-contract.mjs',
     `/** The version of the theme contract these names belong to. */\nexport const THEME_CONTRACT_VERSION = ${contract.version} as const;`,
 
+    ...names('ThemeMode', 'THEME_MODES', contract.modes, 'A color mode a theme pack may carry.', 'The color modes.'),
     ...names(
       'ThemeLayerName',
       'THEME_LAYERS',
@@ -320,6 +363,14 @@ export function renderTypes(contract) {
         `export type ${name}<P extends ThemePartName> = P extends keyof ${map} ? ${map}[P] : never;`,
     ),
     mapConst(
+      'THEME_PART_DISPLAY_MAX',
+      'Readonly<Partial<Record<ThemePartName, number>>>',
+      Object.entries(parts)
+        .filter(([, spec]) => spec.display_max !== undefined)
+        .map(([part, spec]) => [part, String(spec.display_max)]),
+      'The largest size in px a display part may be set at; the host holds a display step to it.',
+    ),
+    mapConst(
       'THEME_PART_FLAGS',
       'Readonly<Record<ThemePartName, readonly ThemeFlagName[]>>',
       Object.entries(parts).map(([part, spec]) => [part, `[${(spec.flags ?? []).map(literal).join(', ')}]`]),
@@ -356,10 +407,22 @@ export function renderTypes(contract) {
       'The bounds of each number slot.',
     ),
     listConst(
+      'THEME_GUARDED_SURFACE_SLOTS',
+      'ThemeSlotName',
+      slots.filter(([, spec]) => spec.guarded === true).map(([slot]) => slot),
+      'The slots drawn inside a guarded surface: one takes effect only if `THEME_GUARDED_SLOTS` lists it.',
+    ),
+    listConst(
       'THEME_GUARDED_SLOTS',
       'ThemeSlotName',
       contract.guarded.slots,
       'The slots a guarded surface honours (D-099); every other slot keeps its built-in value there.',
+    ),
+    listConst(
+      'THEME_GUARDED_TOKEN_GROUPS',
+      'ThemeTokenGroup',
+      contract.guarded.token_groups,
+      'The token groups whose theme values reach a guarded surface; every other group keeps its built-in values there.',
     ),
 
     unionType('ThemeEffectName', keys(contract.effects), 'An effect a part style may set.'),
@@ -432,6 +495,21 @@ export function renderTypes(contract) {
       'The catalog key of the words each anchor shows.',
     ),
 
+    listConst(
+      'THEME_GUARDED_SURFACE_ANCHORS',
+      'ThemeAnnotationAnchor',
+      Object.entries(contract.annotations.anchors)
+        .filter(([, spec]) => spec.guarded === true)
+        .map(([anchor]) => anchor),
+      'The anchors drawn inside a guarded surface. One shows only if `THEME_GUARDED_ANCHORS` lists it.',
+    ),
+    listConst(
+      'THEME_GUARDED_ANCHORS',
+      'ThemeAnnotationAnchor',
+      contract.guarded.anchors,
+      'The anchors a guarded surface honours.',
+    ),
+
     unionType('ThemeProtectedLevel', keys(contract.protected.levels), 'How far a protected surface follows the theme.'),
     mapConst(
       'THEME_PROTECTED_FILES',
@@ -459,6 +537,13 @@ function main(args) {
   const show = (path) => relative(ROOT, path);
   const source = readFileSync(CONTRACT_PATH, 'utf8');
   let contract = JSON.parse(source);
+  // Reading the file keeps the last of two equal names, so every mode stops here: writing the
+  // file back, or the types from it, would drop the other one without a word.
+  const twice = duplicateKeys(source);
+  if (twice.length > 0) {
+    console.error(`${show(CONTRACT_PATH)} holds a name twice: ${twice.join(', ')}. Remove one by hand; --format would drop the first.`);
+    return 1;
+  }
 
   if (args.includes('--scan-icons')) {
     const scan = scanIcons();
@@ -491,10 +576,9 @@ function main(args) {
     console.log(`${show(GENERATED_PATH)}: written`);
     return 0;
   }
-  // A key written twice is lost when the file is read, so the file then differs from its layout.
   const problems = [];
   if (formatContract(contract) !== source) {
-    problems.push(`${show(CONTRACT_PATH)} is not in its canonical layout, or holds a name twice (run --format)`);
+    problems.push(`${show(CONTRACT_PATH)} is not in its canonical layout (run --format)`);
   }
   let current = '';
   try {

@@ -8,13 +8,18 @@ import {
   THEME_ANNOTATION_ANCHORS,
   THEME_CONTRACT_VERSION,
   THEME_EFFECT_FLAGS,
+  THEME_GUARDED_SURFACE_ANCHORS,
+  THEME_GUARDED_SURFACE_SLOTS,
+  THEME_GUARDED_TOKEN_GROUPS,
   THEME_ICON_NAMES,
   THEME_LAYERS,
+  THEME_PART_DISPLAY_MAX,
   THEME_PART_NAMES,
   THEME_PART_VARIANTS,
   THEME_PROTECTED_FILES,
   THEME_SLOT_DEFAULTS,
   THEME_SLOT_NAMES,
+  THEME_STATUSES,
   THEME_TOKEN_VARS,
 } from './themeContract.generated';
 
@@ -61,6 +66,21 @@ function collect(value: unknown, key: string, found: unknown[] = []): unknown[] 
   return found;
 }
 
+/** Every object at any depth, with the object that holds it and the key it is held under. */
+function everyRecord(
+  value: unknown,
+  visit: (node: Json, holder: Json | undefined, key: string) => void,
+  holder?: Json,
+  key = '',
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) everyRecord(item, visit, holder, key);
+  } else if (isRecord(value)) {
+    visit(value, holder, key);
+    for (const [name, item] of Object.entries(value)) everyRecord(item, visit, value, name);
+  }
+}
+
 function expectNames(found: readonly string[], pattern: RegExp, at: string): void {
   expect(found.filter((name) => !pattern.test(name)), `${at}: wrong spelling`).toEqual([]);
   expect(found.filter((name, index) => found.indexOf(name) !== index), `${at}: twice`).toEqual([]);
@@ -71,12 +91,20 @@ const section = (name: string): Json => record(contract[name], name);
 const parts = section('parts');
 const slots = section('slots');
 const tokens = section('tokens');
+const effects = section('effects');
+const guarded = section('guarded');
+const anchors = record(section('annotations')['anchors'], 'anchors');
+const artSlots = record(record(section('assets')['slots'], 'asset slots')['images'], 'images');
 const flags = Object.keys(section('flags'));
 const states = Object.keys(section('states'));
 const statuses = Object.keys(section('statuses'));
 const tones = names(contract['tones'], 'tones');
 const colorTokens = Object.keys(record(tokens['color'], 'tokens.color'));
 const FACETS = ['variants', 'sizes', 'tones', 'kinds', 'states', 'statuses'] as const;
+const flagsOf = (part: string): readonly string[] => names(record(parts[part], part)['flags'], `${part}.flags`);
+/** Whether one part carries both flags: a field that needs two flags can then be set somewhere. */
+const together = (a: string, b: string): boolean =>
+  Object.keys(parts).some((part) => flagsOf(part).includes(a) && flagsOf(part).includes(b));
 
 describe('the theme contract', () => {
   it('is version 1, with the cascade layers in order', () => {
@@ -113,18 +141,16 @@ describe('the theme contract', () => {
         for (const when of names(slot['when'], `${name}.when`)) expect(ownerValues, name).toContain(when);
       }
     }
-    expect(names(record(contract['guarded'], 'guarded')['slots'], 'guarded.slots')).toEqual([]);
-    expect(contract['guarded']).toEqual({ slots: [], fonts: [], part_styles: false });
   });
 
   it('spells every name in kebab-case, once', () => {
     expectNames(Object.keys(parts), KEBAB, 'parts');
     expectNames(Object.keys(slots), DOTTED, 'slots');
-    expectNames(Object.keys(section('effects')), KEBAB, 'effects');
+    expectNames(Object.keys(effects), KEBAB, 'effects');
     expectNames(names(section('icons')['names'], 'icons'), KEBAB, 'icons');
     expectNames(names(section('icons')['contexts'], 'icon contexts'), KEBAB, 'icon contexts');
-    expectNames(Object.keys(record(section('annotations')['anchors'], 'anchors')), DOTTED, 'anchors');
-    expectNames(Object.keys(record(record(section('assets')['slots'], 'asset slots')['images'], 'images')), DOTTED, 'art');
+    expectNames(Object.keys(anchors), DOTTED, 'anchors');
+    expectNames(Object.keys(artSlots), DOTTED, 'art');
     expectNames(names(contract['layers'], 'layers'), KEBAB, 'layers');
     expectNames(names(contract['reserved_ids'], 'reserved ids'), KEBAB, 'reserved ids');
     expectNames([...states, ...statuses, ...tones], KEBAB, 'states, statuses and tones together');
@@ -145,6 +171,9 @@ describe('the theme contract', () => {
     }
     expectNames(variables, /^--[a-z][a-z0-9-]*$/, 'CSS variables');
     expect(Object.values(THEME_TOKEN_VARS)).toEqual(variables);
+    // --x- belongs to a theme's own tokens.
+    const prefix = text(section('custom_tokens')['css_prefix'], 'css_prefix');
+    expect(variables.filter((variable) => variable.startsWith(prefix))).toEqual([]);
 
     const iconNames = names(section('icons')['names'], 'icons');
     expect([...iconNames].sort()).toEqual(iconNames);
@@ -154,8 +183,26 @@ describe('the theme contract', () => {
     }
   });
 
+  it("holds one pattern for a pack's own names", () => {
+    const valueTypes = section('value_types');
+    const { pattern, max_bytes: maxBytes } = record(section('naming')['pack_names'], 'pack_names');
+    const written = [
+      record(section('custom_tokens')['name'], 'custom token'),
+      record(record(record(valueTypes['color'], 'color')['reference'], 'reference')['name'], 'reference'),
+      record(valueTypes['asset'], 'asset'),
+      record(valueTypes['vector'], 'vector'),
+      record(record(section('assets')['vectors'], 'vectors')['id'], 'drawing'),
+    ];
+    for (const name of written) {
+      expect(name['pattern']).toBe(pattern);
+      expect(name['max_bytes']).toBe(maxBytes);
+    }
+  });
+
   it('describes every part with names the contract knows', () => {
     const vocabularies: Readonly<Record<string, readonly string[]>> = { states, statuses, tones };
+    const display = record(tokens['text'], 'text')['display-1'];
+    const { min: smallest, max: largest } = record(display, 'display-1');
     for (const [name, value] of Object.entries(parts)) {
       const part = record(value, name);
       for (const facet of FACETS) {
@@ -163,7 +210,7 @@ describe('the theme contract', () => {
         expectNames(found, KEBAB, `${name}.${facet}`);
         for (const item of found) expect(vocabularies[facet] ?? found, `${name}.${facet}`).toContain(item);
       }
-      const partFlags = names(part['flags'], `${name}.flags`);
+      const partFlags = flagsOf(name);
       for (const flag of partFlags) expect(flags, name).toContain(flag);
       // `only` narrows a flag the part has to facet values the part has.
       for (const [flag, narrowing] of Object.entries(record(part['only'] ?? {}, `${name}.only`))) {
@@ -172,6 +219,13 @@ describe('the theme contract', () => {
           const plural = facet === 'status' ? 'statuses' : `${facet}s`;
           for (const item of names(allowed, name)) expect(names(part[plural], name), `${name}.only`).toContain(item);
         }
+      }
+      // A display part has a ceiling of its own, inside the bounds of the display steps.
+      expect(part['display_max'] !== undefined, `${name}.display_max`).toBe(partFlags.includes('display'));
+      if (part['display_max'] !== undefined) {
+        expect(part['display_max'], name).toBeGreaterThanOrEqual(Number(smallest));
+        expect(part['display_max'], name).toBeLessThanOrEqual(Number(largest));
+        expect(THEME_PART_DISPLAY_MAX).toHaveProperty(name, part['display_max']);
       }
     }
     // The parts §B names, beside the spec's.
@@ -184,46 +238,95 @@ describe('the theme contract', () => {
     }
   });
 
-  it('has every effect, property and token name a flag that some part carries', () => {
-    const carried = new Set(Object.values(parts).flatMap((part) => names(record(part, 'part')['flags'], 'flags')));
-    for (const [name, value] of Object.entries(section('effects'))) {
+  it('has every effect, property and token name flags that one part carries together', () => {
+    const needed = (value: unknown): readonly string[] => [
+      ...names(collect(value, 'flag'), 'flag'),
+      ...collect(value, 'value_flags').flatMap((map) => names(Object.values(record(map, 'value_flags')), 'value_flags')),
+    ];
+    for (const [name, value] of Object.entries(effects)) {
       const effect = record(value, name);
-      expect(flags, name).toContain(effect['flag']);
-      expect(THEME_EFFECT_FLAGS).toHaveProperty(name, effect['flag']);
+      const flag = text(effect['flag'], name);
+      expect(flags, name).toContain(flag);
+      expect(THEME_EFFECT_FLAGS).toHaveProperty(name, flag);
+      // A kind or a field with a flag of its own can be set only where the effect can.
+      for (const inner of needed(effect)) expect(together(flag, inner), `${name}: ${flag} with ${inner}`).toBe(true);
       for (const state of [...names(effect['states'], name), ...names(collect(effect, 'or_state'), name)]) {
         expect(states, name).toContain(state);
       }
-      for (const part of names(effect['parts'], name)) {
-        expect(names(record(parts[part], part)['flags'], part), name).toContain(effect['flag']);
+      for (const part of names(effect['parts'], name)) expect(flagsOf(part), name).toContain(flag);
+    }
+    for (const [name, value] of Object.entries(record(section('part_style')['properties'], 'properties'))) {
+      const outer = record(value, name)['flag'];
+      for (const inner of needed(value)) {
+        expect(flags, name).toContain(inner);
+        expect(together(typeof outer === 'string' ? outer : inner, inner), `${name}: ${inner}`).toBe(true);
       }
     }
-    for (const place of ['effects', 'part_style', 'tokens']) {
-      for (const flag of collect(contract[place], 'flag')) {
-        expect(flags, place).toContain(flag);
-        expect([...carried], `${place}: a flag no part carries`).toContain(flag);
-      }
-    }
+    // A text step with a flag is picked by text.size, which needs text.
+    for (const flag of needed(tokens)) expect(together('text', flag), `tokens: text with ${flag}`).toBe(true);
     // A mark's `when` names a state, a run status or a tone.
-    for (const maps of collect(section('effects'), 'maps')) {
+    for (const maps of collect(effects, 'maps')) {
       for (const target of Object.values(record(maps, 'maps'))) {
         const { state, status, tone } = record(target, 'maps');
         expect([...states, ...statuses, ...tones]).toContain(state ?? status ?? tone);
       }
     }
+    // Tape is set on a label, and the labels of the flow canvas take it.
+    expect(record(effects['tape'], 'tape')['flag']).toBe('label');
+    for (const part of ['step-title', 'edge-label', 'badge']) expect(flagsOf(part), part).toContain('label');
+  });
+
+  it('leaves no field of an effect without a value when it is left out', () => {
+    // base draws no effect, so nothing is inherited: a default, required, or what leaving it out means.
+    const open: string[] = [];
+    for (const place of ['effects', 'graph']) {
+      everyRecord(contract[place], (node, _holder, key) => {
+        if (!isRecord(node['fields'])) return;
+        const oneOf = names(node['exactly_one_of'], key);
+        for (const [name, value] of Object.entries(node['fields'])) {
+          const field = record(value, name);
+          const settled =
+            field['default'] !== undefined ||
+            field['required'] === true ||
+            typeof field['left_out'] === 'string' ||
+            field['only_with'] !== undefined ||
+            oneOf.includes(name);
+          if (!settled) open.push(`${place} ${key}.${name}`);
+        }
+      });
+    }
+    expect(open).toEqual([]);
+    for (const [name, value] of Object.entries(effects)) {
+      const single = record(value, name)['value'];
+      if (single === undefined) continue;
+      const { default: initial, required } = record(single, name);
+      expect(initial !== undefined || required === true, `${name}.value`).toBe(true);
+    }
+    for (const place of ['tokens', 'part_style', 'graph', 'terminal', 'slots', 'effects']) {
+      expect(typeof section('defaults')[place], `defaults.${place}`).toBe('string');
+    }
   });
 
   it('types every value with a known type, with bounds the right way round', () => {
     const types = Object.keys(section('value_types'));
-    const places = ['value_types', 'tokens', 'part_style', 'effects', 'slots', 'icons', 'assets', 'graph', 'terminal'];
-    for (const place of places) {
+    for (const place of ['value_types', 'tokens', 'part_style', 'effects', 'slots', 'icons', 'assets', 'graph', 'terminal']) {
       for (const type of collect(contract[place], 'type')) expect(types, place).toContain(type);
-      for (const holder of collect(contract[place], 'fields')) {
-        for (const [name, field] of Object.entries(record(holder, `${place} fields`))) {
-          const { min, max } = record(field, name);
-          if (typeof min === 'number' && typeof max === 'number') expect(min, name).toBeLessThan(max);
+    }
+    everyRecord(contract, (node, holder, key) => {
+      const { min, max, default: initial, only_with: onlyWith } = node;
+      if (typeof min === 'number' && typeof max === 'number') {
+        expect(min, key).toBeLessThan(max);
+        if (typeof initial === 'number') {
+          expect(initial, key).toBeGreaterThanOrEqual(min);
+          expect(initial, key).toBeLessThanOrEqual(max);
         }
       }
-    }
+      // only_with names a sibling field and values that field takes. (The descriptor only describes the key.)
+      for (const [sibling, allowed] of Object.entries(isRecord(onlyWith) ? onlyWith : {})) {
+        const values = list(record(record(holder, key)[sibling], sibling)['values'], sibling);
+        for (const value of list(allowed, key)) expect(values, `${key}.only_with.${sibling}`).toContain(value);
+      }
+    });
     const units = names(record(section('value_types')['length'], 'length')['units'], 'units');
     const bounded = new Set(['length', 'time', 'number', 'integer', 'corners', 'font-weight']);
     for (const [name, css] of Object.entries(THEME_TOKEN_VARS)) {
@@ -235,30 +338,78 @@ describe('the theme contract', () => {
       }
       if (token['type'] === 'length' || token['type'] === 'corners') expect(units, name).toContain(token['unit']);
     }
+    // A control never shrinks under its floor at Compact, and the floor is under every control height.
+    const { min_scaled_px: floor } = record(section('token_groups')['control'], 'control');
+    for (const token of Object.values(record(tokens['control'], 'control'))) {
+      expect(floor).toBeLessThanOrEqual(Number(record(token, 'control')['min']));
+    }
+    // A circle takes no size.
+    const radial = record(record(record(section('value_types')['gradient'], 'gradient')['kinds'], 'kinds')['radial'], 'radial');
+    expect(record(radial['size'], 'size')['only_with']).toEqual({ shape: ['ellipse'] });
   });
 
-  it('keeps the readability pairs on tokens and parts that exist', () => {
+  it('tells the run statuses apart by glyph or label, not by color', () => {
+    // D-100 as ruled: two statuses may share a color.
+    const rule = section('status_rule');
+    expect(rule['color_may_repeat']).toBe(true);
+    expect(rule['distinct_by']).toEqual(['glyph', 'label']);
+    const glyph = record(rule['glyph'], 'glyph');
+    const glyphPart = record(parts[text(glyph['part'], 'glyph.part')], 'glyph part');
+    expect(glyphPart['statuses']).toEqual(statuses);
+    expect(glyphPart['variants']).toEqual(record(slots[text(glyph['slot'], 'glyph.slot')], 'glyph slot')['values']);
+    expect(slots[text(record(rule['label'], 'label')['slot'], 'label.slot')]).toBeDefined();
+
+    // The fold is for paint: each status is named after one of its own shapes, and no shape is lost.
+    const shapes = Object.entries(section('statuses')).flatMap(([name, value]) => {
+      const own = names(record(value, name)['shapes'], name);
+      expect(own, name).toContain(name);
+      expect(colorTokens).toContain(record(value, name)['token']);
+      return own;
+    });
+    expect([...shapes].sort()).toEqual(['blocked', 'done', 'failed', 'idle', 'running', 'skipped', 'stuck', 'waiting']);
+    expect(THEME_STATUSES).toEqual(['idle', 'running', 'blocked', 'done', 'failed']);
+  });
+
+  it('keeps the readability pairs on tokens and parts that exist, each on a floor', () => {
+    const floors = Object.entries(section('contrast_floors')).filter(([, value]) => typeof value === 'number');
     const pairs = list(contract['contrast_pairs'], 'contrast_pairs').map((pair) => record(pair, 'pair'));
-    const tokenPairs = pairs.filter((pair) => pair['part'] === undefined);
-    expect(tokenPairs).toHaveLength(15);
+    // The 15 pairs of themeTokens.test.ts come first, in its order. Text on the canvas has its own token.
+    for (const pair of pairs.slice(0, 15)) expect(Object.keys(pair)).toEqual(['text', 'surface', 'floor']);
+    expect(pairs[1]).toEqual({ text: 'canvas-foreground', surface: 'canvas', floor: 'text' });
+
+    const used = new Set<string>();
     const seen: string[] = [];
     for (const pair of pairs) {
-      expect(colorTokens).toContain(pair['text']);
+      expect(colorTokens).toContain(pair['text'] ?? pair['signal']);
       expect(colorTokens).toContain(pair['surface']);
+      expect(pair['floor']).toBe(pair['signal'] === undefined ? 'text' : 'signal');
+      used.add(text(pair['floor'], 'floor'));
+      if (pair['display_floor'] !== undefined) used.add(text(pair['display_floor'], 'display_floor'));
       if (pair['part'] === undefined) continue;
       const name = text(pair['part'], 'pair.part');
-      const partFlags = names(record(parts[name], name)['flags'], name);
-      expect(partFlags, name).toContain('text');
-      expect(pair['min_display'] !== undefined, name).toBe(partFlags.includes('display'));
+      expect(flagsOf(name), name).toContain('text');
+      expect(pair['display_floor'] !== undefined, name).toBe(flagsOf(name).includes('display'));
       seen.push(name);
     }
     expectNames(seen, KEBAB, 'part pairs');
-    for (const status of Object.values(section('statuses'))) {
-      expect(colorTokens).toContain(record(status, 'status')['token']);
+    // Every floor is the floor of some pair, and no pair names a floor that is not there.
+    expect([...used].sort()).toEqual(floors.map(([name]) => name).sort());
+
+    // Each status color and the focus ring is a signal on the three surfaces it is drawn on.
+    const signals = [...Object.values(section('statuses')).map((status) => record(status, 'status')['token']), 'ring'];
+    for (const signal of signals) {
+      for (const surface of ['background', 'card', 'popover']) {
+        expect(pairs, `${text(signal, 'signal')} on ${surface}`).toContainEqual({ signal, surface, floor: 'signal' });
+      }
     }
+    expect(pairs).toContainEqual({ text: 'term-foreground', surface: 'term-background', floor: 'text' });
+
     const avatars = section('avatars');
     for (const token of [...names(avatars['colors'], 'avatars'), avatars['foreground']]) {
       expect(colorTokens).toContain(token);
+    }
+    for (const surface of Object.values(record(record(section('assets')['backdrop'], 'backdrop')['surfaces'], 'surfaces'))) {
+      expect(colorTokens).toContain(surface);
     }
   });
 
@@ -276,8 +427,47 @@ describe('the theme contract', () => {
     expect(Object.keys(THEME_PROTECTED_FILES)).toEqual(files);
   });
 
-  it('names twelve annotation anchors and the slots a voice sets', () => {
-    expect(THEME_ANNOTATION_ANCHORS).toHaveLength(12);
+  it('keeps what reaches a guarded surface as data', () => {
+    // D-099 as decided: colors and radius, and nothing else until this section lists it.
+    expect(guarded).toMatchObject({
+      token_groups: ['color', 'radius'], slots: [], anchors: [], art: [], fonts: [], effects: [], part_styles: false,
+    });
+    expect(THEME_GUARDED_TOKEN_GROUPS).toEqual(guarded['token_groups']);
+    for (const group of names(guarded['token_groups'], 'token_groups')) expect(Object.keys(tokens)).toContain(group);
+    for (const effect of names(guarded['effects'], 'effects')) expect(Object.keys(effects)).toContain(effect);
+    for (const role of names(guarded['fonts'], 'fonts')) expect(Object.keys(record(tokens['font'], 'font'))).toContain(role);
+
+    const guardedSurfaces = list(section('protected')['surfaces'], 'surfaces')
+      .map((surface) => record(surface, 'surface'))
+      .filter((surface) => surface['level'] === 'guarded')
+      .map((surface) => surface['surface']);
+    // Whatever is drawn inside a guarded surface names it and carries the mark; the lists only pick among those.
+    const marked = (items: Json, allowed: unknown, what: string): readonly string[] => {
+      const found = Object.entries(items).filter(([name, value]) => {
+        const { surface, guarded: mark } = record(value, name);
+        if (surface !== undefined) expect(guardedSurfaces, `${what} ${name}`).toContain(surface);
+        expect(mark === true, `${what} ${name}`).toBe(surface !== undefined);
+        return mark === true;
+      });
+      for (const name of names(allowed, what)) expect(found.map(([key]) => key), what).toContain(name);
+      return found.map(([name]) => name);
+    };
+    expect(marked(slots, guarded['slots'], 'slot')).toEqual(['question.layout', 'question.art', 'stop.model']);
+    expect(marked(anchors, guarded['anchors'], 'anchor')).toEqual(['question.recommended']);
+    expect(marked(artSlots, guarded['art'], 'art')).toEqual(['question.art']);
+    expect(THEME_GUARDED_SURFACE_SLOTS).toEqual(['question.layout', 'question.art', 'stop.model']);
+    expect(THEME_GUARDED_SURFACE_ANCHORS).toEqual(['question.recommended']);
+    for (const [name, value] of Object.entries(parts)) {
+      const { surface } = record(value, name);
+      expect(surface !== undefined, name).toBe(flagsOf(name).includes('protected'));
+      if (surface !== undefined) expect(guardedSurfaces, name).toContain(surface);
+    }
+    // One place says what a protected surface takes; no effect says it again.
+    expect(collect(effects, 'never_in')).toEqual([]);
+  });
+
+  it('names fifteen annotation anchors and the slots a voice sets', () => {
+    expect(THEME_ANNOTATION_ANCHORS).toHaveLength(15);
     for (const [slot, value] of Object.entries(record(section('voice')['slots'], 'voice.slots'))) {
       expect(Object.keys(record(value, slot))).toEqual(list(record(slots[slot], slot)['values'], slot));
     }
