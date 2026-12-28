@@ -6,11 +6,37 @@ import {
   Button, DropdownMenuItem, formatDateTime, formatNumber, getLocale, toast, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
-import { lineDiff } from './PromptLabPage';
-import type { PromptLabClient } from './PromptLabPage';
+
+type DiffLine = { readonly op: ' ' | '-' | '+'; readonly text: string };
+
+/** The lines `b` removes from and adds to `a`, by longest common subsequence. */
+function lineDiff(a: string, b: string): DiffLine[] {
+  const x = a.split('\n');
+  const y = b.split('\n');
+  const w = y.length + 1;
+  const t = new Array<number>((x.length + 1) * w).fill(0);
+  const at = (i: number, j: number): number => t[i * w + j] ?? 0;
+  for (let i = x.length - 1; i >= 0; i--) {
+    for (let j = y.length - 1; j >= 0; j--) t[i * w + j] = x[i] === y[j] ? at(i + 1, j + 1) + 1 : Math.max(at(i + 1, j), at(i, j + 1));
+  }
+  const out: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < x.length || j < y.length) {
+    if (i < x.length && j < y.length && x[i] === y[j]) { out.push({ op: ' ', text: x[i] ?? '' }); i++; j++; }
+    else if (i < x.length && (j === y.length || at(i + 1, j) >= at(i, j + 1))) { out.push({ op: '-', text: x[i] ?? '' }); i++; }
+    else { out.push({ op: '+', text: y[j] ?? '' }); j++; }
+  }
+  return out;
+}
+
+export interface PromptHistoryClient {
+  readonly promptHistory: (target: PromptTarget) => Promise<readonly EntityVersionSummary[]>;
+  readonly restoreVersion: (target: PromptTarget, revision: number, ifMatch?: number) => Promise<void>;
+}
 
 export interface PromptHistoryPanelProps {
-  readonly client: Pick<PromptLabClient, 'promptHistory' | 'restoreVersion'>;
+  readonly client: PromptHistoryClient;
   /** The prompts shown, merged newest first; all belong to one definition. */
   readonly targets: readonly PromptTarget[];
   /** Shows only the newest ones. */

@@ -30,7 +30,6 @@ pub mod handovers;
 pub mod harness;
 pub mod inside;
 pub mod invocations;
-pub mod lab_proposals;
 pub mod languages;
 pub mod library;
 pub mod live;
@@ -46,7 +45,6 @@ pub mod preferences;
 pub mod pricing;
 pub mod processes;
 pub mod projects_agents;
-pub mod prompt_lab;
 pub mod prompt_parts;
 pub mod questions;
 pub mod repeat;
@@ -160,7 +158,6 @@ pub use harness::{
 };
 pub use inside::*;
 pub use invocations::*;
-pub use lab_proposals::*;
 pub use languages::*;
 pub use library::*;
 pub use live::*;
@@ -182,15 +179,15 @@ pub use plugins::{
     PluginAgentSwitchValues, PluginApproval, PluginCallReason, PluginCompatibility,
     PluginContextProviderDef, PluginContributions, PluginCopyFailure, PluginDataUsage,
     PluginEnablementResult, PluginEnablementScope, PluginEnvVarStatus, PluginGraphEdge,
-    PluginGraphNode, PluginHostApiRange, PluginHostModuleId, PluginId, PluginIncompatibility,
-    PluginKeyValue, PluginLayer, PluginListEntry, PluginOverride, PluginPermissions, PluginPin,
-    PluginPreview, PluginProjectQuery, PluginRefusal, PluginRunKind, PluginScopeEntry,
-    PluginScopesQuery, PluginScopesResponse, PluginServerEnv, PluginSessionUse, PluginSessionView,
-    PluginSettingScope, PluginSlot, PluginSourceRequest, PluginState, PluginSurfaceDef,
-    PluginToolOutcome, PluginToolResult, PluginTraceFile, PluginTraceList, PluginTraceQuery,
-    PluginTraceStep, PluginTrustDiff, PluginTrustReview, PluginUpdatePreview, PluginViewCard,
-    PluginViewData, PluginViewKind, PluginsListResponse, SetPluginEnablementRequest,
-    SetPluginSettingsRequest, UpdatePluginRequest,
+    PluginGraphNode, PluginHostApiRange, PluginId, PluginIncompatibility, PluginKeyValue,
+    PluginLayer, PluginListEntry, PluginOverride, PluginPermissions, PluginPin, PluginPreview,
+    PluginProjectQuery, PluginRefusal, PluginRunKind, PluginScopeEntry, PluginScopesQuery,
+    PluginScopesResponse, PluginServerEnv, PluginSessionUse, PluginSessionView, PluginSettingScope,
+    PluginSlot, PluginSourceRequest, PluginState, PluginSurfaceDef, PluginToolOutcome,
+    PluginToolResult, PluginTraceFile, PluginTraceList, PluginTraceQuery, PluginTraceStep,
+    PluginTrustDiff, PluginTrustReview, PluginUpdatePreview, PluginViewCard, PluginViewData,
+    PluginViewKind, PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest,
+    UpdatePluginRequest,
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
@@ -228,7 +225,6 @@ pub use projects_agents::{
     UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
-pub use prompt_lab::*;
 pub use prompt_parts::*;
 pub use questions::{
     AgentDecisionRecord, AnswerQuestionsRequest, AnswerQuestionsResponse, AskUserQuestionInput,
@@ -325,8 +321,8 @@ pub use usage::{
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
-    RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse, VersionOrigin,
-    VersionedEntityKind,
+    PromptTarget, RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse,
+    VersionOrigin, VersionedEntityKind,
 };
 pub use workspace::{
     WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, folder_worktree_node,

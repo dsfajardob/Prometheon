@@ -175,10 +175,9 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
     let d = boot(data.path(), Arc::new(NoClis)).await?;
     let before = files_under(data.path());
 
-    // AC1/AC2: bundled plugins are available, not installed; a GET writes nothing.
+    // AC1/AC2: core ships no bundled plugins; a GET writes nothing.
     let listed = list(&d).await?;
-    assert!(listed.installed.is_empty() && !listed.available.is_empty());
-    assert!(listed.available.iter().all(|e| e.record.is_none()));
+    assert!(listed.installed.is_empty() && listed.available.is_empty());
     assert_eq!(files_under(data.path()), before, "a GET writes nothing");
 
     // AC3/AC4 on a local folder: the install must match the previewed hash and pin.

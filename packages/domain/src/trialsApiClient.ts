@@ -1,5 +1,5 @@
 import type {
-  AgentId, Blake3Hash, FindingSeverity, LabArm, LabRunRef, OutputCheckResult, OutputFinding,
+  AgentId, Blake3Hash, FindingSeverity, OutputCheckResult, OutputFinding, PluginRunRef,
   RunId, StartRunResponse, StartTrialRunRequest, TrialRunSummary, TrialRunView,
 } from '@prometheon/contracts';
 import {
@@ -31,19 +31,13 @@ function parseOutputCheck(v: unknown, f: string): OutputCheckResult {
   return { findings };
 }
 
-function parseArm(v: unknown, f: string): LabArm {
-  const a = expectRecord(v, f);
-  if (a['kind'] === 'baseline') return { kind: 'baseline' };
-  if (a['kind'] === 'variant') return { kind: 'variant', variant_id: expectString(a['variant_id'], `${f}.variant_id`) };
-  throw new Error(`Invalid LabArm for ${f}`);
-}
-
-/** The Prompt Lab cell a trial ran for, kept so the list can mark the runs the lab started. */
-function parseLabRef(v: unknown, f: string): LabRunRef {
+/** The plugin run batch a trial ran for, kept so the list can mark runs a plugin started. */
+function parsePluginRunRef(v: unknown, f: string): PluginRunRef {
   const r = expectRecord(v, f);
   return {
-    experiment_id: expectString(r['experiment_id'], `${f}.experiment_id`), case_id: expectString(r['case_id'], `${f}.case_id`),
-    arm: parseArm(r['arm'], `${f}.arm`),
+    plugin_id: expectString(r['plugin_id'], `${f}.plugin_id`),
+    batch_id: expectString(r['batch_id'], `${f}.batch_id`),
+    key: expectString(r['key'], `${f}.key`),
   };
 }
 
@@ -74,9 +68,8 @@ export function createTrialsApiClient(baseUrl: string): TrialsApiClient {
           status: parseRunStatus(r['status'], 'status'), started_at_ms: expectNumber(r['started_at_ms'], 'started_at_ms'),
           finished_at_ms: expectNullableNumber(r['finished_at_ms'], 'finished_at_ms'),
           passed: r['passed'] == null ? null : expectBoolean(r['passed'], 'passed'),
-          // A run the lab or a Coach review started is marked, never shown as one started by hand.
-          ...(r['lab'] == null ? {} : { lab: parseLabRef(r['lab'], 'lab') }),
-          ...(r['review'] == null ? {} : { review: expectString(r['review'], 'review') }),
+          // A run a plugin started through the host API is marked, never shown as one started by hand.
+          ...(r['plugin'] == null ? {} : { plugin: parsePluginRunRef(r['plugin'], 'plugin') }),
         };
       }),
     ),

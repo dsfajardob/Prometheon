@@ -15,7 +15,7 @@ use flow_contracts::{
 };
 
 use crate::chat_rules::has_control_characters;
-use crate::{prompt_lab::backtick_fence, session_engine::advice::is_adviser};
+use crate::{prompt_history::backtick_fence, session_engine::advice::is_adviser};
 use flow_contracts::{AgentDecisionRecord, ComposedPromptBundle, SessionCard};
 use serde::Deserialize;
 use std::collections::BTreeMap;

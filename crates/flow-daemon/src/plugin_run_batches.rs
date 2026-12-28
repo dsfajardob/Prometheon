@@ -1515,8 +1515,6 @@ impl Runner {
                 workspace_root: self.ctx().root.clone(),
                 brief: brief.clone(),
                 agent: Some(Box::new(agent.clone())),
-                lab: None,
-                review: None,
             };
             let mark = PluginRunRef {
                 plugin_id: self.ctx().plugin_id.clone(),

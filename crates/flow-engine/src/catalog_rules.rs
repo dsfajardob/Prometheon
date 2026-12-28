@@ -8,7 +8,31 @@ use flow_contracts::catalog::{
     CatalogModelEntry, CatalogRefreshDiff, HarnessModelDef, MergedHarnessCatalog,
     RemovedModelWarning,
 };
-use flow_contracts::{AgentConfigFile, AgentProfile, AgentRuntimeConfig, HarnessId};
+use flow_contracts::{AgentConfigFile, AgentProfile, AgentRuntimeConfig, HarnessId, TokenUsage};
+
+/// Estimates the USD cost of `usage` on `harness` and `model` (or the catalog's default model)
+/// from the catalog's `price_per_mtok`; `None` when the model has no catalog price.
+#[must_use]
+pub fn estimate_cost_usd(
+    catalogs: &BTreeMap<HarnessId, HarnessCatalogView>,
+    harness: &HarnessId,
+    model: Option<&str>,
+    usage: TokenUsage,
+) -> Option<f64> {
+    let catalog = catalogs.get(harness)?;
+    let model = model.or(catalog.default_model.as_deref())?;
+    let price = catalog
+        .entries
+        .iter()
+        .find(|e| e.model.id == model)?
+        .model
+        .price_per_mtok?;
+    #[allow(clippy::cast_precision_loss)]
+    let cost = (usage.input_tokens as f64)
+        .mul_add(price.input, usage.output_tokens as f64 * price.output)
+        / 1_000_000.0;
+    Some(cost)
+}
 
 /// Lightweight read-only view of an agent's model binding for catalog checks.
 #[derive(Clone, Debug, PartialEq, Eq)]

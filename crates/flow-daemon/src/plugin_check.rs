@@ -141,8 +141,8 @@ fn incompatible_sentence(reason: &PluginIncompatibility) -> String {
         PluginIncompatibility::HostApiOutOfRange { min, max, host } => {
             format!("It needs app interface {min} to {max}; this app has {host}.")
         }
-        PluginIncompatibility::UnknownHostModule { host_module } => {
-            format!("It needs the built-in module {host_module}, which this app does not have.")
+        PluginIncompatibility::UnsupportedManifestField { field } => {
+            format!("It uses {field}, which this version of Prometheon no longer supports.")
         }
         PluginIncompatibility::UnknownCapability { capability } => {
             format!("It asks for {capability}, which this app does not know.")
@@ -150,10 +150,6 @@ fn incompatible_sentence(reason: &PluginIncompatibility) -> String {
         PluginIncompatibility::PackageUnreadable { detail } => {
             format!("Its files cannot be read: {detail}")
         }
-        PluginIncompatibility::HostModuleTaken {
-            host_module,
-            plugin_id,
-        } => format!("The plugin {plugin_id} already uses the built-in module {host_module}."),
     }
 }
 
@@ -193,19 +189,11 @@ fn review_sentences(r: &PluginTrustReview) -> Vec<String> {
     };
     let one = |v: &Option<String>| v.iter().cloned().collect::<Vec<_>>();
     let settings = r.permission_settings.iter();
-    let rows: [(&str, Vec<String>); 14] = [
+    let rows: [(&str, Vec<String>); 12] = [
         ("It runs these commands:", r.runs.clone()),
         (
             "Its folder holds these scripts and programs:",
             r.script_files.clone(),
-        ),
-        (
-            "It uses this module built into the app:",
-            one(&r.host_module.as_ref().map(ToString::to_string)),
-        ),
-        (
-            "It shows screens built into the app from:",
-            one(&r.ui_module),
         ),
         (
             "It offers:",

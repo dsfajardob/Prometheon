@@ -17,7 +17,7 @@
     }
   ],
   "mcp_server": { "command": "node", "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"], "transport": "stdio" },
-  "host_api": { "min": 1, "max": 1 },
+  "host_api": { "min": 2, "max": 2 },
   "contributes": {
     "data_globs": ["table.json"],
     "actions": [

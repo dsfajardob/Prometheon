@@ -852,11 +852,27 @@ mod tests {
             ..HarnessCapabilities::default()
         };
 
-        let manifest: PrometheonPluginManifest = serde_json::from_str(include_str!(
-            "../../../plugins/knowledge/prometheon-plugin.json"
-        ))
+        let manifest: PrometheonPluginManifest = serde_json::from_value(json!({
+            "schema_version": 2,
+            "plugin_id": "knowledge",
+            "name": "Knowledge",
+            "version": "1.0.0",
+            "description": "Fixture knowledge plugin",
+            "capabilities": ["mcp_tools", "skill"],
+            "env_names": [],
+            "settings_schema": [],
+            "permissions": {
+                "uses_grants": ["brain_write", "knowledge_enabled"]
+            },
+            "mcp_server": {
+                "command": "node",
+                "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
+                "transport": "stdio"
+            },
+            "skill_file": "SKILL.md"
+        }))
         .unwrap_or_else(|e| panic!("invalid plugin manifest: {e}"));
-        let skill_md = include_str!("../../../plugins/knowledge/SKILL.md");
+        let skill_md = "# Knowledge\nUse the project notes.\n";
 
         let mut plugin_item =
             base_item("plug_graph", LibraryItemKind::Plugin, &manifest.name, true);
@@ -959,9 +975,25 @@ mod tests {
             mcp: true,
             ..HarnessCapabilities::default()
         };
-        let manifest: PrometheonPluginManifest = serde_json::from_str(include_str!(
-            "../../../plugins/knowledge/prometheon-plugin.json"
-        ))
+        let manifest: PrometheonPluginManifest = serde_json::from_value(json!({
+            "schema_version": 2,
+            "plugin_id": "knowledge",
+            "name": "Knowledge",
+            "version": "1.0.0",
+            "description": "Fixture knowledge plugin",
+            "capabilities": ["mcp_tools", "skill"],
+            "env_names": [],
+            "settings_schema": [],
+            "permissions": {
+                "uses_grants": ["brain_write", "knowledge_enabled"]
+            },
+            "mcp_server": {
+                "command": "node",
+                "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
+                "transport": "stdio"
+            },
+            "skill_file": "SKILL.md"
+        }))
         .unwrap_or_else(|e| panic!("invalid plugin manifest: {e}"));
         let plugin_item = |id: &str, source: &str, text: &str| {
             let mut item = base_item("plug", LibraryItemKind::Plugin, id, false);
@@ -1056,7 +1088,7 @@ mod tests {
         assert_eq!(env("PROMETHEON_AGENT_ID"), Some("agt_a"));
         assert_eq!(env("PROMETHEON_SESSION_ID"), Some("ses_s"));
         assert_eq!(env("PROMETHEON_INVOCATION_KIND"), Some("trial"));
-        assert_eq!(env("PROMETHEON_HOST_API_VERSION"), Some("1"));
+        assert_eq!(env("PROMETHEON_HOST_API_VERSION"), Some("2"));
         let settings: Value =
             serde_json::from_str(env("PROMETHEON_PLUGIN_SETTINGS_JSON").unwrap_or(""))
                 .unwrap_or(Value::Null);

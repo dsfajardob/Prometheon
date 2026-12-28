@@ -23,7 +23,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, AgentToolName, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, ImportFlowResponse,
-    LabArm, LabCaseId, LabExperimentId, LabRunRef, NodeId, NodeKind, NodePosition, OutputContract,
+    NodeId, NodeKind, NodePosition, OutputContract, PluginId, PluginRunBatchId, PluginRunRef,
     PortId, RunId, ToolGrantSet, default_ports_for_kind, ports, session_runtime::InvocationKind,
 };
 use flow_daemon::{
@@ -494,31 +494,29 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
     assert_eq!(wired_trial_kind, None, "trials skip plugin injection");
     assert_eq!(wired_trial, None, "trials wire no plugin grants");
 
-    let lab_run = d
+    let plugin_run = d
         .state()
         .run_manager
-        .start_run(RunLaunch::Trial {
-            agent_id: AgentId::new(agent_id.clone()),
-            workspace_root: ws.clone(),
-            brief: "Lab cell".into(),
-            agent: None,
-            lab: Some(LabRunRef {
-                experiment_id: LabExperimentId::new("exp_1"),
-                case_id: LabCaseId::new("case_1"),
-                arm: LabArm::Baseline,
-            }),
-            review: None,
-        })
+        .start_plugin_trial(
+            RunLaunch::Trial {
+                agent_id: AgentId::new(agent_id.clone()),
+                workspace_root: ws.clone(),
+                brief: "Plugin cell".into(),
+                agent: None,
+            },
+            PluginRunRef {
+                plugin_id: PluginId::new("echo-grants"),
+                batch_id: PluginRunBatchId::new("prb_1"),
+                key: "case_1/base".into(),
+            },
+        )
         .await
         .map_err(|e| format!("{e:?}"))?
         .run_id;
-    wait_run(&lab_run).await?;
-    let (wired_lab, wired_lab_kind) = read_wired_grants("trial_agent", "echo-grants")?;
-    assert_eq!(
-        wired_lab_kind, None,
-        "Prompt Lab trials skip plugin injection"
-    );
-    assert_eq!(wired_lab, None, "Prompt Lab trials wire no plugin grants");
+    wait_run(&plugin_run).await?;
+    let (wired_plug, wired_plug_kind) = read_wired_grants("trial_agent", "echo-grants")?;
+    assert_eq!(wired_plug_kind, None, "Plugin trials skip plugin injection");
+    assert_eq!(wired_plug, None, "Plugin trials wire no plugin grants");
 
     // Verify pure resolver + env builder force brain_write=false for Trial and Prompt Lab.
     let all_on = flow_contracts::AgentOverride {
@@ -553,7 +551,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
                 plugin_root: Some(&echo_dir),
                 workspace_root: &ws,
                 data_root: &ws,
-                run_id: Some(&lab_run),
+                run_id: Some(&plugin_run),
                 settings: &std::collections::BTreeMap::new(),
                 grants: Some(&filtered),
                 node_id: None,

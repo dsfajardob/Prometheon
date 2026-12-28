@@ -138,8 +138,6 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::HandoverMade { .. } => "session.handover_made",
             SessionEvent::ProcessLeftRunning { .. } => "session.process_left_running",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
-            SessionEvent::ProposalMade { .. } => "session.proposal_made",
-            SessionEvent::ProposalSettled { .. } => "session.proposal_settled",
             SessionEvent::ChatMessage { .. } => "session.chat_message",
             SessionEvent::OldTextsCleaned { .. } => "session.old_texts_cleaned",
         },

@@ -566,8 +566,6 @@ async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestRe
             workspace_root: fx.workspace.clone(),
             brief: "Try it.".to_owned(),
             agent: None,
-            lab: None,
-            review: None,
         })
         .await
         .map_err(|err| format!("trial: {err:?}"))?;
@@ -727,8 +725,6 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
             workspace_root: fx.workspace.clone(),
             brief: "Try it.".to_owned(),
             agent: None,
-            lab: None,
-            review: None,
         })
         .await
         .map_err(|err| format!("trial: {err:?}"))?;
@@ -749,7 +745,7 @@ async fn install_skill_plugin(fx: &Fixture, id: &str, skill: &str) -> TestResult
     let manifest = serde_json::json!({
         "schema_version": 2, "plugin_id": id, "name": "Notes kit", "version": "1.0.0",
         "description": "A skill.", "capabilities": ["skill"], "env_names": [],
-        "settings_schema": [], "skill_file": "SKILL.md", "host_api": { "min": 1, "max": 1 }
+        "settings_schema": [], "skill_file": "SKILL.md", "host_api": { "min": 2, "max": 2 }
     });
     std::fs::write(dir.join("prometheon-plugin.json"), manifest.to_string())?;
     std::fs::write(dir.join("SKILL.md"), format!("{skill}\n"))?;

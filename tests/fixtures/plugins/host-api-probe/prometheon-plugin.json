@@ -8,7 +8,7 @@
   "env_names": [],
   "settings_schema": [],
   "mcp_server": { "command": "node", "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"] },
-  "host_api": { "min": 1, "max": 1 },
+  "host_api": { "min": 2, "max": 2 },
   "permissions": { "uses_grants": ["runs.start", "records.read", "definitions.propose"] },
   "contributes": {
     "actions": [

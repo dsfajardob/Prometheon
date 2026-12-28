@@ -494,8 +494,6 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
         workspace_root: ws.clone(),
         brief: "Make a picture.".to_owned(),
         agent: None,
-        lab: None,
-        review: None,
     };
     let (trial, details) = run(&d, trial).await?;
     assert!(

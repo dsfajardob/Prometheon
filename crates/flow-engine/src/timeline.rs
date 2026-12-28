@@ -233,8 +233,6 @@ pub fn project_turn_line(
                 | SessionEvent::SubagentEnded { .. }
                 | SessionEvent::ProcessLeftRunning { .. }
                 | SessionEvent::ErrorOccurred { .. }
-                | SessionEvent::ProposalMade { .. }
-                | SessionEvent::ProposalSettled { .. }
                 | SessionEvent::ChatMessage { .. }
                 | SessionEvent::OldTextsCleaned { .. }
                 | SessionEvent::ChangeSetRecorded { .. }
@@ -523,8 +521,6 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 | SessionEvent::SubagentEnded { .. }
                 | SessionEvent::ProcessLeftRunning { .. }
                 | SessionEvent::ErrorOccurred { .. }
-                | SessionEvent::ProposalMade { .. }
-                | SessionEvent::ProposalSettled { .. }
                 | SessionEvent::ChatMessage { .. }
                 | SessionEvent::OldTextsCleaned { .. }
                 | SessionEvent::ChangeSetRecorded { .. }

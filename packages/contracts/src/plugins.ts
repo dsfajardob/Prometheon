@@ -35,7 +35,6 @@ import type {
   ToolCallRecord,
   TurnId,
 } from './bindings';
-import type { PluginUiPlugin } from './pluginSurfaces';
 import { SESSION_VIEW_TABS } from './projectsAgents';
 import type { SessionViewTab } from './projectsAgents';
 
@@ -312,10 +311,6 @@ export interface PluginRegistryExtensions {
   readonly defaultOutputRenderer?: OutputRendererPlugin | undefined;
   /** At most one plugin per section id; a second one is an error. */
   readonly settingsSections?: readonly SettingsSectionPlugin[] | undefined;
-  /** First-party plugin screens compiled into the app; at most one per `uiModule` (D-071). */
-  readonly pluginUis?: readonly PluginUiPlugin[] | undefined;
-  /** Used for a `ui_module` that has no module of its own. */
-  readonly defaultPluginUi?: PluginUiPlugin | undefined;
 }
 
 export interface PluginRegistry {
@@ -337,11 +332,6 @@ export interface PluginRegistry {
   readonly getOutputRenderer: (kind: OutputKind) => OutputRendererPlugin | undefined;
   /** The registered settings sections by `order`, then by `id`. */
   readonly listSettingsSections: () => readonly SettingsSectionPlugin[];
-  /**
-   * The compiled module of a manifest's `ui_module`, or the default module. `undefined` only
-   * when neither was registered; the plugin's declared surfaces are then drawn from data.
-   */
-  readonly getPluginUi: (uiModule: string) => PluginUiPlugin | undefined;
 }
 
 export const CANONICAL_PORTS = {
@@ -711,13 +701,6 @@ export function createPluginRegistry(
     }
   });
 
-  const pluginUis = extensions.pluginUis ?? [];
-  pluginUis.forEach((ui, index) => {
-    if (pluginUis.findIndex((other) => other.uiModule === ui.uiModule) !== index) {
-      throw new Error(`Plugin UI module "${ui.uiModule}" is registered more than once.`);
-    }
-  });
-
   return {
     nodes,
     inspectors: inspectorPlugins,
@@ -744,9 +727,6 @@ export function createPluginRegistry(
     },
     listSettingsSections(): readonly SettingsSectionPlugin[] {
       return settingsSections;
-    },
-    getPluginUi(uiModule: string): PluginUiPlugin | undefined {
-      return pluginUis.find((ui) => ui.uiModule === uiModule) ?? extensions.defaultPluginUi;
     },
   };
 }

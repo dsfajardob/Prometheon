@@ -1,11 +1,8 @@
 // ── Plugin surfaces ─────────────────────────────────────────────────────────────────────
-// D-071: a plugin's UI is either a surface it declares as data (`contributes.surfaces`) that the
-// host draws, or a module compiled into the app (`packages/canvas/src/plugins/<ui_module>/`)
-// that the manifest names by `ui_module`. Nothing is loaded at run time: no iframe, no remote
-// module, no script or dynamic import from a plugin folder or URL. An unknown `ui_module` falls
-// back to the declared surfaces.
+// D-094: every plugin screen is a surface declared as data (`contributes.surfaces`) that the
+// host draws. Nothing is loaded at run time and no plugin screen is compiled into the app:
+// no iframe, no remote module, no script or dynamic import from a plugin folder or URL.
 
-import type { ComponentType } from 'react';
 import type {
   AgentId,
   Blake3Hash,
@@ -241,22 +238,6 @@ export interface PluginSurfaceProps {
   readonly surface: PluginSurfaceDef;
   readonly scope: PluginSurfaceScope;
   readonly host: PluginHostApi;
-}
-
-/** A first-party screen module compiled into the app. */
-export interface PluginUiModule {
-  /** Its own components, keyed by surface id; a surface without one is drawn from its data. */
-  readonly components: Readonly<Record<string, ComponentType<PluginSurfaceProps>>>;
-}
-
-export interface PluginUiPlugin {
-  /** The manifest's `ui_module` this module is for. */
-  readonly uiModule: string;
-  /**
-   * Loads the compiled module. Each call starts a new load: the caller keeps the promise per
-   * plugin and never calls this during render.
-   */
-  readonly load: () => Promise<PluginUiModule>;
 }
 
 /** One plugin as the selector reads it. */

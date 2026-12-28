@@ -809,8 +809,6 @@ mod tests {
                 ..PluginPermissions::default()
             }),
             contributes: None,
-            host_module: None,
-            ui_module: None,
         };
 
         let mut project_grants = BTreeMap::new();

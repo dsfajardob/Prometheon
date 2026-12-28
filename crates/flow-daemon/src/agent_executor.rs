@@ -1633,12 +1633,9 @@ impl HarnessAdapter for InvocationBridge {
         let (workdir, node_id, iteration) =
             (req.workdir.clone(), req.node_id.clone(), req.iteration);
         let run_id = req.run_id.clone();
-        // Wired for tools: granted ones, or a host module's offered to this node's work.
-        let modules = &self.runner.tools.host_modules;
-        let offered = modules.has_offers(&req.run_id, &req.node_id, PluginRunKind::Work);
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
-            wired: !node.grants.tools.is_empty() || offered,
+            wired: !node.grants.tools.is_empty(),
             request: req,
             live_log: log_tx,
             outcome: Mutex::new(None),

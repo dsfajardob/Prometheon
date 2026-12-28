@@ -55,7 +55,6 @@ use crate::{
         Contributed, check_contributed, check_contributed_in, live_ids, read_contributed, reindex,
         session_templates_besides,
     },
-    plugin_modules::known_module_ids,
     projects_routes::open_project_store_for_write,
     routes::AppState,
     workspace_stores::WorkspaceLookup,
@@ -150,14 +149,11 @@ fn stand_in(raw: Option<&Value>, fallback_id: &str) -> PrometheonPluginManifest 
         host_api: None,
         permissions: None,
         contributes: None,
-        host_module: None,
-        ui_module: None,
     }
 }
 
 /// An unfit package is never `compatible`: it keeps what its manifest says does not fit this app
-/// (a manifest naming a host module this daemon does not have is incompatible) or else is
-/// `package_unreadable` with the reason.
+/// or else is `package_unreadable` with the reason.
 fn unfit(
     raw: Option<&Value>,
     id: &str,
@@ -165,8 +161,7 @@ fn unfit(
     code: &'static str,
     reason: String,
 ) -> Box<Unfit> {
-    let checked =
-        raw.map(|v| check_plugin_compatibility(v, PLUGIN_HOST_API_VERSION, &known_module_ids()));
+    let checked = raw.map(|v| check_plugin_compatibility(v, PLUGIN_HOST_API_VERSION));
     let incompatibility = match checked {
         Some(PluginCompatibility::Incompatible { reason }) => reason,
         Some(PluginCompatibility::Compatible) | None => PluginIncompatibility::PackageUnreadable {
@@ -192,8 +187,9 @@ fn incompatible_field(c: &PluginCompatibility) -> Option<String> {
     let field = match reason {
         PluginIncompatibility::UnsupportedSchemaVersion { .. } => "manifest.schema_version",
         PluginIncompatibility::HostApiOutOfRange { .. } => "manifest.host_api",
-        PluginIncompatibility::UnknownHostModule { .. }
-        | PluginIncompatibility::HostModuleTaken { .. } => "manifest.host_module",
+        PluginIncompatibility::UnsupportedManifestField { field } => {
+            return Some(format!("manifest.{field}"));
+        }
         PluginIncompatibility::UnknownCapability { .. } => "manifest.capabilities",
         PluginIncompatibility::PackageUnreadable { .. } => "source",
     };
@@ -215,8 +211,7 @@ fn read_manifest(raw: &str, id: &str) -> Result<ReadManifest, Box<Unfit>> {
         return Err(unfit(None, id, "manifest", "invalid_manifest", reason));
     };
     let original = value.clone();
-    let mut compatibility =
-        check_plugin_compatibility(&value, PLUGIN_HOST_API_VERSION, &known_module_ids());
+    let mut compatibility = check_plugin_compatibility(&value, PLUGIN_HOST_API_VERSION);
     let mut field = incompatible_field(&compatibility);
     let known = |v: &Value| serde_json::from_value::<PluginCapabilityKind>(v.clone()).is_ok();
     if let Some(caps) = value.get_mut("capabilities").and_then(Value::as_array_mut) {
@@ -761,25 +756,6 @@ fn drifted_entry(record: InstalledPluginRecord, reason: &str) -> PluginListEntry
     e
 }
 
-/// The installed plugin listed before `record` that names the same host module: one module,
-/// one plugin, and the first installed keeps it.
-fn host_module_taken(
-    record: &InstalledPluginRecord,
-    cfg: &LibrarySourcesConfigFile,
-) -> Option<PluginIncompatibility> {
-    let module = record.manifest.as_ref()?.host_module.as_ref()?;
-    let names = |r: &InstalledPluginRecord| {
-        (r.manifest.as_ref()).and_then(|m| m.host_module.as_ref()) == Some(module)
-    };
-    let earlier = (cfg.installed_plugins.iter().flatten())
-        .take_while(|r| r.plugin_id != record.plugin_id)
-        .find(|r| names(r))?;
-    Some(PluginIncompatibility::HostModuleTaken {
-        host_module: module.clone(),
-        plugin_id: earlier.plugin_id.clone(),
-    })
-}
-
 /// The plugin as its files are now. Off or On only from a real read of the package whose hash is
 /// the approved one (and, for Git, at the approved commit). A Git copy without `.git` counts as
 /// changed files; so does no copy when `missing_is_drift` (a run's own workspace), while the
@@ -790,13 +766,7 @@ fn installed_entry(
     roots: &[PathBuf],
     missing_is_drift: bool,
 ) -> PluginListEntry {
-    let mut e = installed_entry_as_read(record, cfg, roots, missing_is_drift);
-    if let Some(reason) = (e.record.as_ref()).and_then(|r| host_module_taken(r, cfg)) {
-        e.state = PluginState::Incompatible;
-        e.state_reason = Some("another installed plugin already names its host module".to_owned());
-        e.compatibility = PluginCompatibility::Incompatible { reason };
-    }
-    e
+    installed_entry_as_read(record, cfg, roots, missing_is_drift)
 }
 
 fn installed_entry_as_read(
@@ -1123,18 +1093,6 @@ async fn install_plugin(
     check_contributed(&st, &p.manifest.plugin_id, &p.contributed)?;
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         return Err(incompatible(reason.clone()));
-    }
-    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
-    if let Some(module) = &p.manifest.host_module {
-        let names = |r: &&InstalledPluginRecord| {
-            (r.manifest.as_ref()).and_then(|m| m.host_module.as_ref()) == Some(module)
-        };
-        if let Some(other) = cfg.installed_plugins.iter().flatten().find(names) {
-            return Err(incompatible(PluginIncompatibility::HostModuleTaken {
-                host_module: module.clone(),
-                plugin_id: other.plugin_id.clone(),
-            }));
-        }
     }
     if p.review_hash != req.approved_review_hash || req.expected_pin.as_ref() != Some(&pin) {
         let detail = "The plugin or its files changed since the preview. Review it again.";

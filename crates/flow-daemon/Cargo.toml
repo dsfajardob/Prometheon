@@ -30,7 +30,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [features]
-# A host module for tests only (`plugin_modules::test_module`); production never enables it.
+# Test-only helpers (`#[cfg(any(test, feature = "test-support"))]`); production never enables it.
 test-support = []
 
 [target.'cfg(unix)'.dependencies]

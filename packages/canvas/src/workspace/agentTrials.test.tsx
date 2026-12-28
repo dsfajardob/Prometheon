@@ -231,21 +231,21 @@ describe('Agent Trials — TestAgentDialog, TrialRunPanel & trialsApiClient (144
             finished_at_ms: 3500,
             passed: true,
           },
-          { run_id: 'run_rv', agent_id: 'agt_reviewer', status: 'Running', started_at_ms: 4000, review: 'rv1' },
           {
-            run_id: 'run_lab', agent_id: 'agt_reviewer', status: 'Queued', started_at_ms: 5000,
-            lab: { experiment_id: 'exp1', case_id: 'c1', arm: { kind: 'variant', variant_id: 'v1' } },
+            run_id: 'run_plug', agent_id: 'agt_reviewer', status: 'Queued', started_at_ms: 5000,
+            plugin: { plugin_id: 'prompt-lab', batch_id: 'prb_1', key: 'c1/v1' },
           },
         ]),
         { status: 200 },
       ),
     );
     const history = await client.listAgentTrials('agt_reviewer', '/workspace/demo');
-    expect(history).toHaveLength(3);
+    expect(history).toHaveLength(2);
     expect(history[0]?.passed).toBe(true);
-    // A run a Coach review or the lab started is marked, not shown as one started by hand.
-    expect(history.map((t) => [t.review ?? null, t.lab?.arm ?? null])).toEqual([
-      [null, null], ['rv1', null], [null, { kind: 'variant', variant_id: 'v1' }],
+    // A run a plugin started is marked, not shown as one started by hand.
+    expect(history.map((t) => t.plugin ?? null)).toEqual([
+      null,
+      { plugin_id: 'prompt-lab', batch_id: 'prb_1', key: 'c1/v1' },
     ]);
 
     // 3. 404 Not Found -> Spec002ApiError(404)

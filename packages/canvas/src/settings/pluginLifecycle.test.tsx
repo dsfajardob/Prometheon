@@ -12,7 +12,7 @@ import { PluginsSectionView } from './PluginsSection';
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
 const EMPTY: PluginTrustReview = { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: false, script_files: [] };
 const FULL: PluginTrustReview = {
-  runs: ['node server.js'], script_files: ['bin/index.sh'], host_module: 'graph_index', ui_module: 'graph_view',
+  runs: ['node server.js'], script_files: ['bin/index.sh'],
   tools: ['action:sync->sync_notes', 'host_listener:->on_host_event'], definition_files: ['agents/note-taker.json'], reads_env: ['EMBED_URL'],
   writes: ['.prometheon/plugins/notes'], network_hosts: ['embed.test'], uses_grants: ['brain_write', 'runs.start', 'records.read', 'definitions.propose'],
   permission_settings: [{ label: 'write_notes', value: 'false' }], spends_quota: true,
@@ -89,7 +89,7 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(screen.getByTestId('plugin-install-notice-grant-definitions.propose').textContent).toContain('Propose changes to your agents and flows');
 
     const review = reviewEl.textContent;
-    for (const s of ['It runs these commands:node server.js', 'scripts and programs:bin/index.sh', 'module built into the app:graph_index', 'screens built into the app from:graph_view',
+    for (const s of ['It runs these commands:node server.js', 'scripts and programs:bin/index.sh',
       'call these tools:action:sync->sync_notes', 'runs or proposals change:on_host_event', 'session templates:agents/note-taker.json', 'never their values):EMBED_URL', 'It writes to:.prometheon/plugins/notes',
       'contacts these hosts:embed.test', 'app grants:brain_write', 'safe value:write_notes = false', 'spend your CLI quota.']) expect(review).toContain(s);
     expect(client.preview).toHaveBeenCalledWith(source);

@@ -155,7 +155,7 @@ describe('plugin scopes (1440x900)', () => {
     // Raw daemon JSON, as `GET /api/plugins` serializes it (empty lists and missing options left out).
     const manifest = {
       schema_version: 2, plugin_id: 'p', name: 'Notes', version: '1.0.0', description: 'd', capabilities: ['mcp_tools'], env_names: [], settings_schema: [],
-      mcp_server: { command: 'node', args: ['server.mjs'], transport: 'stdio' }, host_api: { min: 1, max: 1 },
+      mcp_server: { command: 'node', args: ['server.mjs'], transport: 'stdio' }, host_api: { min: 2, max: 2 },
       permissions: { runs: ['node'], spends_quota: true },
       contributes: {
         surfaces: [

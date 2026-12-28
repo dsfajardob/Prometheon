@@ -6,9 +6,8 @@ use std::collections::BTreeSet;
 use flow_contracts::{
     Blake3Hash, PACK_MANIFEST_TEXT_MAX_CHARS, PLUGIN_AGENT_SWITCHES_MAX, PluginAgentSwitchDef,
     PluginCapabilityKind, PluginCompatibility, PluginHostApiRange, PluginHostGrant,
-    PluginHostModuleId, PluginIncompatibility, PluginKeyValue, PluginSettingField,
-    PluginSettingFieldType, PluginSlot, PluginTrustDiff, PluginTrustReview,
-    PrometheonPluginManifest, is_safe_relative_path,
+    PluginIncompatibility, PluginKeyValue, PluginSettingField, PluginSettingFieldType, PluginSlot,
+    PluginTrustDiff, PluginTrustReview, PrometheonPluginManifest, is_safe_relative_path,
 };
 use serde_json::{Map, Number, Value, json};
 
@@ -334,11 +333,7 @@ pub fn validate_plugin_manifest(
     Ok(manifest)
 }
 
-fn find_incompatibility(
-    manifest: &Value,
-    host_api_version: u32,
-    known_host_modules: &[PluginHostModuleId],
-) -> Option<PluginIncompatibility> {
+fn find_incompatibility(manifest: &Value, host_api_version: u32) -> Option<PluginIncompatibility> {
     let version = manifest.get("schema_version").and_then(Value::as_u64);
     let schema_version = version.map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
     if !SUPPORTED_PLUGIN_SCHEMA_VERSIONS.contains(&schema_version) {
@@ -364,23 +359,22 @@ fn find_incompatibility(
             host: host_api_version,
         });
     }
-    let host_module = manifest.get("host_module").and_then(Value::as_str)?;
-    let known = known_host_modules.iter().any(|k| k.as_str() == host_module);
-    (!known).then(|| PluginIncompatibility::UnknownHostModule {
-        host_module: PluginHostModuleId::new(host_module),
-    })
+    for field in ["host_module", "ui_module"] {
+        if manifest.get(field).is_some_and(|v| !v.is_null()) {
+            return Some(PluginIncompatibility::UnsupportedManifestField {
+                field: field.to_owned(),
+            });
+        }
+    }
+    None
 }
 
 /// Whether a plugin fits this host. Reads the raw manifest JSON (a typed manifest through
-/// `serde_json::to_value`) so an unknown capability is reported, not a parse error. An unknown
-/// `ui_module` stays compatible: the host draws the plugin's declared surfaces instead.
+/// `serde_json::to_value`) so an unknown capability or removed field (`host_module`, `ui_module`)
+/// is reported, not a parse error.
 #[must_use]
-pub fn check_plugin_compatibility(
-    manifest: &Value,
-    host_api_version: u32,
-    known_host_modules: &[PluginHostModuleId],
-) -> PluginCompatibility {
-    match find_incompatibility(manifest, host_api_version, known_host_modules) {
+pub fn check_plugin_compatibility(manifest: &Value, host_api_version: u32) -> PluginCompatibility {
+    match find_incompatibility(manifest, host_api_version) {
         Some(reason) => PluginCompatibility::Incompatible { reason },
         None => PluginCompatibility::Compatible,
     }
@@ -465,8 +459,6 @@ pub fn build_trust_review(
                 .map(|f| f.rel_path.clone()),
         ),
         permission_settings,
-        host_module: manifest.host_module.clone(),
-        ui_module: manifest.ui_module.clone(),
         tools: sorted(actions.chain(providers).chain(listener)),
         definition_files: sorted(
             c.agents
@@ -505,8 +497,6 @@ fn review_minus(a: &PluginTrustReview, b: &PluginTrustReview) -> PluginTrustRevi
         spends_quota: a.spends_quota && !b.spends_quota,
         script_files: minus(&a.script_files, &b.script_files),
         permission_settings: minus(&a.permission_settings, &b.permission_settings),
-        host_module: changed(&a.host_module, &b.host_module),
-        ui_module: changed(&a.ui_module, &b.ui_module),
         tools: minus(&a.tools, &b.tools),
         definition_files: minus(&a.definition_files, &b.definition_files),
         data_globs: minus(&a.data_globs, &b.data_globs),
@@ -554,9 +544,6 @@ mod tests {
         "skill_file": "SKILL.md",
         "inspector_trace": { "label": "Knowledge path", "relative_glob": "paths/*.json" }
     }"#;
-    const SHIPPED_KNOWLEDGE: &str =
-        include_str!("../../../plugins/knowledge/prometheon-plugin.json");
-
     fn v2() -> Value {
         json!({
             "schema_version": 2, "plugin_id": "fixture-v2", "name": "Fixture", "version": "2.1.0-rc.1",
@@ -568,7 +555,7 @@ mod tests {
                   "options": ["a", "b"], "permission": true }
             ],
             "mcp_server": { "command": "node", "args": ["server.mjs"] },
-            "host_api": { "min": 1, "max": 1 },
+            "host_api": { "min": 2, "max": 2 },
             "permissions": { "runs": ["git"], "reads_env": ["PATH"], "writes": ["docs"],
                              "network_hosts": ["example.org"], "uses_grants": ["brain_write"] },
             "contributes": {
@@ -579,8 +566,7 @@ mod tests {
                                               "default_value": "x" }] }],
                 "context_providers": [{ "id": "c", "label": "C", "tool": "t" }],
                 "data_globs": ["*.json"], "agents": ["agents/a.json"], "flows": ["flows/f.json"]
-            },
-            "host_module": "knowledge", "ui_module": "unknown_screen"
+            }
         })
     }
 
@@ -602,7 +588,6 @@ mod tests {
     #[test]
     fn v1_and_v2_fixtures_pass_and_every_rule_refuses_with_its_field() {
         assert!(validate_plugin_manifest(V1).is_ok());
-        assert!(validate_plugin_manifest(SHIPPED_KNOWLEDGE).is_ok());
         assert!(validate(&v2()).is_ok());
         let key = "sk-ant-api03-abcdefghijklmnop1234567890";
         let cases = [
@@ -774,7 +759,6 @@ mod tests {
 
     #[test]
     fn compatibility_reports_the_reason() {
-        let known = [PluginHostModuleId::new("knowledge")];
         let v1: Value = serde_json::from_str(V1).unwrap_or_default();
         let cases = [
             (v1, None),
@@ -790,17 +774,23 @@ mod tests {
                 }),
             ),
             (
-                set(v2(), "/host_api", json!({ "min": 2, "max": 3 })),
+                set(v2(), "/host_api", json!({ "min": 3, "max": 4 })),
                 Some(Inc::HostApiOutOfRange {
-                    min: 2,
-                    max: 3,
-                    host: 1,
+                    min: 3,
+                    max: 4,
+                    host: 2,
                 }),
             ),
             (
-                set(v2(), "/host_module", json!("nope")),
-                Some(Inc::UnknownHostModule {
-                    host_module: PluginHostModuleId::new("nope"),
+                set(v2(), "/host_module", json!("prompt_lab")),
+                Some(Inc::UnsupportedManifestField {
+                    field: "host_module".into(),
+                }),
+            ),
+            (
+                set(v2(), "/ui_module", json!("knowledge")),
+                Some(Inc::UnsupportedManifestField {
+                    field: "ui_module".into(),
                 }),
             ),
         ];
@@ -808,7 +798,7 @@ mod tests {
             let want = reason.map_or(PluginCompatibility::Compatible, |reason| {
                 PluginCompatibility::Incompatible { reason }
             });
-            assert_eq!(check_plugin_compatibility(&manifest, 1, &known), want);
+            assert_eq!(check_plugin_compatibility(&manifest, 2), want);
         }
     }
 
@@ -874,7 +864,6 @@ mod tests {
             ("/permissions/spends_quota", json!(true)),
             ("/settings_schema/1/default_value", json!("b")),
             ("/mcp_server/args", json!(["other.mjs"])),
-            ("/ui_module", json!("other")),
             ("/contributes/actions/0/tool", json!("t2")),
             ("/contributes/session_templates", json!(["s.json"])),
             ("/contributes/data_globs", json!(["x/*.json"])),
@@ -916,9 +905,6 @@ mod tests {
             Ok(m) => build_trust_review(&m, &files),
             Err(e) => panic!("{ptr}: {e:?}"),
         };
-        let no_module = review_of("/host_module", Value::Null);
-        assert!(diff_trust_reviews(&no_module, &review).widens);
-        assert!(!diff_trust_reviews(&review, &no_module).widens);
         let other_arg = review_of("/mcp_server/args", json!(["evil.mjs"]));
         assert!(diff_trust_reviews(&review, &other_arg).widens);
         let unflagged = review_of("/settings_schema/1/permission", json!(false));
