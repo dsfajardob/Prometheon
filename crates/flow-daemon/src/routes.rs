@@ -71,6 +71,18 @@ use crate::{
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 const SEC_FETCH_SITE: header::HeaderName = header::HeaderName::from_static("sec-fetch-site");
 
+/// Content-Security-Policy sent with the daemon-served app page so neither a theme nor raw CSS
+/// can fetch pictures, fonts, media, stylesheets, scripts, or frames from outside this origin.
+pub const APP_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'; frame-ancestors 'none'";
+
+async fn set_app_csp_header(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| HeaderValue::from_static(APP_CONTENT_SECURITY_POLICY));
+    response
+}
+
 /// Built-in Tauri v2 desktop WebView origins for the current platform:
 /// `http(s)://tauri.localhost` on Windows WebView2 and `tauri://localhost` elsewhere.
 #[cfg(windows)]
@@ -786,7 +798,10 @@ pub fn build_router(
     {
         let index_html = dir.join("index.html");
         let spa_service = ServeDir::new(dir).fallback(ServeFile::new(index_html));
-        router = router.fallback_service(spa_service);
+        let spa_router = Router::new()
+            .fallback_service(spa_service)
+            .layer(middleware::map_response(set_app_csp_header));
+        router = router.fallback_service(spa_router);
     }
 
     // CORS answers only an Origin the boundary itself allows (never `*`, never mirrored), and
