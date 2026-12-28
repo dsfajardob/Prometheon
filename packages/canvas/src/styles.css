@@ -232,6 +232,10 @@
     background-color: var(--canvas);
   }
 
+  .react-flow:has(> .react-flow__background.prometheon-bg-transparent) {
+    background-color: transparent;
+  }
+
   .react-flow__controls {
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -299,12 +303,12 @@
   }
 
   /* Theme port shapes (dot, square, ring, socket), each inside the 14px hit target. */
-  :where(.react-flow[data-port-shape='square']) .prometheon-port-handle.react-flow__handle::after,
+  :where(.react-flow[data-port-shape='square'], .react-flow:has(> .react-flow__background.prometheon-port-shape-square)) .prometheon-port-handle.react-flow__handle::after,
   .prometheon-port-handle:where([data-variant='square']).react-flow__handle::after {
     border-radius: 0;
   }
 
-  :where(.react-flow[data-port-shape='ring']) .prometheon-port-handle.react-flow__handle::after,
+  :where(.react-flow[data-port-shape='ring'], .react-flow:has(> .react-flow__background.prometheon-port-shape-ring)) .prometheon-port-handle.react-flow__handle::after,
   .prometheon-port-handle:where([data-variant='ring']).react-flow__handle::after {
     width: 9px;
     height: 9px;
@@ -312,7 +316,7 @@
     border-width: 2px;
   }
 
-  :where(.react-flow[data-port-shape='socket']) .prometheon-port-handle.react-flow__handle::after,
+  :where(.react-flow[data-port-shape='socket'], .react-flow:has(> .react-flow__background.prometheon-port-shape-socket)) .prometheon-port-handle.react-flow__handle::after,
   .prometheon-port-handle:where([data-variant='socket']).react-flow__handle::after {
     width: 10px;
     height: 10px;
@@ -350,7 +354,7 @@
 
   @keyframes prometheon-edge-flow {
     from {
-      stroke-dashoffset: 18;
+      stroke-dashoffset: var(--pm-edge-march-repeat, 18);
     }
     to {
       stroke-dashoffset: 0;
@@ -363,11 +367,14 @@
     stroke-dasharray: 5 4;
   }
 
-  .prometheon-edge-executing .react-flow__edge-path {
-    stroke: var(--status-running) !important;
-    stroke-width: 2 !important;
-    stroke-dasharray: 6 3 !important;
-    animation: prometheon-edge-flow 0.65s linear infinite;
+  .prometheon-edge-marching,
+  .prometheon-edge-executing .react-flow__edge-path:not(.prometheon-edge-still) {
+    animation: prometheon-edge-flow var(--pm-edge-march-period, 650ms) linear infinite;
+  }
+
+  [data-effects='reduced'] .prometheon-edge-marching,
+  [data-effects='reduced'] .prometheon-edge-executing .react-flow__edge-path {
+    animation: none;
   }
 
   .react-flow__edge:hover .react-flow__edge-path {

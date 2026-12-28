@@ -18,9 +18,16 @@ const COMPILED_FLOWS = import.meta.glob<{ readonly flow_id: string }>('../../../
   eager: true,
 });
 
-/** The five files whose edge, background and toolbar paint lives in graphSkin.ts. */
+/** The six files whose edge, background and toolbar paint lives in graphSkin.ts. */
 const SKINNED_SOURCES = import.meta.glob<string>(
-  ['../FlowCanvas.tsx', '../session/SessionGraphView.tsx', '../workspace/BaseFlowCanvas.tsx', './MiniFlowGraphPreview.tsx', './FlowEdgeRenderers.tsx'],
+  [
+    '../FlowCanvas.tsx',
+    '../session/SessionGraphView.tsx',
+    '../session/useLiveNestedPipeline.ts',
+    '../workspace/BaseFlowCanvas.tsx',
+    './MiniFlowGraphPreview.tsx',
+    './FlowEdgeRenderers.tsx',
+  ],
   { query: '?raw', import: 'default', eager: true },
 );
 
@@ -257,6 +264,8 @@ describe('graph skin (GRAPH-01)', () => {
       nextRoundLabel: { color: 'var(--muted-foreground)', size: 10, fill: 'var(--popover)', fillOpacity: 0.92 },
       slice: { color: 'var(--edge-active)', width: 2.25 },
       stageLink: { color: 'currentColor', width: 1.25, dash: '2.5 2.5' },
+      nestedIn: { color: 'var(--edge-internal)', width: 1.5, dash: '5 5' },
+      nestedOut: { stroke: { color: 'var(--edge-default)', width: 1.75 }, arrow: { size: 14 } },
     });
     expect(edgeLabelProps(skin.session.nextRoundLabel)).toEqual({
       labelStyle: { fill: 'var(--muted-foreground)', fontSize: 10 },
@@ -296,8 +305,8 @@ describe('graph skin (GRAPH-01)', () => {
     }
   });
 
-  it('leaves no edge, arrow, label, corner, background or toolbar literal in the five graph files', () => {
-    expect(Object.keys(SKINNED_SOURCES)).toHaveLength(5);
+  it('leaves no edge, arrow, label, corner, background or toolbar literal in the six graph files', () => {
+    expect(Object.keys(SKINNED_SOURCES)).toHaveLength(6);
     const found = Object.entries(SKINNED_SOURCES).flatMap(([file, source]) => graphLiterals(source).map((line) => `${file}:${line}`));
     expect(found).toEqual([]);
   });
