@@ -11,14 +11,19 @@ use crate::theme_values::{Decimal, Easing, FontWeight, Gradient, ShadowList, Tim
 
 use super::tokens::{bounds, color_css, corners_css, css_var, length_css, number_css, text_of};
 use super::{
-    C, CompileScope, Cx, EffectCall, EffectOutput, GeneratedPicture, PartRules, Rule, name,
-    unusable,
+    C, CompileScope, Cx, EffectCall, EffectOutput, GeneratedPicture, Keyframe, MediaRule,
+    PartRules, Rule, name, unusable,
 };
 
 /// The effects `theme_frames` writes; every other effect is `theme_effects`'.
 const FRAME_EFFECTS: [&str; 3] = ["frame", "mark", "tape"];
 /// The sides a border may set on its own, in the order they are written.
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// Whether a pattern value uses a drawing from `vectors.json` (handled by `theme_frames`).
+fn is_vector_pattern(v: &Value) -> bool {
+    v.get("kind").and_then(Value::as_str) == Some("vector")
+}
 
 /// One style block of a part: its place and its properties.
 struct Block<'v> {
@@ -128,6 +133,8 @@ struct Writer<'s> {
     rule: Rule,
     per_mode: BTreeMap<&'static str, Rule>,
     extra: Vec<Rule>,
+    media_rules: Vec<MediaRule>,
+    keyframes: Vec<Keyframe>,
     skipped: Vec<String>,
     pictures: Vec<GeneratedPicture>,
     isolate: bool,
@@ -143,7 +150,10 @@ impl Writer<'_> {
 
     fn take(&mut self, output: EffectOutput) {
         self.extra.extend(output.rules);
+        self.media_rules.extend(output.media_rules);
+        self.keyframes.extend(output.keyframes);
         self.pictures.extend(output.pictures);
+        self.skipped.extend(output.skipped);
         self.isolate |= output.isolate;
     }
 }
@@ -176,6 +186,10 @@ pub(super) fn part_rules(cx: &mut Cx<'_>) -> C<PartRules> {
             out.rules.push(w.rule);
             out.rules.extend(w.per_mode.into_values());
             out.rules.extend(w.extra);
+            out.media_rules.extend(w.media_rules);
+            for kf in w.keyframes {
+                out.keyframes.entry(kf.name).or_insert(kf.body);
+            }
         }
     }
     cx.skipped.extend(skipped);
@@ -222,6 +236,8 @@ fn block_rules<'s>(
         pseudo,
         per_mode: BTreeMap::new(),
         extra: Vec::new(),
+        media_rules: Vec::new(),
+        keyframes: Vec::new(),
         skipped: Vec::new(),
         pictures: Vec::new(),
         isolate: false,
@@ -424,7 +440,7 @@ fn background(cx: &Cx<'_>, w: &mut Writer<'_>, v: &Value, path: &str) -> C<()> {
         }
         Value::Object(_) => {
             let selector = w.selector.clone();
-            let output = call(cx, w, "pattern", v, &selector, None, false);
+            let output = call(cx, w, "pattern", v, &selector, None, is_vector_pattern(v));
             w.take(output);
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => {
@@ -617,7 +633,8 @@ fn write_effect(cx: &Cx<'_>, w: &mut Writer<'_>, key: &str, v: &Value, path: &st
         return decoration(cx, w, v, path);
     }
     let selector = w.selector.clone();
-    let output = call(cx, w, key, v, &selector, None, FRAME_EFFECTS.contains(&key));
+    let frames = FRAME_EFFECTS.contains(&key) || (key == "pattern" && is_vector_pattern(v));
+    let output = call(cx, w, key, v, &selector, None, frames);
     w.take(output);
     Ok(())
 }
@@ -733,7 +750,15 @@ fn decoration_layer(
         }
         Some(x @ Value::Object(_)) => {
             let selector = rule.selector.clone();
-            let output = call(cx, w, "pattern", x, &selector, Some(layer), false);
+            let output = call(
+                cx,
+                w,
+                "pattern",
+                x,
+                &selector,
+                Some(layer),
+                is_vector_pattern(x),
+            );
             w.take(output);
         }
         Some(_) => return Err(unusable("a checked fill is in no form")),

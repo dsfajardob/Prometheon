@@ -516,6 +516,12 @@
 :root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
   background-color: var(--x-sentinel-glow);
 }
+:root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
+  box-shadow: 0 0 8px 0 color-mix(in oklab, var(--x-sentinel-glow) 50%, transparent);
+}
+:root[data-theme-pack="sentinel"]:where([data-effects="reduced"]) [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
+  box-shadow: none;
+}
 :root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):where([data-state~="hover"], :hover):not(:where([data-protected], [data-protected] *)) {
   box-shadow: var(--elevation-pop);
 }

@@ -279,7 +279,8 @@ fn assert_safe(
     }
     let checked = fx.check(files, scope == CompileScope::Builtin)?;
     let mut allowed: BTreeSet<String> = [
-        "", "woff2", "locked", "guarded", "false", "wdth", "wght", "slnt", "opsz", "ital",
+        "", "woff2", "locked", "guarded", "false", "reduced", "off", "wdth", "wght", "slnt",
+        "opsz", "ital",
     ]
     .iter()
     .map(|s| (*s).to_owned())
