@@ -60,8 +60,8 @@ function HistoryThumbStrip(props: { readonly items: readonly HistoryThumbnail[];
         <div key={item.id} data-testid={`card-review-thumb-${item.id}`} className="flex max-w-xs items-start gap-2 rounded-md border border-border bg-muted/40 p-1.5">
           <img src={item.src} alt={item.path} loading="lazy" className="h-10 w-10 shrink-0 rounded-sm bg-muted object-cover" />
           <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="truncate font-mono text-[11px] text-foreground" title={item.path}>{item.path} <span className="tabular-nums text-muted-foreground">v{String(item.version)}</span></p>
-            {item.caption !== null ? <p data-testid={`card-review-thumb-caption-${item.id}`} className="line-clamp-2 text-[11px] text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
+            <p className="truncate font-mono text-2xs text-foreground" title={item.path}>{item.path} <span className="tabular-nums text-muted-foreground">v{String(item.version)}</span></p>
+            {item.caption !== null ? <p data-testid={`card-review-thumb-caption-${item.id}`} className="line-clamp-2 text-2xs text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
           </div>
         </div>
       ))}
@@ -401,13 +401,13 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
                 {reviews.map((entry, idx) => (
                   <li key={`${entry.gate_id}-${String(entry.decided_at_utc_ms)}-${String(idx)}`} data-testid="card-review-history-entry" className="space-y-1 text-muted-foreground">
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="font-mono text-[11px] tabular-nums">R{String(entry.round)}</span>
+                      <span className="font-mono text-2xs tabular-nums">R{String(entry.round)}</span>
                       <span className="text-foreground">{formatReviewDecision(entry.decision)}</span>
                       <span>{formatActor(entry.by)}</span>
                       {entry.merge_commit != null && entry.merge_commit.length > 0 ? (
-                        <span className="font-mono text-[11px] tabular-nums">{entry.merge_commit.slice(0, 7)}</span>
+                        <span className="font-mono text-2xs tabular-nums">{entry.merge_commit.slice(0, 7)}</span>
                       ) : null}
-                      <span className="ml-auto text-[11px] tabular-nums">{formatDateTimeStamp(entry.decided_at_utc_ms)}</span>
+                      <span className="ml-auto text-2xs tabular-nums">{formatDateTimeStamp(entry.decided_at_utc_ms)}</span>
                     </div>
                     <HistoryThumbStrip items={thumbsByReviewIndex[idx] ?? []} />
                   </li>

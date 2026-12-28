@@ -185,7 +185,7 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
   const words = useChatStrings();
   const time = formatTime(message.created_at_utc_ms, locale);
   const fileList = message.attachment_ids.length === 0 ? null : (
-    <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
+    <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs">
       {message.attachment_ids.map((id) => {
         const name = fileNames[id]?.name ?? words.file;
         return (
@@ -204,7 +204,7 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
   );
   if (message.role === 'system') {
     return (
-      <div data-testid={`chat-message-${message.id}`} data-role="system" className="px-1 text-[11px] text-muted-foreground">
+      <div data-testid={`chat-message-${message.id}`} data-role="system" className="px-1 text-2xs text-muted-foreground">
         <span className="font-medium">{label}</span> <span className="whitespace-pre-wrap break-words">{message.content}</span>
         {fileList}
       </div>
@@ -212,7 +212,7 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
   }
   return (
     <article data-testid={`chat-message-${message.id}`} data-role={message.role} className={cn('rounded-lg px-3 py-2', ROLE_SURFACE[message.role])}>
-      <header className="mb-0.5 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
+      <header className="mb-0.5 flex items-baseline justify-between gap-2 text-2xs text-muted-foreground">
         {explainsRole ? (
           <span className="font-medium text-foreground"><TermHint term="orchestrator" /></span>
         ) : (
@@ -223,7 +223,7 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
       {message.content.length > 0 ? <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{message.content}</p> : null}
       {fileList}
       {attribution === null ? null : (
-        <p className="mt-1 flex min-w-0 text-[11px] text-muted-foreground">
+        <p className="mt-1 flex min-w-0 text-2xs text-muted-foreground">
           {message.role === 'orchestrator'
             ? <AttributionLink text={attribution} testId={`chat-attribution-${message.id}`} />
             : <span data-testid={`chat-attribution-${message.id}`} className="min-w-0 truncate">{attribution}</span>}
@@ -584,12 +584,12 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       <div className="flex h-full flex-col">
         {answers === null ? null : (
           <div className="mb-2 shrink-0">
-            <p data-testid="chat-responder" className="flex min-w-0 items-baseline gap-1 text-[11px] text-muted-foreground">
+            <p data-testid="chat-responder" className="flex min-w-0 items-baseline gap-1 text-2xs text-muted-foreground">
               <span className="shrink-0">{words.answers}</span>{' '}
               <AttributionLink text={answers} testId="chat-responder-link" />
             </p>
             {listing?.responder?.harness_id === 'Codex' ? (
-              <p data-testid="chat-responder-codex-note" className="mt-0.5 text-[11px] text-muted-foreground">
+              <p data-testid="chat-responder-codex-note" className="mt-0.5 text-2xs text-muted-foreground">
                 {words.codexNote}
               </p>
             ) : null}
@@ -616,7 +616,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             />
           ))}
           {/* A notice is laid over this line's place: the line steps aside for it, so the two never overlap. */}
-          {footer === null ? null : <p role="status" data-testid="chat-reply-state" className={`px-1 text-[11px] text-muted-foreground${notice === null ? '' : ' invisible'}`}>{footer}</p>}
+          {footer === null ? null : <p role="status" data-testid="chat-reply-state" className={`px-1 text-2xs text-muted-foreground${notice === null ? '' : ' invisible'}`}>{footer}</p>}
         </div>
 
         <div className="relative mt-3 flex flex-col gap-2">
@@ -632,7 +632,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                   className={cn('flex cursor-pointer items-baseline justify-between gap-2 rounded-sm px-2 py-1 text-xs text-popover-foreground', index === active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60')}
                 >
                   <span className="truncate">{target.name}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{target.node_id}</span>
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground">{target.node_id}</span>
                 </li>
               ))}
             </ul>
@@ -640,7 +640,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           {files.length === 0 ? null : (
             <ul className="flex flex-wrap gap-1" data-testid="chat-composer-files">
               {files.map((file, index) => (
-                <li key={`${file.name}-${String(index)}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-[11px] text-secondary-foreground">
+                <li key={`${file.name}-${String(index)}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
                   <span className="truncate" title={file.name}>{file.name}</span>
                   <button
                     type="button"
@@ -656,7 +656,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           )}
           {/* Laid over the bottom of the feed, above the composer: neither moves when it comes and goes. */}
           {notice === null ? null : (
-            <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 bottom-full mb-1 line-clamp-3 break-words bg-background text-[11px] text-status-warning">{notice}</p>
+            <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 bottom-full mb-1 line-clamp-3 break-words bg-background text-2xs text-status-warning">{notice}</p>
           )}
           <AttachmentPasteZone upload={uploadPicture} attachments={pictures} onAttachmentsChange={setPictures} disabled={sending} testId="chat-pictures">
           <textarea
@@ -683,12 +683,12 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
               <Paperclip />
             </Button>
             {showFiles ? (
-              <span data-testid="chat-file-count" className={cn('shrink-0 text-[11px] tabular-nums', files.length > (limits?.max_attachments ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>
+              <span data-testid="chat-file-count" className={cn('shrink-0 text-2xs tabular-nums', files.length > (limits?.max_attachments ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>
                 {words.files(files.length, limits?.max_attachments ?? 0)}
               </span>
             ) : null}
             {showChars ? (
-              <span data-testid="chat-char-count" className={cn('shrink-0 text-[11px] tabular-nums', chars > (limits?.max_chars ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>
+              <span data-testid="chat-char-count" className={cn('shrink-0 text-2xs tabular-nums', chars > (limits?.max_chars ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>
                 {words.chars(chars, limits?.max_chars ?? 0)}
               </span>
             ) : null}

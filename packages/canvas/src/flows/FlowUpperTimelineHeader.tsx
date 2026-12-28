@@ -672,7 +672,7 @@ export function FlowUpperTimelineHeader(
     if (renaming !== null && renaming.stepId === turn.id) {
       return (
         <div key={turn.id} data-testid={`timeline-turn-${turn.id}`} className="flex shrink-0 items-center gap-2 rounded-lg bg-primary/10 py-1 pr-2.5 pl-1">
-          <span aria-hidden="true" className={`flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${getStepNodeClass({ tone, isSelected: true, isEmpty, runState })}`}>
+          <span aria-hidden="true" className={`flex size-7 shrink-0 items-center justify-center rounded-full text-2xs font-semibold tabular-nums ${getStepNodeClass({ tone, isSelected: true, isEmpty, runState })}`}>
             {stepNumber}
           </span>
           <span className="flex min-w-0 flex-col gap-0.5">
@@ -707,7 +707,7 @@ export function FlowUpperTimelineHeader(
               }}
               className={`h-4 w-[132px] rounded-sm bg-field px-1 text-xs font-semibold text-foreground ring-1 outline-none focus:ring-2 ${renaming.error !== null ? 'ring-status-error/70' : 'ring-ring/50'}`}
             />
-            <span className="max-w-[168px] truncate font-mono text-[10px] leading-3 text-muted-foreground">{stepOutputLabel}</span>
+            <span className="max-w-[168px] truncate font-mono text-3xs leading-3 text-muted-foreground">{stepOutputLabel}</span>
           </span>
         </div>
       );
@@ -752,7 +752,7 @@ export function FlowUpperTimelineHeader(
       >
         <span
           aria-hidden="true"
-          className={`relative flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums transition-[background-color,color,box-shadow,transform] duration-150 group-hover:scale-105 ${getStepNodeClass(
+          className={`relative flex size-7 shrink-0 items-center justify-center rounded-full text-2xs font-semibold tabular-nums transition-[background-color,color,box-shadow,transform] duration-150 group-hover:scale-105 ${getStepNodeClass(
             { tone, isSelected, isEmpty, runState },
           )}`}
         >
@@ -784,7 +784,7 @@ export function FlowUpperTimelineHeader(
               {shortName}
             </span>
             {markLabel !== null ? (
-              <span data-testid={`timeline-turn-mark-${turn.id}`} className="shrink-0 whitespace-nowrap rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+              <span data-testid={`timeline-turn-mark-${turn.id}`} className="shrink-0 whitespace-nowrap rounded-sm bg-muted px-1 py-px text-3xs font-medium text-muted-foreground">
                 {t(markLabel)}
               </span>
             ) : null}
@@ -804,7 +804,7 @@ export function FlowUpperTimelineHeader(
               <span
                 data-testid={`timeline-turn-validation-${turn.id}`}
                 title={t(`flowGraph.validation.${turnDiag.severity === 'error' ? 'errors' : 'warnings'}.${turnDiag.count === 1 ? 'one' : 'other'}`, { count: formatNumber(turnDiag.count, locale) })}
-                className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-[10px] font-semibold tabular-nums ${turnDiag.severity === 'error' ? 'bg-status-error/14 text-status-error' : 'bg-status-warning/14 text-status-warning'}`}
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-px text-3xs font-semibold tabular-nums ${turnDiag.severity === 'error' ? 'bg-status-error/14 text-status-error' : 'bg-status-warning/14 text-status-warning'}`}
               >
                 {turnDiag.severity === 'error' ? <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" /> : <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />}
                 <span>{String(turnDiag.count)}</span>
@@ -813,7 +813,7 @@ export function FlowUpperTimelineHeader(
           </span>
           <span
             title={stepOutputLabel}
-            className="flex max-w-[168px] min-w-0 items-center gap-1.5 font-mono text-[10px] leading-3 text-muted-foreground"
+            className="flex max-w-[168px] min-w-0 items-center gap-1.5 font-mono text-3xs leading-3 text-muted-foreground"
           >
             <span
               aria-hidden="true"
@@ -989,14 +989,14 @@ export function FlowUpperTimelineHeader(
                           title={t('flowGraph.timeline.focusRound', { round: `${segment.round.short_label} · ${segment.round.title}` })}
                           className={
                             activeRoundFilter === segment.round.id
-                              ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[10px] font-semibold text-status-warning transition-colors'
-                              : 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
+                              ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-3xs font-semibold text-status-warning transition-colors'
+                              : 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
                           }
                         >
                           <span className="font-mono font-semibold text-status-warning">
                             {`${segment.round.short_label} · ${segment.round.title}`}
                           </span>
-                          <span className="inline-flex items-center gap-0.5 text-[9px] text-muted-foreground">
+                          <span className="inline-flex items-center gap-0.5 text-4xs text-muted-foreground">
                             <Repeat
                               className="h-2.5 w-2.5 text-status-warning"
                               aria-hidden="true"
@@ -1035,7 +1035,7 @@ export function FlowUpperTimelineHeader(
                             setFocusedRoundId(segment.round.id);
                             setIsRoundsManagerOpen(true);
                           }}
-                          className="cursor-pointer rounded-md px-2 py-1.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          className="cursor-pointer rounded-md px-2 py-1.5 text-3xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                         >
                           {t('flowGraph.timeline.roundEmpty')}
                         </button>
@@ -1111,7 +1111,7 @@ export function FlowUpperTimelineHeader(
                         onSelectTurn(connector.targetTurnId);
                       }
                     }}
-                    className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-full border border-dashed border-status-warning/65 bg-status-warning/8 px-2 text-[10px] font-medium text-status-warning transition-colors hover:bg-status-warning/16 disabled:cursor-default disabled:hover:bg-status-warning/8"
+                    className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-full border border-dashed border-status-warning/65 bg-status-warning/8 px-2 text-3xs font-medium text-status-warning transition-colors hover:bg-status-warning/16 disabled:cursor-default disabled:hover:bg-status-warning/8"
                   >
                     <CornerDownLeft className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                     <span>{t('flowGraph.timeline.nextRound')}</span>
@@ -1195,7 +1195,7 @@ export function FlowUpperTimelineHeader(
             role="alert"
             data-testid="timeline-rename-error"
             style={{ left: `${String(renaming.left)}px`, maxWidth: `${String(STEP_PREVIEW_WIDTH_PX)}px` }}
-            className="pointer-events-none absolute top-full z-40 mt-1.5 rounded-md bg-popover px-2.5 py-1.5 text-[11px] leading-4 text-status-error shadow-pop"
+            className="pointer-events-none absolute top-full z-40 mt-1.5 rounded-md bg-popover px-2.5 py-1.5 text-2xs leading-4 text-status-error shadow-pop"
           >
             {renaming.error}
           </p>
@@ -1216,13 +1216,13 @@ export function FlowUpperTimelineHeader(
                 {previewTurn.title}
               </span>
               {previewTurn.description.trim().length > 0 ? (
-                <span className="line-clamp-2 text-[11px] leading-4 text-muted-foreground">
+                <span className="line-clamp-2 text-2xs leading-4 text-muted-foreground">
                   {previewTurn.description}
                 </span>
               ) : null}
             </div>
 
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11px] leading-4">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-2xs leading-4">
               <dt className="text-muted-foreground">{t('flowGraph.timeline.agents')}</dt>
               <dd className="min-w-0 text-foreground">
                 {previewAgentNames.length > 0

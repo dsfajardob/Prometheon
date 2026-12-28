@@ -475,13 +475,13 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                         ) : (
                           <span className="flex flex-col items-center gap-1 text-muted-foreground">
                             {renderKindIcon(record.file.kind)}
-                            <span className="font-mono text-[10px]">{record.file.mime}</span>
+                            <span className="font-mono text-3xs">{record.file.mime}</span>
                           </span>
                         )}
                         <div className="absolute right-2 top-2 flex items-center gap-1">
                           {/* Solid, so it reads over any picture. */}
                           {referenceHashes.has(record.file.hash) ? (
-                            <span data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">{tr('assets.reference')}</span>
+                            <span data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">{tr('assets.reference')}</span>
                           ) : null}
                           <Badge tone="neutral">{formatAssetKindLabel(record.file.kind)}</Badge>
                         </div>
@@ -491,7 +491,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                         {(record.description ?? '').length > 0 ? (
                           <span className="line-clamp-2 text-muted-foreground">{record.description}</span>
                         ) : null}
-                        <span data-testid={`collected-asset-facts-${record.id}`} className="mt-auto pt-1 text-[11px] tabular-nums text-muted-foreground">
+                        <span data-testid={`collected-asset-facts-${record.id}`} className="mt-auto pt-1 text-2xs tabular-nums text-muted-foreground">
                           {assetFacts(record)}
                         </span>
                       </div>
@@ -516,7 +516,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
       ) : shownCount === 0 && listedArtifacts.length === 0 ? (
         <div
           data-testid="assets-empty-state"
-          className="text-[13px] text-muted-foreground"
+          className="text-mid text-muted-foreground"
         >
           <p>
             {tr('assets.empty')}
@@ -554,18 +554,18 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                             <div className="font-medium text-card-foreground">
                               {asset.filename}
                             </div>
-                            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                            <div className="mt-0.5 text-2xs tabular-nums text-muted-foreground">
                               {asset.mime} &middot;{' '}
                               {formatByteSize(asset.size_bytes)}
                             </div>
                           </div>
                         </div>
-                        <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
+                        <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs text-secondary-foreground">
                           {formatAssetKindLabel(asset.kind)}
                         </span>
                       </div>
 
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
                         <span>
                           {tr('assets.by', { agent: asset.producer_agent })}
                           {turnTitle !== null ? ` · ${turnTitle}` : ''}
@@ -573,7 +573,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                         {asset.blake3_hash !== null &&
                         asset.blake3_hash !== undefined ? (
                           <span
-                            className="font-mono text-[11px] text-muted-foreground"
+                            className="font-mono text-2xs text-muted-foreground"
                             title={asset.blake3_hash}
                           >
                             {asset.blake3_hash.slice(0, 16)}
@@ -584,7 +584,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                       {asset.preview_url_or_path !== null &&
                       asset.preview_url_or_path !== undefined ? (
                         <div
-                          className="mt-1.5 truncate font-mono text-[11px] text-muted-foreground"
+                          className="mt-1.5 truncate font-mono text-2xs text-muted-foreground"
                           title={asset.preview_url_or_path}
                         >
                           {asset.preview_url_or_path}

@@ -96,7 +96,7 @@ function GateConnector(props: { readonly kind: GateKind | null; readonly auto: b
     <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} data-started={started ? 'true' : 'false'} data-waiting={waiting ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
       <span className={`w-3 ${line}`} />
       <Diamond aria-hidden="true" className={diamond} />
-      {auto ? <span className="text-[10px] font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
+      {auto ? <span className="text-3xs font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
       <span className={`w-3 ${line}`} />
     </span>
   );
@@ -348,7 +348,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
             <ProgressRing done={progress.done} total={progress.total} testId={`turn-line-progress-${turn.id}`} />
           ) : null}
           <span
-            className={`flex size-6 items-center justify-center rounded-full text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
+            className={`flex size-6 items-center justify-center rounded-full text-2xs font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
           >
             {workingAgentIds.length > 0 ? (
               <AgentAvatarStack agentIds={workingAgentIds} size={workingAgentIds.length > 1 ? 12 : 18} max={2} testId={`turn-line-agents-${turn.id}`} />
@@ -358,7 +358,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         <span className="mt-1 line-clamp-1 text-xs font-medium text-foreground">
           {deriveTurnDisplayName(turn)}
         </span>
-        <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-[10px] leading-tight tabular-nums text-muted-foreground">
+        <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight tabular-nums text-muted-foreground">
           {getTurnSubtitle(turn, session, entry)}
         </span>
       </button>
@@ -387,9 +387,9 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                   <button type="button" data-testid={`turn-line-round-${String(round)}`} aria-expanded="false" aria-pressed={holdsSelection}
                     onClick={() => { toggleRound(round); }}
                     className="flex flex-col items-center rounded-lg px-3 py-1.5 text-center transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-                    <span className="flex size-6 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold tabular-nums text-muted-foreground">{`R${String(round)}`}</span>
+                    <span className="flex size-6 items-center justify-center rounded-full bg-secondary text-2xs font-semibold tabular-nums text-muted-foreground">{`R${String(round)}`}</span>
                     <span className="mt-1.5 text-xs font-medium tabular-nums text-foreground">{tr('session.round', { round })}</span>
-                    <span className="mt-0.5 text-[10px] tabular-nums text-muted-foreground">{`${String(group.entries.length)} turns`}</span>
+                    <span className="mt-0.5 text-3xs tabular-nums text-muted-foreground">{`${String(group.entries.length)} turns`}</span>
                   </button>
                 </div>
               );
@@ -403,11 +403,11 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                 <div role="group" aria-label={group.label} className="flex items-center gap-1">
                   {round !== null && older ? (
                     <button type="button" data-testid={`turn-line-round-${String(round)}`} aria-expanded="true" onClick={() => { toggleRound(round); }}
-                      className="mr-1 shrink-0 rounded px-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:text-foreground">
+                      className="mr-1 shrink-0 rounded-sm px-1 text-2xs font-medium tabular-nums text-muted-foreground transition-colors hover:text-foreground">
                       {group.label}
                     </button>
                   ) : (
-                    <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
+                    <span className="mr-1 shrink-0 text-2xs font-medium tabular-nums text-muted-foreground">
                       {group.label}
                     </span>
                   )}

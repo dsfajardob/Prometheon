@@ -194,7 +194,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
                           className={`mt-0.5 ${BOX_CLASS}`}
                         />
                         <span className="min-w-0 whitespace-pre-wrap break-words">{option.label}</span>
-                        {option.isDefault ? <span className="shrink-0 text-[11px] text-muted-foreground">{tr('answer.default')}</span> : null}
+                        {option.isDefault ? <span className="shrink-0 text-2xs text-muted-foreground">{tr('answer.default')}</span> : null}
                       </label>
                     ))}
                   </div>

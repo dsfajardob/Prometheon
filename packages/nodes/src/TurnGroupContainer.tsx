@@ -260,7 +260,7 @@ export function TurnGroupContainer(
           <span
             data-testid={`turn-group-indicator-${turn.id}`}
             className={joinClassNames(
-              'shrink-0 font-mono text-[11px] leading-4 tabular-nums',
+              'shrink-0 font-mono text-2xs leading-4 tabular-nums',
               isCompleted ? toneStyles.checkClass : 'text-muted-foreground',
             )}
           >
@@ -299,7 +299,7 @@ export function TurnGroupContainer(
                   cancelRename();
                 }
               }}
-              className="nodrag nopan min-w-0 flex-1 rounded border border-border-strong bg-card px-1.5 py-0.5 text-xs font-semibold text-card-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
+              className="nodrag nopan min-w-0 flex-1 rounded-sm border border-border-strong bg-card px-1.5 py-0.5 text-xs font-semibold text-card-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
             />
           ) : (
             <>
@@ -316,7 +316,7 @@ export function TurnGroupContainer(
               </span>
               <span
                 aria-hidden="true"
-                className="shrink-0 text-[10px] font-normal text-muted-foreground/60"
+                className="shrink-0 text-3xs font-normal text-muted-foreground/60"
               >
                 ·
               </span>
@@ -354,7 +354,7 @@ export function TurnGroupContainer(
                     event.stopPropagation();
                     beginEditing();
                   }}
-                  className="nodrag nopan inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-accent-foreground hover:opacity-100"
+                  className="nodrag nopan inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-accent-foreground hover:opacity-100"
                 >
                   <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
@@ -392,7 +392,7 @@ export function TurnGroupContainer(
         ) : null}
       </div>
       {isEditing && renameError !== null ? (
-        <p id={`turn-group-rename-error-${turn.id}`} role="alert" data-testid={`turn-group-rename-error-${turn.id}`} className="pointer-events-none mt-1 text-[11px] leading-4 text-status-error">
+        <p id={`turn-group-rename-error-${turn.id}`} role="alert" data-testid={`turn-group-rename-error-${turn.id}`} className="pointer-events-none mt-1 text-2xs leading-4 text-status-error">
           {renameError}
         </p>
       ) : null}
@@ -403,7 +403,7 @@ export function TurnGroupContainer(
           data-testid={`turn-group-empty-${turn.id}`}
           className="flex flex-1 items-center justify-center py-3"
         >
-          <div className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-[11px] leading-4 text-muted-foreground">
+          <div className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-2xs leading-4 text-muted-foreground">
             {t('nodes.step.empty')}
           </div>
         </div>
@@ -423,7 +423,7 @@ export function TurnGroupContainer(
               {consultAgentNames.map((agentName, index) => (
                 <span
                   key={`${turn.id}-consult-${agentName}`}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-0.5 text-[11px] leading-4 text-card-foreground"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-0.5 text-2xs leading-4 text-card-foreground"
                 >
                   <span
                     aria-hidden="true"
@@ -446,7 +446,7 @@ export function TurnGroupContainer(
             <span
               data-testid={`step-output-badge-${turn.id}`}
               title={t('nodes.step.outputTitle', { output: fallbackOutputBadge })}
-              className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] leading-4 text-foreground/80"
+              className="inline-flex shrink-0 items-center gap-1.5 font-mono text-3xs leading-4 text-foreground/80"
             >
               <span className="font-sans text-[9.5px] text-muted-foreground">
                 {t('nodes.step.out')}

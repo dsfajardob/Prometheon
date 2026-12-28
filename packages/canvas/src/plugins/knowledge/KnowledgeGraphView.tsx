@@ -59,9 +59,9 @@ function KnowledgeNoteNode(props: NodeProps<KnowledgeGraphNode>): ReactElement {
       <Handle type="target" position={Position.Left} className="size-2 border border-port-border bg-port-bg" />
       <div className="flex items-center justify-between gap-1.5">
         <span className="truncate text-xs font-medium text-card-foreground">{data.title}</span>
-        {data.hop === 0 ? <Badge tone="info" className="shrink-0">{translate(getLocale(), 'knowledge.center')}</Badge> : <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{data.hop}h</span>}
+        {data.hop === 0 ? <Badge tone="info" className="shrink-0">{translate(getLocale(), 'knowledge.center')}</Badge> : <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">{data.hop}h</span>}
       </div>
-      <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{data.path}</p>
+      <p className="mt-0.5 truncate font-mono text-3xs text-muted-foreground">{data.path}</p>
       <Handle type="source" position={Position.Right} className="size-2 border border-port-border bg-port-bg" />
     </div>
   );

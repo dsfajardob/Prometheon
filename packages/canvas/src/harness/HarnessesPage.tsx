@@ -79,7 +79,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
         ) : current?.error !== null && current?.error !== undefined ? (
           <ErrorBanner title={t('harnessPage.loadFailed')} messages={[current.error]} testId="harness-load-error" />
         ) : (
-          <p data-testid="harness-not-found" className="text-[13px] text-muted-foreground">
+          <p data-testid="harness-not-found" className="text-mid text-muted-foreground">
             {harnessClient === undefined ? t('harnessPage.needsDaemon') : t('harnessPage.notFound', { id: harnessId })}
           </p>
         )}

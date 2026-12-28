@@ -110,7 +110,7 @@ export function TestAgentDialog(props: TestAgentDialogProps): ReactElement | nul
                       <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="test-agent-browse-folder" onClick={(): void => { setIsFolderPickerOpen(true); }}>{tr('agentDialogs.test.browse')}</Button>
                     ) : null}
                   </div>
-                  {currentWorkspace.length > 0 ? <p data-testid="test-agent-workspace-path" className="truncate font-mono text-[11px] text-muted-foreground">{currentWorkspace}</p> : null}
+                  {currentWorkspace.length > 0 ? <p data-testid="test-agent-workspace-path" className="truncate font-mono text-2xs text-muted-foreground">{currentWorkspace}</p> : null}
                   <FieldErrorText message={workspaceError} testId="test-agent-workspace-error" />
                 </Field>
                 <Field invalid={briefError !== undefined}>

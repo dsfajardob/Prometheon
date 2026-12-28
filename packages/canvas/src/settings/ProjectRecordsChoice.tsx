@@ -65,7 +65,7 @@ export function RecordsGoneList({ item, client, onListed }: RecordsGoneListProps
   useEffect((): void => { if (shown) onListed(); }, [shown, onListed]);
   return (
     <Protected level="guarded">
-    <section data-testid="settings-recently-deleted-records-gone" className="space-y-1 text-[13px]">
+    <section data-testid="settings-recently-deleted-records-gone" className="space-y-1 text-mid">
       <h3 className="text-xs font-medium text-muted-foreground">{t('projectRecords.deletedFrom', { folder: recordsFolder(item, locale) })}</h3>
       {current === null ? <p className="text-xs text-muted-foreground">{t('deleteImpact.checking')}</p> : null}
       {current?.error != null ? <p role="alert" className="text-xs text-status-error">{t('deleteImpact.readFailed', { error: current.error })}</p> : null}

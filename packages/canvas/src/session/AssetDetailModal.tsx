@@ -188,7 +188,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                   <>{madeSource.way}{madeSource.from !== null ? <span className="text-muted-foreground"> · {madeSource.from}</span> : null}</>
                 )}
               </p>
-              {madeMeta.length > 0 ? <p className="text-[11px] tabular-nums text-muted-foreground">{madeMeta.join(' · ')}</p> : null}
+              {madeMeta.length > 0 ? <p className="text-2xs tabular-nums text-muted-foreground">{madeMeta.join(' · ')}</p> : null}
             </section>
           ) : null}
 
@@ -241,9 +241,9 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                       ) : isPassiveVideoMime(cand.mime) ? (
                         <MediaRangePlayer kind="video" src={url} label={tr('assetDetail.candidate', { n: i + 1 })} />
                       ) : (
-                        <div className="flex aspect-video w-full items-center justify-center rounded-sm bg-muted font-mono text-[11px] text-muted-foreground">{cand.mime}</div>
+                        <div className="flex aspect-video w-full items-center justify-center rounded-sm bg-muted font-mono text-2xs text-muted-foreground">{cand.mime}</div>
                       )}
-                      <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                      <div className="flex items-center justify-between gap-2 text-2xs tabular-nums">
                         <div className="flex items-center gap-1.5">
                           <span className="font-medium text-card-foreground">{tr('assetDetail.candidateN', { n: i + 1 })}</span>
                           {i === taken?.taken_index ? <Badge tone="success">{tr('assetDetail.selected')}</Badge> : null}

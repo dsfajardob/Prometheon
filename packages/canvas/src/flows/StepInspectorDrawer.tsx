@@ -192,7 +192,7 @@ function StepSegmentControl(props: { readonly step: FlowTurnDef }): ReactElement
               ))}
             </ToggleGroup>
           </div>
-          <p data-testid="step-inspector-cadence-note" className="text-[11px] text-muted-foreground">
+          <p data-testid="step-inspector-cadence-note" className="text-2xs text-muted-foreground">
             {cadence === 'session_end'
               ? `${t('stepInspector.briefSession')} ${t('stepInspector.sessionEndRuns')}`
               : t('stepInspector.briefRound')}
@@ -330,7 +330,7 @@ function StepTakesControl(props: {
                     }}
                     className="size-3.5 shrink-0 accent-primary"
                   />
-                  <span className="truncate font-mono text-[11px] text-foreground">
+                  <span className="truncate font-mono text-2xs text-foreground">
                     {field.name}
                   </span>
                 </span>
@@ -355,14 +355,14 @@ function StepTakesControl(props: {
                     }}
                     className="size-3.5 shrink-0 accent-primary"
                   />
-                  <span className="truncate font-mono text-[11px] text-foreground">
+                  <span className="truncate font-mono text-2xs text-foreground">
                     {fieldName}
                   </span>
                 </span>
                 <Badge
                   tone="warning"
                   testId={`${testId}-undeclared-${fieldName}`}
-                  className="shrink-0 px-1.5 py-0 text-[10px]"
+                  className="shrink-0 px-1.5 py-0 text-3xs"
                 >
                   {t('stepInspector.notDeclared')}
                 </Badge>
@@ -851,7 +851,7 @@ export function StepInspectorDrawer(
           <label className="flex cursor-pointer items-center justify-between gap-3">
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="text-xs font-medium text-foreground">{t('flowRepeat.waitForMe')}</span>
-              <span className="text-[11px] text-muted-foreground">{t('stepInspector.waitBefore')} <TermHint term="round">{t('stepInspector.waitRound')}</TermHint>{t('stepInspector.waitAfter')}</span>
+              <span className="text-2xs text-muted-foreground">{t('stepInspector.waitBefore')} <TermHint term="round">{t('stepInspector.waitRound')}</TermHint>{t('stepInspector.waitAfter')}</span>
             </span>
             <input
               type="checkbox"
@@ -870,7 +870,7 @@ export function StepInspectorDrawer(
           <label className="flex cursor-pointer items-center justify-between gap-3">
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="text-xs font-medium text-foreground">{t('stepInspector.mayRunFlow')}</span>
-              <span className="text-[11px] text-muted-foreground">{t('stepInspector.mayRunFlowHint')}</span>
+              <span className="text-2xs text-muted-foreground">{t('stepInspector.mayRunFlowHint')}</span>
             </span>
             <input
               type="checkbox"
@@ -919,7 +919,7 @@ export function StepInspectorDrawer(
               <div className="flex items-start justify-between gap-2 py-1 pl-2">
                 <span className="flex min-w-0 items-center gap-2 py-1">
                   <MessageSquareText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate text-[11px] font-medium text-foreground">{t('stepInspector.whatYouAsked')}</span>
+                  <span className="truncate text-2xs font-medium text-foreground">{t('stepInspector.whatYouAsked')}</span>
                 </span>
                 <StepTakesControl key={`${step.id}:${FLOW_INPUT_SOURCE}`} step={step} sources={[FLOW_INPUT_SOURCE]} declaredFields={null} label="what you asked for" testId="step-inspector-takes-input" />
               </div>
@@ -950,7 +950,7 @@ export function StepInspectorDrawer(
                             aria-hidden="true"
                           />
                         )}
-                        <span className="min-w-0 truncate font-mono text-[11px] font-medium text-foreground">
+                        <span className="min-w-0 truncate font-mono text-2xs font-medium text-foreground">
                           {`${src.label} · ${src.kindLabel}`}
                         </span>
                       </span>
@@ -992,7 +992,7 @@ export function StepInspectorDrawer(
               >
                 {t('stepInspector.finalOutput')}
               </label>
-              <span className="font-mono text-[11px] text-foreground/80">
+              <span className="font-mono text-2xs text-foreground/80">
                 {`→ ${outputSummary}`}
               </span>
             </div>
@@ -1115,7 +1115,7 @@ export function StepInspectorDrawer(
                           <span className="block truncate font-medium text-foreground">
                             {loopNode.label}
                           </span>
-                          <span className="block text-[11px] tabular-nums text-muted-foreground">
+                          <span className="block text-2xs tabular-nums text-muted-foreground">
                             {t(maxRounds === 1 ? 'stepInspector.loopUpTo.one' : 'stepInspector.loopUpTo.other', { n: formatNumber(maxRounds, locale) })}
                           </span>
                         </span>
@@ -1227,7 +1227,7 @@ export function StepInspectorDrawer(
           </div>
 
           {workingMemberNodes.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-mid text-muted-foreground">
               {t('stepInspector.noAgents')}
             </p>
           ) : (
@@ -1273,7 +1273,7 @@ export function StepInspectorDrawer(
                             </span>
                           </span>
                         </span>
-                        <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                        <span className="flex shrink-0 items-center gap-1.5 font-mono text-3xs text-muted-foreground">
                           <span>{`→ ${activeTask?.output_kind ?? outKind}`}</span>
                           <ArrowRight className="h-3 w-3" aria-hidden="true" />
                         </span>

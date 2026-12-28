@@ -228,7 +228,7 @@ function AgentPluginGrantsSection(props: {
             <div className="flex items-center gap-1.5">
               <Badge variant="outline" testId={row.provTestId}>{row.isOverridden ? agentLayer : t('agentForm.default')}</Badge>
               {row.isOverridden ? (
-                <Button type="button" variant="link" size="xs" disabled={submitting} testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-[11px]">
+                <Button type="button" variant="link" size="xs" disabled={submitting} testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-2xs">
                   <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
                 </Button>
               ) : null}

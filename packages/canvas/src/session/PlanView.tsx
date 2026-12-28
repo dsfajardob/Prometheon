@@ -232,7 +232,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const agentNames = [...new Set(agents.map((a) => a.name))];
   const ownerPicker = (card: SessionCard): ReactElement | string => {
     const name = card.assigned_agent_name ?? null;
-    const pickerClass = 'min-w-0 truncate rounded-sm bg-muted px-1 py-0.5 text-[11px] text-foreground';
+    const pickerClass = 'min-w-0 truncate rounded-sm bg-muted px-1 py-0.5 text-2xs text-foreground';
     if (card.column !== 'Backlog' || ownersChecked === undefined) return name ?? t('plan.noOwner');
     if (ownersChecked) {
       const routes = routesOf(card);
@@ -300,8 +300,8 @@ export function PlanView(props: SessionViewProps): ReactElement {
           <div className="flex items-center gap-2">
             <input type="checkbox" aria-label={t('plan.select', { code: card.code })} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
-            <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
-            <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+            <span className="font-mono text-2xs text-muted-foreground">{card.code}</span>
+            <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
           </div>
           {state === 'running' ? <span data-testid={`plan-card-running-${card.code}`} className="size-2 animate-pulse rounded-full bg-status-running" />
             : card.column === 'Done' ? <CheckCircle2 className="size-3.5 text-status-success" />
@@ -310,19 +310,19 @@ export function PlanView(props: SessionViewProps): ReactElement {
         <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
         <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={estimatesSome} priceInTitle className="mt-1.5" />
         {card.folder_id ? (
-          <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+          <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
             <Folder className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}
           </span>
         ) : null}
-        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <div className="mt-2 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
           <span className="flex min-w-0 items-center gap-1 truncate">{t('plan.size', { size: card.size })} &middot; {ownerPicker(card)}</span>
           {card.depends_on_codes.length > 0 ? <span className="shrink-0">{t('plan.waitsFor', { codes: card.depends_on_codes.join(', ') })}</span> : null}
         </div>
         {state === 'waiting' ? (
-          <p data-testid={`plan-card-waiting-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{t(missing ? 'plan.waitsMissing' : 'plan.waitsBlocked')}</p>
+          <p data-testid={`plan-card-waiting-${card.code}`} className="mt-1.5 text-2xs text-status-error">{t(missing ? 'plan.waitsMissing' : 'plan.waitsBlocked')}</p>
         ) : null}
-        {reason !== null ? <p data-testid={`plan-card-later-${card.code}`} className="mt-1.5 text-[11px] text-muted-foreground">{reason}</p> : null}
-        {cardError?.code === card.code ? <p role="alert" data-testid={`plan-card-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{cardError.message}</p> : null}
+        {reason !== null ? <p data-testid={`plan-card-later-${card.code}`} className="mt-1.5 text-2xs text-muted-foreground">{reason}</p> : null}
+        {cardError?.code === card.code ? <p role="alert" data-testid={`plan-card-error-${card.code}`} className="mt-1.5 text-2xs text-status-error">{cardError.message}</p> : null}
       </div>
     );
   };
@@ -337,10 +337,10 @@ export function PlanView(props: SessionViewProps): ReactElement {
           <div key={bucket.key} {...(bucket.groupId !== null ? { 'data-testid': `plan-group-frame-${bucket.groupId}` } : {})}
             className={bucket.groupId !== null ? 'space-y-1.5 rounded-lg border border-status-accent/40 bg-status-accent/5 p-2' : 'space-y-1.5'}>
             {showLabels ? (
-              <div className="flex items-center justify-between gap-1.5 px-1 text-[11px] text-muted-foreground">
+              <div className="flex items-center justify-between gap-1.5 px-1 text-2xs text-muted-foreground">
                 <span className="truncate font-medium">{bucket.name}</span>
                 {bucket.groupId !== null ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-status-accent/14 px-1.5 py-0.5 text-[10px] font-medium text-status-accent">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-status-accent/14 px-1.5 py-0.5 text-3xs font-medium text-status-accent">
                     <Link2 className="size-2.5" aria-hidden="true" />{bucket.groupId}
                   </span>
                 ) : null}
@@ -408,8 +408,8 @@ export function PlanView(props: SessionViewProps): ReactElement {
         </div>
       ) : null}
 
-      {planError !== null && plan === null ? <p className="text-[13px] text-muted-foreground">{planError}</p> : null}
-      {plan !== null && lanes.length === 0 ? <p className="text-[13px] text-muted-foreground">{t('plan.noCards')}</p> : null}
+      {planError !== null && plan === null ? <p className="text-mid text-muted-foreground">{planError}</p> : null}
+      {plan !== null && lanes.length === 0 ? <p className="text-mid text-muted-foreground">{t('plan.noCards')}</p> : null}
       <div className="overflow-x-auto pb-4">
         <div ref={boxRef} className="relative flex w-max items-start gap-6">
           {lanes.map((lane) => (

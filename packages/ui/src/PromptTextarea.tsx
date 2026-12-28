@@ -214,7 +214,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
         {showMetrics ? (
           <span
             data-testid={`${id}-metrics`}
-            className="font-mono text-[11px] leading-4 tabular-nums text-muted-foreground"
+            className="font-mono text-2xs leading-4 tabular-nums text-muted-foreground"
           >
             {t('agentDialogs.prompts.metrics', { chars: charCount, tokens: estimatedTokens })}
           </span>
@@ -247,7 +247,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
 
       {keyedVariables.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-2xs text-muted-foreground">
             {t('agentDialogs.prompts.insert')}
           </span>
           {keyedVariables.map((entry) => (
@@ -260,7 +260,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
               onClick={(): void => {
                 handleInsertVariable(entry.token);
               }}
-              className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-2xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {entry.token}
             </button>
@@ -269,7 +269,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       ) : null}
 
       {hasHint ? (
-        <p id={hintId} className="text-[11px] leading-4 text-muted-foreground">
+        <p id={hintId} className="text-2xs leading-4 text-muted-foreground">
           {trimmedHint}
         </p>
       ) : null}

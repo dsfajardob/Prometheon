@@ -57,9 +57,9 @@ export function SpecDiffPanel(props: SpecDiffPanelProps): ReactElement {
               <div key={doc.path} data-testid={`spec-diff-doc-${doc.path}`} className="overflow-hidden rounded-md border border-border bg-card">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs">
                   <div className="flex items-center gap-2"><span className="font-mono font-medium text-foreground">{doc.path}</span><Badge tone={FILE_TONE[doc.status]}>{doc.status}</Badge></div>
-                  <span className="tabular-nums text-[11px]"><span className="text-status-success">{`+${String(doc.added_lines)}`}</span>{' '}<span className="text-status-error">{`-${String(doc.removed_lines)}`}</span></span>
+                  <span className="tabular-nums text-2xs"><span className="text-status-success">{`+${String(doc.added_lines)}`}</span>{' '}<span className="text-status-error">{`-${String(doc.removed_lines)}`}</span></span>
                 </div>
-                <div className="max-h-72 overflow-auto font-mono text-[11px] leading-5">
+                <div className="max-h-72 overflow-auto font-mono text-2xs leading-5">
                   {doc.lines.map((l, idx) => (
                     <div key={`${doc.path}-${String(idx)}`} className={`flex gap-2 px-3 py-0.5 ${LINE_CLASS[l.kind]}`}>
                       <span className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground">{l.old_line != null ? String(l.old_line) : ''}</span>

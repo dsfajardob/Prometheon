@@ -100,7 +100,7 @@ export interface AgentCardProps {
 
 /** Borderless pill: the helper styles carry a border color we deliberately drop. */
 const QUIET_PILL_CLASS =
-  'inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap';
+  'inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap';
 
 const MAX_CAPABILITY_PILLS = 3;
 
@@ -202,7 +202,7 @@ function renderQuotaWindow(
       title={trimmedReset.length > 0 ? trimmedReset : undefined}
       className="flex min-w-0 flex-col gap-1"
     >
-      <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
+      <div className="flex items-center justify-between gap-2 text-2xs leading-4">
         <span className="truncate text-muted-foreground">{window.label}</span>
         <span
           className={joinClassNames(
@@ -570,7 +570,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         <span
           data-testid={`agent-data-fields-mark-${agent.id}`}
           {...(dataFieldsMark.title !== undefined ? { title: dataFieldsMark.title } : {})}
-          className="text-[11px] leading-4 tabular-nums text-muted-foreground whitespace-nowrap"
+          className="text-2xs leading-4 tabular-nums text-muted-foreground whitespace-nowrap"
         >
           {dataFieldsMark.label}
         </span>
@@ -810,14 +810,14 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               </Badge>
             ) : null}
             {isArchived ? (
-              <span className="shrink-0 text-[11px] text-muted-foreground">
+              <span className="shrink-0 text-2xs text-muted-foreground">
                 {t('project.archivedBadge')}
               </span>
             ) : null}
             {trimmedScope.length > 0 ? (
               <span
                 data-testid={`agent-scope-${agent.id}`}
-                className="shrink-0 text-[11px] text-muted-foreground"
+                className="shrink-0 text-2xs text-muted-foreground"
               >
                 {trimmedScope}
               </span>
@@ -829,14 +829,14 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             className={joinClassNames(
               'text-muted-foreground',
               compact || isListLayout
-                ? 'truncate text-[11px] leading-4'
+                ? 'truncate text-2xs leading-4'
                 : 'mt-0.5 line-clamp-2 text-xs leading-relaxed',
             )}
           >
             {agent.role}
           </p>
 
-          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-4 text-muted-foreground">
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs leading-4 text-muted-foreground">
             <span
               data-testid={`agent-runtime-pill-${agent.id}`}
               title={formatRuntimePill(t, agent.runtime, harnesses)}
@@ -899,23 +899,23 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         >
           <div className="space-y-1.5">
             <div>
-              <div className="text-[11px] font-medium text-muted-foreground">
+              <div className="text-2xs font-medium text-muted-foreground">
                 {t('promptSources.systemPrompt')}
               </div>
               <p
                 data-testid={`agent-card-system-prompt-${agent.id}`}
-                className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-[11px] text-card-foreground"
+                className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-2xs text-card-foreground"
               >
                 {systemPromptPreview.length > 0 ? systemPromptPreview : t('agentCard.none')}
               </p>
             </div>
             <div>
-              <div className="text-[11px] font-medium text-muted-foreground">
+              <div className="text-2xs font-medium text-muted-foreground">
                 {t('promptSources.mainPrompt')}
               </div>
               <p
                 data-testid={`agent-card-main-prompt-${agent.id}`}
-                className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-[11px] text-card-foreground"
+                className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-2xs text-card-foreground"
               >
                 {mainPromptPreview.length > 0 ? mainPromptPreview : t('agentCard.none')}
               </p>
@@ -924,7 +924,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
 
           <div
             data-testid={`agent-card-settings-${agent.id}`}
-            className="space-y-1 border-t border-border/70 pt-2 text-[11px]"
+            className="space-y-1 border-t border-border/70 pt-2 text-2xs"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t('agentCard.tools')}</span>
@@ -948,7 +948,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             </div>
           </div>
 
-          <div className="space-y-1 border-t border-border/70 pt-2 text-[11px]">
+          <div className="space-y-1 border-t border-border/70 pt-2 text-2xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-card-foreground">
                 {t('agentCard.levelScale')}
@@ -1022,7 +1022,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               data-testid={`agent-card-performance-${agent.id}`}
               className="space-y-2"
             >
-              <div className="space-y-1.5 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-[11px]">
+              <div className="space-y-1.5 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">{t('agentCard.planHealth')}</span>
                   <span
@@ -1087,7 +1087,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   data-testid={`agent-card-fallbacks-${agent.id}`}
                   className="flex flex-wrap items-center gap-1"
                 >
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-2xs text-muted-foreground">
                     Fallbacks
                   </span>
                   {performanceCard.fallback_models.map((fallbackModel) => (
@@ -1133,7 +1133,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 <span
                   key={item.id}
                   data-testid={`agent-lib-chip-${agent.id}-${item.id}`}
-                  className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+                  className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-foreground"
                 >
                   <span className="max-w-36 truncate">{item.name}</span>
                   {onDetachLibraryItem !== undefined ? (
@@ -1156,7 +1156,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 <span
                   key={`removed-${item.id}`}
                   data-testid={`agent-lib-removed-chip-${agent.id}-${item.id}`}
-                  className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground line-through opacity-75"
+                  className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground line-through opacity-75"
                 >
                   <span className="max-w-36 truncate">{item.name}</span>
                   {onRestoreLibraryItem !== undefined ? (
@@ -1183,7 +1183,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   onClick={(): void => {
                     onAttachLibraryItem(agent, pickedLibraryItem.id);
                   }}
-                  className="h-6 px-2 text-[11px]"
+                  className="h-6 px-2 text-2xs"
                 >
                   <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{t('agentCard.attach')}</span>

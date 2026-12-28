@@ -2046,7 +2046,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const countLabel = t(visibleAgents.length === 1 ? 'agentsPage.count.one' : 'agentsPage.count.other', { n: visibleAgents.length });
 
   const headerMeta: ReactElement = (
-    <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1.5 text-mid text-muted-foreground">
       {!isProjectContext ? (
         <>
           <span className="truncate">{t('agentsPage.globalLibrary')}</span>
@@ -2253,7 +2253,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               {loadingAgents ? (
               <p
                 data-testid="agents-loading"
-                className="py-6 text-[13px] text-muted-foreground"
+                className="py-6 text-mid text-muted-foreground"
               >
                 {t('agentsPage.loading')}
               </p>
@@ -2262,7 +2262,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 data-testid="agents-empty-state"
                 className="flex flex-wrap items-center gap-3 py-6"
               >
-                <p className="text-[13px] text-muted-foreground">
+                <p className="text-mid text-muted-foreground">
                   {t('agentsPage.empty')}
                 </p>
                 <Button
@@ -2495,7 +2495,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 {importFileName !== null ? (
                   <span
                     title={importFileName}
-                    className="truncate font-mono text-[11px] text-muted-foreground"
+                    className="truncate font-mono text-2xs text-muted-foreground"
                   >
                     {importFileName}
                   </span>

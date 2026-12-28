@@ -295,7 +295,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
             ) : null}
           </div>
           {orderedCommands.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">{t('harnessScreen.noCommands')}</p>
+            <p className="text-mid text-muted-foreground">{t('harnessScreen.noCommands')}</p>
           ) : (
             <ul className="space-y-5">
               {orderedCommands.map((spec) => {
@@ -308,8 +308,8 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                     <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-baseline gap-2">
-                          <span className="font-mono text-[13px] font-medium text-foreground">{spec.command}</span>
-                          <span className="text-[13px] font-medium text-foreground">{spec.label}</span>
+                          <span className="font-mono text-mid font-medium text-foreground">{spec.command}</span>
+                          <span className="text-mid font-medium text-foreground">{spec.label}</span>
                         </div>
                         <p className="text-xs leading-relaxed text-muted-foreground">{spec.description}</p>
                       </div>
@@ -361,7 +361,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                             {rawOpenCommands[spec.command] ? (
                               <pre
                                 data-testid={`harness-command-raw-${spec.command}`}
-                                className="max-h-60 overflow-auto rounded border border-border bg-background/60 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground"
+                                className="max-h-60 overflow-auto rounded-sm border border-border bg-background/60 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground"
                               >
                                 {entry.report.raw}
                               </pre>
@@ -380,7 +380,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
         <section aria-label={t('harnessScreen.models')} data-testid="harness-section-models" className="space-y-3">
           <SectionHeading title={t('harnessScreen.models')} count={descriptor.models.length > 0 ? descriptor.models.length : undefined} />
           {descriptor.models.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">{t('harnessScreen.noModels')}</p>
+            <p className="text-mid text-muted-foreground">{t('harnessScreen.noModels')}</p>
           ) : (
             <ul className="space-y-2.5">
               {descriptor.models.map((model) => {
@@ -390,7 +390,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                     : t('harnessScreen.noEfforts');
                 return (
                   <li key={model.id} data-testid={`harness-model-${model.id}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <span className="text-[13px] font-medium text-foreground">{model.label}</span>
+                    <span className="text-mid font-medium text-foreground">{model.label}</span>
                     {descriptor.default_model === model.id ? (
                       <span data-testid={`harness-model-default-${model.id}`} className="text-xs font-medium text-primary">{t('harnessScreen.default')}</span>
                     ) : null}
@@ -418,7 +418,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                 const tone = available ? 'text-foreground' : 'text-muted-foreground';
                 return (
                   <tr key={key} data-testid={`harness-capability-${key}`} className="border-b border-border/60 last:border-b-0">
-                    <td className={`py-1.5 pr-4 text-[13px] ${tone}`}>{t(`harnessScreen.cap.${key}`)}</td>
+                    <td className={`py-1.5 pr-4 text-mid ${tone}`}>{t(`harnessScreen.cap.${key}`)}</td>
                     <td className="py-1.5 text-right">
                       <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${tone}`}>
                         <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${available ? 'bg-status-success' : 'bg-status-idle'}`} />

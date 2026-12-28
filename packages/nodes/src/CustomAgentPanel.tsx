@@ -152,9 +152,9 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs">
-          <div className="text-[11px] font-medium text-muted-foreground">{t('customAgent.sourceFile')}</div>
+          <div className="text-2xs font-medium text-muted-foreground">{t('customAgent.sourceFile')}</div>
           <div className="truncate font-mono text-foreground" title={codeResponse?.source_path ?? runtime.source_path}>{codeResponse?.source_path ?? runtime.source_path}</div>
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-2xs text-muted-foreground">
             <span>BLAKE3:</span>
             <code data-testid="custom-agent-current-hash" className="font-mono text-foreground tabular-nums">{codeResponse?.current_hash ?? approvedHash ?? t('customAgent.unavailable')}</code>
           </div>
@@ -183,16 +183,16 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <div className="mb-1 text-[11px] font-medium text-muted-foreground">{t('customAgent.inputs', { count: inputs.length })}</div>
+            <div className="mb-1 text-2xs font-medium text-muted-foreground">{t('customAgent.inputs', { count: inputs.length })}</div>
             {inputs.length > 0 ? (
-              <ul className="space-y-0.5">{inputs.map((i) => <li key={i.name} className="font-mono text-[11px] text-foreground">{`${i.name}: ${i.field_type}${i.required ? t('customAgent.required') : ''}`}</li>)}</ul>
-            ) : <span className="text-[11px] text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
+              <ul className="space-y-0.5">{inputs.map((i) => <li key={i.name} className="font-mono text-2xs text-foreground">{`${i.name}: ${i.field_type}${i.required ? t('customAgent.required') : ''}`}</li>)}</ul>
+            ) : <span className="text-2xs text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
           </div>
           <div>
-            <div className="mb-1 text-[11px] font-medium text-muted-foreground">{t('customAgent.outputs', { count: outputs.length })}</div>
+            <div className="mb-1 text-2xs font-medium text-muted-foreground">{t('customAgent.outputs', { count: outputs.length })}</div>
             {outputs.length > 0 ? (
-              <ul className="space-y-0.5">{outputs.map((o) => <li key={o.name} className="font-mono text-[11px] text-foreground">{`${o.name}: ${o.field_type}`}</li>)}</ul>
-            ) : <span className="text-[11px] text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
+              <ul className="space-y-0.5">{outputs.map((o) => <li key={o.name} className="font-mono text-2xs text-foreground">{`${o.name}: ${o.field_type}`}</li>)}</ul>
+            ) : <span className="text-2xs text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
           </div>
         </div>
       </div>
@@ -243,8 +243,8 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
               <span className="text-muted-foreground">{`${String(prepareResult.duration_ms)} ms`}</span>
             </div>
           </div>
-          {prepareResult.stdout.trim().length > 0 ? <pre className="max-h-36 overflow-auto rounded-sm bg-card p-2 font-mono text-[11px] text-foreground">{prepareResult.stdout}</pre> : null}
-          {prepareResult.stderr.trim().length > 0 ? <pre className="max-h-36 overflow-auto rounded-sm bg-status-error/10 p-2 font-mono text-[11px] text-status-error">{prepareResult.stderr}</pre> : null}
+          {prepareResult.stdout.trim().length > 0 ? <pre className="max-h-36 overflow-auto rounded-sm bg-card p-2 font-mono text-2xs text-foreground">{prepareResult.stdout}</pre> : null}
+          {prepareResult.stderr.trim().length > 0 ? <pre className="max-h-36 overflow-auto rounded-sm bg-status-error/10 p-2 font-mono text-2xs text-status-error">{prepareResult.stderr}</pre> : null}
         </div>
       ) : null}
     </section>

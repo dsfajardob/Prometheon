@@ -45,7 +45,7 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
           />
         );
       })}
-      {extra > 0 ? <span className="pl-1.5 text-[11px] tabular-nums text-muted-foreground">{`+${String(extra)}`}</span> : null}
+      {extra > 0 ? <span className="pl-1.5 text-2xs tabular-nums text-muted-foreground">{`+${String(extra)}`}</span> : null}
     </span>
   );
 }
@@ -99,7 +99,7 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
           const { session } = strip;
           const percent = Math.round(strip.progressRatio * 100);
           return (
-            <li key={session.id} data-testid={`home-running-${session.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-[13px]">
+            <li key={session.id} data-testid={`home-running-${session.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-mid">
               <StatusIndicator shape={session.status === 'Running' ? 'running' : 'waiting'} />
               <button
                 type="button"

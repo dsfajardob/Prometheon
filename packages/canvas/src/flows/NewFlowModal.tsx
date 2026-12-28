@@ -179,7 +179,7 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
           <section data-testid="new-flow-templates-section" aria-label={t('flows.newModal.starterTemplates')} className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('flows.newModal.starterTemplates')}</h3>
-              <span className="text-[11px] tabular-nums text-muted-foreground">{String(templates.length)}</span>
+              <span className="text-2xs tabular-nums text-muted-foreground">{String(templates.length)}</span>
             </div>
             <FlowTemplateGallery
               templates={templates}

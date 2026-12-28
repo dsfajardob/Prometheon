@@ -80,7 +80,7 @@ export function FlowsSection(props: FlowsSectionProps): ReactElement {
       {flows.length > 0 ? (
         <ul data-testid="home-flows-list">
           {flows.map((flow) => (
-            <li key={flow.id} data-testid={`home-flow-${flow.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-[13px]">
+            <li key={flow.id} data-testid={`home-flow-${flow.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-mid">
               <button
                 type="button"
                 title={flow.name}

@@ -747,12 +747,12 @@ function FolderPickerDialogContent(
                               {entry.name}
                             </span>
                             {hasGitBranch ? (
-                              <span {...part('pill', { tone: 'neutral' })} className="inline-flex shrink-0 items-center rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] text-secondary-foreground">
+                              <span {...part('pill', { tone: 'neutral' })} className="inline-flex shrink-0 items-center rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono text-3xs text-secondary-foreground">
                                 {entry.git_branch}
                               </span>
                             ) : null}
                             {!entry.is_writable_on_disk ? (
-                              <span {...part('pill', { tone: 'warning' })} className="inline-flex shrink-0 items-center rounded-sm border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-[10px] text-status-warning">
+                              <span {...part('pill', { tone: 'warning' })} className="inline-flex shrink-0 items-center rounded-sm border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-3xs text-status-warning">
                                 {t('ui.folder.readOnly')}
                               </span>
                             ) : null}
@@ -798,7 +798,7 @@ function FolderPickerDialogContent(
             {blockedByReadOnly ? (
               <p
                 data-testid="folder-picker-writable-warning"
-                className="text-[11px] text-status-warning"
+                className="text-2xs text-status-warning"
               >
                 {t('ui.folder.readOnlyWarning')}
               </p>

@@ -121,7 +121,7 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
             >
               <span className="min-w-0">
                 <span className="block truncate font-medium text-card-foreground">{artifact.name}</span>
-                <span className="block truncate font-mono text-[11px] text-muted-foreground">{artifact.relative_path}</span>
+                <span className="block truncate font-mono text-2xs text-muted-foreground">{artifact.relative_path}</span>
               </span>
               <Badge tone="neutral">{artifact.type.replace(/_/g, ' ')}</Badge>
               <span className="text-muted-foreground">

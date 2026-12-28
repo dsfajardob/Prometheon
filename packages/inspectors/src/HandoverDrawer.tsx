@@ -40,8 +40,8 @@ const STATUS_LABEL: Readonly<Record<ChildHandoverStatus, readonly [MessageKey, B
   stopped: ['workspacePages.sessionStatus.Stopped', 'warning'],
 };
 const QUIET = 'text-xs text-muted-foreground';
-const WELL = 'max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2 font-mono text-[11px] leading-5 text-foreground';
-const DOWNLOAD_LINK = 'inline-flex h-6 shrink-0 items-center justify-center rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const WELL = 'max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2 font-mono text-2xs leading-5 text-foreground';
+const DOWNLOAD_LINK = 'inline-flex h-6 shrink-0 items-center justify-center rounded-md bg-secondary px-2 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
 
 interface FileRef { readonly hash: string; readonly mime: string; readonly filename: string; readonly sizeBytes: number }
 interface ParsedAssetMeta {
@@ -145,9 +145,9 @@ function AssetList(props: { readonly rows: readonly AssetRowView[]; readonly lis
         <li key={r.key} data-testid={`${r.prefix}-${r.id}`} className="flex items-start gap-3 py-2">
           {r.thumbSrc !== null ? <img src={r.thumbSrc} alt={r.alt} loading="lazy" data-testid={`${r.prefix}-thumb-${r.id}`} className="size-12 shrink-0 rounded-md bg-muted object-cover" /> : null}
           <div className="min-w-0 flex-1 space-y-0.5">
-            <p className={r.pathMuted === true ? 'truncate font-mono text-[11px] text-muted-foreground' : 'truncate font-mono text-[11px] font-medium text-foreground'} title={r.pathText}>{r.pathText}</p>
-            {r.measures !== null ? <p data-testid={`${r.prefix}-measures-${r.id}`} className="text-[11px] tabular-nums text-muted-foreground">{r.measures}</p> : null}
-            {r.caption !== null ? <p data-testid={`${r.prefix}-caption-${r.id}`} className="line-clamp-2 text-[11px] text-muted-foreground" title={r.caption}>{r.caption}</p> : null}
+            <p className={r.pathMuted === true ? 'truncate font-mono text-2xs text-muted-foreground' : 'truncate font-mono text-2xs font-medium text-foreground'} title={r.pathText}>{r.pathText}</p>
+            {r.measures !== null ? <p data-testid={`${r.prefix}-measures-${r.id}`} className="text-2xs tabular-nums text-muted-foreground">{r.measures}</p> : null}
+            {r.caption !== null ? <p data-testid={`${r.prefix}-caption-${r.id}`} className="line-clamp-2 text-2xs text-muted-foreground" title={r.caption}>{r.caption}</p> : null}
           </div>
           <a href={r.downloadHref} download={r.filename} data-testid={`${r.prefix}-download-${r.id}`} className={DOWNLOAD_LINK}>{tr('handover.download')}</a>
         </li>
@@ -220,7 +220,7 @@ export function HandoverDrawer(props: HandoverDrawerProps): ReactElement {
                 const rows = valueRows.get(name);
                 return (
                   <div key={name} data-testid={`handover-value-${name}`} className="space-y-1">
-                    <dt className="font-mono text-[11px] text-muted-foreground">{name}</dt>
+                    <dt className="font-mono text-2xs text-muted-foreground">{name}</dt>
                     {rows !== undefined ? <dd><AssetList rows={rows} listTestId={`handover-value-assets-${name}`} boxed /></dd> : <dd className={WELL}>{formatValue(value)}</dd>}
                   </div>
                 );
@@ -234,7 +234,7 @@ export function HandoverDrawer(props: HandoverDrawerProps): ReactElement {
               {handover.deliveries.map((d) => (
                 <li key={d.folder_id} data-testid={`handover-delivery-${d.folder_id}`} className="flex items-baseline gap-2 text-xs">
                   <span className="min-w-0 truncate font-mono text-foreground">{d.branch}</span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{`${d.start_commit.slice(0, 8)}..${d.head_commit.slice(0, 8)}`}</span>
+                  <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">{`${d.start_commit.slice(0, 8)}..${d.head_commit.slice(0, 8)}`}</span>
                 </li>
               ))}
             </ul>

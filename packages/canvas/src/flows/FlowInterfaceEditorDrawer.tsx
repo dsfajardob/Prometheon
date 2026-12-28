@@ -107,7 +107,7 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
               </Button>
             }
           />
-          {returns.length === 0 ? <p className="text-[11px] leading-4 text-muted-foreground">{t('flowGraph.interface.returnsEmpty')}</p> : null}
+          {returns.length === 0 ? <p className="text-2xs leading-4 text-muted-foreground">{t('flowGraph.interface.returnsEmpty')}</p> : null}
           {returns.map((ret, idx) => {
             const n = formatNumber(idx + 1, locale);
             return (

@@ -22,10 +22,10 @@ const tr = (key: MessageKey, params?: MessageParams): string => translate(getLoc
 const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 
 const AGENT_CHIP_SELECTED =
-  'rounded-sm bg-primary/14 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+  'rounded-sm bg-primary/14 px-2 py-0.5 text-2xs font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
 const AGENT_CHIP_IDLE =
-  'rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+  'rounded-sm px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
 export interface PersonalizedTurnDialogProps {
   readonly isOpen: boolean;
@@ -332,7 +332,7 @@ function PersonalizedTurnDialogBody(
                     <div className="text-xs font-medium text-foreground">
                       {tr(`turnDialog.reqName.${req}`)}
                     </div>
-                    <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                    <div className="mt-0.5 text-2xs leading-snug text-muted-foreground">
                       {requirementDescription(req)}
                     </div>
                   </button>

@@ -140,11 +140,11 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                 <span className="mt-px w-10 shrink-0 font-mono text-xs text-muted-foreground">{card.code}</span>
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-foreground">{card.title}</p>
-                  <p className="mt-0.5 truncate text-[11px] tabular-nums text-muted-foreground" title={branch}>
+                  <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground" title={branch}>
                     {tr('summary.branchLine', { project: session.project_name, branch, count: card.commits_count })}
                   </p>
                   {inBacklog ? null : (
-                    <p data-testid={`summary-return-first-${card.code}`} className="mt-0.5 text-[11px] text-muted-foreground">
+                    <p data-testid={`summary-return-first-${card.code}`} className="mt-0.5 text-2xs text-muted-foreground">
                       {tr(kept ? 'summary.returnFirstToDelete' : 'summary.returnFirst', { backlog: tr('board.column.backlog') })}
                     </p>
                   )}
@@ -288,7 +288,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
           <li key={image.artifact_id}>
             <button type="button" data-testid={`${testIdPrefix}-${image.artifact_id}`} aria-pressed={open === image.artifact_id} onClick={() => { setOpen(open === image.artifact_id ? null : image.artifact_id); }} className="block w-full overflow-hidden rounded-md border border-border bg-muted text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <img src={contentUrl(image.artifact_id)} alt={image.name} loading="lazy" className="aspect-video w-full object-cover" />
-              <span className="block truncate px-2 py-1 text-[11px] text-muted-foreground">{image.name}</span>
+              <span className="block truncate px-2 py-1 text-2xs text-muted-foreground">{image.name}</span>
             </button>
           </li>
         ))}
@@ -296,7 +296,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
       {shown !== undefined ? (
         <figure data-testid={`${testIdPrefix}-open`} className="relative rounded-md border border-border bg-card p-2">
           <img src={contentUrl(shown.artifact_id)} alt={shown.name} className="max-h-[60vh] w-full object-contain" />
-          <figcaption className="pt-1 text-[11px] text-muted-foreground">{shown.name}</figcaption>
+          <figcaption className="pt-1 text-2xs text-muted-foreground">{shown.name}</figcaption>
           <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} ariaLabel={t('summary.closeScreenshot')} className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><X /></Button>
         </figure>
       ) : null}
@@ -644,12 +644,12 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1 text-xs text-muted-foreground">
           {milestone !== null ? (
-            <p data-testid="summary-first-version" className="text-[13px] font-medium tabular-nums text-foreground">
+            <p data-testid="summary-first-version" className="text-mid font-medium tabular-nums text-foreground">
               {milestone}
             </p>
           ) : null}
           {uncheckedTurns.length > 0 || session.spec_unchecked === true ? (
-            <p data-testid="summary-spec-unchecked" className="flex items-center gap-1.5 text-[13px] text-status-warning">
+            <p data-testid="summary-spec-unchecked" className="flex items-center gap-1.5 text-mid text-status-warning">
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
               {`${tr('summary.specUnchecked')}${uncheckedTurns.length > 0 ? `: ${uncheckedTurns.join(', ')}` : ''}.`}
             </p>
@@ -743,7 +743,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
             onClick={() => {
               setFeedback(null);
             }}
-            className="text-[11px] text-muted-foreground underline hover:text-foreground"
+            className="text-2xs text-muted-foreground underline hover:text-foreground"
           >
             {tr('ui.common.dismiss')}
           </button>
@@ -761,7 +761,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
 
       <section className="space-y-2">
         <SectionHeading title={tr('summary.whatWasAsked')} />
-        <p className="text-[13px] leading-relaxed text-secondary-foreground">
+        <p className="text-mid leading-relaxed text-secondary-foreground">
           {session.brief}
         </p>
       </section>
@@ -788,7 +788,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
         {repeating ? (
           <LatestRoundOutputs session={session} answer={rounds} />
         ) : doneCards.length === 0 && doneTurns.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {tr('summary.nothingRecorded')}
           </p>
         ) : (
@@ -847,8 +847,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                 <img src={item.src} alt={item.path} loading="lazy" className="h-14 w-14 shrink-0 rounded-sm bg-muted object-cover" />
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="truncate font-mono font-medium text-card-foreground" title={item.path}>{item.path}</p>
-                  <p className="text-[11px] tabular-nums text-muted-foreground">{item.facts}</p>
-                  {item.caption !== null ? <p data-testid={`summary-asset-caption-${item.id}`} className="line-clamp-2 text-[11px] text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
+                  <p className="text-2xs tabular-nums text-muted-foreground">{item.facts}</p>
+                  {item.caption !== null ? <p data-testid={`summary-asset-caption-${item.id}`} className="line-clamp-2 text-2xs text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
                 </div>
               </li>
             ))}
@@ -883,7 +883,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                   </div>
                   <p
                     data-testid={`summary-decided-by-${question.id}`}
-                    className="text-[11px] text-muted-foreground"
+                    className="text-2xs text-muted-foreground"
                   >
                     {attribution}
                   </p>

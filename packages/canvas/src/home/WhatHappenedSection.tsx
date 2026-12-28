@@ -28,7 +28,7 @@ export function WhatHappenedSection(props: WhatHappenedSectionProps): ReactEleme
               <span className="shrink-0 tabular-nums text-muted-foreground">{formatAge(row.at_utc_ms, now)}</span>
             </>
           );
-          const rowClass = 'flex w-full items-baseline gap-3 rounded-md px-2 py-1.5 text-left text-[13px]';
+          const rowClass = 'flex w-full items-baseline gap-3 rounded-md px-2 py-1.5 text-left text-mid';
           return (
             <li key={row.id} data-testid={`activity-item-${row.id}`}>
               {sessionId.length > 0 ? (

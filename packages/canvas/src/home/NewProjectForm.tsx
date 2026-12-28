@@ -282,7 +282,7 @@ export function NewProjectFormPanel(props: { readonly editor: ProjectEditor }): 
             </div>
             <p
               id="home-new-project-root-path-hint"
-              className="text-[11px] leading-4 text-muted-foreground"
+              className="text-2xs leading-4 text-muted-foreground"
             >
               {t('home.newProject.rootHint')}
             </p>

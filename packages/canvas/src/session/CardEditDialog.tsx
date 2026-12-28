@@ -188,8 +188,8 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
                 </select>
               </Row>
             ) : null}
-            {card === null && ownersChecked && routes.length === 0 ? <p data-testid="board-add-card-no-owner" className="col-span-2 text-[11px] text-muted-foreground">No agent can take cards in this folder.</p> : null}
-            {ownerRefusal !== null ? <p role="alert" data-testid="board-add-card-owner-error" className="col-span-2 text-[11px] text-status-error">{ownerRefusal}</p> : null}
+            {card === null && ownersChecked && routes.length === 0 ? <p data-testid="board-add-card-no-owner" className="col-span-2 text-2xs text-muted-foreground">No agent can take cards in this folder.</p> : null}
+            {ownerRefusal !== null ? <p role="alert" data-testid="board-add-card-owner-error" className="col-span-2 text-2xs text-status-error">{ownerRefusal}</p> : null}
             {error !== null ? <p role="alert" data-testid="card-edit-error" className="col-span-2 text-xs text-status-error">{error}</p> : null}
           </div>
           <DialogFooter>

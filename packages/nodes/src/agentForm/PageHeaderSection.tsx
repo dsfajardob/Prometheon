@@ -300,20 +300,20 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="min-w-0">
-              <p className="mb-1 text-[11px] font-medium text-muted-foreground">
+              <p className="mb-1 text-2xs font-medium text-muted-foreground">
                 {t('agentForm.systemPrompt')}
               </p>
-              <pre className="whitespace-pre-wrap font-mono text-[11px] text-foreground">
+              <pre className="whitespace-pre-wrap font-mono text-2xs text-foreground">
                 {values.systemPrompt.trim().length > 0
                   ? renderSamplePrompt(values.systemPrompt)
                   : t('agentForm.cliDefault')}
               </pre>
             </div>
             <div className="min-w-0">
-              <p className="mb-1 text-[11px] font-medium text-muted-foreground">
+              <p className="mb-1 text-2xs font-medium text-muted-foreground">
                 {t('agentForm.mainPrompt')}
               </p>
-              <pre className="whitespace-pre-wrap font-mono text-[11px] text-foreground">
+              <pre className="whitespace-pre-wrap font-mono text-2xs text-foreground">
                 {values.mainPrompt.trim().length > 0
                   ? renderSamplePrompt(values.mainPrompt)
                   : t('agentForm.briefDirect')}

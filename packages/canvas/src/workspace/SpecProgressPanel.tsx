@@ -62,7 +62,7 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" data-testid="spec-progress-columns">
             {CARD_COLS.map((c) => (
               <div key={c.key} data-testid={`spec-progress-col-${c.key}`} className="rounded-md border border-border bg-muted/40 px-2.5 py-2">
-                <div className="text-[11px] text-muted-foreground">{t(c.label)}</div>
+                <div className="text-2xs text-muted-foreground">{t(c.label)}</div>
                 <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{String(report.card_counts[c.key])}</div>
               </div>
             ))}
@@ -76,9 +76,9 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
                     <div className="flex min-w-0 items-center gap-2">
                       <button type="button" data-testid={`spec-linked-session-open-${ses.session_id}`} onClick={(): void => { onOpenSession(ses.session_id); }} className="inline-flex cursor-pointer items-center gap-1 truncate font-medium text-foreground transition-colors hover:text-primary"><span className="truncate">{ses.title}</span><ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" /></button>
                       <Badge tone={SESSION_TONE[ses.status]}>{formatSessionStatusLabel(ses.status)}</Badge>
-                      {ses.spec_version != null ? <span className="tabular-nums text-[11px] text-muted-foreground">{`v${String(ses.spec_version)}`}</span> : null}
+                      {ses.spec_version != null ? <span className="tabular-nums text-2xs text-muted-foreground">{`v${String(ses.spec_version)}`}</span> : null}
                     </div>
-                    <div className="flex items-center gap-2.5 text-[11px] tabular-nums text-muted-foreground"><span>{t('specProgress.cards', { done: ses.done_cards, total: ses.total_cards })}</span><span>{formatUtcTimestamp(ses.updated_at_utc_ms)}</span></div>
+                    <div className="flex items-center gap-2.5 text-2xs tabular-nums text-muted-foreground"><span>{t('specProgress.cards', { done: ses.done_cards, total: ses.total_cards })}</span><span>{formatUtcTimestamp(ses.updated_at_utc_ms)}</span></div>
                   </li>
                 ))}
               </ul>
@@ -93,8 +93,8 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
             <Copy className="h-3.5 w-3.5" aria-hidden="true" /><span>{copying ? t('specProgress.copying') : t('specProgress.copy', { version: selectedVersion })}</span>
           </Button>
         </div>
-        {writable.length === 0 ? <p className="mt-1.5 text-[11px] text-muted-foreground">{t('specProgress.noWritable')}</p> : null}
-        {copyResult != null ? <p className="mt-1.5 font-mono text-[11px] tabular-nums text-status-success">{t('specProgress.written', { path: copyResult.written_path, bytes: copyResult.bytes_written })}</p> : null}
+        {writable.length === 0 ? <p className="mt-1.5 text-2xs text-muted-foreground">{t('specProgress.noWritable')}</p> : null}
+        {copyResult != null ? <p className="mt-1.5 font-mono text-2xs tabular-nums text-status-success">{t('specProgress.written', { path: copyResult.written_path, bytes: copyResult.bytes_written })}</p> : null}
       </div>
     </div>
   );

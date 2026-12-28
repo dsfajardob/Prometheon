@@ -367,7 +367,7 @@ export function LoopPackageContainer(
           {flowMemberCount > 0 ? (
             <span
               data-testid={`loop-flow-count-${node.id}`}
-              className="shrink-0 text-[10px] leading-4 tabular-nums text-muted-foreground"
+              className="shrink-0 text-3xs leading-4 tabular-nums text-muted-foreground"
             >
               {t(flowMemberCount === 1 ? 'nodes.loop.flows.one' : 'nodes.loop.flows.other', { count: flowMemberCount })}
             </span>
@@ -378,7 +378,7 @@ export function LoopPackageContainer(
           {activeBreakGuards.length > 0 ? (
             <span
               data-testid={`loop-guards-summary-${node.id}`}
-              className="truncate font-mono text-[10px] leading-4 tabular-nums text-muted-foreground"
+              className="truncate font-mono text-3xs leading-4 tabular-nums text-muted-foreground"
             >
               {activeBreakGuards.join(' · ')}
             </span>
@@ -387,10 +387,10 @@ export function LoopPackageContainer(
           {runtime !== undefined ? (
             <div className="flex shrink-0 items-center gap-1.5">
               {maxIterations !== undefined ? (
-                <div className="inline-flex items-center gap-1.5 rounded border border-border bg-muted px-1.5 py-0.5">
+                <div className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-muted px-1.5 py-0.5">
                   <span
                     data-testid={`node-iteration-${node.id}`}
-                    className="font-mono text-[10px] font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
+                    className="font-mono text-3xs font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
                   >
                     {`${passWord} ${String(currentIteration)} / ${String(maxIterations)}`}
                   </span>
@@ -415,7 +415,7 @@ export function LoopPackageContainer(
               ) : (
                 <span
                   data-testid={`node-iteration-${node.id}`}
-                  className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-4 tabular-nums text-foreground"
+                  className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs leading-4 tabular-nums text-foreground"
                 >
                   {`${passWord} ${String(currentIteration)}`}
                 </span>
@@ -454,7 +454,7 @@ export function LoopPackageContainer(
                 event.stopPropagation();
                 onAddStepInsideLoop(node.id);
               }}
-              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border bg-secondary px-2 py-0.5 text-3xs font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
             >
               <Plus className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>{t('nodes.loop.agent')}</span>
@@ -558,7 +558,7 @@ export function LoopPackageContainer(
             <p
               data-testid={`node-error-${node.id}`}
               title={trimmedError}
-              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded border border-status-error/40 bg-status-error/12 px-2 py-0.5 font-mono text-[10px] leading-4 text-status-error"
+              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded-sm border border-status-error/40 bg-status-error/12 px-2 py-0.5 font-mono text-3xs leading-4 text-status-error"
             >
               {trimmedError}
             </p>

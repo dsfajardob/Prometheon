@@ -136,7 +136,7 @@ export function Kbd(props: KbdProps): ReactElement {
     <kbd
       {...part('kbd')}
       className={cn(
-        'inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-[10px] font-medium text-secondary-foreground select-none',
+        'inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-3xs font-medium text-secondary-foreground select-none',
         props.className,
       )}
     >

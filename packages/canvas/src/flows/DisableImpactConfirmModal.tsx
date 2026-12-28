@@ -175,7 +175,7 @@ export function DisableImpactConfirmModal(
                   className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                    <span className="truncate font-mono text-2xs font-medium text-foreground">
                       {effect.node_id}
                     </span>
                     <Badge
@@ -186,12 +186,12 @@ export function DisableImpactConfirmModal(
                     </Badge>
                   </div>
 
-                  <p className="text-[13px] leading-snug text-foreground">
+                  <p className="text-mid leading-snug text-foreground">
                     {effect.summary}
                   </p>
 
                   {effect.affected_downstream.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                       <span className="font-medium tabular-nums">
                         {say('disableImpact.downstream', { n: formatNumber(effect.affected_downstream.length, getLocale()) })}
                       </span>

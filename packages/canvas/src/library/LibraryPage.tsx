@@ -47,9 +47,9 @@ function LibraryItemRow(props: { readonly item: LibraryScannedItem; readonly onS
           {item.kind === 'Plugin' && item.enabled ? <Badge tone="success">{t('library.enabled')}</Badge> : null}
           {item.warnings.length > 0 ? <Badge tone="warning">{t('library.warnings', { n: item.warnings.length })}</Badge> : null}
         </div>
-        <p className="truncate font-mono text-[11px] text-muted-foreground">{item.rel_path}</p>
+        <p className="truncate font-mono text-2xs text-muted-foreground">{item.rel_path}</p>
       </div>
-      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t(item.usage_count === 1 ? 'library.uses.one' : 'library.uses.other', { n: item.usage_count })}</span>
+      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">{t(item.usage_count === 1 ? 'library.uses.one' : 'library.uses.other', { n: item.usage_count })}</span>
     </button>
   );
 }
@@ -65,7 +65,7 @@ function SourceActionsBar(props: {
       <div className="flex min-w-0 items-center gap-2">
         <Badge tone="info">{t(sourceKindKey(source.kind))}</Badge>
         <span className="truncate font-mono text-xs font-medium text-foreground">{source.location}</span>
-        {source.pinned_commit ? <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{source.pinned_commit.slice(0, 7)}</span> : null}
+        {source.pinned_commit ? <span className="font-mono text-2xs text-muted-foreground tabular-nums">{source.pinned_commit.slice(0, 7)}</span> : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button variant="secondary" size="xs" disabled={busy} testId={`library-check-updates-${source.id}`} onClick={(): void => { onCheckUpdates(source.id); }}>{t('library.checkUpdates')}</Button>
@@ -204,7 +204,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
                       <input type="checkbox" aria-label={t('library.toggle', { name: srv.name })} checked={srv.enabled} className="size-3.5 rounded-xs border-input bg-card accent-primary"
                         onChange={(e): void => { const next = localMcpServers.map((s) => (s.id === srv.id ? { ...s, enabled: e.currentTarget.checked } : s)); void store.saveLocalMcpServers(client, next, activeProjectId); }} />
                       <span className="font-medium text-foreground">{srv.name}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{[srv.command, ...srv.args].join(' ')}</span>
+                      <span className="font-mono text-2xs text-muted-foreground">{[srv.command, ...srv.args].join(' ')}</span>
                       {srv.env_names.map((env) => <Badge key={env} variant="outline" className="font-mono">{env}</Badge>)}
                     </div>
                     <Button variant="ghost" size="xs" onClick={(): void => { void store.saveLocalMcpServers(client, localMcpServers.filter((s) => s.id !== srv.id), activeProjectId); }}>{t('library.remove')}</Button>

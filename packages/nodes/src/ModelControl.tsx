@@ -183,7 +183,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
       </div>
 
       {inheritedProvenance !== undefined || (isOverriddenAtLayer && onReset !== undefined) ? (
-        <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
+        <div className="flex items-center justify-between gap-2 text-2xs leading-4">
           <div className="flex items-center gap-1.5">
             {inheritedProvenance !== undefined ? (
               <Badge
@@ -201,7 +201,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
               size="xs"
               testId={resetTestId}
               onClick={onReset}
-              className="h-auto px-0 py-0 text-[11px]"
+              className="h-auto px-0 py-0 text-2xs"
             >
               <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{t('ui.setting.reset')}</span>

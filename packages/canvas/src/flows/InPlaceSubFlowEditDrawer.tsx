@@ -121,7 +121,7 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
         <div className="flex items-center justify-between gap-2">
           <span className={cn('min-w-0 truncate text-xs font-medium', on ? 'text-foreground' : 'text-muted-foreground')}>{label}</span>
           {switchable(node) ? (
-            <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+            <label className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
               <input type="checkbox" checked={on} disabled={readOnly} data-testid={`inplace-node-on-${node.id}`} className={CHECKBOX_CLASS}
                 onChange={(event): void => { edit(switchNode(graph, node.id, event.currentTarget.checked)); }} />
               {t('flowGraph.inPlace.on')}
@@ -135,7 +135,7 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
             onChange={(next): void => { edit(setAgentModel(graph, node.id, next)); }} />
         ) : null}
         {'LoopController' in node.kind ? (
-          <label className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <label className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
             {t('flowGraph.inPlace.roundsMax')}
             <Input type="number" min={1} ariaLabel={t('flowGraph.inPlace.roundsMaxOf', { name: label })} testId={`inplace-loop-max-${node.id}`} disabled={readOnly}
               value={node.kind.LoopController.policy.max_iterations} className="w-20 tabular-nums"
@@ -158,7 +158,7 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
         {steps.map((step) => (
           <section key={step.id} className="flex flex-col gap-1">
             <SectionHeading title={step.title.trim() || step.id} actions={(
-              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <label className="flex items-center gap-1.5 text-2xs text-muted-foreground">
                 <input type="checkbox" checked={stepWaitsForMe(step)} disabled={readOnly} data-testid={`inplace-wait-${step.id}`} className={CHECKBOX_CLASS}
                   onChange={(event): void => { edit(setWaitForMe(graph, step.id, event.currentTarget.checked)); }} />
                 {t('flowGraph.inPlace.waitForMe')}

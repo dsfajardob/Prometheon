@@ -38,7 +38,7 @@ function StatusDot(props: { readonly status: SessionStatus }): ReactElement {
 function EarlierAttempts(props: { readonly runs: readonly ChildFlowRun[]; readonly onOpen: (id: SessionId) => void; readonly ownerId: SessionId }): ReactElement {
   const { runs, onOpen } = props;
   return (
-    <details data-testid={`child-flow-earlier-${props.ownerId}`} className="pl-4 text-[11px] text-muted-foreground">
+    <details data-testid={`child-flow-earlier-${props.ownerId}`} className="pl-4 text-2xs text-muted-foreground">
       <summary className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.earlier.one' : 'handover.earlier.other', { n: runs.length })}</summary>
       <ul className="mt-1 space-y-1">
         {runs.map(({ row }) => (
@@ -75,7 +75,7 @@ export function ChildFlowsPanel(props: { readonly session: Session; readonly tur
       {handovers.error !== null ? <p role="alert" className="text-xs text-status-error">{handovers.error}</p> : null}
       {rounds.map(({ round, work }) => (
         <div key={round} data-testid={`child-flows-round-${String(round)}`}>
-          {rounds.length > 1 ? <p className="pt-2 text-[11px] font-medium tabular-nums text-muted-foreground">{t('session.round', { round })}</p> : null}
+          {rounds.length > 1 ? <p className="pt-2 text-2xs font-medium tabular-nums text-muted-foreground">{t('session.round', { round })}</p> : null}
           <ul>
             {work.map(({ nodeId, cardCode, active, earlier }) => {
               const { row, handover } = active;
@@ -92,7 +92,7 @@ export function ChildFlowsPanel(props: { readonly session: Session; readonly tur
                       <span data-testid={`child-handover-status-${row.session_id}`} className="shrink-0 text-muted-foreground">{statusWords(row.status)}</span>
                       {(row.attempt ?? 1) > 1 ? <span className="shrink-0 tabular-nums text-muted-foreground">{t('handover.attempt', { n: row.attempt ?? 1 })}</span> : null}
                     </div>
-                    <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted-foreground">
+                    <div className="flex shrink-0 items-center gap-3 text-2xs text-muted-foreground">
                       {usage.length > 0 ? <span data-testid={`child-flow-usage-${row.session_id}`} className="tabular-nums">{usage}</span> : null}
                       <span data-testid={`child-handover-cards-${row.session_id}`} className="tabular-nums">{t(inside === 1 ? 'handover.cardsInside.one' : 'handover.cardsInside.other', { n: inside })}</span>
                       {handover !== undefined ? (
@@ -211,7 +211,7 @@ export function AllBoardsView(props: { readonly nested: NestedBoards }): ReactEl
                       onClick={() => { openCard(row.session_id, card.code); }}
                       className="block w-44 cursor-pointer rounded-lg bg-card p-2.5 text-left text-xs shadow-card transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
-                      <span className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <span className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
                         <span className="font-mono tabular-nums">{card.code}</span>
                         <span>{formatBoardColumnLabel(card.column)}</span>
                       </span>
@@ -234,7 +234,7 @@ export function CardChildHistory(props: { readonly code: string; readonly runs: 
   const client = useSessionStore((state) => state.client);
   if (runs === undefined || runs.length === 0) return null;
   return (
-    <details data-testid={`board-card-inside-${code}`} open={open} className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
+    <details data-testid={`board-card-inside-${code}`} open={open} className="mt-1.5 text-2xs leading-snug text-muted-foreground">
       <summary className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.workedInside.one' : 'handover.workedInside.other', { n: runs.length })}</summary>
       <ul className="mt-1 space-y-1">
         {runs.map(({ session: row, summary }) => (

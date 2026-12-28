@@ -140,7 +140,7 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
       {presentation.conditionLabel !== null ? (
         <span
           data-testid={`edge-condition-pill-${edgeId}`}
-          className="inline-flex items-center rounded-md border border-border bg-popover/95 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-foreground shadow-xs backdrop-blur-sm"
+          className="inline-flex items-center rounded-md border border-border bg-popover/95 px-1.5 py-0.5 font-mono text-2xs font-medium leading-none text-foreground shadow-xs backdrop-blur-sm"
         >
           {presentation.conditionLabel}
         </span>
@@ -148,7 +148,7 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
       {presentation.isFanOut ? (
         <span
           data-testid={`edge-fan-out-pill-${edgeId}`}
-          className="inline-flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-0.5 text-[11px] font-medium leading-none text-foreground shadow-xs backdrop-blur-sm"
+          className="inline-flex items-center gap-1 rounded-md border border-border bg-popover/95 px-1.5 py-0.5 text-2xs font-medium leading-none text-foreground shadow-xs backdrop-blur-sm"
         >
           <Layers className="h-3 w-3 shrink-0 text-status-accent" aria-hidden="true" />
           <span>Fan-out · Cards</span>
@@ -158,7 +158,7 @@ export function FlowEdgeLabelPills(props: FlowEdgeLabelPillProps): ReactElement 
         <span
           data-testid={`edge-talk-pill-${edgeId}`}
           data-talk-direction={presentation.talkDirection}
-          className="inline-flex items-center gap-1 rounded-md border border-status-accent/45 bg-popover/95 px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none text-status-accent shadow-xs backdrop-blur-sm"
+          className="inline-flex items-center gap-1 rounded-md border border-status-accent/45 bg-popover/95 px-1.5 py-0.5 font-mono text-2xs font-semibold leading-none text-status-accent shadow-xs backdrop-blur-sm"
         >
           <span>{presentation.talkIndicator}</span>
           <span>Talk</span>

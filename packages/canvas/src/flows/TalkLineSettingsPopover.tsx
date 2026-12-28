@@ -63,7 +63,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
   const testPrefix = `talk-line-settings-${fromNodeId}-${toNodeId}`;
 
   return (
-    <div data-testid={testPrefix} className="space-y-2.5 text-[11px]">
+    <div data-testid={testPrefix} className="space-y-2.5 text-2xs">
       <div className="flex items-center gap-1 border-b border-border pb-1.5">
         <button
           type="button"
@@ -73,7 +73,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
             event.stopPropagation();
             onBack();
           }}
-          className="cursor-pointer rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="cursor-pointer rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -142,12 +142,12 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
         onChange={(event): void => {
           update({ purpose: event.currentTarget.value });
         }}
-        className="resize-none text-[11px]"
+        className="resize-none text-2xs"
       />
 
       {steps.length > 0 ? (
         <div className="space-y-1">
-          <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{t('talkLine.inSteps')}</div>
+          <div className="px-1 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">{t('talkLine.inSteps')}</div>
           {steps.map((step) => {
             const override = line?.step_overrides?.find((o) => o.turn_id === step.id);
             const enabledValue = override?.enabled == null ? '' : override.enabled ? 'on' : 'off';

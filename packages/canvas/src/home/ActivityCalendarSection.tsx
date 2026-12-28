@@ -142,10 +142,10 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
           <span />
           {Array.from({ length: weeks }, (_, w) => {
             const first = days.slice(w * 7, w * 7 + 7).find((d) => d.in_range && d.day_iso.endsWith('-01'));
-            return <span key={`m${String(w)}`} className="text-[10px] leading-none text-muted-foreground">{first === undefined ? '' : monthLabel(first.day_iso, locale)}</span>;
+            return <span key={`m${String(w)}`} className="text-3xs leading-none text-muted-foreground">{first === undefined ? '' : monthLabel(first.day_iso, locale)}</span>;
           })}
           {weekdays(locale).map((label, row) => (
-            <span key={`w${String(row)}`} className="text-[10px] leading-3 text-muted-foreground" style={{ gridColumn: 1, gridRow: row + 2 }}>{label}</span>
+            <span key={`w${String(row)}`} className="text-3xs leading-3 text-muted-foreground" style={{ gridColumn: 1, gridRow: row + 2 }}>{label}</span>
           ))}
           {days.map((day, i) => (
             <button
@@ -161,7 +161,7 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
               onClick={() => { open(i); }}
               onKeyDown={(e) => { onKey(e, i); }}
               style={{ gridColumn: Math.floor(i / 7) + 2, gridRow: (i % 7) + 2 }}
-              className={`size-3 rounded-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${day.in_range ? LEVEL_CLASS[level(day, metric)] ?? 'bg-muted' : 'invisible'}`}
+              className={`size-3 rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${day.in_range ? LEVEL_CLASS[level(day, metric)] ?? 'bg-muted' : 'invisible'}`}
             />
           ))}
         </div>

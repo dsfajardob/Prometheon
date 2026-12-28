@@ -122,7 +122,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
             onChange={(e): void => { onExpectedFilesTextChange(e.currentTarget.value); clearLocalErrors(['output_contract.expected_files']); }}
             className={joinClassNames('w-full resize-y rounded-md border bg-field px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50', expectedFilesErr !== undefined ? errCls : okCls)}
           />
-          <p className="text-[11px] leading-4 text-muted-foreground">{t('outputEditor.expectedFilesHint')}</p>
+          <p className="text-2xs leading-4 text-muted-foreground">{t('outputEditor.expectedFilesHint')}</p>
           <FieldErrorText id="agent-expected-files-error" message={expectedFilesErr} />
         </div>
       ) : null}
@@ -132,7 +132,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
           <div role="note" data-testid="code-check-command-pointer" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             <p>{t('outputEditor.codeCheck')}</p>
             {checkCommand.trim().length > 0 ? (
-              <p data-testid="code-check-command-legacy-note" className="mt-1 text-[11px]">{t('outputEditor.legacyValue')} <code className="font-mono text-foreground">{checkCommand.trim()}</code></p>
+              <p data-testid="code-check-command-legacy-note" className="mt-1 text-2xs">{t('outputEditor.legacyValue')} <code className="font-mono text-foreground">{checkCommand.trim()}</code></p>
             ) : null}
           </div>
           <FieldErrorText id="agent-check-command-error" message={checkCommandErr} />
@@ -150,7 +150,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
               onChange={(e): void => { onAcceptedMimesTextChange(e.currentTarget.value); clearLocalErrors(['output_contract.accepted_mimes']); }}
               className={joinClassNames(INPUT_BASE_CLASS, 'font-mono text-xs', acceptedMimesErr !== undefined ? errCls : okCls)}
             />
-            <p className="text-[11px] leading-4 text-muted-foreground">{t('outputEditor.mimesHint')}</p>
+            <p className="text-2xs leading-4 text-muted-foreground">{t('outputEditor.mimesHint')}</p>
             <FieldErrorText id="agent-accepted-mimes-error" message={acceptedMimesErr} />
           </div>
           {onAssetOutputSubdirChange !== undefined ? (
@@ -166,7 +166,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
               <FieldErrorText id="agent-asset-output-subdir-error" message={subdirErr} />
             </div>
           ) : (
-            <p data-testid="asset-output-subdir-pointer" className="text-[11px] leading-4 text-muted-foreground">
+            <p data-testid="asset-output-subdir-pointer" className="text-2xs leading-4 text-muted-foreground">
               {t('outputEditor.subdirPointer')}
             </p>
           )}

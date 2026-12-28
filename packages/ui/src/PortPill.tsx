@@ -105,14 +105,14 @@ export function PortPill(props: PortPillProps): ReactElement {
       <span className="truncate font-medium leading-4">{label}</span>
       <span
         className={cn(
-          'rounded-xs border px-1 py-0 font-mono text-[10px] leading-4',
+          'rounded-xs border px-1 py-0 font-mono text-3xs leading-4',
           typeStyle.tagClass,
         )}
       >
         {dataType}
       </span>
       {isLoopFeedback ? (
-        <span className="inline-flex items-center gap-0.5 rounded-xs border border-status-warning/50 bg-status-warning/15 px-1 py-0 font-mono text-[10px] leading-4 text-status-warning">
+        <span className="inline-flex items-center gap-0.5 rounded-xs border border-status-warning/50 bg-status-warning/15 px-1 py-0 font-mono text-3xs leading-4 text-status-warning">
           <svg
             aria-hidden="true"
             viewBox="0 0 16 16"

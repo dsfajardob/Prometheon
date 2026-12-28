@@ -850,7 +850,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               >
                 <Check />
               </Button>
-              {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-[11px] text-status-error">{titleError}</span> : null}
+              {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-2xs text-status-error">{titleError}</span> : null}
             </form>
           ) : (
             <div className="flex min-w-0 items-center gap-0.5">
@@ -913,7 +913,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.trigger_attribution != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Zap className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{t('session.startedBy', { name: session.trigger_attribution.trigger_name })}</span>
                   <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
@@ -923,7 +923,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.spec_id != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-linked-spec-link" onClick={handleOpenLinkedSpec} className="inline-flex max-w-60 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                <button type="button" data-testid="session-linked-spec-link" onClick={handleOpenLinkedSpec} className="inline-flex max-w-60 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                   <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{linkedSpec?.title ?? session.spec_id}</span>
                   {linkedSpecVersion !== null ? <span className="shrink-0 tabular-nums text-muted-foreground">{`v${String(linkedSpecVersion)}`}</span> : null}
@@ -1052,7 +1052,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 </div>
 
                 {deliveryNotice !== null ? (
-                  <span data-testid="session-delivery-notice" className={`text-[11px] tabular-nums ${deliveryNotice.error ? 'text-status-error' : 'text-status-success'}`}>
+                  <span data-testid="session-delivery-notice" className={`text-2xs tabular-nums ${deliveryNotice.error ? 'text-status-error' : 'text-status-success'}`}>
                     {deliveryNotice.text}
                   </span>
                 ) : null}
@@ -1076,7 +1076,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
                   <span className="flex flex-col">
                     <span>{t('session.finish')}</span>
-                    <span className="text-[11px] text-muted-foreground">{t('session.finishHint')}</span>
+                    <span className="text-2xs text-muted-foreground">{t('session.finishHint')}</span>
                   </span>
                 </DropdownMenuItem>
                 <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>

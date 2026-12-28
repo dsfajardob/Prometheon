@@ -196,7 +196,7 @@ export function Toaster(): ReactElement | null {
                 </p>
                 {entry.description !== undefined &&
                 entry.description.length > 0 ? (
-                  <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+                  <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
                     {entry.description}
                   </p>
                 ) : null}

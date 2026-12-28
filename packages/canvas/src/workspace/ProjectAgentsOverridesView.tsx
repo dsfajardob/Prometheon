@@ -160,7 +160,7 @@ function ProvenanceMeta(props: {
     <div className="flex items-center gap-1.5">
       <Badge variant="outline" testId={badgeTestId}>{formatOverrideLayerLabel(layer)}</Badge>
       {layer === boundLayer ? (
-        <Button variant="link" size="xs" testId={resetTestId} onClick={onReset} className="h-auto px-0 py-0 text-[11px]">
+        <Button variant="link" size="xs" testId={resetTestId} onClick={onReset} className="h-auto px-0 py-0 text-2xs">
           <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>{t('ui.setting.reset')}</span>
         </Button>
@@ -312,7 +312,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
     <div className="grid gap-3 pt-1 md:grid-cols-2">
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
-          <label htmlFor={`override-context-${targetKey}`} className="text-[11px] font-medium text-muted-foreground">{t('agentForm.contextMode')}</label>
+          <label htmlFor={`override-context-${targetKey}`} className="text-2xs font-medium text-muted-foreground">{t('agentForm.contextMode')}</label>
           <ProvenanceMeta
             layer={contextProvenance.layer} boundLayer={boundLayer}
             badgeTestId={`override-context-provenance-${targetKey}`} resetTestId={`override-context-reset-${targetKey}`}
@@ -334,7 +334,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
 
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-muted-foreground">{t('agentDialogs.env.label')}</span>
+          <span className="text-2xs font-medium text-muted-foreground">{t('agentDialogs.env.label')}</span>
           <ProvenanceMeta
             layer={envProvenance.layer} boundLayer={boundLayer}
             badgeTestId={`override-env-provenance-${targetKey}`} resetTestId={`override-env-reset-${targetKey}`}
@@ -350,11 +350,11 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
           />
           <Button variant="secondary" size="sm" testId={`override-env-add-${targetKey}`} onClick={addEnvName}><span>{t('agentDialogs.env.add')}</span></Button>
         </div>
-        {envError !== null ? <p className="text-[11px] text-destructive">{envError}</p> : null}
+        {envError !== null ? <p className="text-2xs text-destructive">{envError}</p> : null}
         {envNames.length > 0 ? (
           <div className="flex flex-wrap gap-1 pt-0.5">
             {envNames.map((name) => (
-              <span key={name} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+              <span key={name} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-foreground">
                 <span>{name}</span>
                 <button type="button" aria-label={t('agentDialogs.env.remove', { name })} onClick={(): void => { onChangeEnvNames(envNames.filter((n) => n !== name)); }} className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:text-foreground">
                   <X className="h-2.5 w-2.5" aria-hidden="true" />
@@ -401,9 +401,9 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
 
       <div className="flex flex-wrap items-center gap-1.5 md:col-span-2" data-testid={`override-library-row-${targetKey}`}>
         {attachedItems.map(({ item, layer }) => (
-          <span key={item.id} data-testid={`override-lib-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+          <span key={item.id} data-testid={`override-lib-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-foreground">
             <span className="max-w-36 truncate">{item.name}</span>
-            <span className="text-[10px] text-muted-foreground">{formatOverrideLayerLabel(layer)}</span>
+            <span className="text-3xs text-muted-foreground">{formatOverrideLayerLabel(layer)}</span>
             <button
               type="button" aria-label={t('agentCard.detach', { name: item.name })} data-testid={`override-lib-detach-${targetKey}-${item.id}`}
               onClick={(): void => { onDetachLibraryItem(item.id); }}
@@ -414,7 +414,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
           </span>
         ))}
         {removedItems.map((item) => (
-          <span key={`removed-${item.id}`} data-testid={`override-lib-removed-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground line-through opacity-75">
+          <span key={`removed-${item.id}`} data-testid={`override-lib-removed-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground line-through opacity-75">
             <span className="max-w-36 truncate">{item.name}</span>
             {onRestoreLibraryItem !== undefined ? (
               <button type="button" aria-label={t('agentCard.restore', { name: item.name })} data-testid={`override-lib-restore-${targetKey}-${item.id}`} onClick={(): void => { onRestoreLibraryItem(item.id); }} className="ml-0.5 cursor-pointer font-medium text-primary no-underline hover:underline">
@@ -424,7 +424,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
           </span>
         ))}
         {canAttach && pickedItem !== null ? (
-          <Button variant="secondary" size="sm" testId={`override-attach-picked-${targetKey}`} onClick={(): void => { onAttachLibraryItem(pickedItem.id); }} className="h-6 px-2 text-[11px]">
+          <Button variant="secondary" size="sm" testId={`override-attach-picked-${targetKey}`} onClick={(): void => { onAttachLibraryItem(pickedItem.id); }} className="h-6 px-2 text-2xs">
             <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{t('agentCard.attachNamed', { name: pickedItem.name })}</span>
           </Button>
@@ -624,7 +624,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-muted-foreground">{t('nodes.agent.modelEffort')}</span>
+            <span className="text-2xs font-medium text-muted-foreground">{t('nodes.agent.modelEffort')}</span>
             {modelProv.layer === 'project' || effortProv.layer === 'project' ? (
               <Badge variant="outline" testId={`override-model-layer-${agent.id}`}>{formatOverrideLayerLabel('project')}</Badge>
             ) : null}
@@ -642,7 +642,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
           {unsupported.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 pt-0.5">
               {unsupported.map(([field, p]) => (
-                <span key={field} data-testid={`override-unsupported-${agent.id}-${field}`} title={p.unsupported_reason ?? undefined} className="inline-flex items-center rounded-sm border border-status-warning/40 bg-status-warning/10 px-1.5 py-0.5 text-[11px] text-foreground">
+                <span key={field} data-testid={`override-unsupported-${agent.id}-${field}`} title={p.unsupported_reason ?? undefined} className="inline-flex items-center rounded-sm border border-status-warning/40 bg-status-warning/10 px-1.5 py-0.5 text-2xs text-foreground">
                   {p.unsupported_reason}
                 </span>
               ))}

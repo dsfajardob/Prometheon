@@ -114,7 +114,7 @@ export function FlowConfirmModal(
           </button>
         </div>
 
-        <p className="mt-4 text-[13px] leading-relaxed text-muted-foreground">
+        <p className="mt-4 text-mid leading-relaxed text-muted-foreground">
           {isInstall
             ? t('flows.confirm.installBody', { version: String(installVersion ?? ''), name: targetName })
             : t(isDelete ? (targetKind === 'template' ? 'flows.confirm.deleteTemplateBody' : 'flows.confirm.deleteFlowBody') : 'flows.confirm.duplicateBody')

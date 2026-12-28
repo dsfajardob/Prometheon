@@ -85,11 +85,11 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono font-medium text-card-foreground">{entry.name}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">#{entry.seq}</span>
+                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">#{entry.seq}</span>
                     {entry.undone ? <Badge tone="warning" testId={`turn-brain-write-undone-${String(entry.seq)}`}>{translate(locale, 'brain.undone')}</Badge> : null}
                   </div>
-                  <p className="mt-1 truncate font-mono text-[11px] text-foreground">{formatBrainValue(entry.value)}</p>
-                  <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
+                  <p className="mt-1 truncate font-mono text-2xs text-foreground">{formatBrainValue(entry.value)}</p>
+                  <p className="mt-1 text-2xs text-muted-foreground tabular-nums">
                     {formatBrainWriter(entry.actor)} · {formatBrainTimestamp(entry.written_at_utc_ms)}
                   </p>
                 </div>

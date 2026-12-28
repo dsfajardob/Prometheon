@@ -112,7 +112,7 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
                 <span className="tabular-nums text-muted-foreground">{idx + 1}</span>
                 <span className="min-w-0 truncate">{known?.label ?? `${entry.model} · ${entry.harness_id}`}</span>
                 {entry.effort !== undefined && entry.effort !== null ? <span className="text-muted-foreground">{entry.effort}</span> : null}
-                {known?.tier === 'billed' ? <Badge tone="warning" className="px-1.5 py-0 text-[11px]">{t('fallback.tier.billed')}</Badge> : null}
+                {known?.tier === 'billed' ? <Badge tone="warning" className="px-1.5 py-0 text-2xs">{t('fallback.tier.billed')}</Badge> : null}
                 {known?.refusal !== undefined && known.refusal !== null ? <span className="text-status-error">{known.refusal}</span> : null}
                 <span className="ml-auto flex items-center gap-1">
                   {idx > 0 ? (

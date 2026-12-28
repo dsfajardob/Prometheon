@@ -27,7 +27,7 @@ export function Panel(props: PanelProps): ReactElement {
           {...part('card-header')}
           className="flex items-center justify-between gap-2 px-4 pt-3.5"
         >
-          <h3 className="text-[13px] font-medium tracking-tight text-foreground">
+          <h3 className="text-mid font-medium tracking-tight text-foreground">
             {title}
           </h3>
           {headerRight !== undefined ? (

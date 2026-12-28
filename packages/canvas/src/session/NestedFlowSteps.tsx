@@ -118,7 +118,7 @@ function LaneGroup(props: LaneGroupProps): ReactElement {
                 <span className="truncate">{step.label}</span>
               </button>
               <div className={TRACK}>
-                {step.runs.length === 0 ? <span className="absolute inset-y-0 left-2 flex items-center text-[11px] text-muted-foreground">{tr('nestedSteps.notStarted')}</span> : null}
+                {step.runs.length === 0 ? <span className="absolute inset-y-0 left-2 flex items-center text-2xs text-muted-foreground">{tr('nestedSteps.notStarted')}</span> : null}
                 {step.runs.map((run) => {
                   const end = run.ended_at_utc_ms ?? rightEdge;
                   const words = `${runName(run)} · ${run.summary}`;
@@ -187,7 +187,7 @@ function ChildLanes(props: {
   const id = run.session.session_id;
   const timeline = useChildTimeline(id, props.pipeline);
   const lanes = (timeline?.lanes ?? []).filter((lane) => lane.spans.length > 0);
-  const note = `border-t border-border px-1 py-1.5 text-[11px] text-muted-foreground ${indentOf(depth)}`;
+  const note = `border-t border-border px-1 py-1.5 text-2xs text-muted-foreground ${indentOf(depth)}`;
   return (
     <>
       {props.named ? <p className={note}>{runName(run)}</p> : null}
@@ -294,7 +294,7 @@ function ReplayFrame(props: {
   const unfolded = open && step.runs.length > 0;
   const done = step.runs.filter((run) => runStateAt(run, atMs) === 'done').length;
   return (
-    <div data-testid={`replay-flow-frame-${props.parentId}-${step.nodeId}`} className="rounded-md border border-dashed border-border-strong bg-canvas/60 p-1.5 text-[10px]">
+    <div data-testid={`replay-flow-frame-${props.parentId}-${step.nodeId}`} className="rounded-md border border-dashed border-border-strong bg-canvas/60 p-1.5 text-3xs">
       <button
         type="button"
         aria-expanded={unfolded}

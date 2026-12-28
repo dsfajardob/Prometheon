@@ -535,7 +535,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
           </Panel>
 
           <Panel title={t('projectSettings.gitSession')} testId="project-settings-git-session">
-            <p className="mb-3 text-[11px] text-muted-foreground">{t('projectSettings.deliveryElsewhere')}</p>
+            <p className="mb-3 text-2xs text-muted-foreground">{t('projectSettings.deliveryElsewhere')}</p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium text-foreground">{t('projectSettings.commits')}</span>
@@ -551,7 +551,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   <ToggleGroupItem value="KeepAgentName" disabled={isBusy} testId="project-settings-commit-author-KeepAgentName">{t('projectSettings.keepAgentName')}</ToggleGroupItem>
                   <ToggleGroupItem value="UseGitConfig" disabled={isBusy} testId="project-settings-commit-author-UseGitConfig">{t('projectSettings.squashMine')}</ToggleGroupItem>
                 </ToggleGroup>
-                <p className="text-[11px] text-muted-foreground">{t('projectSettings.yourName')}</p>
+                <p className="text-2xs text-muted-foreground">{t('projectSettings.yourName')}</p>
               </div>
 
               <SettingsField htmlFor="project-settings-note-limit" label={t('projectSettings.noteLimit')} error={noteError}>
@@ -595,9 +595,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   testId="project-settings-clean-code-patterns"
                   onChange={(e): void => { updateDraft({ cleanCodePatternsText: e.target.value }); }}
                 />
-                <p className="text-[11px] text-muted-foreground">{t('projectSettings.patternHint')}</p>
+                <p className="text-2xs text-muted-foreground">{t('projectSettings.patternHint')}</p>
                 {normalizePatterns(draft.cleanCodePatternsText).length === 0 ? (
-                  <p className="text-[11px] text-muted-foreground" data-testid="project-settings-clean-code-default">
+                  <p className="text-2xs text-muted-foreground" data-testid="project-settings-clean-code-default">
                     {t(project.settings?.clean_code_patterns?.length === 0 ? 'projectSettings.patternsOff' : 'projectSettings.patternsBuiltIn')}
                   </p>
                 ) : null}
@@ -633,7 +633,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   </Button>
                 </div>
                 <FieldErrorText id="project-settings-env-error" testId="project-settings-env-error" message={effectiveEnvError} />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   {t('projectSettings.envHint')}
                 </p>
 

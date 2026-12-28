@@ -202,7 +202,7 @@ export function FlowRunFacts(props: FlowRunFactsProps): ReactElement | null {
   const lastRun = summary?.last_run_at_utc_ms ?? null;
   if (agentIds.length === 0 && runs === 0 && lastRun === null) return null;
   return (
-    <span data-testid={`flow-run-facts-${flowId}`} className="flex min-w-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+    <span data-testid={`flow-run-facts-${flowId}`} className="flex min-w-0 items-center gap-2 text-2xs tabular-nums text-muted-foreground">
       <AgentAvatarStack agentIds={agentIds} testId={`flow-agents-${flowId}`} />
       {runs > 0 ? <span data-testid={`flow-runs-${flowId}`}>{pluralize(t, locale, runs, 'flows.runs.one', 'flows.runs.other')}</span> : null}
       {lastRun !== null ? (
@@ -557,7 +557,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           />
 
           {visibleItems.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-mid text-muted-foreground">
               {t('flows.empty')}
             </p>
           ) : (
@@ -665,7 +665,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                     <div className="flex items-center justify-between gap-2">
                       <p
                         title={`${configPath} → ${turnRoundFlowEngine.className}`}
-                        className="flex min-w-0 items-center gap-1.5 truncate text-[11px] tabular-nums text-muted-foreground"
+                        className="flex min-w-0 items-center gap-1.5 truncate text-2xs tabular-nums text-muted-foreground"
                       >
                         {isActive ? (
                           <span

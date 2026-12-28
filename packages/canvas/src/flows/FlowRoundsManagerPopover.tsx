@@ -115,7 +115,7 @@ export function FlowRoundsManagerPopover(
         {/* Rounds list */}
         <div className="flex-1 overflow-y-auto px-5 py-1">
           {sortedRounds.length === 0 ? (
-            <p className="py-4 text-[13px] text-muted-foreground">
+            <p className="py-4 text-mid text-muted-foreground">
               {t('flowRounds.empty')}
             </p>
           ) : (
@@ -137,7 +137,7 @@ export function FlowRoundsManagerPopover(
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <span className="inline-flex h-6 shrink-0 items-center rounded-sm bg-status-warning/14 px-1.5 font-mono text-[11px] font-semibold text-status-warning">
+                      <span className="inline-flex h-6 shrink-0 items-center rounded-sm bg-status-warning/14 px-1.5 font-mono text-2xs font-semibold text-status-warning">
                         {round.short_label}
                       </span>
                       <input
@@ -194,8 +194,8 @@ export function FlowRoundsManagerPopover(
                         }}
                         className={
                           isCanvasFocused
-                            ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-[11px] font-medium text-status-warning transition-colors'
-                            : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
+                            ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-2xs font-medium text-status-warning transition-colors'
+                            : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
                         }
                       >
                         <Eye className="h-3 w-3" aria-hidden="true" />
@@ -230,7 +230,7 @@ export function FlowRoundsManagerPopover(
                       {t('flowRounds.steps')}
                     </div>
                     {sortedTurns.length === 0 ? (
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-2xs text-muted-foreground">
                         {t('flowRounds.noTurns')}
                       </div>
                     ) : (
@@ -258,8 +258,8 @@ export function FlowRoundsManagerPopover(
                               }}
                               className={
                                 isIncluded
-                                  ? 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-primary/14 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors'
-                                  : 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
+                                  ? 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-primary/14 px-2 py-0.5 text-2xs font-medium text-foreground transition-colors'
+                                  : 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
                               }
                             >
                               {isIncluded ? (
@@ -287,7 +287,7 @@ export function FlowRoundsManagerPopover(
                           auto_advance: event.currentTarget.checked,
                         });
                       }}
-                      className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-0"
+                      className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-0"
                     />
                     <Repeat
                       className="h-3 w-3 text-muted-foreground"

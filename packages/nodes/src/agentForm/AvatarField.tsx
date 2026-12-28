@@ -123,7 +123,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                   <span className="text-xs font-medium text-popover-foreground">{t('agentDialogs.avatar.iconColour')}</span>
                 </div>
                 <div>
-                  <p className="mb-1.5 text-[11px] text-muted-foreground">{t('agentDialogs.avatar.glyph')}</p>
+                  <p className="mb-1.5 text-2xs text-muted-foreground">{t('agentDialogs.avatar.glyph')}</p>
                   <div className="grid grid-cols-4 gap-1">
                     {AGENT_ICON_GLYPHS.map((glyph) => (
                       <button
@@ -134,7 +134,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                   </div>
                 </div>
                 <div>
-                  <p className="mb-1.5 text-[11px] text-muted-foreground">{t('agentDialogs.avatar.accent')}</p>
+                  <p className="mb-1.5 text-2xs text-muted-foreground">{t('agentDialogs.avatar.accent')}</p>
                   <div className="flex flex-wrap gap-1.5">
                     {AGENT_ICON_COLORS.map((color) => (
                       <button

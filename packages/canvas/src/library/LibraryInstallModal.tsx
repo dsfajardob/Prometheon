@@ -125,7 +125,7 @@ function LibraryInstallBody(props: Omit<LibraryInstallModalProps, 'isOpen'>): Re
                           <Badge tone="neutral">{t(kindKey(item.kind))}</Badge>
                           {item.warnings.map((w) => <Badge key={w} tone="warning">{t(warningKey(w))}</Badge>)}
                         </div>
-                        <p className="truncate font-mono text-[11px] text-muted-foreground">{item.rel_path}</p>
+                        <p className="truncate font-mono text-2xs text-muted-foreground">{item.rel_path}</p>
                       </div>
                     </li>
                   ))}

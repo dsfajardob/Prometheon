@@ -63,7 +63,7 @@ export function NodeAssetThumbnails(props: NodeAssetThumbnailsProps): ReactEleme
   const rowCls = 'flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 p-1.5';
   return (
     <section data-testid="node-asset-thumbnails" aria-label={t('assetThumbs.aria')} className="space-y-1.5 rounded-md border border-border bg-card p-2.5">
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
         <span className="font-medium text-card-foreground">{t('assetThumbs.title')}</span>
         <span className="tabular-nums">{String(items.length)}</span>
       </div>
@@ -73,9 +73,9 @@ export function NodeAssetThumbnails(props: NodeAssetThumbnailsProps): ReactEleme
             <>
               <img src={item.src} alt={item.label} loading="lazy" className="h-12 w-12 shrink-0 rounded-sm bg-muted object-cover" />
               <div className="min-w-0 flex-1 space-y-0.5 text-left">
-                <p className="truncate font-mono text-[11px] font-medium text-card-foreground" title={item.label}>{item.label}</p>
-                <p className="text-[10px] tabular-nums text-muted-foreground">{formatBytes(item.sizeBytes)}</p>
-                {item.caption !== null ? <p data-testid={`node-asset-thumb-caption-${item.id}`} className="line-clamp-2 text-[11px] text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
+                <p className="truncate font-mono text-2xs font-medium text-card-foreground" title={item.label}>{item.label}</p>
+                <p className="text-3xs tabular-nums text-muted-foreground">{formatBytes(item.sizeBytes)}</p>
+                {item.caption !== null ? <p data-testid={`node-asset-thumb-caption-${item.id}`} className="line-clamp-2 text-2xs text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
               </div>
             </>
           );

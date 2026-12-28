@@ -237,7 +237,7 @@ export function HarnessCommandsPanel(
           </span>
           <span
             className={joinClassNames(
-              'inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4',
+              'inline-flex items-center rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-4',
               backingKind === 'CliHarnessClass'
                 ? 'bg-status-running/14 text-status-running'
                 : 'bg-secondary text-secondary-foreground',
@@ -248,7 +248,7 @@ export function HarnessCommandsPanel(
               : t('agentDialogs.cmd.configFile', { harnessClass: resolvedHarnessClass })}
           </span>
           {backingKind !== 'CliHarnessClass' ? (
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-2xs text-muted-foreground">
               {resolvedConfigPath}
             </span>
           ) : null}
@@ -302,7 +302,7 @@ export function HarnessCommandsPanel(
         <pre
           data-testid="agent-invocation-preview"
           className={joinClassNames(
-            'min-h-10 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed',
+            'min-h-10 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-2xs leading-relaxed',
             effectiveCommandPreview.status === 'ready'
               ? 'text-foreground'
               : effectiveCommandPreview.status === 'error'
@@ -333,7 +333,7 @@ export function HarnessCommandsPanel(
       {isConfigJsonOpen && previewConfigJson.length > 0 ? (
         <pre
           data-testid="agent-config-json-preview"
-          className="max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground"
+          className="max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground"
         >
           {previewConfigJson}
         </pre>
@@ -364,12 +364,12 @@ export function HarnessCommandsPanel(
                       {cmd.label}
                     </span>
                     {!runnable ? (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-2xs text-muted-foreground">
                         {t('agentDialogs.cmd.interactiveOnly')}
                       </span>
                     ) : null}
                   </div>
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     {cmd.description}
                   </p>
                 </div>
@@ -398,7 +398,7 @@ export function HarnessCommandsPanel(
       {harnessCommandError !== null ? (
         <div
           data-testid="harness-command-output"
-          className="rounded-md bg-status-error/10 p-2.5 font-mono text-[11px] text-status-error"
+          className="rounded-md bg-status-error/10 p-2.5 font-mono text-2xs text-status-error"
         >
           {harnessCommandError}
         </div>
@@ -407,7 +407,7 @@ export function HarnessCommandsPanel(
           data-testid="harness-command-output"
           className="space-y-1.5 rounded-md bg-muted p-2.5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
             <span className="font-mono text-foreground">
               {harnessCommandOutput.invoked}
             </span>
@@ -433,7 +433,7 @@ export function HarnessCommandsPanel(
               ) : null}
             </div>
           </div>
-          <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground">
+          <pre className="whitespace-pre-wrap font-mono text-2xs leading-relaxed text-foreground">
             {harnessCommandOutput.raw.length > 0
               ? harnessCommandOutput.raw
               : t('agentDialogs.cmd.noOutput')}

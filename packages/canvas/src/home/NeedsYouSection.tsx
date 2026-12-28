@@ -324,7 +324,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
       >
         <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${quiet ? 'bg-status-idle' : dotClass(item.kind)}`} />
         <div className="min-w-0 flex-1 break-words">
-          <p className={`text-[13px] ${quiet ? 'text-muted-foreground' : 'font-medium text-card-foreground'}`}>{item.sentence}</p>
+          <p className={`text-mid ${quiet ? 'text-muted-foreground' : 'font-medium text-card-foreground'}`}>{item.sentence}</p>
           {reason.length > 0 ? <p className="text-xs text-muted-foreground">{reason}</p> : null}
           <p className="text-xs text-muted-foreground">
             {where.map((part) => `${part} · `).join('')}
@@ -357,7 +357,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
         <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
       ) : null}
       {items.length === 0 ? (
-        <p data-testid="home-needs-you-empty" className="text-[13px] text-muted-foreground">{t('home.needsYou.empty')}</p>
+        <p data-testid="home-needs-you-empty" className="text-mid text-muted-foreground">{t('home.needsYou.empty')}</p>
       ) : (
         <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
           {shown.map((item) => renderRow(item, false))}

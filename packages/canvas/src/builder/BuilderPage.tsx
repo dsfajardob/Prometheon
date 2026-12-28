@@ -90,7 +90,7 @@ function BuilderMessageCard(props: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold text-foreground">{roleLabel}</span>
-          <span className="text-[11px] tabular-nums text-muted-foreground">{formatTimestamp(message.created_at_utc_ms, locale)}</span>
+          <span className="text-2xs tabular-nums text-muted-foreground">{formatTimestamp(message.created_at_utc_ms, locale)}</span>
         </div>
         {message.token_usage !== undefined && message.token_usage !== null ? (
           <TokenChip inputTokens={message.token_usage.input_tokens} outputTokens={message.token_usage.output_tokens} testId={`builder-msg-tokens-${message.id}`} />
@@ -348,7 +348,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
             data-testid="builder-include-archived"
             checked={includeArchived}
             onChange={(event): void => { void useBuilderStore.getState().loadChats(client, projectId, event.currentTarget.checked); }}
-            className="h-3.5 w-3.5 rounded border-input accent-primary"
+            className="h-3.5 w-3.5 rounded-sm border-input accent-primary"
           />
           <span>{t('builder.includeArchived')}</span>
         </label>
@@ -374,7 +374,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
                           if (event.key === 'Enter') { event.preventDefault(); void commitRename(chat.id); }
                           else if (event.key === 'Escape') { setRenamingChatId(null); }
                         }}
-                        className="h-7 min-w-0 flex-1 rounded border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:outline-none"
+                        className="h-7 min-w-0 flex-1 rounded-sm border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:outline-none"
                       />
                       <Button variant="secondary" size="xs" testId={`builder-chat-rename-save-${chat.id}`} onClick={(): void => { void commitRename(chat.id); }}>{t('builder.save')}</Button>
                     </div>
@@ -386,9 +386,9 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
                           {chat.archived ? <Badge variant="outline">{t('builder.archived')}</Badge> : null}
                         </div>
                         {chat.summary !== undefined && chat.summary !== null && chat.summary.trim().length > 0 ? (
-                          <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{chat.summary}</p>
+                          <p className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground">{chat.summary}</p>
                         ) : null}
-                        <span className="mt-1 block text-[10px] tabular-nums text-muted-foreground">{formatTimestamp(chat.updated_at_utc_ms, locale)}</span>
+                        <span className="mt-1 block text-3xs tabular-nums text-muted-foreground">{formatTimestamp(chat.updated_at_utc_ms, locale)}</span>
                       </button>
                       <ActionMenu ariaLabel={t('builder.chatActions', { title: chat.title })} testId={`builder-chat-menu-${chat.id}`}>
                         <DropdownMenuItem testId={`builder-chat-rename-${chat.id}`} onSelect={(): void => { setRenamingChatId(chat.id); setRenameDraftTitle(chat.title); }}>{t('retention.rename')}</DropdownMenuItem>

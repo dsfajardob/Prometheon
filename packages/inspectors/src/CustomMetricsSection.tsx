@@ -83,7 +83,7 @@ function renderIncompleteMetrics(
         {showPartialTotals ? (
           <span
             data-testid="custom-metrics-partial-totals"
-            className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-foreground"
+            className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-2 py-0.5 font-mono text-2xs leading-4 tabular-nums text-foreground"
           >
             {translate(getLocale(), 'trialMetrics.partial', { input: formatTokenCount(partialInput), output: formatTokenCount(partialOutput), total: formatTokenCount(partialSum) })}
           </span>
@@ -96,14 +96,14 @@ function renderIncompleteMetrics(
 function renderKpiGrid(kpis: readonly CustomAgentKpi[]): ReactElement {
   return (
     <div data-testid="custom-metrics-kpis" className="space-y-1.5">
-      <p className="text-[11px] font-medium text-muted-foreground">{translate(getLocale(), 'customMetrics.kpis')}</p>
+      <p className="text-2xs font-medium text-muted-foreground">{translate(getLocale(), 'customMetrics.kpis')}</p>
       <dl className="grid grid-cols-2 gap-2">
         {kpis.map((kpi, index) => (
           <div
             key={`kpi-${String(index)}-${kpi.label}`}
             className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5"
           >
-            <dt className="truncate text-[11px] text-muted-foreground">
+            <dt className="truncate text-2xs text-muted-foreground">
               {kpi.label}
             </dt>
             <dd className="mt-0.5 flex items-baseline gap-1 font-mono text-xs font-semibold tabular-nums text-foreground">
@@ -111,7 +111,7 @@ function renderKpiGrid(kpis: readonly CustomAgentKpi[]): ReactElement {
               {kpi.unit !== undefined &&
               kpi.unit !== null &&
               kpi.unit.trim().length > 0 ? (
-                <span className="text-[11px] font-normal text-muted-foreground">
+                <span className="text-2xs font-normal text-muted-foreground">
                   {kpi.unit}
                 </span>
               ) : null}
@@ -128,7 +128,7 @@ function renderToolCalls(
 ): ReactElement {
   return (
     <div data-testid="custom-metrics-tool-calls" className="space-y-1.5">
-      <p className="text-[11px] font-medium text-muted-foreground">
+      <p className="text-2xs font-medium text-muted-foreground">
         {translate(getLocale(), 'trialMetrics.toolCalls', { count: toolCalls.length })}
       </p>
       <ul className="space-y-1.5">
@@ -142,7 +142,7 @@ function renderToolCalls(
                 {call.name}
               </span>
               {call.duration_ms !== undefined && call.duration_ms !== null ? (
-                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
                   {formatDurationShort(call.duration_ms, getLocale())}
                 </span>
               ) : null}
@@ -150,7 +150,7 @@ function renderToolCalls(
             {call.summary !== undefined &&
             call.summary !== null &&
             call.summary.trim().length > 0 ? (
-              <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+              <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
                 {call.summary}
               </p>
             ) : null}
@@ -169,7 +169,7 @@ function renderPluginTrace(
   return (
     <div data-testid="plugin-inspector-trace" className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-medium text-muted-foreground">{title}</p>
+        <p className="text-2xs font-medium text-muted-foreground">{title}</p>
         <Badge tone="neutral" className="tabular-nums">
           {String(ordered.length)}
         </Badge>
@@ -181,11 +181,11 @@ function renderPluginTrace(
             className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
           >
             <div className="flex items-baseline gap-2">
-              <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-muted-foreground">
+              <span className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-muted-foreground">
                 #{String(entry.step)}
               </span>
               {entry.label.trim().length > 0 ? (
-                <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                <span className="shrink-0 text-2xs font-medium text-muted-foreground">
                   {entry.label}
                 </span>
               ) : null}
@@ -194,7 +194,7 @@ function renderPluginTrace(
               </span>
             </div>
             {entry.detail !== undefined && entry.detail.trim().length > 0 ? (
-              <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+              <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
                 {entry.detail}
               </p>
             ) : null}
@@ -272,7 +272,7 @@ export function CustomMetricsSection(
 
         {reasoningText.length > 0 ? (
           <div data-testid="custom-metrics-reasoning" className="space-y-1">
-            <p className="text-[11px] font-medium text-muted-foreground">
+            <p className="text-2xs font-medium text-muted-foreground">
               {t('trialMetrics.reasoning')}
             </p>
             <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2.5 text-xs leading-5 text-foreground">

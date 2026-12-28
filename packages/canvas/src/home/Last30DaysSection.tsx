@@ -106,7 +106,7 @@ export function RecentTurnsCard(props: RecentTurnsCardProps): ReactElement {
         {t('home.last30.whatHappened')}
       </h3>
       {entries.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">
+        <p className="text-mid text-muted-foreground">
           {t('home.last30.noTurns')}
         </p>
       ) : (
@@ -130,7 +130,7 @@ export function RecentTurnsCard(props: RecentTurnsCardProps): ReactElement {
                 onClick={(): void => {
                   onOpenSession(entry.sessionId);
                 }}
-                className="max-w-[40%] shrink-0 cursor-pointer truncate text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                className="max-w-[40%] shrink-0 cursor-pointer truncate text-2xs text-muted-foreground transition-colors hover:text-foreground"
               >
                 {entry.sessionTitle}
               </button>
@@ -175,7 +175,7 @@ export function Last30DaysSection(props: Last30DaysSectionProps): ReactElement {
       {overview.totalSessions === 0 ? (
         <p
           data-testid="home-last-30-days-empty"
-          className="text-[13px] text-muted-foreground"
+          className="text-mid text-muted-foreground"
         >
           {t('home.last30.empty')}
         </p>

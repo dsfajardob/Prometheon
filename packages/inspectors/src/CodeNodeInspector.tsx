@@ -196,7 +196,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
           </div>
         ) : null}
 
-        <div data-testid="code-node-safety-notice" className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground">
+        <div data-testid="code-node-safety-notice" className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-2xs text-muted-foreground">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />
           <span>{t('codeInspector.safety')}</span>
         </div>
@@ -277,7 +277,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
                   <div className="flex items-center gap-1.5">
                     <Badge variant="outline" testId={row.provTestId}>{row.overridden ? t('codeInspector.flowNode') : t('inspector.default')}</Badge>
                     {row.overridden ? (
-                      <Button type="button" variant="link" size="xs" testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-[11px]">
+                      <Button type="button" variant="link" size="xs" testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-2xs">
                         <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
                       </Button>
                     ) : null}
@@ -298,15 +298,15 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
               />
               <Button variant="secondary" size="sm" testId="code-node-env-add-button" onClick={handleAddEnvName}><Plus className="h-3 w-3" aria-hidden="true" />{t('codeInspector.env.add')}</Button>
             </div>
-            {envError !== null ? <p role="alert" data-testid="code-node-env-error" className="text-[11px] text-status-error">{envError}</p> : null}
-            {envNames.length === 0 ? <p className="text-[11px] text-muted-foreground">{t('codeInspector.env.none')}</p> : (
+            {envError !== null ? <p role="alert" data-testid="code-node-env-error" className="text-2xs text-status-error">{envError}</p> : null}
+            {envNames.length === 0 ? <p className="text-2xs text-muted-foreground">{t('codeInspector.env.none')}</p> : (
               <div className="flex flex-wrap gap-1.5" data-testid="code-node-env-list">
                 {envNames.map((name) => (
                   <Badge key={name} tone="neutral" className="gap-1 font-mono" testId={`code-node-env-chip-${name}`}>
                     <span>{name}</span>
                     <button type="button" aria-label={t('codeInspector.env.remove', { name })} data-testid={`code-node-env-remove-${name}`}
                       onClick={(): void => { updateCode({ env_names: envNames.filter((item) => item !== name) }); }}
-                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:text-status-error"
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm hover:text-status-error"
                     ><X className="h-2.5 w-2.5" aria-hidden="true" /></button>
                   </Badge>
                 ))}
@@ -320,7 +320,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
             <textarea rows={6} aria-label={t('codeInspector.scriptAria')} data-testid="code-node-script-textarea" value={code.script}
               onChange={(e): void => { updateCode({ script: e.currentTarget.value }); }} className={cn(FIELD_CLASS, 'h-auto w-full py-2 font-mono text-xs leading-5')}
             />
-            <pre data-testid="code-node-highlighted-preview" aria-label={t('codeInspector.preview')} className="max-h-48 overflow-auto rounded-md border border-border bg-muted/60 p-2.5 font-mono text-[11px] leading-5">
+            <pre data-testid="code-node-highlighted-preview" aria-label={t('codeInspector.preview')} className="max-h-48 overflow-auto rounded-md border border-border bg-muted/60 p-2.5 font-mono text-2xs leading-5">
               <code>{highlightedLines.map((lineTokens, lineIdx) => (
                 <div key={`line-${String(lineIdx)}`}>{lineTokens.length === 0 ? '\n' : lineTokens.map((tok, tokIdx) => (
                   <span key={`tok-${String(lineIdx)}-${String(tokIdx)}`} className={getHighlightTokenClassName(tok.kind)}>{tok.text}</span>
@@ -337,33 +337,33 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
             <label className="block space-y-1">
               <span className="block font-medium text-muted-foreground">{t('codeInspector.stdin')}</span>
               <textarea rows={3} aria-label={t('codeInspector.stdin')} data-testid="code-node-test-stdin-input" value={stdinDraft}
-                onChange={(e): void => { setStdinDraft(e.currentTarget.value); if (stdinError !== null) setStdinError(null); }} className={cn(FIELD_CLASS, 'h-auto w-full py-1.5 font-mono text-[11px]')}
+                onChange={(e): void => { setStdinDraft(e.currentTarget.value); if (stdinError !== null) setStdinError(null); }} className={cn(FIELD_CLASS, 'h-auto w-full py-1.5 font-mono text-2xs')}
               />
             </label>
-            {stdinError !== null ? <p role="alert" data-testid="code-node-stdin-error" className="text-[11px] text-status-error">{stdinError}</p> : null}
+            {stdinError !== null ? <p role="alert" data-testid="code-node-stdin-error" className="text-2xs text-status-error">{stdinError}</p> : null}
             {runError !== null ? <ErrorBanner title={t('codeInspector.runError')} messages={[runError]} testId="code-node-test-run-error" /> : null}
             {lastRun !== null ? (
               <div className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5" data-testid="code-node-test-results">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={lastRun.response.ok ? 'success' : 'danger'} testId="code-node-test-result-status">{t(lastRun.response.ok ? 'invocation.passed' : 'invocation.checkFailed')}</Badge>
-                  <span data-testid="code-node-test-result-exit-code" className="font-mono text-[11px] tabular-nums text-foreground">
+                  <span data-testid="code-node-test-result-exit-code" className="font-mono text-2xs tabular-nums text-foreground">
                     {t('agentDialogs.cmd.exit', { code: lastRun.response.exit_code !== null && lastRun.response.exit_code !== undefined ? String(lastRun.response.exit_code) : '—' })}
                   </span>
-                  <span data-testid="code-node-test-result-duration" className="font-mono text-[11px] tabular-nums text-muted-foreground">{`${String(lastRun.response.duration_ms)} ms`}</span>
+                  <span data-testid="code-node-test-result-duration" className="font-mono text-2xs tabular-nums text-muted-foreground">{`${String(lastRun.response.duration_ms)} ms`}</span>
                 </div>
                 <div>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('codeInspector.stdin')}</p>
-                  <pre data-testid="code-node-test-result-stdin" className="max-h-28 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-foreground">{lastRun.stdinJson}</pre>
+                  <p className="mb-1 text-2xs font-medium text-muted-foreground">{t('codeInspector.stdin')}</p>
+                  <pre data-testid="code-node-test-result-stdin" className="max-h-28 overflow-auto rounded-sm bg-muted p-2 font-mono text-2xs text-foreground">{lastRun.stdinJson}</pre>
                 </div>
                 <div>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('codeInspector.parsed')}</p>
-                  <pre data-testid="code-node-test-result-parsed" className="max-h-36 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-foreground">
+                  <p className="mb-1 text-2xs font-medium text-muted-foreground">{t('codeInspector.parsed')}</p>
+                  <pre data-testid="code-node-test-result-parsed" className="max-h-36 overflow-auto rounded-sm bg-muted p-2 font-mono text-2xs text-foreground">
                     {lastRun.response.parsed_output !== null && lastRun.response.parsed_output !== undefined ? JSON.stringify(lastRun.response.parsed_output, null, 2) : lastRun.response.stdout || t('inspector.noneParen')}
                   </pre>
                 </div>
                 <div>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('codeInspector.stderr')}</p>
-                  <pre data-testid="code-node-test-result-stderr" className="max-h-28 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-muted-foreground">{lastRun.response.stderr.length > 0 ? lastRun.response.stderr : t('codeInspector.emptyParen')}</pre>
+                  <p className="mb-1 text-2xs font-medium text-muted-foreground">{t('codeInspector.stderr')}</p>
+                  <pre data-testid="code-node-test-result-stderr" className="max-h-28 overflow-auto rounded-sm bg-muted p-2 font-mono text-2xs text-muted-foreground">{lastRun.response.stderr.length > 0 ? lastRun.response.stderr : t('codeInspector.emptyParen')}</pre>
                 </div>
               </div>
             ) : null}

@@ -37,7 +37,7 @@ export function ConcurrencyConflictDialog(p: ConcurrencyConflictDialogProps): Re
           <div data-testid="concurrency-conflict-summary" className="rounded-md border border-border bg-card px-3 py-2 text-card-foreground">{p.conflict.summary}</div>
           {p.conflict.changes.length > 0 ? (
             <div className="space-y-1.5">
-              <button type="button" data-testid="concurrency-conflict-toggle-changes" onClick={(): void => { setDetailsOpen((d) => !d); }} className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground">
+              <button type="button" data-testid="concurrency-conflict-toggle-changes" onClick={(): void => { setDetailsOpen((d) => !d); }} className="inline-flex cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground hover:text-foreground">
                 {detailsOpen ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
                 <span className="tabular-nums">{t(p.conflict.changes.length === 1 ? 'conflictDialog.fields.one' : 'conflictDialog.fields.other', { n: p.conflict.changes.length })}</span>
               </button>
@@ -45,8 +45,8 @@ export function ConcurrencyConflictDialog(p: ConcurrencyConflictDialogProps): Re
                 <div data-testid="concurrency-conflict-changes" className="max-h-48 space-y-2 overflow-y-auto rounded-md border border-border bg-muted/40 p-2.5">
                   {p.conflict.changes.map((e) => (
                     <div key={e.field} data-testid={`conflict-change-${e.field}`} className="space-y-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0">
-                      <p className="font-mono text-[11px] font-medium text-foreground">{e.field}</p>
-                      <div className="grid grid-cols-2 gap-2 font-mono text-[11px]"><span className="truncate rounded-sm bg-card px-1.5 py-0.5 text-muted-foreground">{e.before ?? '—'}</span><span className="truncate rounded-sm bg-card px-1.5 py-0.5 text-foreground">{e.after ?? '—'}</span></div>
+                      <p className="font-mono text-2xs font-medium text-foreground">{e.field}</p>
+                      <div className="grid grid-cols-2 gap-2 font-mono text-2xs"><span className="truncate rounded-sm bg-card px-1.5 py-0.5 text-muted-foreground">{e.before ?? '—'}</span><span className="truncate rounded-sm bg-card px-1.5 py-0.5 text-foreground">{e.after ?? '—'}</span></div>
                     </div>
                   ))}
                 </div>

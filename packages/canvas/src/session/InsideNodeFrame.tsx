@@ -93,13 +93,13 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
         <span aria-hidden="true" data-tone={tone} className={`size-1.5 shrink-0 rounded-full ${TONE_CLASS[tone]}`} />
         <span className="min-w-0 truncate font-medium">{formatSubRunTitle(subRun)}</span>
       </div>
-      {meta.length > 0 ? <div data-testid={`${testId}-meta-${subRun.id}`} className="truncate pl-3 text-[11px] tabular-nums text-muted-foreground">{meta.join(' · ')}</div> : null}
-      {action !== null ? <div className="truncate pl-3 text-[11px] text-muted-foreground">{action}</div> : null}
+      {meta.length > 0 ? <div data-testid={`${testId}-meta-${subRun.id}`} className="truncate pl-3 text-2xs tabular-nums text-muted-foreground">{meta.join(' · ')}</div> : null}
+      {action !== null ? <div className="truncate pl-3 text-2xs text-muted-foreground">{action}</div> : null}
       {node.children.length > 0 ? (
         <ul className="mt-1 space-y-1.5 pl-3">{node.children.map((child) => <SubAgentRow key={child.subRun.id} node={child} testId={testId} />)}</ul>
       ) : null}
       {node.hiddenBelow > 0 ? (
-        <div data-testid={`${testId}-more-${subRun.id}`} className="pl-3 text-[11px] tabular-nums text-muted-foreground">{tr('insideRun.andMore', { n: node.hiddenBelow })}</div>
+        <div data-testid={`${testId}-more-${subRun.id}`} className="pl-3 text-2xs tabular-nums text-muted-foreground">{tr('insideRun.andMore', { n: node.hiddenBelow })}</div>
       ) : null}
     </li>
   );

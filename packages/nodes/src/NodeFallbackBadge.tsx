@@ -88,7 +88,7 @@ export function NodeFallbackBadge(props: {
   const text = !state.moved ? `Waiting${why}` : `On ${state.model ?? 'a fallback'}${why}`;
   const from = record?.moved != null ? ` (meant for ${record.moved.meant_model || record.moved.meant_harness_id})` : '';
   return (
-    <Badge tone="warning" testId={props.testId} title={`${text}${from}`} className="max-w-full truncate px-1.5 py-0 text-[11px]">
+    <Badge tone="warning" testId={props.testId} title={`${text}${from}`} className="max-w-full truncate px-1.5 py-0 text-2xs">
       {text}
     </Badge>
   );

@@ -453,12 +453,12 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
           <div className="mt-2 space-y-1">
             <pre
               data-testid={`asset-preview-${handle.hash}`}
-              className="max-h-56 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words"
+              className="max-h-56 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground whitespace-pre-wrap break-words"
             >
               {shownText.length > 0 ? shownText : t('assetPanel.emptyAsset')}
             </pre>
             {isTruncated ? (
-              <p className="text-[11px] tabular-nums text-muted-foreground">
+              <p className="text-2xs tabular-nums text-muted-foreground">
                 {t('assetPanel.truncated')}
               </p>
             ) : null}
@@ -486,7 +486,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
           >
             {handle.filename}
           </a>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+          <p className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
             {source} · {handle.mime}
           </p>
         </div>

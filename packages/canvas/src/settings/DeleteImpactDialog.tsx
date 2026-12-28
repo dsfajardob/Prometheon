@@ -132,7 +132,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
           {client !== null && current === null ? <p className="text-xs text-muted-foreground">{t('deleteImpact.checking')}</p> : null}
           {current?.error != null ? <p role="alert" className="text-xs text-status-error">{t('deleteImpact.readFailed', { error: current.error })}</p> : null}
           {preview !== null ? (
-            <div className="space-y-3 text-[13px]">
+            <div className="space-y-3 text-mid">
               <section data-testid="delete-impact-removed" className="space-y-1">
                 <h3 className={HEADING}>{t('deleteImpact.removed')}</h3>
                 <ul className="space-y-0.5 tabular-nums text-foreground">

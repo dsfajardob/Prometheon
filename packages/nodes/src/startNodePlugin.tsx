@@ -63,7 +63,7 @@ function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     <div className="space-y-2">
       <label
         htmlFor={`start-label-${node.id}`}
-        className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
       >
         {t('nodes.start.label')}
       </label>

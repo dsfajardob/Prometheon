@@ -117,7 +117,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
         )}
 
         <section data-testid="builder-team-rationales" className="space-y-2">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.rationales')}</h4>
+          <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.rationales')}</h4>
           {rationales.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t('builder.preview.noRationales')}</p>
           ) : (
@@ -126,7 +126,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
                 <li key={`${item.target_kind}:${item.target_id}:${String(idx)}`} data-testid={`builder-rationale-${item.target_id}`} className="rounded-lg border border-border bg-card p-2.5 text-card-foreground">
                   <div className="mb-1 flex items-center gap-1.5">
                     <Badge variant="outline">{item.target_kind}</Badge>
-                    <span className="truncate font-mono text-[11px] font-medium text-foreground">{item.target_id}</span>
+                    <span className="truncate font-mono text-2xs font-medium text-foreground">{item.target_id}</span>
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">{item.rationale}</p>
                 </li>
@@ -145,12 +145,12 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h4 className="truncate text-xs font-semibold text-foreground">{agent.config.name}</h4>
-                  <p className="truncate text-[11px] text-muted-foreground">{agent.config.role}</p>
+                  <p className="truncate text-2xs text-muted-foreground">{agent.config.role}</p>
                 </div>
                 <Badge tone={agent.is_new ? 'info' : 'warning'}>{t(agent.is_new ? 'builder.preview.new' : 'builder.preview.modified')}</Badge>
               </div>
-              <div className="font-mono text-[11px] text-muted-foreground">{`${agent.config.provider} · ${agent.config.model}`}</div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="font-mono text-2xs text-muted-foreground">{`${agent.config.provider} · ${agent.config.model}`}</div>
+              <div className="text-2xs text-muted-foreground">
                 <span className="font-medium text-foreground">{t('builder.preview.toolsLabel')} </span>
                 <span>{summarizeAgentTools(agent.config.tools, locale)}</span>
               </div>
@@ -161,7 +161,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
       <TabsContent value="changes" testId="builder-preview-panel-changes" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         <section className="space-y-1.5">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.proposed')}</h4>
+          <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.proposed')}</h4>
           {changeSummary.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t('builder.preview.noChanges')}</p>
           ) : (
@@ -176,8 +176,8 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
           )}
         </section>
         <section className="space-y-1.5">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.configDiff')}</h4>
-          <pre data-testid="builder-changes-json-diff" className="max-h-80 overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
+          <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.configDiff')}</h4>
+          <pre data-testid="builder-changes-json-diff" className="max-h-80 overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground">
             {jsonDiff}
           </pre>
         </section>

@@ -16,7 +16,7 @@ import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCard
 
 const CODE_ACCENT_CLASS: string = 'border-status-accent/40 bg-status-accent/12 text-status-accent';
 const DEFAULT_PYTHON_SCRIPT: string = 'import json, sys\npayload = json.load(sys.stdin)\nprint(json.dumps({"ok": True}))\n';
-const CODE_GLYPH_ICON: ReactElement = <span className="font-mono text-[10px] font-bold leading-none">{'</>'}</span>;
+const CODE_GLYPH_ICON: ReactElement = <span className="font-mono text-3xs font-bold leading-none">{'</>'}</span>;
 
 function CodeNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
@@ -32,7 +32,7 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
         accentClass={CODE_ACCENT_CLASS} icon={CODE_GLYPH_ICON} selected={selected} runtime={runtime}
         disabled={isNodeCardDisabled(node)} zoomTier={zoomTier} inputs={ports.inputs} outputs={ports.outputs}
       >
-        <p className="text-[11px] text-status-error">Mismatched node kind for Code plugin.</p>
+        <p className="text-2xs text-status-error">Mismatched node kind for Code plugin.</p>
       </NodeCardShell>
     );
   }
@@ -43,7 +43,7 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
   const dataFieldsMark =
     code.output_kind === 'Data' ? formatDataFieldsMark(code.data_fields) : null;
   const languageBadge = (
-    <Badge tone="info" testId={`code-node-language-badge-${node.id}`} className="px-1.5 py-0 font-mono text-[11px]">
+    <Badge tone="info" testId={`code-node-language-badge-${node.id}`} className="px-1.5 py-0 font-mono text-2xs">
       {code.language}
     </Badge>
   );
@@ -51,7 +51,7 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
     <span
       data-testid={`code-node-output-pill-${node.id}`}
       title={t('nodes.agent.produces', { kind: outputStyle.label })}
-      className={joinClassNames('inline-flex items-center rounded-sm border px-1.5 py-0 font-mono text-[11px] font-medium leading-4 whitespace-nowrap', outputStyle.className)}
+      className={joinClassNames('inline-flex items-center rounded-sm border px-1.5 py-0 font-mono text-2xs font-medium leading-4 whitespace-nowrap', outputStyle.className)}
     >
       {code.output_kind.toLowerCase()}
     </span>
@@ -63,7 +63,7 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
         <span
           data-testid={`code-node-data-fields-mark-${node.id}`}
           {...(dataFieldsMark.title !== undefined ? { title: dataFieldsMark.title } : {})}
-          className="text-[11px] leading-4 tabular-nums text-muted-foreground whitespace-nowrap"
+          className="text-2xs leading-4 tabular-nums text-muted-foreground whitespace-nowrap"
         >
           {dataFieldsMark.label}
         </span>
@@ -83,12 +83,12 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
       <div className="flex flex-wrap items-center gap-1.5">
         {languageBadge}
         {isUnreviewed ? (
-          <Badge tone="warning" testId={`code-node-unreviewed-badge-${node.id}`} className="px-1.5 py-0 text-[11px]">
+          <Badge tone="warning" testId={`code-node-unreviewed-badge-${node.id}`} className="px-1.5 py-0 text-2xs">
             {t('nodes.code.unreviewed')}
           </Badge>
         ) : null}
         {code.writes_code === true ? (
-          <Badge tone="neutral" testId={`code-node-writes-code-badge-${node.id}`} className="px-1.5 py-0 text-[11px]">
+          <Badge tone="neutral" testId={`code-node-writes-code-badge-${node.id}`} className="px-1.5 py-0 text-2xs">
             {t('nodes.code.writesCode')}
           </Badge>
         ) : null}
