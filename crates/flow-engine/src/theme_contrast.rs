@@ -482,12 +482,37 @@ impl<'a> ModeEval<'a> {
     }
 
     fn surface_candidates(&self, surface_token: &str) -> Option<Vec<Surface>> {
-        let base = self.surface_srgb(surface_token)?;
-        let flat = Surface {
-            label: surface_token.to_owned(),
-            srgb: base,
+        let color = self.mv.token_color(surface_token)?;
+        let base_surfaces: Vec<Surface> = if surface_token == "background" {
+            vec![Surface {
+                label: surface_token.to_owned(),
+                srgb: composite_srgb(oklch_srgb(&color), color.alpha.to_f64(), self.mode_fallback),
+            }]
+        } else if color.alpha.to_f64() < 1.0 {
+            let bg_cands = self.surface_candidates("background")?;
+            let fg = oklch_srgb(&color);
+            let alpha = color.alpha.to_f64();
+            bg_cands
+                .into_iter()
+                .map(|bg| {
+                    let label = if bg.label == "background" {
+                        surface_token.to_owned()
+                    } else {
+                        format!("{surface_token} ({})", bg.label)
+                    };
+                    Surface {
+                        label,
+                        srgb: composite_srgb(fg, alpha, bg.srgb),
+                    }
+                })
+                .collect()
+        } else {
+            vec![Surface {
+                label: surface_token.to_owned(),
+                srgb: oklch_srgb(&color),
+            }]
         };
-        let mut out = vec![flat.clone()];
+        let mut out = base_surfaces.clone();
         let Some(art) = self.art else {
             return Some(out);
         };
@@ -528,29 +553,36 @@ impl<'a> ModeEval<'a> {
                 .unwrap_or(def_dim);
             let label = format!("{surface_token} ({slot})");
             if let Some(id) = self.per_mode_str(image_val) {
-                self.push_picture(
-                    &mut out,
-                    std::slice::from_ref(&flat),
-                    Some(id),
-                    opacity,
-                    dim,
-                    &label,
-                );
+                self.push_picture(&mut out, &base_surfaces, Some(id), opacity, dim, &label);
             }
             if entry.get("drift").and_then(Value::as_str) == Some("slow")
                 && let Some(id) = entry.get("drift_image").and_then(|v| self.per_mode_str(v))
             {
-                self.push_picture(
-                    &mut out,
-                    std::slice::from_ref(&flat),
-                    Some(id),
-                    opacity,
-                    dim,
-                    &label,
-                );
+                self.push_picture(&mut out, &base_surfaces, Some(id), opacity, dim, &label);
             }
         }
         Some(out)
+    }
+
+    /// Surfaces that may lie behind a glass part: its own behind surfaces, `background`
+    /// (with `backdrop.app`), `canvas` (with `backdrop.canvas`) for canvas-floating chrome
+    /// (`toolbar`, `hud`), and `sidebar` (with `backdrop.nav`) for `nav`/`rail`.
+    fn glass_behind(&self, part_name: &str, behind: &[Surface]) -> Vec<Surface> {
+        let mut out = behind.to_vec();
+        if let Some(bg) = self.surface_candidates("background") {
+            out.extend(bg);
+        }
+        if matches!(part_name, "toolbar" | "hud")
+            && let Some(canvas) = self.surface_candidates("canvas")
+        {
+            out.extend(canvas);
+        }
+        if matches!(part_name, "nav" | "rail")
+            && let Some(sidebar) = self.surface_candidates("sidebar")
+        {
+            out.extend(sidebar);
+        }
+        out
     }
 
     fn worst_over(fg: &Oklch, surfaces: &[Surface]) -> Option<(f64, String)> {
@@ -702,13 +734,18 @@ impl<'a> ModeEval<'a> {
 
         if let Some(glass) = block.get("glass").and_then(Value::as_object) {
             let mut gs = Vec::new();
-            for field in ["fallback", "fill"] {
-                if let Some(v) = glass.get(field)
-                    && let Some(c) = self.resolve_color(v)
-                {
-                    let label = Self::color_label(v, &format!("{path}/glass/{field}"));
-                    gs.extend(Self::composite_layer(&c, 1.0, &behind, &label));
-                }
+            if let Some(v) = glass.get("fallback")
+                && let Some(c) = self.resolve_color(v)
+            {
+                let label = Self::color_label(v, &format!("{path}/glass/fallback"));
+                gs.extend(Self::composite_layer(&c, 1.0, &behind, &label));
+            }
+            if let Some(v) = glass.get("fill")
+                && let Some(c) = self.resolve_color(v)
+            {
+                let glass_under = self.glass_behind(part_name, &behind);
+                let label = Self::color_label(v, &format!("{path}/glass/fill"));
+                gs.extend(Self::composite_layer(&c, 1.0, &glass_under, &label));
             }
             if !gs.is_empty() {
                 checked.extend(gs.iter().cloned());
@@ -1665,6 +1702,241 @@ mod tests {
                 && a.floor.as_f64() == Some(3.0)
                 && a.ratio.as_f64().is_some_and(|r| r < 3.0)
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn glass_fill_is_checked_against_backdrop_behind_panel_toolbar_and_nav() -> TestResult {
+        let (contract, base) = load()?;
+        let white_pic = BTreeMap::from([(
+            "bright".to_owned(),
+            DecodedPicture {
+                pixels: vec![[255, 255, 255, 255]; 16],
+            },
+        )]);
+        let dark_pic = BTreeMap::from([(
+            "bright".to_owned(),
+            DecodedPicture {
+                pixels: vec![[20, 22, 26, 255]; 16],
+            },
+        )]);
+
+        // `panel` (default surface `card`) with low-alpha glass over a bright `backdrop.app`:
+        // raise `status-idle`/`muted-foreground` so every global `background` pair passes,
+        // proving `panel`'s `glass.fill` itself fails against `backdrop.app` even when its
+        // opaque `fallback` (`card`) passes.
+        let panel_only = json!({
+            "tokens": { "dark": { "color": {
+                "status-idle": "oklch(0.92 0 0)",
+                "muted-foreground": "oklch(0.92 0 0)"
+            } } },
+            "art": { "backdrop.app": { "image": "bright", "opacity": 0.25, "dim": 0.0 } },
+            "parts": { "panel": { "base": {
+                "color": "oklch(0.68 0 0)",
+                "glass": { "fill": "{color.card} / 0.1", "fallback": "{color.card}" }
+            } } }
+        });
+        let panel_only_map = panel_only.as_object().cloned().ok_or("panel_only")?;
+        let dark_panel_only = vec![ModeValues::new(&contract, &base, &panel_only_map, "dark")];
+        assert!(
+            check_contrast(&ContrastInput {
+                contract: &contract,
+                modes: &dark_panel_only,
+                base: &base,
+                theme: &panel_only_map,
+                pictures: Some(&dark_pic),
+            })
+            .is_ok()
+        );
+        let panel_glass_fail = check_contrast(&ContrastInput {
+            contract: &contract,
+            modes: &dark_panel_only,
+            base: &base,
+            theme: &panel_only_map,
+            pictures: Some(&white_pic),
+        });
+        assert!(
+            matches!(
+                panel_glass_fail,
+                Err(ThemePackRefusal::LowContrast { ref pair })
+                    if pair.part.as_deref() == Some("panel")
+            ),
+            "{panel_glass_fail:?}"
+        );
+
+        // `toolbar` (default surface `popover`) with low-alpha glass over a bright
+        // `backdrop.canvas` fails on `toolbar`, while passing over dark `backdrop.canvas`.
+        let toolbar_theme = json!({
+            "tokens": { "dark": { "color": { "muted-foreground": "oklch(0.92 0 0)" } } },
+            "art": { "backdrop.canvas": { "image": "bright", "opacity": 0.25, "dim": 0.0 } },
+            "parts": { "toolbar": { "base": {
+                "color": "oklch(0.68 0 0)",
+                "glass": { "fill": "{color.popover} / 0.1", "fallback": "{color.popover}" }
+            } } }
+        });
+        let toolbar_map = toolbar_theme.as_object().cloned().ok_or("toolbar")?;
+        let dark_toolbar = vec![ModeValues::new(&contract, &base, &toolbar_map, "dark")];
+        assert!(
+            check_contrast(&ContrastInput {
+                contract: &contract,
+                modes: &dark_toolbar,
+                base: &base,
+                theme: &toolbar_map,
+                pictures: Some(&dark_pic),
+            })
+            .is_ok()
+        );
+        let toolbar_fail = check_contrast(&ContrastInput {
+            contract: &contract,
+            modes: &dark_toolbar,
+            base: &base,
+            theme: &toolbar_map,
+            pictures: Some(&white_pic),
+        });
+        assert!(
+            matches!(
+                toolbar_fail,
+                Err(ThemePackRefusal::LowContrast { ref pair })
+                    if pair.part.as_deref() == Some("toolbar")
+            ),
+            "{toolbar_fail:?}"
+        );
+
+        // `nav` (default surface `sidebar`) with low-alpha glass over a bright `backdrop.nav`
+        // fails on `nav`, while passing over dark `backdrop.nav`.
+        let nav_theme = json!({
+            "art": { "backdrop.nav": { "image": "bright", "opacity": 0.25, "dim": 0.0 } },
+            "parts": { "nav": { "base": {
+                "color": "oklch(0.68 0 0)",
+                "glass": { "fill": "{color.sidebar} / 0.1", "fallback": "{color.sidebar}" }
+            } } }
+        });
+        let nav_map = nav_theme.as_object().cloned().ok_or("nav")?;
+        let dark_nav = vec![ModeValues::new(&contract, &base, &nav_map, "dark")];
+        assert!(
+            check_contrast(&ContrastInput {
+                contract: &contract,
+                modes: &dark_nav,
+                base: &base,
+                theme: &nav_map,
+                pictures: Some(&dark_pic),
+            })
+            .is_ok()
+        );
+        let nav_fail = check_contrast(&ContrastInput {
+            contract: &contract,
+            modes: &dark_nav,
+            base: &base,
+            theme: &nav_map,
+            pictures: Some(&white_pic),
+        });
+        assert!(
+            matches!(
+                nav_fail,
+                Err(ThemePackRefusal::LowContrast { ref pair })
+                    if pair.part.as_deref() == Some("nav")
+            ),
+            "{nav_fail:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn translucent_surface_tokens_are_checked_over_backdrop_app() -> TestResult {
+        let (contract, base) = load()?;
+        let white_pic = BTreeMap::from([(
+            "bright".to_owned(),
+            DecodedPicture {
+                pixels: vec![[255, 255, 255, 255]; 16],
+            },
+        )]);
+        let dark_pic = BTreeMap::from([(
+            "bright".to_owned(),
+            DecodedPicture {
+                pixels: vec![[20, 22, 26, 255]; 16],
+            },
+        )]);
+
+        // Translucent `card` (`alpha = 0.2`) lets a bright `backdrop.app` bleed through;
+        // passes over dark backdrop, fails `card-foreground` on `card (background (backdrop.app))`
+        // over bright backdrop (while all `background` pairs pass).
+        let card_theme = json!({
+            "tokens": { "dark": { "color": {
+                "status-idle": "oklch(0.92 0 0)",
+                "muted-foreground": "oklch(0.92 0 0)",
+                "primary": "oklch(0.90 0.08 278)",
+                "card": "oklch(0.198 0.017 274 / 0.2)",
+                "card-foreground": "oklch(0.68 0 0)"
+            } } },
+            "art": { "backdrop.app": { "image": "bright", "opacity": 0.25, "dim": 0.0 } }
+        });
+        let card_map = card_theme.as_object().cloned().ok_or("card")?;
+        let dark_card = vec![ModeValues::new(&contract, &base, &card_map, "dark")];
+        assert!(
+            check_contrast(&ContrastInput {
+                contract: &contract,
+                modes: &dark_card,
+                base: &base,
+                theme: &card_map,
+                pictures: Some(&dark_pic),
+            })
+            .is_ok()
+        );
+        let card_fail = check_contrast(&ContrastInput {
+            contract: &contract,
+            modes: &dark_card,
+            base: &base,
+            theme: &card_map,
+            pictures: Some(&white_pic),
+        });
+        assert!(
+            matches!(
+                card_fail,
+                Err(ThemePackRefusal::LowContrast { ref pair })
+                    if pair.surface.contains("card") && pair.surface.contains("backdrop.app")
+            ),
+            "{card_fail:?}"
+        );
+
+        // Translucent `field` (`base` dark `field` has `alpha = 0.26`) styled with text color
+        // over a bright `backdrop.app` is refused on `field`.
+        let field_theme = json!({
+            "tokens": { "dark": { "color": {
+                "status-idle": "oklch(0.92 0 0)",
+                "muted-foreground": "oklch(0.92 0 0)",
+                "primary": "oklch(0.90 0.08 278)"
+            } } },
+            "art": { "backdrop.app": { "image": "bright", "opacity": 0.25, "dim": 0.0 } },
+            "parts": { "field": { "base": { "color": "oklch(0.66 0 0)" } } }
+        });
+        let field_map = field_theme.as_object().cloned().ok_or("field")?;
+        let dark_field = vec![ModeValues::new(&contract, &base, &field_map, "dark")];
+        assert!(
+            check_contrast(&ContrastInput {
+                contract: &contract,
+                modes: &dark_field,
+                base: &base,
+                theme: &field_map,
+                pictures: Some(&dark_pic),
+            })
+            .is_ok()
+        );
+        let field_fail = check_contrast(&ContrastInput {
+            contract: &contract,
+            modes: &dark_field,
+            base: &base,
+            theme: &field_map,
+            pictures: Some(&white_pic),
+        });
+        assert!(
+            matches!(
+                field_fail,
+                Err(ThemePackRefusal::LowContrast { ref pair })
+                    if pair.part.as_deref() == Some("field")
+                        && pair.surface.contains("backdrop.app")
+            ),
+            "{field_fail:?}"
+        );
         Ok(())
     }
 }
