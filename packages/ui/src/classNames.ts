@@ -17,12 +17,44 @@ export function cn(...parts: readonly ClassValue[]): string {
   return joinClassNames(...parts);
 }
 
+/** The three control heights of the theme contract (`control.height-xs`, `-sm`, `-md`). */
+export type ControlHeight = 'xs' | 'sm' | 'md';
+
+/**
+ * Heights of buttons, fields and toggle items, read from the `--control-height-*` tokens.
+ *
+ * The h-6, h-7 and h-8 these replace were 6, 7 and 8 spacing units, so they grew with the root
+ * font size and shrank with the page spacing unit under Compact density. Each class keeps that:
+ * its token plus as many times (spacing - 4px), never under 18px (`control.min_scaled_px`). The
+ * 4px is the spacing unit the px tokens were written for, so with today's tokens a class is
+ * exactly 6, 7 or 8 spacing units at any root font size and either density: 24, 28 and 32px at
+ * Comfortable and 19.2, 22.4 and 25.6px at Compact under a 16px root. The floor only shows at
+ * Compact under a root of 15px or less, where xs stops at 18px.
+ *
+ * Sort order: Tailwind puts the bracket form after every h-<number> and after the h-[length]
+ * values in use, and before h-auto, h-fit, h-full and h-screen (size-[...] likewise among size-*).
+ * So a caller's h-<number> or h-[length] never wins over it, smaller or larger; h-auto, h-fit and
+ * h-full still do. To change a control's height, pass a size instead.
+ */
+export const CONTROL_HEIGHT_CLASS: Readonly<Record<ControlHeight, string>> = {
+  xs: 'h-[max(18px,calc(var(--control-height-xs)+(var(--spacing)-4px)*6))]',
+  sm: 'h-[max(18px,calc(var(--control-height-sm)+(var(--spacing)-4px)*7))]',
+  md: 'h-[max(18px,calc(var(--control-height-md)+(var(--spacing)-4px)*8))]',
+};
+
+/** The same heights as a square, for icon buttons (size-7 and size-8 before). */
+export const CONTROL_SQUARE_CLASS: Readonly<Record<Exclude<ControlHeight, 'xs'>, string>> = {
+  sm: 'size-[max(18px,calc(var(--control-height-sm)+(var(--spacing)-4px)*7))]',
+  md: 'size-[max(18px,calc(var(--control-height-md)+(var(--spacing)-4px)*8))]',
+};
+
 /**
  * House recipe for text inputs, selects and textareas (see DESIGN.md §2.2):
- * a hairline on the recessed `bg-field` surface with the shared focus ring.
+ * a hairline on the recessed `bg-field` surface with the shared focus ring, at the md control
+ * height. An element that wears it is the part `field` (`part('field', { size: 'md' })`).
  */
 export const FIELD_CLASS: string =
-  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
+  `${CONTROL_HEIGHT_CLASS.md} rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25`;
 
 /** A dialog or an alert dialog is open: single keys and Escape belong to it. */
 export function isDialogOpen(): boolean {

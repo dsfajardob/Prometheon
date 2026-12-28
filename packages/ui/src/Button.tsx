@@ -1,5 +1,7 @@
 import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from 'react';
-import { cn } from './classNames';
+import type { ThemePartVariant } from '@prometheon/contracts';
+import { CONTROL_HEIGHT_CLASS, CONTROL_SQUARE_CLASS, cn } from './classNames';
+import { part } from './theming/part';
 
 export type ButtonVariant =
   | 'primary'
@@ -53,18 +55,37 @@ function getVariantClasses(variant: ButtonVariant): string {
   }
 }
 
+/** The variant in the contract's words: `default` and `destructive` are other spellings of `primary` and `danger`. */
+function partVariant(variant: ButtonVariant): ThemePartVariant<'button'> {
+  switch (variant) {
+    case 'primary':
+    case 'default':
+      return 'primary';
+    case 'danger':
+    case 'destructive':
+      return 'danger';
+    case 'secondary':
+    case 'outline':
+    case 'ghost':
+    case 'link':
+      return variant;
+    default:
+      return variant satisfies never;
+  }
+}
+
 function getSizeClasses(size: ButtonSize): string {
   switch (size) {
     case 'xs':
-      return 'h-6 px-2 text-xs rounded-sm';
+      return `${CONTROL_HEIGHT_CLASS.xs} px-2 text-xs rounded-sm`;
     case 'sm':
-      return 'h-7 px-2.5 text-xs rounded-md';
+      return `${CONTROL_HEIGHT_CLASS.sm} px-2.5 text-xs rounded-md`;
     case 'md':
-      return 'h-8 px-3 text-xs rounded-md';
+      return `${CONTROL_HEIGHT_CLASS.md} px-3 text-xs rounded-md`;
     case 'icon-sm':
-      return 'size-7 p-0 rounded-md';
+      return `${CONTROL_SQUARE_CLASS.sm} p-0 rounded-md`;
     case 'icon':
-      return 'size-8 p-0 rounded-md';
+      return `${CONTROL_SQUARE_CLASS.md} p-0 rounded-md`;
     default:
       return size satisfies never;
   }
@@ -89,7 +110,9 @@ export function Button(props: ButtonProps): ReactElement {
   } = props;
 
   return (
+    // Pressed, busy and disabled stay in their own attributes, which a theme's state rules match.
     <button
+      {...part('button', { variant: partVariant(variant), size })}
       type={type}
       disabled={disabled}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}

@@ -1,6 +1,7 @@
 import type { ChangeEvent, ReactElement } from 'react';
-import { cn } from './classNames';
+import { CONTROL_HEIGHT_CLASS, cn } from './classNames';
 import { FieldErrorText } from './FieldErrorText';
+import { part } from './theming/part';
 
 export interface NativeSelectOption {
   readonly value: string;
@@ -79,6 +80,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
       className={cn('flex flex-col gap-1', className)}
     >
       <label
+        {...part('field-label', { state: { disabled, invalid: hasError } })}
         htmlFor={id}
         className={cn(
           'flex items-center gap-1 text-xs font-medium text-foreground',
@@ -95,6 +97,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
 
       <div className="relative">
         <select
+          {...part('field', { size: 'md' })}
           id={id}
           value={value}
           onChange={handleChange}
@@ -107,7 +110,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
           {...(name !== undefined ? { name } : {})}
           {...(testId !== undefined ? { 'data-testid': testId } : {})}
           className={cn(
-            'h-8 w-full appearance-none rounded-md border bg-field pl-3 pr-8 text-xs text-card-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
+            `${CONTROL_HEIGHT_CLASS.md} w-full appearance-none rounded-md border bg-field pl-3 pr-8 text-xs text-card-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground`,
             hasError
               ? 'border-destructive focus:border-destructive focus:ring-destructive/25'
               : 'border-input hover:border-border-strong',
