@@ -42,6 +42,7 @@ const NOT_THEME_VALUES = { '--radius': 'read by nothing (a shadcn leftover)' };
  *  `--text-xs` to `--text-3xl`; the others have no reader today. */
 const NO_CSS_YET = new Set([
   '--canvas-foreground',
+  '--canvas-muted-foreground',
   '--avatar-foreground',
   ...['sans', 'mono', 'heading', 'display', 'note'].flatMap((role) => [
     ...['normal', 'medium', 'semibold', 'bold'].map((step) => `--font-${role}-weight-${step}`),
