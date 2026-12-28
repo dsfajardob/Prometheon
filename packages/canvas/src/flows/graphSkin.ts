@@ -573,6 +573,25 @@ export function arrowMarker(paint: GraphEdgePaint): EdgeMarker | undefined {
   return { type: MarkerType.ArrowClosed, color: paint.arrow.color ?? paint.stroke.color, width: size, height: size };
 }
 
+/** Host arrowhead size in px for a contract edge kind (used by custom `block`/`drawn` markers). */
+export function edgeArrowSize(skin: GraphSkin, kind: ThemeEdgeKind): number {
+  switch (kind) {
+    case 'handoff': return skin.edges.handoff.idle.arrow.size;
+    case 'internal': return skin.edges.handoff.inLoop.arrow.size;
+    case 'talk': return skin.edges.talk.idle.arrow.size;
+    case 'next-round': return skin.edges.nextRound.idle.arrow.size;
+    case 'loop': return skin.edges.loop.idle.arrow.size;
+    case 'router-on': return skin.edges.routerOn.idle.arrow.size;
+    case 'router-back': return skin.edges.routerBack.idle.arrow.size;
+    case 'step-order': return skin.edges.spine.arrow.size;
+    case 'conditional':
+    case 'conditional-default':
+    case 'data':
+      return skin.edges.handoff.idle.arrow.size;
+    default: return kind satisfies never;
+  }
+}
+
 /** The `style` and `markerEnd` of an xyflow edge (`markerEnd` omitted when `arrow.shape === 'none'`). */
 export function edgePaint(paint: GraphEdgePaint): { readonly style: CSSProperties; readonly markerEnd?: EdgeMarker } {
   const markerEnd = arrowMarker(paint);

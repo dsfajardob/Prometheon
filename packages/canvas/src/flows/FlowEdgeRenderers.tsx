@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import type { ComponentType, CSSProperties, ReactElement } from 'react';
 import { THEME_EDGE_STATE_ORDER, THEME_PART_KINDS } from '@prometheon/contracts';
 import type {
@@ -9,8 +9,12 @@ import {
 } from '@xyflow/react';
 import type { Edge, EdgeProps, EdgeTypes, Position } from '@xyflow/react';
 import { Icon, useEffectsLevel } from '@prometheon/ui';
-import { BASE_GRAPH_SKIN, marchRepeat, resolveEdgeStatePaint, useGraphSkin } from './graphSkin';
-import type { GraphEdgePathSpec, GraphSkin } from './graphSkin';
+import { cablePath, sketchPath, sketchPressurePath } from './edgePaths';
+import {
+  EdgeArrowMarkerDef, EdgeCasingLayer, EdgeGlowLayer, EdgeInteractionLayer, EdgeSketchPressureLayer, edgeArrowMarkerId, edgeArrowMarkerUrl,
+} from './EdgeDefs';
+import { BASE_GRAPH_SKIN, edgeArrowSize, marchRepeat, resolveEdgeStatePaint, useGraphSkin } from './graphSkin';
+import type { GraphEdgePathSpec, GraphResolvedEdgePaint, GraphSkin } from './graphSkin';
 
 export interface FlowEdgeRenderData extends Record<string, unknown> {
   readonly edgeKind?: EdgeKind | undefined;
@@ -123,7 +127,7 @@ export function resolveEdgeKindForRender(
   return fallback;
 }
 
-/** Computes an SVG path and label midpoint from a contract path spec (cable/sketch use curved/step bases until GRAPH-08). */
+/** Computes the plain SVG path and label midpoint (hit-test path; cable/sketch visuals use edgePaths.ts). */
 export function buildSkinnedEdgePath(
   pathSpec: GraphEdgePathSpec,
   input: SkinnedPathInput,
@@ -150,6 +154,36 @@ export function buildSkinnedEdgePath(
     case 'sketch': return pathSpec.base === 'bezier' ? bezier() : step(borderRadius);
     default: return pathSpec satisfies never;
   }
+}
+
+export interface ResolvedVisualPaths {
+  readonly visualPath: string;
+  readonly hitPath: string;
+  readonly labelX: number;
+  readonly labelY: number;
+  readonly pressurePath?: string;
+}
+
+/** Builds plain hit-test path plus themed visual path (`cable` sag or seeded `sketch` wobble). */
+export function buildVisualEdgePaths(
+  pathSpec: GraphEdgePathSpec,
+  input: SkinnedPathInput,
+  edgeId: string,
+): ResolvedVisualPaths {
+  const [hitPath, plainLabelX, plainLabelY] = buildSkinnedEdgePath(pathSpec, input);
+  if (pathSpec.kind === 'cable') {
+    const [visualPath, labelX, labelY] = cablePath(input, { sag: pathSpec.sag, perDx: pathSpec.perDx });
+    return { visualPath, hitPath, labelX, labelY };
+  }
+  if (pathSpec.kind === 'sketch') {
+    const visualPath = sketchPath(hitPath, edgeId, pathSpec);
+    const pressurePath = sketchPressurePath(hitPath, edgeId, pathSpec);
+    return {
+      visualPath, hitPath, labelX: plainLabelX, labelY: plainLabelY,
+      ...(pressurePath !== undefined ? { pressurePath } : {}),
+    };
+  }
+  return { visualPath: hitPath, hitPath, labelX: plainLabelX, labelY: plainLabelY };
 }
 
 export function resolveFlowEdgePresentation(
@@ -269,7 +303,7 @@ function collectActiveStates(dataStates: readonly ThemeEdgeState[] | undefined, 
 function buildEdgeStyleAndClass(
   baseStyle: CSSProperties | undefined, skin: GraphSkin, kind: ThemeEdgeKind,
   activeStates: readonly ThemeEdgeState[], isExecuting: boolean, effectsLevel: 'full' | 'reduced', forceResolvedPaint: boolean,
-): { readonly style: EdgeCssStyle; readonly className?: string; readonly hideArrow: boolean } {
+): { readonly style: EdgeCssStyle; readonly className?: string; readonly resolved: GraphResolvedEdgePaint } {
   const resolved = resolveEdgeStatePaint(skin, kind, activeStates);
   const merged: EdgeCssStyle = { ...(baseStyle ?? {}) };
   if (forceResolvedPaint || isExecuting || baseStyle?.stroke === undefined) {
@@ -277,9 +311,9 @@ function buildEdgeStyleAndClass(
     merged.strokeWidth = resolved.width;
     if (resolved.opacity < 1) merged.strokeOpacity = resolved.opacity; else delete merged.strokeOpacity;
     if (resolved.dash !== undefined) merged.strokeDasharray = resolved.dash; else delete merged.strokeDasharray;
-    if (resolved.cap !== 'butt') merged.strokeLinecap = resolved.cap; else delete merged.strokeLinecap;
-    if (resolved.crisp) merged.shapeRendering = 'crispEdges'; else delete merged.shapeRendering;
   }
+  if (resolved.cap !== 'butt') merged.strokeLinecap = resolved.cap; else if (forceResolvedPaint || isExecuting) delete merged.strokeLinecap;
+  if (resolved.crisp) merged.shapeRendering = 'crispEdges'; else if (forceResolvedPaint || isExecuting) delete merged.shapeRendering;
   const repeat = marchRepeat(resolved.dashNumbers);
   let className: string | undefined;
   if (resolved.march !== 'none' && repeat > 0 && effectsLevel !== 'reduced') {
@@ -289,7 +323,47 @@ function buildEdgeStyleAndClass(
   } else if (isExecuting) {
     className = 'prometheon-edge-still';
   }
-  return { style: merged, ...(className !== undefined ? { className } : {}), hideArrow: resolved.arrow.shape === 'none' };
+  return { style: merged, ...(className !== undefined ? { className } : {}), resolved };
+}
+
+function isEndTargetEdge(id: string, targetHandleId: string | null | undefined): boolean {
+  return targetHandleId === 'visual-end-in' || id.endsWith('-graph-end');
+}
+
+function resolveArrowEnd(
+  edgeId: string,
+  targetHandleId: string | null | undefined,
+  skin: GraphSkin,
+  kind: ThemeEdgeKind,
+  resolved: GraphResolvedEdgePaint,
+  finalStyle: EdgeCssStyle,
+  incomingMarkerEnd: string | undefined,
+): { readonly markerEnd: string | undefined; readonly markerDef: ReactElement | null } {
+  const shape = resolved.arrow.shape;
+  if (shape === 'none') return { markerEnd: undefined, markerDef: null };
+  if (shape === 'triangle') return { markerEnd: incomingMarkerEnd, markerDef: null };
+  const markerId = edgeArrowMarkerId(edgeId, shape);
+  const endColor = isEndTargetEdge(edgeId, targetHandleId) ? resolved.arrow.endColor : undefined;
+  const fallbackColor = typeof finalStyle.stroke === 'string' ? finalStyle.stroke : resolved.color;
+  const color = endColor ?? resolved.arrow.color ?? fallbackColor;
+  const size = edgeArrowSize(skin, kind);
+  return {
+    markerEnd: edgeArrowMarkerUrl(markerId),
+    markerDef: <EdgeArrowMarkerDef id={markerId} edgeId={edgeId} shape={shape} color={color} size={size} />,
+  };
+}
+
+function useMemoizedVisualPaths(
+  pathSpec: GraphEdgePathSpec,
+  input: SkinnedPathInput,
+  edgeId: string,
+  enabled: boolean = true,
+): ResolvedVisualPaths | null {
+  const { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, borderRadius, offset, stepPosition, curvature } = input;
+  return useMemo(
+    () => (enabled ? buildVisualEdgePaths(pathSpec, { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, borderRadius, offset, stepPosition, curvature }, edgeId) : null),
+    [enabled, pathSpec, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, borderRadius, offset, stepPosition, curvature, edgeId],
+  );
 }
 
 function useEdgeStoreFlags(id: string): { readonly isExecuting: boolean; readonly isInternalLoopZ: boolean } {
@@ -298,15 +372,15 @@ function useEdgeStoreFlags(id: string): { readonly isExecuting: boolean; readonl
   return { isExecuting, isInternalLoopZ };
 }
 
-function renderSemanticFlowEdge(
+function useSemanticFlowEdge(
   props: EdgeProps<Edge<FlowEdgeRenderData>>,
   mode: 'conditional' | 'talk',
-  skin: GraphSkin,
-  isExecuting: boolean,
-  effectsLevel: 'full' | 'reduced',
 ): ReactElement {
+  const skin = useGraphSkin();
+  const effectsLevel = useEffectsLevel();
+  const { isExecuting } = useEdgeStoreFlags(props.id);
   const { drawn } = skin.edges;
-  const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, markerStart, selected, data, interactionWidth } = props;
+  const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, markerStart, selected, data, interactionWidth, targetHandleId } = props;
   const renderData = extractFlowEdgeRenderData(data);
   const presentation = resolveFlowEdgePresentation({
     kind: renderData.edgeKind ?? 'Forward',
@@ -320,27 +394,43 @@ function renderSemanticFlowEdge(
   const kind: ThemeEdgeKind = mode === 'talk' ? 'talk' : presentation.isDefault ? 'conditional-default' : 'conditional';
   const pathSpec: GraphEdgePathSpec = skin.isBuiltin && mode === 'talk' ? { kind: 'bezier' } : skin.edgeKinds[kind].path;
   const opts = readPathOptions(props.pathOptions);
-  const [edgePath, labelX, labelY] = buildSkinnedEdgePath(pathSpec, { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, ...opts });
-  const [fanOutEchoPath] = presentation.isFanOut
-    ? buildSkinnedEdgePath(pathSpec, { sourceX, sourceY: sourceY + 4, sourcePosition, targetX, targetY: targetY + 4, targetPosition, ...opts })
-    : [''];
+  const paths = useMemoizedVisualPaths(pathSpec, { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, ...opts }, id);
+  const fanOutPaths = useMemoizedVisualPaths(
+    pathSpec,
+    { sourceX, sourceY: sourceY + 4, sourcePosition, targetX, targetY: targetY + 4, targetPosition, ...opts },
+    `${id}:echo`,
+    presentation.isFanOut,
+  );
+  if (paths === null) return <></>;
   const mergedStyle: CSSProperties = {
     ...(style ?? {}),
     stroke: presentation.strokeColor,
     strokeWidth: selected === true ? drawn.width.selected : drawn.width.idle,
     ...(presentation.strokeDasharray !== undefined ? { strokeDasharray: presentation.strokeDasharray } : {}),
   };
-  const { style: finalStyle, className, hideArrow } = buildEdgeStyleAndClass(
+  const { style: finalStyle, className, resolved } = buildEdgeStyleAndClass(
     mergedStyle, skin, kind, collectActiveStates(renderData.edgeStates, selected, isExecuting), isExecuting, effectsLevel, !skin.isBuiltin,
   );
+  const arrow = resolveArrowEnd(id, targetHandleId, skin, kind, resolved, finalStyle, markerEnd);
+  const useCustomHitPath = paths.visualPath !== paths.hitPath;
+  const strokeColor = typeof finalStyle.stroke === 'string' ? finalStyle.stroke : presentation.strokeColor;
+  const pressure = pathSpec.kind === 'sketch' && resolved.dash === undefined ? pathSpec.pressure : 0;
+  const baseInteractionProp = useCustomHitPath ? { interactionWidth: 0 } : interactionWidth !== undefined ? { interactionWidth } : {};
 
   return (
     <>
-      {presentation.isFanOut && fanOutEchoPath.length > 0 ? (
+      {arrow.markerDef}
+      {resolved.glow !== undefined ? (
+        <EdgeGlowLayer path={paths.visualPath} width={resolved.width} glow={resolved.glow} cap={resolved.cap} reduced={effectsLevel === 'reduced'} />
+      ) : null}
+      {resolved.casing !== undefined ? (
+        <EdgeCasingLayer path={paths.visualPath} casing={resolved.casing} cap={resolved.cap} crisp={resolved.crisp} />
+      ) : null}
+      {presentation.isFanOut && fanOutPaths !== null && fanOutPaths.visualPath.length > 0 ? (
         <path
-          d={fanOutEchoPath}
+          d={fanOutPaths.visualPath}
           fill="none"
-          stroke={typeof finalStyle.stroke === 'string' ? finalStyle.stroke : presentation.strokeColor}
+          stroke={strokeColor}
           strokeWidth={drawn.echo.width}
           strokeOpacity={drawn.echo.opacity}
           {...(typeof finalStyle.strokeDasharray === 'string' ? { strokeDasharray: finalStyle.strokeDasharray } : {})}
@@ -349,16 +439,20 @@ function renderSemanticFlowEdge(
       ) : null}
       <BaseEdge
         id={id}
-        path={edgePath}
+        path={paths.visualPath}
         style={finalStyle}
         {...(className !== undefined ? { className } : {})}
-        {...(interactionWidth !== undefined ? { interactionWidth } : {})}
+        {...baseInteractionProp}
         {...(markerStart !== undefined ? { markerStart } : {})}
-        {...(!hideArrow && markerEnd !== undefined ? { markerEnd } : {})}
+        {...(arrow.markerEnd !== undefined ? { markerEnd: arrow.markerEnd } : {})}
       />
+      {paths.pressurePath !== undefined && pressure > 0 ? (
+        <EdgeSketchPressureLayer path={paths.pressurePath} color={strokeColor} width={resolved.width} pressure={pressure} cap={resolved.cap} />
+      ) : null}
+      {useCustomHitPath ? <EdgeInteractionLayer path={paths.hitPath} interactionWidth={interactionWidth} /> : null}
       <EdgeLabelRenderer>
         <div
-          style={{ position: 'absolute', transform: `translate(-50%, -50%) translate(${String(labelX)}px, ${String(labelY)}px)` }}
+          style={{ position: 'absolute', transform: `translate(-50%, -50%) translate(${String(paths.labelX)}px, ${String(paths.labelY)}px)` }}
           className="nodrag nopan pointer-events-none"
         >
           <FlowEdgeLabelPills edgeId={id} presentation={presentation} />
@@ -368,55 +462,78 @@ function renderSemanticFlowEdge(
   );
 }
 
-function renderSkinnedStandardEdge(props: EdgeProps<Edge<FlowEdgeRenderData>>, variant: 'smoothstep' | 'default'): ReactElement {
+function useSkinnedStandardEdge(props: EdgeProps<Edge<FlowEdgeRenderData>>, variant: 'smoothstep' | 'default'): ReactElement {
   const skin = useGraphSkin();
   const effectsLevel = useEffectsLevel();
   const { isExecuting, isInternalLoopZ } = useEdgeStoreFlags(props.id);
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, label, labelStyle, labelShowBg, labelBgStyle, labelBgPadding, labelBgBorderRadius, style, markerEnd, markerStart, interactionWidth, selected, data, sourceHandleId, targetHandleId } = props;
   const kind = resolveEdgeKindForRender({ id, data, sourceHandleId, targetHandleId, isInternalLoopZ }, 'handoff');
   const pathSpec: GraphEdgePathSpec = variant === 'default' && skin.isBuiltin ? { kind: 'bezier' } : skin.edgeKinds[kind].path;
-  const [edgePath, labelX, labelY] = buildSkinnedEdgePath(pathSpec, { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, ...readPathOptions(props.pathOptions) });
+  const paths = useMemoizedVisualPaths(pathSpec, { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, ...readPathOptions(props.pathOptions) }, id);
+  if (paths === null) return <></>;
   const rd = extractFlowEdgeRenderData(data);
-  const { style: finalStyle, className, hideArrow } = buildEdgeStyleAndClass(
+  const { style: finalStyle, className, resolved } = buildEdgeStyleAndClass(
     style, skin, kind, collectActiveStates(rd.edgeStates, selected === true || rd.consultActive === true, isExecuting), isExecuting, effectsLevel, false,
   );
-  return (
+  const arrow = resolveArrowEnd(id, targetHandleId, skin, kind, resolved, finalStyle, markerEnd);
+  const useCustomHitPath = paths.visualPath !== paths.hitPath;
+  const hasLayers = resolved.glow !== undefined || resolved.casing !== undefined || paths.pressurePath !== undefined || arrow.markerDef !== null || useCustomHitPath;
+  const strokeColor = typeof finalStyle.stroke === 'string' ? finalStyle.stroke : resolved.color;
+  const pressure = pathSpec.kind === 'sketch' && resolved.dash === undefined ? pathSpec.pressure : 0;
+  const baseInteractionProp = useCustomHitPath ? { interactionWidth: 0 } : interactionWidth !== undefined ? { interactionWidth } : {};
+
+  const baseEdge = (
     <BaseEdge
-      id={id} path={edgePath} labelX={labelX} labelY={labelY} label={label} style={finalStyle}
+      id={id} path={paths.visualPath} labelX={paths.labelX} labelY={paths.labelY} label={label} style={finalStyle}
       {...(labelStyle !== undefined ? { labelStyle } : {})} {...(labelShowBg !== undefined ? { labelShowBg } : {})}
       {...(labelBgStyle !== undefined ? { labelBgStyle } : {})} {...(labelBgPadding !== undefined ? { labelBgPadding } : {})}
       {...(labelBgBorderRadius !== undefined ? { labelBgBorderRadius } : {})} {...(className !== undefined ? { className } : {})}
-      {...(interactionWidth !== undefined ? { interactionWidth } : {})} {...(markerStart !== undefined ? { markerStart } : {})}
-      {...(!hideArrow && markerEnd !== undefined ? { markerEnd } : {})}
+      {...baseInteractionProp} {...(markerStart !== undefined ? { markerStart } : {})}
+      {...(arrow.markerEnd !== undefined ? { markerEnd: arrow.markerEnd } : {})}
     />
+  );
+
+  if (!hasLayers) return baseEdge;
+
+  return (
+    <>
+      {arrow.markerDef}
+      {resolved.glow !== undefined ? (
+        <EdgeGlowLayer path={paths.visualPath} width={resolved.width} glow={resolved.glow} cap={resolved.cap} reduced={effectsLevel === 'reduced'} />
+      ) : null}
+      {resolved.casing !== undefined ? (
+        <EdgeCasingLayer path={paths.visualPath} casing={resolved.casing} cap={resolved.cap} crisp={resolved.crisp} />
+      ) : null}
+      {baseEdge}
+      {paths.pressurePath !== undefined && pressure > 0 ? (
+        <EdgeSketchPressureLayer path={paths.pressurePath} color={strokeColor} width={resolved.width} pressure={pressure} cap={resolved.cap} />
+      ) : null}
+      {useCustomHitPath ? <EdgeInteractionLayer path={paths.hitPath} interactionWidth={interactionWidth} /> : null}
+    </>
   );
 }
 
 export const ConditionalFlowEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>> = memo(
   function ConditionalFlowEdgeInner(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
-    const skin = useGraphSkin();
-    const effectsLevel = useEffectsLevel();
-    return renderSemanticFlowEdge(props, 'conditional', skin, useEdgeStoreFlags(props.id).isExecuting, effectsLevel);
+    return useSemanticFlowEdge(props, 'conditional');
   },
 );
 
 export const TalkLineFlowEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>> = memo(
   function TalkLineFlowEdgeInner(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
-    const skin = useGraphSkin();
-    const effectsLevel = useEffectsLevel();
-    return renderSemanticFlowEdge(props, 'talk', skin, useEdgeStoreFlags(props.id).isExecuting, effectsLevel);
+    return useSemanticFlowEdge(props, 'talk');
   },
 );
 
 export const SkinnedSmoothStepEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>> = memo(
   function SkinnedSmoothStepEdgeInner(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
-    return renderSkinnedStandardEdge(props, 'smoothstep');
+    return useSkinnedStandardEdge(props, 'smoothstep');
   },
 );
 
 export const SkinnedDefaultEdge: ComponentType<EdgeProps<Edge<FlowEdgeRenderData>>> = memo(
   function SkinnedDefaultEdgeInner(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {
-    return renderSkinnedStandardEdge(props, 'default');
+    return useSkinnedStandardEdge(props, 'default');
   },
 );
 
