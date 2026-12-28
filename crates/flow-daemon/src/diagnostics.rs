@@ -16,7 +16,10 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use flow_contracts::{DiagnosticsReport, HarnessDetection, HarnessRegistry};
+use flow_contracts::{
+    DiagnosticThemePackEntry, DiagnosticsExtensions, DiagnosticsReport, DiagnosticsThemes,
+    HarnessDetection, HarnessRegistry, ThemePackRefusal,
+};
 use flow_engine::diagnostics_rules::{
     DataDirState, DiagnosticsInputs, HarnessFacts, HostOs, PortProbe, ServerState,
     evaluate_diagnostics_report, evaluate_git,
@@ -109,10 +112,89 @@ fn data_dir_state(data_dir: &Path) -> DataDirState {
     }
 }
 
+/// Strips free-text fields that could carry a local path or URL (`DiagnosticThemePackEntry::unusable`).
+fn sanitize_refusal(refusal: &ThemePackRefusal) -> ThemePackRefusal {
+    let mut out = refusal.clone();
+    if let ThemePackRefusal::Unreadable { detail } = &mut out {
+        detail.clear();
+    } else if let ThemePackRefusal::InvalidManifest { reason, .. }
+    | ThemePackRefusal::InvalidValue { reason, .. } = &mut out
+    {
+        reason.clear();
+    }
+    out
+}
+
+/// Strictly read-only theme pack facts for `DiagnosticsExtensions::themes`.
+#[must_use]
+pub fn collect_diagnostics_themes(data_dir: &Path) -> DiagnosticsThemes {
+    let settings = crate::settings::read_user_settings_best_effort_sync(data_dir);
+    let appearance = settings.appearance.as_ref();
+    let raw_css_enabled = appearance.and_then(|a| a.raw_theme_css).unwrap_or(false);
+    let (active_pack, _) = crate::themes_routes::resolve_effective_theme_pack(
+        data_dir,
+        appearance.and_then(|a| a.theme_pack.as_ref()),
+    );
+    let installed =
+        crate::themes_routes::list_installed_packs_readonly(data_dir).unwrap_or_default();
+    let packs = installed
+        .into_iter()
+        .map(|pack| {
+            let usable = pack.unusable.is_none();
+            let raw_css_used = raw_css_enabled
+                && usable
+                && pack.raw_css.as_ref().is_some_and(|n| {
+                    pack.record.confirmed_raw_css_notice_hash.as_ref() == Some(&n.notice_hash)
+                });
+            DiagnosticThemePackEntry {
+                active: usable && pack.manifest.id == active_pack,
+                id: pack.manifest.id,
+                name: pack.manifest.name,
+                version: pack.manifest.version,
+                author: pack.manifest.author,
+                origin: pack.record.origin,
+                compatibility: pack.compatibility,
+                touches: pack.manifest.touches,
+                raw_css_used,
+                unusable: pack.unusable.map(|r| Box::new(sanitize_refusal(&r))),
+            }
+        })
+        .collect();
+    DiagnosticsThemes {
+        packs,
+        raw_css_enabled,
+        refused_bundled: Vec::new(),
+    }
+}
+
 /// The report over gathered facts; each CLI is named from its descriptor. `server: None`
 /// leaves the server item out.
 #[must_use]
 pub fn report(
+    git_version_output: Option<&str>,
+    harnesses: &[HarnessDetection],
+    registry: &dyn HarnessRegistry,
+    ports: &[PortProbe],
+    data_dir: &Path,
+    server: Option<ServerState>,
+) -> DiagnosticsReport {
+    let mut r = report_checks(
+        git_version_output,
+        harnesses,
+        registry,
+        ports,
+        data_dir,
+        server,
+    );
+    r.extensions = Some(DiagnosticsExtensions {
+        plugins: Vec::new(),
+        language_packs: Vec::new(),
+        themes: collect_diagnostics_themes(data_dir),
+    });
+    r
+}
+
+fn report_checks(
     git_version_output: Option<&str>,
     harnesses: &[HarnessDetection],
     registry: &dyn HarnessRegistry,
@@ -160,14 +242,24 @@ pub fn install_router() -> Router<AppState> {
 /// read at start. The port and the server are left out: the app reading this is answering.
 async fn get_diagnostics(State(state): State<AppState>) -> Json<DiagnosticsReport> {
     let harnesses = state.detection_cache.get().await;
-    Json(report(
+    let mut report = report_checks(
         state.install.git_version_output.as_deref(),
         &harnesses,
         state.harness_registry.as_ref(),
         &[],
         &state.data_dir,
         None,
-    ))
+    );
+    let data_dir = state.data_dir.clone();
+    let themes = tokio::task::spawn_blocking(move || collect_diagnostics_themes(&data_dir))
+        .await
+        .unwrap_or_default();
+    report.extensions = Some(DiagnosticsExtensions {
+        plugins: Vec::new(),
+        language_packs: Vec::new(),
+        themes,
+    });
+    Json(report)
 }
 
 /// Asks the owner that started this daemon to shut it down as Ctrl-C would; 409 when no owner

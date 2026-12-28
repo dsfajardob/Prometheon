@@ -332,6 +332,20 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
             message: "The language is a tag such as en, es or pt-BR.".to_owned(),
         });
     }
+    // The theme pack id is a safe folder name (or `base` for the built-in look). Whether the
+    // pack is installed is not asked here: a missing or unusable pack shows `base` and is kept.
+    if let Some(pack_id) = settings
+        .appearance
+        .as_ref()
+        .and_then(|a| a.theme_pack.as_ref())
+        && !crate::themes_routes::is_safe_theme_id(pack_id.as_str())
+    {
+        errors.push(FieldValidationError {
+            field: "appearance.theme_pack".to_owned(),
+            code: "invalid_theme_pack_id".to_owned(),
+            message: "A theme pack id is 2 to 40 lowercase letters, digits, '-' or '_', starting with a letter.".to_owned(),
+        });
+    }
     if !errors.is_empty() {
         let detail = if errors.len() == 1 {
             errors[0].message.clone()
@@ -389,6 +403,15 @@ pub(crate) async fn read_user_settings(data_dir: &Path) -> Result<AppSettings, S
         return Ok(AppSettings::default());
     };
     parse_settings_lenient(&raw).map_err(|err| corrupt_settings_error(&path, &err))
+}
+
+/// Strictly read-only synchronous read of the user's settings (for diagnostics). Returns
+/// defaults when the file does not exist or cannot be parsed.
+pub(crate) fn read_user_settings_best_effort_sync(data_dir: &Path) -> AppSettings {
+    let Ok(raw) = std::fs::read_to_string(settings_file_path(data_dir)) else {
+        return AppSettings::default();
+    };
+    parse_settings_lenient(&raw).unwrap_or_default()
 }
 
 /// Reads the settings file key by key: a key whose value does not parse (an enum value a newer

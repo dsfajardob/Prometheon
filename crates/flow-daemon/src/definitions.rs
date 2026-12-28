@@ -270,12 +270,22 @@ pub fn load_base_theme() -> Result<
     load_base_theme_from(None)
 }
 
-/// Reads the configured default theme pack id from `definitions/bundled-themes.json` when that
-/// file exists in the resolved definitions root (`PACK-02` ships it).
+/// Loads `definitions/bundled-themes.json` from `custom_root`, `FLOW_DEFINITIONS_DIR` / resolved
+/// definitions root, or the build-time embedded copy.
+#[must_use]
+pub fn load_bundled_themes_json_from(custom_root: Option<&Path>) -> String {
+    load_single_definition_from(
+        custom_root,
+        "bundled-themes.json",
+        embedded_fallback::BUNDLED_THEMES,
+    )
+}
+
+/// Reads the configured default theme pack id from `definitions/bundled-themes.json` (honouring
+/// `FLOW_DEFINITIONS_DIR` and falling back to the embedded copy).
 #[must_use]
 pub fn load_bundled_default_theme_id() -> Option<flow_contracts::ThemePackId> {
-    let root = resolve_definitions_root()?;
-    let raw = std::fs::read_to_string(root.join("bundled-themes.json")).ok()?;
+    let raw = load_bundled_themes_json_from(None);
     let doc: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let default_id = doc.get("default")?.as_str()?.trim();
     crate::themes_routes::is_safe_theme_id(default_id)
