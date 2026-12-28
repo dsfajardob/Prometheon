@@ -621,7 +621,9 @@ describe('@prometheon/ui exports', () => {
       expect(exported.get(name), name).toBe(value);
     }
     expect(Object.keys(theming)).toContain('part');
-    expect(Object.keys(meters)).toEqual([]);
+    expect(Object.keys(meters)).toEqual(
+      expect.arrayContaining(['Meter', 'splitPercentParts', 'MAX_SEGMENTS', 'Segments']),
+    );
     expect(Object.keys(effects)).toEqual(
       expect.arrayContaining(['Backdrop', 'Sprite', 'SlotArt', 'GlassBudget', 'ensureEffectsLevel', 'useDragLook']),
     );

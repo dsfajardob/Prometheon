@@ -19,6 +19,7 @@ import {
   Icon,
   NodeStatusBadge,
   QuotaStatusBadge,
+  Segments,
   TokenChip,
   formatNumber,
   getLocale,
@@ -408,23 +409,30 @@ export function LoopPackageContainer(
                   >
                     {`${passWord} ${String(currentIteration)} / ${String(maxIterations)}`}
                   </span>
-                  <div
-                    role="progressbar"
-                    aria-label={t('nodes.loop.progress')}
-                    aria-valuemin={0}
-                    aria-valuemax={maxIterations}
-                    aria-valuenow={Math.min(currentIteration, maxIterations)}
-                    data-testid={`loop-iteration-progress-${node.id}`}
-                    className="h-1 w-10 overflow-hidden rounded-full bg-secondary"
-                  >
-                    <div
-                      className={joinClassNames(
-                        'h-full rounded-full transition-[width] duration-300',
-                        getLoopProgressFillClass(runtime.status, quotaUi?.kind),
-                      )}
-                      style={{ width: `${String(progressPercent)}%` }}
-                    />
-                  </div>
+                  <Segments
+                    total={maxIterations}
+                    completed={
+                      runtime.status === 'Running' && currentIteration > 0
+                        ? Math.min(currentIteration - 1, maxIterations)
+                        : Math.min(currentIteration, maxIterations)
+                    }
+                    currentIndex={
+                      runtime.status === 'Running' && currentIteration > 0 && currentIteration <= maxIterations
+                        ? currentIteration - 1
+                        : undefined
+                    }
+                    valueNow={Math.min(currentIteration, maxIterations)}
+                    valueMax={maxIterations}
+                    progressPercent={progressPercent}
+                    ariaLabel={t('nodes.loop.progress')}
+                    testId={`loop-iteration-progress-${node.id}`}
+                    className="h-1 w-10"
+                    trackClassName="bg-secondary"
+                    fillClassName={joinClassNames(
+                      'transition-[width] duration-300',
+                      getLoopProgressFillClass(runtime.status, quotaUi?.kind),
+                    )}
+                  />
                 </div>
               ) : (
                 <span
