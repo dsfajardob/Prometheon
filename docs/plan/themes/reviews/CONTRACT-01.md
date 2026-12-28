@@ -113,3 +113,45 @@ Sound: the refused property list (no `display`, `visibility`, position, size, `p
 - The pictures were read in three passes, one per group of designs (kiln and bitfire; ink, ink_2 and bored; faceplate and galley). Every finding and gap above was checked again against the contract, and those with a file or a number against the source. The smaller takes rest on one pass each.
 - No pack was compiled: there is no compiler yet. "Fits" means inside the written bounds.
 - One note for the pack tasks: `screens/03-harness-*.jpg` of kiln, bitfire and ink_2 show a local folder path of this machine. Do not copy those pictures into a pack or a public repository as they are.
+
+## Fix check (1859f414)
+
+Checked 2026-12-27. The delta is `git diff a8b23839 1859f414`: 4 files, +1025 −309. In the worktree only the generator's check forms ran; the tree stayed clean. The gate and the vitest file were not run here (the fix round reports its fast gate at 0).
+
+| Task | Tip | Verdict |
+|---|---|---|
+| CONTRACT-01 | `1859f414` | **PASS**, four follow-ups for the next contract edit, the first before ENGINE-02 |
+
+The contract now holds 175 variables, 96 parts, 37 slots, 13 effects, 15 anchors, 52 contrast pairs and the same 131 icon names.
+
+### The six findings
+
+1. **Tape: fixed.** `tape` is an effect of its own under `label`, `step-title` is a label, and the test asks that the flag of a kind or a field is carried together with the flag of its effect. faceplate 04-flow can now set its Step names and its loop label on tape. Two places of the same design are still out (follow-up 2).
+2. **Guarded: fixed.** `guarded` names `token_groups: [color, radius]` and empty lists for slots, anchors, art, fonts and effects. `stop.model`, `question.layout`, `question.art` (the slot and the art slot) and the anchor `question.recommended` carry `guarded: true` and their surface; `question-title` and `answer-key` name `human-decision`. One place says it, and no effect repeats it. The test ties mark and surface both ways. As D-099 stands, faceplate's round stop and ink_2's "recommended //" are inert until Q1; the rows ALTS-08 and FX-03 of the plan should say so.
+3. **Font faces: fixed.** Up to six faces, each with a weight or a weight range and a style, written as one family. It fits ink and ink_2 (400 and 700), galley (roman and italic), kiln (one variable file, 200 to 900) and ink_2's Caveat (500 to 700).
+4. **`separator` tones: fixed.**
+5. **Defaults: fixed.** Each of the 24 fields has a default, is required, or says what leaving it out means, and `defaults` says what holds per section. One new rule contradicts two older lines (follow-up 1).
+6. **Names: fixed.** `x-circle` with the aliases `circle-x` and `house`; status `blocked`; one `pack_names` pattern, tested in five places. `iconName` now splits `XCircle`, and still gives `check-circle-2`, `a-arrow-down` and `home`.
+
+### The rulings
+
+- **Status rule: sound.** Color may repeat; glyph or label tells the statuses apart; the eight shapes stay. The new signal pairs (five status colors, the accent and the focus ring on `background`, `card` and `popover`) refuse none of the six designs: the lowest green or red on its own surface is 4.5:1 (ink_2, light). faceplate passes with its text greens and reds (`success-text` #0F5C34 on metal, 5.2:1); its lamp green #2FD07A is 1.3:1 on light metal and stays readable only by the dark rim of the lamp, which is a note for the task that draws the lamp family.
+- **`canvas-foreground`: sound.** faceplate 04-flow-light passes with its display colors (about 14:1).
+- **`page.width`: sound.** kiln, faceplate and galley take `full`.
+- **Heading and note steps: sound.** They fit bitfire's 26.34 and 19.75 px, ink_2's Caveat at 22 px on section and lane titles, galley's 36 px and kiln's 21 px. The ceilings fit faceplate's 190 px hero, galley's 96 px page title and bitfire's 79 px numbers.
+- **bored still passes.** All 52 pairs were computed on the `:root` and `.dark` values of `feature/EPC-025-TOKENS`, with `canvas-foreground` as `foreground`: none fails in either mode. The closest is `status-warning` on `background` in light, 3.08:1.
+- **Terminal ANSI colors as an advisory, not a refusal: agreed.** On its own terminal background bored's ANSI white is 1.0:1 in light and its ANSI black 1.5:1 in dark, and four more colors are under 3:1 in each mode. Record a list of advisories; it can also hold the status and edge colors on `canvas`, where today's values would fail a refusal pair too (`status-warning` 2.88:1 and `edge-default` 1.92:1 in light).
+- **Backdrop cap at 1: safe, but it does not give kiln its full smoke** (follow-up 3).
+
+Also folded in and checked against the designs: number and length custom tokens (kiln's glow of 14 and 5 px), three more anchors, `pattern: vector` with a tile up to 480 px and a canvas overlay (ink's 240 px crosshair over dots), a free pattern angle (galley's hatch), corners for `corner-marks` (faceplate's two screws), `lift` in `pressed`, glass on `drawer`, glow on the current `nav-item` and `segment`, dash, cap and join in vectors, an effect switched off with `false`, a shadow by token, a third easing, `steps(n)`, a period per animation (kiln's 2.6 s ring fits `spin`), the sprite loop bound, the picture side cap, the 18 px floor for scaled controls, `meter.low-zone` up to 0.5, and the `contrast_rules` for fills, pictures, glass and translucent colors.
+
+### Generator
+
+`--check` 0, `--scan-icons --check` 0, `--format --check` 0, unknown option 2. On a scratch tree: stale or missing generated file 1; JSON out of its layout 1; a key written twice 1 with its own message, and neither `--format` nor a plain run writes anything while it is there. The regenerated TypeScript is byte-identical and `--format` is idempotent. `tsc` 7.1.1-rc with the repo's base config exits 0 on the generated file: 80 exports, no `any`, one `as const`.
+
+### Follow-ups for the next contract edit
+
+1. **`only_with` against "left out". Before ENGINE-02 (wave 3).** The descriptor says a field with `only_with` is required unless it has a default. `radial.size` has `only_with: ellipse` and no default, and its note says that left out the gradient reaches the farthest corner. Read by the descriptor, every radial gradient needs a size, since `ellipse` is the default shape. `graph.background.gap` and `size` have the same clash with `defaults.graph`. Give the three a `left_out`, and let the descriptor say "unless it has a default or says left_out".
+2. **Tape and handwriting in three more places of faceplate.** 08-board sets the lane titles on tape, and `board-column-title` has `heading` and `markable` but not `label`. 01-home sets the session tile titles on tape, and a tile's title is not a part; galley's tile titles at 28 and 22 px need the same part with `heading`. The tape face is 23 px, and `step-title` takes display steps only, which start at 28 px. Add `label` to `board-column-title`, a part `session-tile-title` (text, label, heading), and `note_text` on `step-title`. Before ALTS-02 (wave 11).
+3. **kiln's backdrop against the readability rule. The definition before ENGINE-06 (wave 5), the call before THEME-01 (wave 14).** Measured again on `kiln-bg-dark.jpg`: at opacity 1 `foreground` is 3.70:1 and muted text 2.12:1 on the ember band. The largest opacity that passes the rule as written is 0.46 on the true extremes and 0.52 with 0.5 % of the pixels trimmed (light: 0.74 and 0.82). So the check holds kiln's dark mode at about half, and on the true extremes a little under the old cap. Define "the lightest and the darkest" with a trim, so noise in a picture does not decide. Correct the note that says kiln draws its smoke at full strength. For the pilot, either the picture is tuned (the bright band is its bottom tenth, behind the dock) or about half is accepted.
+4. **Still open from the first table, not claimed by this round:** the hero's second line and numeral (gap 11, ALTS-02), the `attention` state of `nav-item` (gap 14, NAV-03) and bored's edge kinds and states (gap 17, GRAPH-02).
