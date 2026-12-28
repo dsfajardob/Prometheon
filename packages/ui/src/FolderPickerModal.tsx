@@ -10,6 +10,7 @@ import { Button } from './Button';
 import { ErrorBanner } from './ErrorBanner';
 import { cn } from './classNames';
 import { getLocale, translate, useI18n } from './i18n';
+import { part } from './theming/part';
 
 export interface FolderPickerModalProps {
   readonly isOpen: boolean;
@@ -45,34 +46,34 @@ function buildBreadcrumbSegments(
 
   if (trimmed.startsWith('/')) {
     const segments: PathBreadcrumbSegment[] = [{ label: '/', path: '/' }];
-    const parts = trimmed.split('/').filter((part) => part.length > 0);
+    const parts = trimmed.split('/').filter((piece) => piece.length > 0);
     let current = '';
-    for (const part of parts) {
-      current = `${current}/${part}`;
-      segments.push({ label: part, path: current });
+    for (const piece of parts) {
+      current = `${current}/${piece}`;
+      segments.push({ label: piece, path: current });
     }
     return segments;
   }
 
   const separator = trimmed.includes('\\') ? '\\' : '/';
   const normalized = trimmed.replace(/[\\/]+$/, '');
-  const parts = normalized.split(/[\\/]/).filter((part) => part.length > 0);
+  const parts = normalized.split(/[\\/]/).filter((piece) => piece.length > 0);
   const segments: PathBreadcrumbSegment[] = [];
   let current = '';
   for (let idx = 0; idx < parts.length; idx += 1) {
-    const part = parts[idx];
-    if (part === undefined) {
+    const piece = parts[idx];
+    if (piece === undefined) {
       continue;
     }
-    if (idx === 0 && /^[A-Za-z]:$/.test(part)) {
-      current = `${part}${separator}`;
-      segments.push({ label: part, path: current });
+    if (idx === 0 && /^[A-Za-z]:$/.test(piece)) {
+      current = `${piece}${separator}`;
+      segments.push({ label: piece, path: current });
     } else if (current.endsWith(separator) || current.length === 0) {
-      current = `${current}${part}`;
-      segments.push({ label: part, path: current });
+      current = `${current}${piece}`;
+      segments.push({ label: piece, path: current });
     } else {
-      current = `${current}${separator}${part}`;
-      segments.push({ label: part, path: current });
+      current = `${current}${separator}${piece}`;
+      segments.push({ label: piece, path: current });
     }
   }
   return segments;
@@ -83,7 +84,7 @@ function deriveFolderBasename(folderPath: string): string {
   if (trimmed.length === 0) {
     return 'root';
   }
-  const parts = trimmed.split(/[\\/]/).filter((part) => part.length > 0);
+  const parts = trimmed.split(/[\\/]/).filter((piece) => piece.length > 0);
   const last = parts[parts.length - 1];
   return last !== undefined && last.length > 0 ? last : trimmed;
 }
@@ -390,6 +391,7 @@ function FolderPickerDialogContent(
 
   return (
     <div
+      {...part('scrim')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
       onClick={(event): void => {
         if (event.target === event.currentTarget) {
@@ -399,10 +401,12 @@ function FolderPickerDialogContent(
     >
       <div
         role="dialog"
+        {...part('dialog', { state: 'open' })}
         aria-modal="true"
         aria-label={title}
         data-testid="folder-picker-modal"
-        className="flex h-[560px] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
+        // `relative isolate`: a theme's decoration stays behind the panel's content (C8).
+        className="relative isolate flex h-[560px] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
       >
         <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -493,6 +497,7 @@ function FolderPickerDialogContent(
                     ) : null}
                     <button
                       type="button"
+                      {...part('link')}
                       disabled={isLoading}
                       onClick={(): void => {
                         void loadDirectory(segment.path, includeHidden);
@@ -517,6 +522,7 @@ function FolderPickerDialogContent(
           >
             <input
               type="text"
+              {...part('field', { size: 'md' })}
               data-testid="folder-picker-path-input"
               aria-label={t('ui.folder.path')}
               value={pathInput}
@@ -549,6 +555,7 @@ function FolderPickerDialogContent(
                   <button
                     key={shortcut.path}
                     type="button"
+                    {...part('row', { state: { current: isActive } })}
                     disabled={isLoading}
                     onClick={(): void => {
                       void loadDirectory(shortcut.path, includeHidden);
@@ -584,6 +591,7 @@ function FolderPickerDialogContent(
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
               <input
                 type="text"
+                {...part('field', { size: 'sm' })}
                 data-testid="folder-picker-filter"
                 aria-label={t('ui.folder.filter')}
                 value={filterQuery}
@@ -597,6 +605,7 @@ function FolderPickerDialogContent(
               <label className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground select-none">
                 <input
                   type="checkbox"
+                  {...part('checkbox')}
                   data-testid="folder-picker-show-hidden"
                   checked={includeHidden}
                   onChange={handleShowHiddenChange}
@@ -629,6 +638,7 @@ function FolderPickerDialogContent(
               <div className="flex items-center gap-2 border-b border-border bg-muted/60 px-3 py-2">
                 <input
                   type="text"
+                  {...part('field', { size: 'sm' })}
                   data-testid="folder-picker-new-folder-input"
                   aria-label={t('ui.folder.newFolderName')}
                   value={newFolderName}
@@ -690,6 +700,7 @@ function FolderPickerDialogContent(
                       <li key={entry.path}>
                         <div
                           role="button"
+                          {...part('row', { state: { selected: isSelected } })}
                           tabIndex={0}
                           aria-pressed={isSelected}
                           onClick={(): void => {
@@ -736,12 +747,12 @@ function FolderPickerDialogContent(
                               {entry.name}
                             </span>
                             {hasGitBranch ? (
-                              <span className="inline-flex shrink-0 items-center rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] text-secondary-foreground">
+                              <span {...part('pill', { tone: 'neutral' })} className="inline-flex shrink-0 items-center rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] text-secondary-foreground">
                                 {entry.git_branch}
                               </span>
                             ) : null}
                             {!entry.is_writable_on_disk ? (
-                              <span className="inline-flex shrink-0 items-center rounded-sm border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-[10px] text-status-warning">
+                              <span {...part('pill', { tone: 'warning' })} className="inline-flex shrink-0 items-center rounded-sm border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-[10px] text-status-warning">
                                 {t('ui.folder.readOnly')}
                               </span>
                             ) : null}
@@ -749,6 +760,7 @@ function FolderPickerDialogContent(
 
                           <button
                             type="button"
+                            {...part('button', { variant: 'ghost' })}
                             data-testid={`folder-picker-enter-${entry.name}`}
                             aria-label={t('ui.folder.open', { name: entry.name })}
                             title={t('ui.folder.open', { name: entry.name })}

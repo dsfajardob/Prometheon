@@ -1,20 +1,23 @@
 import { useContext } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { cn } from '../classNames';
+import { part } from '../theming/part';
 import type { DialogSectionProps } from './Dialog';
-import { Popover, PopoverContent, PopoverContext, PopoverTrigger } from './Popover';
+import { Popover, PopoverContext, PopoverSurface, PopoverTrigger } from './Popover';
 import type { PopoverContentProps, PopoverProps, PopoverTriggerProps } from './Popover';
 
 export const DropdownMenu: (props: PopoverProps) => ReactElement = Popover;
 export const DropdownMenuTrigger: (props: PopoverTriggerProps) => ReactElement =
   PopoverTrigger;
 
+/** The part `menu`, open; nothing while closed. */
 export function DropdownMenuContent(
   props: PopoverContentProps,
 ): ReactElement | null {
   return (
-    <PopoverContent
+    <PopoverSurface
       {...props}
+      surface="menu"
       className={cn('p-1', props.className)}
     />
   );
@@ -42,7 +45,13 @@ export function DropdownMenuLabel(props: DialogSectionProps): ReactElement {
 }
 
 export function DropdownMenuSeparator(): ReactElement {
-  return <div role="separator" className="my-1 h-px bg-border" />;
+  return (
+    <div
+      role="separator"
+      {...part('separator', { variant: 'horizontal' })}
+      className="my-1 h-px bg-border"
+    />
+  );
 }
 
 export interface DropdownMenuItemProps {
@@ -69,6 +78,7 @@ export function DropdownMenuItem(props: DropdownMenuItemProps): ReactElement {
     <button
       type="button"
       role="menuitem"
+      {...part('menu-item', { tone: destructive ? 'danger' : 'neutral' })}
       disabled={disabled}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       onClick={(): void => {
@@ -112,6 +122,7 @@ function ActionMenuTrigger(props: {
   return (
     <button
       type="button"
+      {...part('button', { variant: 'ghost', size: 'icon-sm' })}
       aria-haspopup="menu"
       aria-expanded={open}
       aria-label={props.ariaLabel}
@@ -155,14 +166,15 @@ export function ActionMenu(props: ActionMenuProps): ReactElement {
         ariaLabel={ariaLabel}
         {...(testId !== undefined ? { testId } : {})}
       />
-      <PopoverContent
+      <PopoverSurface
+        surface="menu"
         align={align}
         {...(contentTestId !== undefined ? { testId: contentTestId } : {})}
       >
         <div role="menu" className="flex flex-col gap-0.5">
           {children}
         </div>
-      </PopoverContent>
+      </PopoverSurface>
     </Popover>
   );
 }

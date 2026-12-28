@@ -3,6 +3,8 @@ import type { ErrorInfo, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
 import { getLocale, translate, useI18n } from './i18n';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from './ShadcnLayout';
+import { Protected } from './theming/Protected';
+import { part } from './theming/part';
 
 export interface ErrorStateProps {
   /** One sentence; a failed load says what did not load. */
@@ -16,23 +18,30 @@ export interface ErrorStateProps {
   readonly testId?: string | undefined;
 }
 
-/** A failed load: one sentence and Try again, the only primary action. */
+/**
+ * A failed load: one sentence and Try again, the only primary action. Guarded (§4.3), and so is the
+ * crash screen of `ErrorBoundary`, which is one. `Empty` is a component, so the mark is a box-less
+ * wrapper: free of layout where these stand (the flex column of the page, a block region, a panel),
+ * not in a `space-y-*` or `divide-y` parent.
+ */
 export function ErrorState(props: ErrorStateProps): ReactElement {
   const { t } = useI18n();
   const { title = t('ui.error.didNotLoad'), onRetry, actions, page = false, children, testId } = props;
   return (
-    <Empty testId={testId ?? 'error-state'}>
-      <EmptyHeader>
-        {page ? <h1 className="text-sm font-semibold tracking-tight text-foreground">{title}</h1> : <EmptyTitle>{title}</EmptyTitle>}
-      </EmptyHeader>
-      <EmptyContent>
-        <Button variant="primary" size="sm" onClick={onRetry}>
-          {t('ui.error.tryAgain')}
-        </Button>
-        {actions}
-      </EmptyContent>
-      {children}
-    </Empty>
+    <Protected level="guarded" as="div">
+      <Empty testId={testId ?? 'error-state'}>
+        <EmptyHeader>
+          {page ? <h1 className="text-sm font-semibold tracking-tight text-foreground">{title}</h1> : <EmptyTitle>{title}</EmptyTitle>}
+        </EmptyHeader>
+        <EmptyContent>
+          <Button variant="primary" size="sm" onClick={onRetry}>
+            {t('ui.error.tryAgain')}
+          </Button>
+          {actions}
+        </EmptyContent>
+        {children}
+      </Empty>
+    </Protected>
   );
 }
 
@@ -115,7 +124,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       >
         <details className="w-full max-w-lg text-left text-xs text-muted-foreground">
           <summary className="cursor-pointer">{translate(locale, 'ui.error.details')}</summary>
-          <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground">
+          <pre {...part('code')} className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground">
             {details}
           </pre>
           <Button

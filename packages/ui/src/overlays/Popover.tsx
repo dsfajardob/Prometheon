@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Context, ReactElement, ReactNode, RefObject } from 'react';
 import { cn } from '../classNames';
+import { part } from '../theming/part';
 
 /** Shared with `DropdownMenu.tsx`; not part of the package API. */
 export interface PopoverContextValue {
@@ -99,11 +100,26 @@ function getPopoverTriggerVariantClass(variant: PopoverTriggerVariant): string {
   }
 }
 
+/** The button size each trigger variant is drawn at: `secondary` is 32px tall, `ghost` 28px. */
+function getPopoverTriggerSize(variant: PopoverTriggerVariant): 'md' | 'sm' {
+  switch (variant) {
+    case 'secondary':
+      return 'md';
+    case 'ghost':
+      return 'sm';
+    default:
+      return variant satisfies never;
+  }
+}
+
+/** A button of its variant; it says whether its popover is open with `aria-expanded`. */
 export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
   const ctx = useContext(PopoverContext);
+  const variant = props.variant ?? 'secondary';
   return (
     <button
       type="button"
+      {...part('button', { variant, size: getPopoverTriggerSize(variant) })}
       aria-expanded={ctx?.open ?? false}
       {...(props.ariaLabel !== undefined
         ? { 'aria-label': props.ariaLabel }
@@ -114,7 +130,7 @@ export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
       }}
       className={cn(
         'inline-flex items-center gap-1.5 rounded-md border border-transparent text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
-        getPopoverTriggerVariantClass(props.variant ?? 'secondary'),
+        getPopoverTriggerVariantClass(variant),
         props.className,
       )}
     >
@@ -130,16 +146,21 @@ export interface PopoverContentProps {
   readonly children: ReactNode;
 }
 
-export function PopoverContent(
-  props: PopoverContentProps,
+/**
+ * Shared with `DropdownMenu.tsx`; not part of the package API. The open box of a popover, as the
+ * part `popover` or, for a menu, `menu`, open. Nothing is drawn while closed.
+ */
+export function PopoverSurface(
+  props: PopoverContentProps & { readonly surface: 'popover' | 'menu' },
 ): ReactElement | null {
   const ctx = useContext(PopoverContext);
   if (ctx === null || !ctx.open) {
     return null;
   }
-  const { align = 'start', className, testId, children } = props;
+  const { surface, align = 'start', className, testId, children } = props;
   return (
     <div
+      {...part(surface, { state: 'open' })}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
         'absolute top-full z-40 mt-1.5 min-w-48 rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-pop',
@@ -150,4 +171,10 @@ export function PopoverContent(
       {children}
     </div>
   );
+}
+
+export function PopoverContent(
+  props: PopoverContentProps,
+): ReactElement | null {
+  return <PopoverSurface {...props} surface="popover" />;
 }

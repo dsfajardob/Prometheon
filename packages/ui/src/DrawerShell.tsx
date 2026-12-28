@@ -4,6 +4,7 @@ import { Button } from './Button';
 import { useI18n } from './i18n';
 import { cn, isDialogOpen, isEditableElementFocused } from './classNames';
 import { trapTab, useFocusReturn } from './focusTrap';
+import { part } from './theming/part';
 
 export interface DrawerShellProps {
   readonly title: string;
@@ -160,8 +161,10 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
   );
 
   return (
+    // The part `drawer`, open (it is drawn only while open), docked beside the page or over it.
     <aside
       ref={panelRef}
+      {...part('drawer', { variant: overlay ? 'overlay' : 'inline', state: 'open' })}
       {...(overlay
         ? {
             tabIndex: -1,

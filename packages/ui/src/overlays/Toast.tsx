@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
+import type { ThemePartTone } from '@prometheon/contracts';
 import { Button } from '../Button';
 import { cn } from '../classNames';
 import { useI18n } from '../i18n';
+import { part } from '../theming/part';
 
 export type ToastTone = 'info' | 'success' | 'warning' | 'error';
 
@@ -133,6 +135,20 @@ function getToastsSnapshot(): readonly ToastEntry[] {
   return toastQueue;
 }
 
+/** The tone of the part `toast`: an error toast is the tone `danger`. */
+function toastPartTone(tone: ToastTone): ThemePartTone<'toast'> {
+  switch (tone) {
+    case 'info':
+    case 'success':
+    case 'warning':
+      return tone;
+    case 'error':
+      return 'danger';
+    default:
+      return tone satisfies never;
+  }
+}
+
 export function Toaster(): ReactElement | null {
   const entries = useSyncExternalStore(
     subscribeToasts,
@@ -164,8 +180,10 @@ export function Toaster(): ReactElement | null {
           <div
             key={entry.id}
             role="status"
+            {...part('toast', { tone: toastPartTone(entry.tone) })}
             data-testid={`toast-item-${entry.id}`}
-            className="pointer-events-auto flex items-start justify-between gap-3 rounded-lg border border-border bg-popover/95 px-3.5 py-2.5 text-popover-foreground shadow-pop backdrop-blur-md"
+            // `relative isolate`: a theme's decoration stays behind the toast's content (C8).
+            className="pointer-events-auto relative isolate flex items-start justify-between gap-3 rounded-lg border border-border bg-popover/95 px-3.5 py-2.5 text-popover-foreground shadow-pop backdrop-blur-md"
           >
             <div className="flex min-w-0 flex-1 items-start gap-2">
               <span

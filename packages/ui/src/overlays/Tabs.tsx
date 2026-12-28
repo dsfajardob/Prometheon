@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { cn } from '../classNames';
+import { part } from '../theming/part';
 
 interface TabsContextValue {
   readonly baseId: string;
@@ -103,6 +104,7 @@ export function TabsList(props: TabsListProps): ReactElement {
     <div
       ref={listRef}
       role="tablist"
+      {...part('tabs')}
       onKeyDown={handleKeyDown}
       {...(props.ariaLabel !== undefined
         ? { 'aria-label': props.ariaLabel }
@@ -138,6 +140,7 @@ export function TabsTrigger(props: TabsTriggerProps): ReactElement {
       id={tabId}
       type="button"
       role="tab"
+      {...part('tab')}
       disabled={disabled}
       aria-selected={selected}
       aria-controls={panelId}
