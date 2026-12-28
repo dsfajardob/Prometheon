@@ -1145,6 +1145,7 @@ export const THEME_PROTECTED_FILES: Readonly<Record<string, ThemeProtectedLevel>
   'packages/canvas/src/settings/PluginUpdateDialog.tsx': 'locked',
   'packages/canvas/src/settings/PluginsSection.tsx': 'locked',
   'packages/canvas/src/trust/ExecutionDisclaimerPanel.tsx': 'locked',
+  'packages/canvas/src/settings/SafeThemeBanner.tsx': 'locked',
   'packages/ui/src/overlays/Dialog.tsx': 'guarded',
   'packages/canvas/src/settings/DeleteImpactDialog.tsx': 'guarded',
   'packages/canvas/src/settings/ProjectRecordsChoice.tsx': 'guarded',

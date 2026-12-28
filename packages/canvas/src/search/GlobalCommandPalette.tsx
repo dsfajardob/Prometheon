@@ -46,6 +46,8 @@ export interface GlobalCommandPaletteProps {
   readonly onOpenHit: (hit: SearchHit) => void;
   /** Switches the app's language and saves it as `locale.language`; without it the language only switches. */
   readonly onSetLanguage?: ((next: Locale) => void) | undefined;
+  /** Switches to the safe (built-in) theme at once without changing settings (§4.5). */
+  readonly onEnterSafeTheme?: (() => void) | undefined;
   /** Templates, harness screens and the like: listed once a word they hold is typed. */
   readonly entries?: readonly PaletteEntry[] | undefined;
 }
@@ -145,6 +147,15 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
             <CommandItem keywords={['Theme', 'dark', 'light', 'appearance', 'mode']} testId="palette-toggle-theme" onSelect={done(() => { theme.setPreference(nextTheme); })}>
               {t(nextTheme === 'dark' ? 'palette.darkTheme' : 'palette.lightTheme')}
             </CommandItem>
+            {props.onEnterSafeTheme !== undefined ? (
+              <CommandItem
+                keywords={[t('themes.safe.command'), 'safe', 'theme', 'built-in', 'base', 'reset', 'appearance']}
+                testId="palette-safe-theme"
+                onSelect={done(props.onEnterSafeTheme)}
+              >
+                {t('themes.safe.command')}
+              </CommandItem>
+            ) : null}
             <CommandItem
               keywords={['Language', 'Idioma', 'English', 'Español', 'Spanish', 'inglés', 'español']} testId={`palette-language-${otherLocale}`}
               onSelect={done(() => { (props.onSetLanguage ?? setLocale)(otherLocale); })}

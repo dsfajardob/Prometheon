@@ -25,6 +25,8 @@ import { PluginTrustReview } from './settings/PluginTrustReview';
 import { PluginUpdateBody } from './settings/PluginUpdateDialog';
 import { PluginsSectionView } from './settings/PluginsSection';
 import { RecordsChoice, RecordsGoneList } from './settings/ProjectRecordsChoice';
+import { SafeThemeBanner } from './settings/SafeThemeBanner';
+import { useSafeThemeStore } from './settings/themeRuntimeHost';
 import { ExecutionDisclaimerDialog, ExecutionDisclaimerPanel } from './trust/ExecutionDisclaimerPanel';
 
 /**
@@ -46,7 +48,10 @@ function keep<S>(store: { readonly getState: () => S; readonly setState: (state:
   const first = store.getState();
   return () => { store.setState(first, true); };
 }
-const RESETS = [keep(useConnectionStore), keep(useDisclaimerStore), keep(usePluginsStore), keep(useQuestionStore), keep(useRunTelemetryStore), keep(useSessionStore)];
+const RESETS = [
+  keep(useConnectionStore), keep(useDisclaimerStore), keep(usePluginsStore), keep(useQuestionStore),
+  keep(useRunTelemetryStore), keep(useSafeThemeStore), keep(useSessionStore),
+];
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -189,6 +194,9 @@ const SHOWINGS: Readonly<Record<string, readonly Showing[]>> = {
     { name: 'the dialog, unread', marksItself: false, show: () => showDisclaimerDialog({ view: null, loadError: 'refused' }) },
     { name: 'the dialog, to accept', marksItself: false, show: () => showDisclaimerDialog({ view: disclaimer({ status: 'outdated_version', accepted_version: 1, current_version: 2 }), loadError: null }) },
     { name: 'the dialog, accepted', marksItself: false, show: () => showDisclaimerDialog({ view: disclaimer({ status: 'accepted' }), loadError: null }) },
+  ],
+  'packages/canvas/src/settings/SafeThemeBanner.tsx': [
+    { name: 'safe theme active', show: () => { useSafeThemeStore.setState({ active: true }); render(<SafeThemeBanner />); return screen.getByTestId('safe-theme-banner'); } },
   ],
   'packages/canvas/src/settings/DeleteImpactDialog.tsx': [
     { name: 'describing the delete', marksItself: false, show: () => { render(<DeleteImpactDialog target={{ kind: 'flow', id: 'f1', name: 'Draft', permanent: true }} client={null} onCancel={vi.fn()} onConfirm={vi.fn(() => Promise.resolve())} />); return screen.getByTestId('delete-impact-dialog'); } },

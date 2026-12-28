@@ -1,14 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, EffectivePreferences } from '@prometheon/contracts';
-import { useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
-import { THEME_STORAGE_KEY, getStoredThemePreference, setThemePreference } from '@prometheon/ui';
+import { BUILTIN_THEME_ID } from '@prometheon/contracts';
+import type { AppSettings, CompiledThemePack, EffectivePreferences, InstalledThemePack, ThemesListResponse } from '@prometheon/contracts';
+import { ThemesApiError, useAppSettingsStore, useNavigationStore, useThemePackStore } from '@prometheon/domain';
+import type { ThemesApiClient } from '@prometheon/domain';
+import {
+  ACTIVE_THEME_STYLE_ID,
+  THEME_STORAGE_KEY,
+  clearActiveThemePack,
+  clearStoredEffectsProbe,
+  getActiveThemePack,
+  getStoredThemePreference,
+  setEffectsLevel,
+  setThemePreference,
+} from '@prometheon/ui';
 import {
   formatClockTime,
   formatDateTimeStamp,
   setDateTimeFormat,
 } from '../session/sessionFormatters';
 import type { DateTimeFormat } from '../session/sessionFormatters';
-import { PREFS_STORAGE_KEY, motionDuration, readPrefsCopy, startApplyingSettings } from './applySettings';
+import { PREFS_STORAGE_KEY, THEME_PACK_STORAGE_KEY, motionDuration, readPrefsCopy, startApplyingSettings } from './applySettings';
+import { readThemePackCopy, useSafeThemeStore, writeThemePackCopy } from './themeRuntimeHost';
 
 /** RFC 7396 merge patch, as the daemon applies it: objects merge key by key, null removes a key. */
 function mergePatch(target: unknown, patch: unknown): unknown {
@@ -46,15 +58,22 @@ let stop: (() => void) | null = null;
 
 beforeEach(() => {
   localStorage.clear();
+  clearStoredEffectsProbe();
+  clearActiveThemePack();
+  setEffectsLevel('full');
   setThemePreference('light');
+  useSafeThemeStore.setState({ active: false });
   useNavigationStore.getState().resetNavigation();
   useAppSettingsStore.setState({ settings: {}, effective: null, projectEffective: {} });
+  useThemePackStore.setState({ list: null, listError: null, preview: null, previewing: false, failure: null, active: null, activeFailure: null });
 });
 
 afterEach(() => {
   stop?.();
   stop = null;
+  clearActiveThemePack();
   setDateTimeFormat({ hourCycle: 'h24', dateStyle: 'day_month_year' });
+  window.history.replaceState(null, '', '/');
 });
 
 describe('startApplyingSettings', () => {
@@ -266,5 +285,157 @@ describe('date and time format', () => {
     expect(formatClockTime(ms)).toBe(clock);
     expect(formatClockTime(ms, false)).toBe(tick);
     expect(formatDateTimeStamp(null)).toBe('—');
+  });
+});
+
+function makeCompiledPack(overrides: Partial<CompiledThemePack> = {}): CompiledThemePack {
+  return {
+    id: 'kiln',
+    version: '1.0.0',
+    modes: ['light', 'dark'],
+    compiled_hash: 'hash_v1',
+    stylesheet: '@layer pm-pack { :root[data-theme-pack="kiln"] { --primary: oklch(0.6 0.2 30); } }',
+    assets: [{ id: 'mono', hash: 'abc123', media_type: 'font/woff2', path: '/api/themes/kiln/assets/abc123.woff2' }],
+    preload_fonts: ['mono'],
+    runtime: { slots: { 'nav.model': 'dock' } },
+    ...overrides,
+  };
+}
+
+function makeInstalledPack(pack: CompiledThemePack, overrides: Partial<InstalledThemePack> = {}): InstalledThemePack {
+  return {
+    manifest: {
+      schema_version: 1, id: pack.id, name: 'Kiln', version: pack.version, author: 'Prometheon',
+      core: { min: '0.1.0' }, contract: 1, modes: pack.modes, theme: 'theme.json', touches: ['tokens'],
+    },
+    compatibility: { status: 'compatible' },
+    report: { applied: [{ layer: 'tokens', applied: 1 }], unknown: 0, unknown_names: [], aliased: 0, aliases: [], contrast: [], assets: [] },
+    record: { installed_at_utc_ms: 1, confirmed_notice_hash: 'nh', content_hash: 'ch', origin: 'bundled' },
+    compiled_hash: pack.compiled_hash,
+    ...overrides,
+  };
+}
+
+function fakeThemesClient(initial: CompiledThemePack | null) {
+  let current: CompiledThemePack | null = initial;
+  let installedOverride: Partial<InstalledThemePack> = {};
+  const client: ThemesApiClient & { setCurrent: (next: CompiledThemePack | null, extra?: Partial<InstalledThemePack>) => void } = {
+    setCurrent: (next, extra = {}) => { current = next; installedOverride = extra; },
+    list: vi.fn(async (): Promise<ThemesListResponse> => ({
+      core_version: '0.1.0', contract_version: 1,
+      builtin: { id: BUILTIN_THEME_ID, name: 'Base', modes: ['light', 'dark'] },
+      installed: current === null ? [] : [makeInstalledPack(current, installedOverride)],
+    })),
+    preview: vi.fn(),
+    install: vi.fn(),
+    get: vi.fn(async (id: string) => {
+      if (current === null || current.id !== id) {
+        throw new ThemesApiError(404, 'Not installed', [], { code: 'not_installed', id });
+      }
+      return makeInstalledPack(current, installedOverride);
+    }),
+    compiled: vi.fn(async (id: string) => {
+      if (current === null || current.id !== id) {
+        throw new ThemesApiError(404, 'Not installed', [], { code: 'not_installed', id });
+      }
+      return current;
+    }),
+    setRawCss: vi.fn(),
+    remove: vi.fn(async () => { current = null; }),
+    address: (path: string) => (path.startsWith('/api/themes/') ? `http://127.0.0.1:8421${path}` : null),
+  };
+  return client;
+}
+
+describe('theme pack and effects lifecycle (APPEARANCE-01)', () => {
+  it('hydrates from the first-paint copy at once, syncs the default pack on fresh install, and strips raw_css_path from storage', async () => {
+    const packWithRaw = makeCompiledPack({ raw_css_path: '/api/themes/kiln/raw/r1.css' });
+    const themes = fakeThemesClient(packWithRaw);
+    const settings = fakeClient({}, { appearance: { theme_pack: 'kiln', effects: 'reduced' } });
+    stop = startApplyingSettings(settings, themes);
+    await useAppSettingsStore.getState().load(settings);
+
+    await vi.waitFor(() => expect(getActiveThemePack()?.compiled_hash).toBe('hash_v1'));
+    expect(document.documentElement.dataset['themePack']).toBe('kiln');
+    expect(document.documentElement.dataset['effects']).toBe('reduced');
+    expect(readPrefsCopy().effects).toBe('reduced');
+    expect(document.getElementById(ACTIVE_THEME_STYLE_ID)?.textContent).toContain('--primary');
+    expect(document.head.querySelector('link[data-theme-preload="kiln"]')?.getAttribute('href')).toBe('http://127.0.0.1:8421/api/themes/kiln/assets/abc123.woff2');
+
+    // First-paint copy is saved and NEVER stores raw_css_path.
+    const rawSaved = localStorage.getItem(THEME_PACK_STORAGE_KEY);
+    expect(rawSaved).toBeTruthy();
+    expect(rawSaved).not.toContain('raw_css_path');
+    expect(readThemePackCopy()?.id).toBe('kiln');
+  });
+
+  it('maps BUILTIN_THEME_ID ("base") to null without calling GET /api/themes/base (PACK-04 #10)', async () => {
+    const cached = makeCompiledPack();
+    writeThemePackCopy(cached);
+    const themes = fakeThemesClient(cached);
+    const settings = fakeClient({ appearance: { theme_pack: BUILTIN_THEME_ID } }, { appearance: { theme_pack: BUILTIN_THEME_ID } });
+    stop = startApplyingSettings(settings, themes);
+    expect(document.documentElement.dataset['themePack']).toBe('kiln');
+
+    await useAppSettingsStore.getState().load(settings);
+    await vi.waitFor(() => expect(getActiveThemePack()).toBeNull());
+    expect(themes.get).not.toHaveBeenCalled();
+    expect(document.documentElement.dataset['themePack']).toBeUndefined();
+    expect(document.getElementById(ACTIVE_THEME_STYLE_ID)).toBeNull();
+    expect(localStorage.getItem(THEME_PACK_STORAGE_KEY)).toBeNull();
+    expect(useThemePackStore.getState().activeFailure).toBeNull();
+  });
+
+  it('checks the active pack hash on window focus, updates on reinstall, and clears when removed outside the app', async () => {
+    const v1 = makeCompiledPack({ compiled_hash: 'hash_v1' });
+    writeThemePackCopy(v1);
+    const themes = fakeThemesClient(v1);
+    const settings = fakeClient({ appearance: { theme_pack: 'kiln' } }, { appearance: { theme_pack: 'kiln' } });
+    stop = startApplyingSettings(settings, themes);
+    await useAppSettingsStore.getState().load(settings);
+    await vi.waitFor(() => expect(themes.get).toHaveBeenCalledTimes(1));
+    // Hash already matches the hydrated boot copy, so /compiled was not fetched redundantly.
+    expect(themes.compiled).not.toHaveBeenCalled();
+
+    // Outside reinstall changes compiled_hash -> focus triggers fetch and rewrites copy & style.
+    const v2 = makeCompiledPack({
+      compiled_hash: 'hash_v2',
+      stylesheet: '@layer pm-pack { :root[data-theme-pack="kiln"] { --primary: oklch(0.7 0.25 40); } }',
+    });
+    themes.setCurrent(v2);
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(getActiveThemePack()?.compiled_hash).toBe('hash_v2'));
+    expect(themes.compiled).toHaveBeenCalledTimes(1);
+    expect(document.getElementById(ACTIVE_THEME_STYLE_ID)?.textContent).toContain('oklch(0.7 0.25 40)');
+    expect(readThemePackCopy()?.compiled_hash).toBe('hash_v2');
+
+    // Pack removed outside the app -> focus clears the stylesheet and first-paint copy.
+    themes.setCurrent(null);
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(getActiveThemePack()).toBeNull());
+    expect(document.documentElement.dataset['themePack']).toBeUndefined();
+    expect(document.getElementById(ACTIVE_THEME_STYLE_ID)).toBeNull();
+    expect(localStorage.getItem(THEME_PACK_STORAGE_KEY)).toBeNull();
+  });
+
+  it('lets a one-mode pack decide the resolved mode while leaving the saved mode preference untouched', async () => {
+    setThemePreference('light');
+    const darkOnly = makeCompiledPack({ id: 'night', modes: ['dark'], compiled_hash: 'h_night' });
+    const themes = fakeThemesClient(darkOnly);
+    const settings = fakeClient({ appearance: { theme: 'light', theme_pack: 'night' } }, { appearance: { theme: 'light', theme_pack: 'night' } });
+    stop = startApplyingSettings(settings, themes);
+    await useAppSettingsStore.getState().load(settings);
+
+    await vi.waitFor(() => expect(getActiveThemePack()?.id).toBe('night'));
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.dataset['theme']).toBe('dark');
+    expect(getStoredThemePreference()).toBe('light');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+
+    // Switching back to base restores the saved light mode.
+    await useAppSettingsStore.getState().patch(settings, { appearance: { theme_pack: BUILTIN_THEME_ID } });
+    await vi.waitFor(() => expect(getActiveThemePack()).toBeNull());
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.dataset['theme']).toBe('light');
   });
 });

@@ -19,6 +19,7 @@ export interface AppShortcutHandlers {
   readonly onShortcuts: () => void;
   readonly onSidebar: () => void;
   readonly onGo: (page: AppPage) => void;
+  readonly onSafeTheme?: (() => void) | undefined;
 }
 
 /**
@@ -37,7 +38,7 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
     };
     const onKey = (event: KeyboardEvent): void => {
       const result = resolveShortcut({
-        key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey,
+        key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey,
         editable: isEditableElementFocused(event.target),
         dialogOpen: isDialogOpen(),
       }, pendingGo, singleKeyShortcutsEnabled());
@@ -52,6 +53,10 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
         case 'palette': h.onPalette(); return;
         case 'shortcuts': h.onShortcuts(); return;
         case 'sidebar': h.onSidebar(); return;
+        case 'safe-theme':
+          event.stopPropagation();
+          h.onSafeTheme?.();
+          return;
         case 'go':
           event.stopPropagation();
           h.onGo(action.page);
