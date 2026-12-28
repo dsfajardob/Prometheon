@@ -9,7 +9,13 @@ export {
   useArmedConfirm,
   useProtectedLevel,
 } from './Protected';
-export type { ArmedConfirm, ProtectedProps } from './Protected';
+export type {
+  ArmedConfirm,
+  ConfirmOnScreen,
+  ProtectedOnChildProps,
+  ProtectedProps,
+  ProtectedWrapperProps,
+} from './Protected';
 
 export { Icon } from './Icon';
 export type { IconProps } from './Icon';

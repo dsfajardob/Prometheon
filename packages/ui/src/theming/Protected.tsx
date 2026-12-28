@@ -1,4 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  cloneElement,
+  createContext,
+  isValidElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { THEME_GUARDED_ANCHORS, THEME_GUARDED_SLOTS } from '@prometheon/contracts';
 import type {
@@ -17,7 +26,7 @@ function stricter(
   return outer === 'locked' || inner === 'locked' ? 'locked' : 'guarded';
 }
 
-export interface ProtectedProps {
+interface ProtectedLevelProps {
   /**
    * `locked`: always the built-in theme in the current mode (the third-party notices, the run
    * disclaimer, the theme's own keep-or-revert bar). `guarded`: the theme's colors and radius,
@@ -25,29 +34,78 @@ export interface ProtectedProps {
    * confirmations, errors, human decisions, state strips).
    */
   readonly level: ThemeProtectedLevel;
+}
+
+/** The default: no element of its own. `data-protected` goes on the one child. */
+export interface ProtectedOnChildProps extends ProtectedLevelProps {
+  readonly as?: undefined;
+  readonly className?: undefined;
   /**
-   * The element that carries `data-protected`. It draws no box of its own (`display: contents`),
-   * so wrapping a surface changes no layout. Use `span` inside phrasing content.
+   * The surface's own root, a DOM element (`<div role="alert" …>`, `<section …>`). It stays where
+   * it is in the page, so its margins, its place in a `space-y-*` or `divide-y` parent and its
+   * ref are untouched. Another `<Protected>` is accepted too. A component or a fragment is
+   * refused, because nothing makes it pass `data-protected` on to the page.
    */
-  readonly as?: 'div' | 'span' | undefined;
-  readonly children: ReactNode;
+  readonly children: ReactElement<{ readonly 'data-protected'?: ThemeProtectedLevel }>;
+}
+
+/**
+ * The opt-in: an element of its own around the surface, for a surface that is a component or a
+ * fragment. With a `className` it is a real box the caller lays out. Without one it draws no box
+ * (`display: contents`), which is free of layout only where its parent places children by `gap`
+ * (flex or grid), as a fixed overlay, or as the only child. It is not free in a `space-y-*` or
+ * `divide-y` parent: the parent's margin or line lands on the box-less wrapper and is lost. Put it
+ * inside a dialog's open gate, never around a component that renders nothing while closed, which
+ * would leave an empty element behind as the parent's last child.
+ */
+export interface ProtectedWrapperProps extends ProtectedLevelProps {
+  readonly as: 'div' | 'span' | 'section';
+  readonly className?: string | undefined;
+  readonly children?: ReactNode;
+}
+
+export type ProtectedProps = ProtectedOnChildProps | ProtectedWrapperProps;
+
+function marked(props: ProtectedProps, level: ThemeProtectedLevel): ReactElement {
+  if (props.as !== undefined) {
+    const Element = props.as;
+    return (
+      <Element data-protected={level} className={props.className ?? 'contents'}>
+        {props.children}
+      </Element>
+    );
+  }
+  const child: unknown = props.children;
+  if (!isValidElement<{ readonly 'data-protected'?: ThemeProtectedLevel }>(child)) {
+    throw new Error('<Protected> takes one element as its child, or `as` for a wrapper.');
+  }
+  if (child.type === Protected) {
+    return child; // it marks its own child, at the stricter level it reads from this one
+  }
+  if (typeof child.type !== 'string') {
+    throw new Error(
+      '<Protected> marks its child, which must be a DOM element: a component or a fragment may drop data-protected. Put <Protected> on the element inside it, or pass `as` for a wrapper.',
+    );
+  }
+  return cloneElement(child, { 'data-protected': level });
 }
 
 /**
  * Marks a trust or decision surface (C10, D-099). The compiled rules of every theme leave the
  * subtree out; the built-in stylesheet sets the tokens again on a locked one and the fonts again
  * on a guarded one. Nested inside another protected surface it takes the stricter level.
+ *
+ * ```tsx
+ * <Protected level="guarded">
+ *   <div role="alert" className="rounded-lg border …">…</div>
+ * </Protected>
+ * ```
  */
 export function Protected(props: ProtectedProps): ReactElement {
   const outer = useContext(ProtectedLevelContext);
   const level = stricter(outer, props.level);
-  const Element = props.as ?? 'div';
   return (
-    <ProtectedLevelContext.Provider value={level}>
-      <Element data-protected={level} className="contents">
-        {props.children}
-      </Element>
-    </ProtectedLevelContext.Provider>
+    <ProtectedLevelContext.Provider value={level}>{marked(props, level)}</ProtectedLevelContext.Provider>
   );
 }
 
@@ -94,16 +152,23 @@ export function anchorFollowsTheme(
   }
 }
 
-/** How long a locked surface's confirming button ignores clicks and keys after it opens. */
+/** How long a locked surface's confirming control ignores activation once it is on screen. */
 export const ARMED_CONFIRM_DELAY_MS: number = 800;
 
+/**
+ * Whether the confirming control is on screen: `false` or `null` while it is not, any other value
+ * while it is. A change of value starts the count again, so a key (the id or hash of what the
+ * control confirms) also makes a new subject wait.
+ */
+export type ConfirmOnScreen = boolean | string | number | null;
+
 export interface ArmedConfirm {
-  /** False for the first `ARMED_CONFIRM_DELAY_MS` after the surface opened. */
+  /** False until the control has been on screen for `ARMED_CONFIRM_DELAY_MS`. */
   readonly armed: boolean;
   /**
-   * Wraps the confirming action (a click, a key or a submit handler). Until the button is armed a
-   * call does nothing and its event's default action is prevented, so a click that was already on
-   * its way when the dialog appeared confirms nothing.
+   * Wraps the confirming action (a click, submit or key handler). Until the control is armed an
+   * activation does nothing and its default action is prevented: a click, a submit, and the keys
+   * Enter and Space. Any other key (Tab, Escape, typing) reaches the action as usual.
    */
   readonly guard: <A extends readonly unknown[]>(
     action: (...args: A) => void,
@@ -123,46 +188,66 @@ function isCancelable(value: unknown): value is Cancelable {
   );
 }
 
+/** The keys that press a focused button. */
+const ACTIVATION_KEYS: ReadonlySet<string> = new Set(['Enter', ' ']);
+
+/** A key event of a key that does not activate: it passes an unarmed guard untouched. */
+function isOtherKey(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'key' in value &&
+    typeof value.key === 'string' &&
+    !ACTIVATION_KEYS.has(value.key)
+  );
+}
+
 /**
- * Arms a locked surface's confirming button late (§4.3): it ignores clicks and key presses for
- * its first 800 ms, under every theme. Pass `open` when the caller stays mounted while the
- * surface closes, so each opening waits again. The button never takes the first focus: the
- * surface starts on Cancel (`autoFocus`).
+ * Arms a locked surface's confirming control late (§4.3): it ignores clicks, Enter and Space for
+ * its first 800 ms on screen, under every theme. The count starts when `onScreen` turns on (or
+ * changes), not when the caller mounts: a dialog that shows Preview first and puts Install in its
+ * place passes whether Install is shown, so a double click on Preview cannot install. Never pass
+ * the dialog's own open state when the control comes later; a caller that stays mounted while the
+ * dialog closes folds it in (`open ? preview : null`), so each opening waits again. The control
+ * never takes the first focus: the surface starts on Cancel (`autoFocus`).
  *
  * ```tsx
- * const { guard } = useArmedConfirm(open);
+ * const { guard } = useArmedConfirm(preview !== null && ok);
  * <Button autoFocus onClick={cancel}>Cancel</Button>
- * <Button variant="primary" onClick={guard(install)}>Install</Button>
+ * {preview === null
+ *   ? <Button onClick={look}>Preview</Button>
+ *   : <Button variant="primary" onClick={guard(install)}>Install</Button>}
  * ```
  */
-export function useArmedConfirm(open: boolean = true): ArmedConfirm {
+export function useArmedConfirm(onScreen: ConfirmOnScreen): ArmedConfirm {
   const armedRef = useRef(false);
-  const [armed, setArmed] = useState(false);
+  const [armedFor, setArmedFor] = useState<ConfirmOnScreen>(null);
+  const shown = onScreen !== false && onScreen !== null;
 
   useEffect(() => {
-    if (!open) {
+    if (onScreen === false || onScreen === null) {
       return undefined;
     }
     const timer = window.setTimeout(() => {
       armedRef.current = true;
-      setArmed(true);
+      setArmedFor(onScreen);
     }, ARMED_CONFIRM_DELAY_MS);
-    // Closing disarms, so the next opening waits again.
+    // Leaving the screen, or a new subject, disarms, so the next showing waits again.
     return (): void => {
       window.clearTimeout(timer);
       armedRef.current = false;
-      setArmed(false);
+      setArmedFor(null);
     };
-  }, [open]);
+  }, [onScreen]);
 
   const guard = useCallback(
     <A extends readonly unknown[]>(action: (...args: A) => void) =>
       (...args: A): void => {
-        if (armedRef.current) {
+        const event = args[0];
+        if (armedRef.current || isOtherKey(event)) {
           action(...args);
           return;
         }
-        const event = args[0];
         if (isCancelable(event)) {
           event.preventDefault();
         }
@@ -170,5 +255,5 @@ export function useArmedConfirm(open: boolean = true): ArmedConfirm {
     [],
   );
 
-  return { armed: open && armed, guard };
+  return { armed: shown && Object.is(armedFor, onScreen), guard };
 }
