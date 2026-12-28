@@ -2,11 +2,13 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
 import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
-import { IdenticonAvatar, SectionHeading, Segments, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n } from '@prometheon/ui';
+import { IdenticonAvatar, SectionHeading, Segments, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { SegmentState, StatusShape } from '@prometheon/ui';
 import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
 import { isTopSession } from './SessionsInside';
+import { SessionsTable } from './SessionsTable';
+import { SessionTiles } from './SessionTiles';
 import { useWithProjectAgents } from './useProjectAgents';
 import type { ProjectAgentsClient } from './useProjectAgents';
 
@@ -71,7 +73,8 @@ function turnShape(status: TurnStatus): StatusShape {
   }
 }
 
-function turnSegmentState(status: TurnStatus): SegmentState {
+/** Maps a turn status into the segment state used by the turn progress meter. */
+export function turnSegmentState(status: TurnStatus): SegmentState {
   switch (status) {
     case 'Done':
     case 'Skipped':
@@ -106,9 +109,23 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
   );
   const agents = useWithProjectAgents(props.agents, projectIds, props.agentsClient);
   const { t } = useI18n();
+  const presentation = useThemeSlot('home.sessions');
+  const tileColumns = useThemeSlot('tiles.columns');
   if (strips.length === 0) return null;
+  if (presentation === 'tiles' || presentation === 'table') {
+    return (
+      <section data-testid="home-section-running-now" data-sessions-presentation={presentation} aria-label={t('home.running')} className="space-y-1">
+        <SectionHeading title={t('home.running')} count={strips.length} />
+        {presentation === 'tiles' ? (
+          <SessionTiles strips={strips} agents={agents} columns={tileColumns} onOpenSession={onOpenSession} />
+        ) : (
+          <SessionsTable strips={strips} agents={agents} onOpenSession={onOpenSession} />
+        )}
+      </section>
+    );
+  }
   return (
-    <section data-testid="home-section-running-now" aria-label={t('home.running')} className="space-y-1">
+    <section data-testid="home-section-running-now" data-sessions-presentation={presentation} aria-label={t('home.running')} className="space-y-1">
       <SectionHeading title={t('home.running')} count={strips.length} />
       <ul>
         {strips.map((strip) => {
