@@ -79,3 +79,62 @@ Also looked at, seeds 1 to 4: the stroked underline, the 14 px status ring, the 
 - **WebKit.** The pictures were drawn by Brave (Blink); the app's window on macOS is WebKit. The paths are plain `M L Q Z h v`.
 - **The gate**, which is the orchestrator's, and any test outside `theme_sketch`.
 - **The fixes of findings 1 and 2** beyond the runs named: they were tried on copies, not reviewed as a change.
+
+## Fix check (790ac07b)
+
+Checked 2026-12-27. The delta is `git diff bc36d040 790ac07b`: one commit, one file, +217 −126 in `crates/flow-engine/src/theme_sketch.rs` (the line numbers below are the new file's). The epic is at `1dc13048` and still has not touched `crates/flow-engine/`; `git merge-tree` is clean. Everything ran on copies of the tip in the scratch folder of the first round (`fix/`, `tip2/`, `sk2/`), building into `target/wt-ENGINE-04`; the worktree was only read. The gate was not run here.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| ENGINE-04 | `790ac07b` | **PASS**. The four findings are fixed. Pencil dashed boxes that thin out over a size are acceptable (finding 3). Three small things are left in the tests, none blocks |
+
+### The four findings
+
+1. **The arrow: fixed, and the clamp is gone.** The bend is taken from the shorter side (`:484`). The writer no longer clamps (`:554-562`); the reach is rounded out to 0.01 (`:158-165`) and the parse at `:188` checks every point against it, so a point outside is now a refusal and no longer a bent line.
+   - No valid input is refused. 1,000,000 random hand inputs (400,000 of them weighted to boxes with one side of 4 to 24 px, 300,000 drawn at the last detail level only): not one error in any kind. 600,000 pixel inputs, half at 1 px: refused only for a grid over 160 cells.
+   - Arrows: the ink stays at least 1.57 px inside box plus overshoot at every ratio. The case of the first round (`0 0 100 500`, seeds 1 to 4, stroked and pencil) is 3.7 px inside. As pixels no kind puts ink in the outer ring of cells of its reach any more.
+   - Why it cannot be refused: the shaft now arrives at most 47° below level (`0.3 min(w, h)` down over at least `0.28 w`), a barb is at most 38° off it, so no barb points right of the tip, and a barb is at most `0.34 h` long from a tip between `0.48 h` and `0.6 h` (2.1 px in a box under 7 px high, which the overshoot of at least 2 px holds). The other kinds are bounded as before, and what is at most the overshoot from the box cannot round past a reach that is rounded out.
+   - All ink, the half width of a stroke included, was inside the reach in every one of the 1,000,000. Against box plus overshoot itself, 24 sketches (all stroked `box`, on frames off the 0.01 grid) pass it by rounding, at most 0.005 px: a side ends exactly on the overshoot at full overrun. The sweep allows exactly that for an off-grid frame (`:759-760`).
+   - The sweep (`:703-716`) now draws 100×500, 30×200, 4×512, 512×4 and an off-grid frame. With the old bend put back it fails.
+2. **Dash corners: fixed** (`:423`, the dashed overrun halved at `:402`). On 240 dashed boxes (sides 20 to 512 px, widths 1 to 3, seeds 1 to 4, no wobble) the dashes of every side reach past both of its corners, by 0.23 to 0.75 px. 20×40 at width 3 is one dash from corner to corner. Test at `:940-961`; with the old formula back it fails, and so do two goldens.
+3. **Dash count: fixed for the stroke. A pencil still thins out over a size, and that is acceptable.**
+   - Stroked, which is all a theme's frame can ask for: the pen's own count at every size. 4 widths × 16 sizes from 40 to 512 px × 4 seeds give the count the pen asks for, give or take two in a whole box. 400×60 at width 1 draws 42 dashes along the top and 7 down the side at one pitch, 9.7 and 9.4 px (first round: 24 and 7, at 17 and 9.5). It cannot thin: the most dashes are 216 (512×512, width 1), and from the second level a dash is two points, at most 34 bytes, 7,344 in all (measured 6,651). In the random runs 1,494 of 32,694 stroked dashed boxes used the second level and none a later one.
+   - In pencil a dash is about 118 bytes once it is drawn as a lens of four curves (`:371-374`, from 100 to 200 px by width), so about 69 fit in 8 KiB. On squares at 16 sizes, the pen's count holds up to 160 px a side at width 1, 220 at 1.6, 260 at 2 and 300 at 3. Over that the count drops at once to about half with dashes and gaps twice as long (240×240 at width 1.6: 40 dashes for 76), and at the largest sizes to a third or an eighth (512×512 at width 1: 64 or 28 for 216).
+   - Why that is acceptable. No theme reaches it: `frame.sketch` has no pressure and no mark is a dashed box. At 160 px, the size of the proposals' frame pictures, every width keeps its count. The limit is ENGINE-01's 8 KiB, not a choice made here. What comes out is still a clean dashed frame with closed corners and even dashes, never a refusal (looked at 240×240 and 512×512). And the code says so at `:420`.
+   - To carry, outside this task: if a later contract gives frames a pressure, ENGINE-08 keeps the frame picture at 160 px or less, or the pitch doubles between two sizes of one theme.
+   - The lens was looked at beside the full outline at 56, 64, 100, 120, 160 and 220 px: the same pencil dash with more pointed ends.
+4. **Tests: fixed.**
+   - The 37 mutants of the first round that still apply are all caught (the 38th was the clamp). `EDGE` and `DASH` are pinned by two new goldens, a pencil frame and a pencil dashed frame; 14 goldens in all (`:1023-1136`).
+   - The refusals (`:833-917`) draw at both ends of every bound and refuse a step past each, and the grid cap is tried at 150 and 151 px on both sides.
+   - The preview draws every case at seeds 1 to 4 (`:1190-1237`), and `SketchSpec::seed` says a theme's `seeds: n` are seeds 1 to n (`:90`).
+   - Of 19 new mutants on what this round changed, 15 are caught: the old bend, the old stretch, a 24-dash cap, no thinning, thinning not squared, three-point and two-point dashes at every level, the overrun not halved, the reach's origin left unrounded, the old underline, no phase, two shapes in the double underline, the pixel grid one cell larger, the overshoot without its spare cell, a longer barb. The four that survive are "What is left" 1.
+   - The 11 new mutants the fix round reports are not in the diff, so they were not read.
+
+### The look
+
+The new preview sheet (14 cases at seeds 1 to 4) and the comparison pages of the first round were drawn again with this tip.
+
+- **Unchanged, byte for byte, on the look cases of the first round:** every box (19), ring (25), brush ring by hand and as pixels (29) and arrow in a wide box (16). The answers for ink's frame, galley's ring and arrow and bitfire's ring stand.
+- **Dashed frames, better.** Beside ink_2's and ink's dashed pictures, enlarged: closed L corners with no nub to see, where the first round left one. The rhythm is as before (10.4 and 5 at width 2 against the proposal's 9 and 4). The plain box is unchanged, so its sides still cross at the corners: right for ink, and ink_2's clean plain corner stays a vector frame (note C of the first review).
+- **Underlines, better.** 1.4 to 2.2 periods from a random phase (`:516-519`). Beside galley's "You are here" at four times and at the size used, the four seeds now read as the proposal's wiggle; the outline is still smoother than perfect-freehand's. The two lines of the double underline share one shape (`:528-534`) and run side by side as "Hold on" does.
+- **The squiggle** starts at a random phase; the four seeds are fine. **The two pencil frames** of the new goldens read as pencil.
+
+### What is left
+
+Fix forward; none blocks.
+
+1. **Three things the tests do not pin**, all right in the code today.
+   - The level at which dashes start to thin (`:421`): with 0.75 for 0.55 every test passes.
+   - The rounding of the reach: with the far side left unrounded (`:161`), or the origin rounded inwards (`:159`), every test passes. The off-grid frame of the sweep never draws a point onto that edge. A stroked `box` with no wobble on an off-grid frame does, over a few more seeds.
+   - The lens (`:372-374`): with the caps back on a two-point dash every test passes. A pencil dashed golden at 160 px would pin it, and the count that fits there.
+2. **A doc line.** `sketch` says a pixel squiggle can be refused as too long (`:125-127`). In 600,000 pixel inputs none was; the longest was a double underline of 7,848 bytes. Harmless.
+3. **For the orchestrator.** Note A of the first review still stands and is not this task's: the contract gives a mark no wobble, width, pressure or pixel field, so ENGINE-08 cannot yet ask for galley's pencil or bitfire's pixels.
+
+### Runs
+
+- On a copy of the tip: `cargo test -p flow-engine --lib theme_sketch -- --include-ignored`, 9 pass, the preview sheet written; `rustfmt --check` clean; `cargo clippy -p flow-engine --all-targets -- -D warnings` exit 0. No `unwrap`, `expect`, `panic!` or `unsafe` outside the tests.
+- Random inputs on an instrumented copy (`fix/probes2.rs`): hand 300,000, 400,000 with extreme ratios and 300,000 at the last level; pixel 300,000 over cells 1 to 8 and 300,000 at 1 px; 40,000 of each in a debug build with no panic. Every output read back as the same path and repeated. Longest texts: stroked dashed box 8,190 bytes at the first level, pencil dashed box 8,192; at the last level 3,934.
+- Mutants (`fix/mutate2.py`, result in `fix/mutants2.log`): 56, of which 52 are caught.
+- Determinism: the code outside the tests still calls no platform sine, cosine, power or logarithm. The optimized assembly for the same three targets again shows only `floor`, `ceil`, `round` and `fmod` called on x86, nothing on arm64, `sqrt` as an instruction and no fused multiply-add. As before, not run on a second machine.
+- Size: 634 lines before the test module (`#[cfg(test)]` is line 635) against the cap of 650.
+- Pictures: the preview sheet, the dashed frames and galley's marks beside the proposals, pencil dashed frames by size. The pictures that showed proposal drawings were deleted after looking.
