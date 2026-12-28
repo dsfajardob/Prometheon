@@ -580,23 +580,23 @@ fn a_one_mode_pack_writes_its_mode_whatever_the_page_says() -> TestResult {
 }
 
 #[test]
-fn the_terminal_gets_today_s_palette_as_hex() -> TestResult {
+fn the_terminal_gets_the_base_palette_as_hex() -> TestResult {
     let fx = Fx::new()?;
     let runtime = fx
         .compile(&base_pack()?, CompileScope::Builtin)?
         .pack
         .runtime;
     let colors = runtime.terminal.get("colors").ok_or("colors")?;
-    // `buildTerminalPalette` of XtermLogViewer.tsx, as written before the themes.
+    // Plain achromatic `base` terminal colors with xterm's default ANSI colors preserved.
     for (pointer, hex) in [
-        ("/light/background", "#f0f2f5"),
-        ("/light/foreground", "#111318"),
-        ("/light/selection", "#2563eb33"),
+        ("/light/background", "#fafafa"),
+        ("/light/foreground", "#090909"),
+        ("/light/selection", "#1616162e"),
         ("/light/ansi/1", "#be123c"),
         ("/light/ansi/14", "#0284c7"),
-        ("/dark/background", "#0c0e13"),
-        ("/dark/foreground", "#f1f3f7"),
-        ("/dark/selection", "#38bdf83d"),
+        ("/dark/background", "#0d0d0d"),
+        ("/dark/foreground", "#f2f2f2"),
+        ("/dark/selection", "#ffffff38"),
         ("/dark/ansi/9", "#fda4af"),
     ] {
         assert_eq!(

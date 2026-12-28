@@ -252,11 +252,11 @@
           "#7dd3fc",
           "#eeeeec"
         ],
-        "background": "#0c0e13",
-        "cursor": "#0c0e13",
-        "foreground": "#f1f3f7",
+        "background": "#0d0d0d",
+        "cursor": "#f2f2f2",
+        "foreground": "#f2f2f2",
         "scheme": "follow",
-        "selection": "#38bdf83d"
+        "selection": "#ffffff38"
       },
       "light": {
         "ansi": [
@@ -277,11 +277,11 @@
           "#0284c7",
           "#eeeeec"
         ],
-        "background": "#f0f2f5",
-        "cursor": "#f0f2f5",
-        "foreground": "#111318",
+        "background": "#fafafa",
+        "cursor": "#090909",
+        "foreground": "#090909",
         "scheme": "follow",
-        "selection": "#2563eb33"
+        "selection": "#1616162e"
       }
     },
     "cursor": "block",
