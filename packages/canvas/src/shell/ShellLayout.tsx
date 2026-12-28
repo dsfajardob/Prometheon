@@ -31,8 +31,9 @@ export interface ShellLayoutProps {
 /**
  * Owns the single `h-screen` workbench frame and lays out its named regions
  * (`top`, `nav`, `main`, `inspector`, `footer`, `float-bottom`) from the active
- * theme's shell slots (`nav.side`, `inspector.side`). Uses flex `order` so
- * mirroring a slot never unmounts stateful children.
+ * theme's shell slots (`nav.model`, `nav.side`, `inspector.side`). Uses flex
+ * `order` so mirroring a slot never unmounts stateful children, and reserves
+ * `--dock-clearance` on `<main>` when `nav.model` is `dock`.
  */
 export function ShellLayout(props: ShellLayoutProps): ReactElement {
   const {
@@ -50,12 +51,22 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
     className,
   } = props;
 
+  const navModel = useThemeSlot('nav.model');
   const navSide = useThemeSlot('nav.side');
   const inspectorSide = useThemeSlot('inspector.side');
+
+  const navInTop = navModel === 'topbar' && nav != null;
+  const navInFloatBottom = navModel === 'dock' && floatBottom == null && nav != null;
+  const navInColumn = (navModel === 'sidebar' || navModel === 'rail') && nav != null;
+
+  const effectiveTop = navInTop ? (top != null ? <>{top}{nav}</> : nav) : top;
+  const effectiveFloatBottom = navInFloatBottom ? nav : floatBottom;
+  const hasDockClearance = navModel === 'dock' && effectiveFloatBottom != null;
 
   return (
     <div
       data-testid={testId}
+      data-nav-model={navModel}
       data-nav-side={navSide}
       data-inspector-side={inspectorSide}
       className={cn(
@@ -65,9 +76,9 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
     >
       {skipLink}
 
-      {top != null ? (
+      {effectiveTop != null ? (
         <div data-shell-region="top" className="shrink-0">
-          <IconContext context="nav">{top}</IconContext>
+          <IconContext context="nav">{effectiveTop}</IconContext>
         </div>
       ) : null}
 
@@ -75,7 +86,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
         data-shell-region="body"
         className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
       >
-        {nav != null ? (
+        {navInColumn ? (
           <div
             data-shell-region="nav"
             data-side={navSide}
@@ -105,6 +116,9 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
           {...(mainId !== undefined ? { id: mainId } : {})}
           data-shell-region="main"
           {...(mainLive !== undefined ? { 'data-live': mainLive } : {})}
+          {...(hasDockClearance
+            ? { 'data-dock-clearance': 'true', style: { paddingBottom: 'var(--dock-clearance)' } }
+            : {})}
           className="prometheon-ambient order-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
           {main}
@@ -117,12 +131,12 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
         </div>
       ) : null}
 
-      {floatBottom != null ? (
+      {effectiveFloatBottom != null ? (
         <div
           data-shell-region="float-bottom"
           className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center"
         >
-          <IconContext context="nav">{floatBottom}</IconContext>
+          <IconContext context="nav">{effectiveFloatBottom}</IconContext>
         </div>
       ) : null}
 
