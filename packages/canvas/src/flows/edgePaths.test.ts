@@ -143,6 +143,33 @@ describe('cablePath (GRAPH-08)', () => {
     expect(wide[2]).toBeGreaterThan(short[2]);
     expect(wide[2] - short[2]).toBeCloseTo((500 - 100) * 0.3, 1);
   });
+
+  it('leaves and arrives strictly vertically downwards for Position.Bottom foot sockets (GRAPH-05)', () => {
+    const [path, labelX, labelY] = cablePath(
+      {
+        sourceX: 120,
+        sourceY: 200,
+        sourcePosition: Position.Bottom,
+        targetX: 520,
+        targetY: 220,
+        targetPosition: Position.Bottom,
+      },
+      { sag: 60, perDx: 0.2 },
+    );
+    const match = /^M ([\d.-]+),([\d.-]+) C ([\d.-]+),([\d.-]+) ([\d.-]+),([\d.-]+) ([\d.-]+),([\d.-]+)$/u.exec(path);
+    expect(match).not.toBeNull();
+    const sx = Number(match?.[1]), sy = Number(match?.[2]);
+    const c1x = Number(match?.[3]), c1y = Number(match?.[4]);
+    const c2x = Number(match?.[5]), c2y = Number(match?.[6]);
+    const tx = Number(match?.[7]), ty = Number(match?.[8]);
+    // Control points sit directly below their sockets so exit/entry tangents are strictly vertical.
+    expect(c1x).toBe(sx);
+    expect(c1y).toBeGreaterThan(sy);
+    expect(c2x).toBe(tx);
+    expect(c2y).toBeGreaterThan(ty);
+    expect(labelX).toBeCloseTo((sx + tx) / 2, 1);
+    expect(labelY).toBeCloseTo((sy + ty) / 2 + 60 + 0.2 * 400, 1);
+  });
 });
 
 describe('sketchPath (GRAPH-08)', () => {

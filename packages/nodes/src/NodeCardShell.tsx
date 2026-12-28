@@ -7,12 +7,14 @@ import type {
   PortSpec,
   ThemePartKind,
   ThemePartVariant,
+  ThemeSlotValues,
   ThemeStatusName,
 } from '@prometheon/contracts';
 import {
   BUILTIN_THEME_RUNTIME,
   getLocale,
   translate,
+  useThemeRuntime,
   useThemeSlot,
 } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
@@ -140,12 +142,13 @@ export function resolvePortShape(shape: unknown): ThemePartVariant<'port'> {
   }
 }
 
-function getDefaultPortShape(): ThemePartVariant<'port'> {
-  const ports = BUILTIN_THEME_RUNTIME.graph?.['ports'];
-  return isPlainRecord(ports) ? resolvePortShape(ports['shape']) : 'dot';
+export function resolveRuntimePortShape(rawPorts: unknown): ThemePartVariant<'port'> {
+  return isPlainRecord(rawPorts) ? resolvePortShape(rawPorts['shape']) : 'dot';
 }
 
-export const DEFAULT_PORT_SHAPE: ThemePartVariant<'port'> = getDefaultPortShape();
+export const DEFAULT_PORT_SHAPE: ThemePartVariant<'port'> = resolveRuntimePortShape(
+  BUILTIN_THEME_RUNTIME.graph?.['ports'],
+);
 
 export interface NodeCardShellProps {
   readonly nodeId: NodeId;
@@ -173,6 +176,7 @@ export interface NodeCardShellProps {
   readonly cardVariant?: ThemePartVariant<'node-card'> | undefined;
   readonly nodeKind?: ThemePartKind<'node-card'> | undefined;
   readonly portShape?: ThemePartVariant<'port'> | undefined;
+  readonly portsPlace?: ThemeSlotValues['node.ports'] | undefined;
   readonly dragging?: boolean | undefined;
 }
 
@@ -224,12 +228,18 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     middleSlot,
     cardVariant,
     nodeKind,
-    portShape = DEFAULT_PORT_SHAPE,
+    portShape,
+    portsPlace,
     dragging = false,
   } = props;
 
   const slotVariant = useThemeSlot('node.card');
+  const slotPorts = useThemeSlot('node.ports');
+  const themeRuntime = useThemeRuntime();
   const resolvedVariant = cardVariant ?? slotVariant;
+  const resolvedPortsPlace = portsPlace ?? slotPorts;
+  const resolvedPortShape =
+    portShape ?? resolveRuntimePortShape(themeRuntime.graph?.['ports']);
   const isDisabled =
     disabled ?? (node !== undefined ? isNodeCardDisabled(node) : false);
   const partKind = nodeKind ?? resolveNodePartKind(node, kindLabel);
@@ -247,7 +257,8 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     dragging,
     partKind,
     partStatus,
-    portShape,
+    portShape: resolvedPortShape,
+    portsPlace: resolvedPortsPlace,
     runtime,
     inputs,
     outputs,
