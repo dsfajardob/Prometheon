@@ -53,6 +53,10 @@ export const SCREENS = [
     ready: () => [`${count(agentNode)} === ${steps('flw_trading_desk').length}`,
       has(`${id('dedicated-flow-graph-view')} ${id('node-card-node-start')}`), has(`${id('dedicated-flow-graph-view')} ${id('node-card-node-end')}`),
       `${count('[data-testid="dedicated-flow-graph-view"] .react-flow__edge')} >= ${steps('flw_trading_desk').length + 1}`,
+      // The next-round line itself (the seed's edge-next-round), with its label, and the timeline's connector.
+      has(`${id('dedicated-flow-graph-view')} .react-flow__edge.prometheon-edge-next-round[data-id="edge-next-round"]`),
+      `/next round/.test(document.querySelector('[data-testid="dedicated-flow-graph-view"] .react-flow__edge[data-id="edge-next-round"]')?.textContent ?? '')`,
+      has(id('timeline-next-round-connector')),
       `!/running/i.test(${text(id('toolbar-run-status'))})`],
   },
   {

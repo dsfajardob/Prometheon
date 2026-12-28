@@ -16,6 +16,7 @@
 // pack ("builtin" while none is worn), with "-<effects>" when THEME_EFFECTS is set. Beside them,
 // manifest.json, and console.txt in <out>; every path in them is relative.
 //
+// A THEME_DIRS, THEME_PACK or THEME_EFFECTS that cannot be shown stops the run before any picture.
 // No picture is kept unless its screen reached its state: each screen waits for its own landmark,
 // for the page to settle and for the look, and the page text is checked for the home folder, the
 // account name, the checkout path and the real Git identity. A screen that fails leaves no file
@@ -73,18 +74,24 @@ function forbiddenText() {
     delete env.GIT_CONFIG_NOSYSTEM;
     try { return execFileSync('git', ['config', '--global', key], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
   };
-  const word = (v) => new RegExp(`(?<![\\w.-])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`);
-  const plain = (v) => ({ test: (s) => s.includes(v) });
-  const list = [['the home folder', homedir(), plain], ['the account name', userInfo().username, word],
+  const word = (v) => new RegExp(`(?<![\\w.-])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g');
+  const plain = (v) => ({ test: (s) => s.includes(v), replace: (s, label) => s.split(v).join(label) });
+  const words = (v) => ({ test: (s) => s.search(word(v)) >= 0, replace: (s, label) => s.replace(word(v), label) });
+  const list = [['the home folder', homedir(), plain], ['the account name', userInfo().username, words],
     ['the checkout path', CHECKOUT, plain], ['the checkout path', realpathSync(CHECKOUT), plain],
-    ['the real Git user name', ownGit('user.name'), word], ['the real Git email', ownGit('user.email'), plain]];
-  return list.filter(([, v]) => v.length >= 3 && v !== STAND_IN.name && v !== STAND_IN.email).map(([label, v, m]) => ({ label, match: m(v) }));
+    ['the real Git user name', ownGit('user.name'), words], ['the real Git email', ownGit('user.email'), plain]];
+  // Longest first, so a checkout path inside the home folder is masked as the checkout path.
+  return list.filter(([, v]) => v.length >= 3 && v !== STAND_IN.name && v !== STAND_IN.email)
+    .sort(([, a], [, b]) => b.length - a.length).map(([label, v, m]) => ({ label, match: m(v) }));
 }
+
+/** Text with each forbidden value written as <its label>, for what the run writes or prints. */
+const masker = (forbidden) => (text) => forbidden.reduce((t, f) => f.match.replace(t, `<${f.label}>`), String(text));
 
 async function api(method, path, body) {
   const res = await fetch(`${DAEMON}${path}`, {
     method, headers: { origin: APP.slice(0, -1), 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000),
   });
   const text = await res.text();
   if (!res.ok) throw Object.assign(new Error(`${method} ${path}: ${res.status} ${text.slice(0, 400)}`), { status: res.status });
@@ -106,9 +113,11 @@ async function connect() {
       if (msg.error) fail(new Error(msg.error.message)); else done(msg.result ?? {});
     } else if (msg.method) for (const l of listeners) l(msg.method, msg.params ?? {});
   };
+  // A call the browser never answers fails the run instead of waiting for capture.sh to kill it.
   const send = (method, params = {}) => new Promise((done, fail) => {
     const id = next++;
-    pending.set(id, { done, fail });
+    const timer = setTimeout(() => { pending.delete(id); fail(new Error(`${method} got no answer in 60 s`)); }, 60000);
+    pending.set(id, { done: (v) => { clearTimeout(timer); done(v); }, fail: (e) => { clearTimeout(timer); fail(e); } });
     ws.send(JSON.stringify({ id, method, params }));
   });
   return { send, on: (fn) => listeners.push(fn), close: () => ws.close() };
@@ -121,8 +130,8 @@ async function chooseLook() {
   const look = { pack: wanted || null, effects: null, notes: [] };
   const routes = await api('GET', '/api/themes').then(() => true, (e) => (e.status === 404 || e.status === 405 ? false : Promise.reject(e)));
   if (!routes) {
-    look.pack = null;
-    look.notes.push(`the built-in look: this core has no theme routes yet (GET /api/themes answers 404)${dirs.length > 0 || wanted ? `, so ${wanted || dirs.join(', ')} was not installed` : ''}`);
+    if (dirs.length > 0 || wanted) throw new Stop(`${wanted ? `THEME_PACK=${wanted}` : 'THEME_DIRS'} cannot be shown: this core has no theme routes yet (GET /api/themes answers 404)`);
+    look.notes.push('the built-in look: this core has no theme routes yet (GET /api/themes answers 404)');
   } else {
     for (const path of dirs) {
       const source = { kind: 'folder', path };
@@ -137,8 +146,8 @@ async function chooseLook() {
     const before = (await api('GET', '/api/settings'))?.appearance ?? {};
     const kept = await api('PATCH', '/api/settings', { appearance: { ...before, effects: EFFECTS } })
       .then(() => api('GET', '/api/settings')).then((s) => s?.appearance?.effects === EFFECTS, () => false);
-    if (kept) look.effects = EFFECTS;
-    else look.notes.push(`THEME_EFFECTS=${EFFECTS} was not set: this core has no appearance.effects setting yet`);
+    if (!kept) throw new Stop(`THEME_EFFECTS=${EFFECTS} cannot be shown: this core does not keep appearance.effects`);
+    look.effects = EFFECTS;
   }
   return look;
 }
@@ -149,13 +158,14 @@ async function main() {
   const work = join(OUT, 'work');
   rmSync(join(OUT, 'console.txt'), { force: true });
   const forbidden = forbiddenText();
+  const mask = masker(forbidden);
   const screens = SCREENS.filter((s) => ONLY.length === 0 || ONLY.includes(s.nn));
   const cdp = await connect();
   const problems = [];
   const failed = [];
   const shots = [];
   let folder = null;
-  let look = { pack: null, effects: null, notes: [] };
+  let look = { pack: null, effects: null, notes: ['the look was not reached'] };
   // Requests in flight, by when they started; one open longer than a few seconds is a long poll
   // or a stream, which never ends and says nothing about the page being ready.
   const inflight = new Map();
@@ -163,9 +173,10 @@ async function main() {
   cdp.on((method, p) => {
     if (method === 'Network.requestWillBeSent' && p.type !== 'WebSocket' && p.type !== 'EventSource') inflight.set(p.requestId, Date.now());
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') inflight.delete(p.requestId);
-    if (method === 'Runtime.exceptionThrown') problems.push(`[exception] ${p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text}`);
-    if (method === 'Runtime.consoleAPICalled' && p.type === 'error') problems.push(`[console.error] ${(p.args ?? []).map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300)}`);
-    if (method === 'Network.responseReceived' && p.response.status >= 400 && !p.response.url.endsWith('/favicon.ico')) problems.push(`[HTTP ${p.response.status}] ${p.response.url}`);
+    // Masked as they come: a stack or a dev-server address (/@fs/<absolute path>) can name the home folder.
+    if (method === 'Runtime.exceptionThrown') problems.push(mask(`[exception] ${p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text}`));
+    if (method === 'Runtime.consoleAPICalled' && p.type === 'error') problems.push(mask(`[console.error] ${(p.args ?? []).map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300)}`));
+    if (method === 'Network.responseReceived' && p.response.status >= 400 && !p.response.url.endsWith('/favicon.ico')) problems.push(mask(`[HTTP ${p.response.status}] ${p.response.url}`));
   });
   for (const d of ['Page', 'Runtime', 'Network']) await cdp.send(`${d}.enable`);
   const viewport = (height) => cdp.send('Emulation.setDeviceMetricsOverride', { width: W, height, deviceScaleFactor: 1, mobile: false });
@@ -363,8 +374,8 @@ async function main() {
       await viewport(H).catch(() => undefined);
       if (err instanceof Stop) throw err;
       const ids = await evaluate(`[...document.querySelectorAll('[data-testid]')].map((e) => e.dataset.testid).filter((t) => /page|view|tab|shell|drawer|panel/.test(t)).slice(0, 30).join(' ')`).catch(() => '');
-      failed.push(`${file}: ${err.message} (on screen: ${ids})`);
-      log('FAILED', file, err.message);
+      failed.push(mask(`${file}: ${err.message} (on screen: ${ids})`));
+      log('FAILED', file, mask(err.message));
       return;
     }
     if (screen.after) await screen.after(ui).catch((err) => { throw new Stop(`after ${file}: ${err.message}`); });
@@ -378,8 +389,8 @@ async function main() {
     if (identity?.name !== STAND_IN.name || identity?.email !== STAND_IN.email) {
       throw new Stop('the daemon commits under another Git identity than the stand-in Capture <capture@example.com>: give capture.sh GIT_CONFIG_GLOBAL naming it');
     }
-    Object.assign(states, await seedSessions(seedCtx, seeded, 1));
     look = await chooseLook();
+    Object.assign(states, await seedSessions(seedCtx, seeded, 1));
     for (const mode of ['dark', 'light']) {
       await start(mode);
       for (const s of screens.filter((x) => x.step === 1)) await take(s, mode);
@@ -392,8 +403,8 @@ async function main() {
       }
     }
   } catch (err) {
-    stopped = err.message;
-    log('STOPPED', err.message);
+    stopped = mask(err.message);
+    log('STOPPED', stopped);
   }
   const where = (p) => relative(OUT, p).split('\\').join('/') || '.';
   const note = look.notes.length > 0 ? look.notes.join('; ') : `the look ${look.pack ?? 'built-in'}${look.effects ? ` at ${look.effects}` : ''}`;

@@ -132,7 +132,8 @@ export function pageClockSource(seedRef, folders = []) {
 
 /**
  * An expression for the page: commit hashes, run and invocation ids (a UUID, or 7 to 40 lowercase
- * hex digits with a letter and a digit among them, after `inv_` or alone) in the text on screen take
+ * hex digits with a letter and a digit among them, after `inv_` or alone) in the text on screen
+ * (never inside style, script, noscript or template) take
  * stand-ins of the same length, numbered in the order they stand on the page, so one picture
  * of the same content is the same picture. Only the text on screen changes; the app keeps its ids.
  */
@@ -144,7 +145,11 @@ export const STEADY_IDS = `(() => {
     return out.slice(0, len);
   };
   const ID = /\\b(inv_)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\\d)[0-9a-f]{7,40})\\b/g;
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  // Text on screen only: a style (xterm writes its palette as #rrggbbaa into one in the body),
+  // a script or a template is not shown, and its hex digits are colors, not ids.
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode: (t) => (t.parentElement?.closest('style, script, noscript, template') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
   for (let t = walker.nextNode(); t; t = walker.nextNode()) {
     const v = t.nodeValue;
     const w = v.replace(ID, (m, prefix, id) => {
