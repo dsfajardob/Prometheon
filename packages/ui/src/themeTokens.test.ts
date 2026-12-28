@@ -229,6 +229,9 @@ describe('theme tokens (SHELL-02, BASE-02)', () => {
     expect(guard).toContain('@media (prefers-reduced-motion: reduce)');
     expect(guard).toContain('animation-duration: 0.01ms !important');
     expect(guard).toContain(":root[data-motion='reduced']");
+    expect(guard).toContain("[data-effects='reduced']");
+    expect(guard).toContain('backdrop-filter: none !important');
+    expect(guard).toContain('-webkit-backdrop-filter: none !important');
 
     const banned = /(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all/;
     const hits = ['ui', 'nodes', 'inspectors', 'canvas'].flatMap((pkg) =>

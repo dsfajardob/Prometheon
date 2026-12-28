@@ -113,6 +113,7 @@ describe('Plans page (1440x900, METER-04)', () => {
   it('the sidebar strip draws one bar per CLI with a share and opens Plans', async () => {
     render(<PlanMeterStrip client={client()} compact={false} />);
     const strip = await screen.findByTestId('sidebar-plan-meters');
+    expect(strip.className).toContain('min-h-6');
     expect(strip.querySelectorAll('[data-testid^="sidebar-plan-meter-"]')).toHaveLength(1);
     expect(strip.getAttribute('aria-label')).toContain('5 hours, 85% used');
     fireEvent.click(strip);

@@ -855,7 +855,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   setTitleDraft(session.title);
                   setEditingTitle(true);
                 }}
-                className="[&_svg]:size-3"
+                className="min-w-6 [&_svg]:size-3"
               >
                 <Icon name="pencil" />
               </Button>

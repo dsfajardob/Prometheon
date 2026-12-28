@@ -331,7 +331,9 @@ describe('SessionWorkspace & 9 Views', () => {
       ).toContain('YOLO on');
     });
 
-    fireEvent.click(screen.getByTestId('session-rename-button'));
+    const renameButton = screen.getByTestId('session-rename-button');
+    expect(renameButton.className).toContain('min-w-6');
+    fireEvent.click(renameButton);
     const titleInput = screen.getByTestId('session-title-input');
     fireEvent.change(titleInput, {
       target: { value: 'Calculator Plotter v2' },
@@ -353,7 +355,9 @@ describe('SessionWorkspace & 9 Views', () => {
     const updateSession = vi.fn(() => Promise.reject(new Spec002ApiError(409, 'A session named Calculator already exists.')));
     useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), updateSession });
     render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
-    fireEvent.click(screen.getByTestId('session-rename-button'));
+    const renameButton = screen.getByTestId('session-rename-button');
+    expect(renameButton.className).toContain('min-w-6');
+    fireEvent.click(renameButton);
     const titleInput = screen.getByTestId('session-title-input');
     fireEvent.change(titleInput, { target: { value: 'Calculator' } });
     const form = titleInput.closest('form');

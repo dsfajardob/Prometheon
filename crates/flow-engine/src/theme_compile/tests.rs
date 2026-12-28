@@ -541,6 +541,28 @@ fn a_preview_is_scoped_to_its_subtree_and_carries_its_assets() -> TestResult {
     let css = &compiled.pack.stylesheet;
     assert!(!css.contains(":root"), "a preview never styles the page");
     assert!(css.contains("\n[data-theme-preview=\"sentinel\"].dark {\n"));
+    // Preview part rules exclude only protected elements *inside* the preview container, so a
+    // specimen rendered inside a locked dialog still gets its preview part CSS.
+    let preview_guard = ":not(:where([data-theme-preview=\"sentinel\"] [data-protected], [data-theme-preview=\"sentinel\"] [data-protected] *))";
+    assert!(
+        css.contains(&format!(
+            "[data-theme-preview=\"sentinel\"] [data-part=\"button\"]{preview_guard}"
+        )),
+        "preview button rule must scope its protected exclusion inside the preview container"
+    );
+    assert!(
+        !css.contains(GUARD),
+        "preview stylesheet must not exclude an outer [data-protected] ancestor"
+    );
+    let guarded_preview_scope = Scope {
+        kind: CompileScope::Preview,
+        id: "sentinel".to_owned(),
+        two_modes: false,
+    };
+    assert_eq!(
+        guarded_preview_scope.guard(true),
+        ":not(:where([data-theme-preview=\"sentinel\"] [data-protected=\"locked\"], [data-theme-preview=\"sentinel\"] [data-protected=\"locked\"] *))"
+    );
     assert!(css.contains("font-family: \"preview-sentinel-sans\";"));
     assert!(css.contains("url(\"data:font/woff2;base64,d09GMg"));
     assert!(

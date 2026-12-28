@@ -326,15 +326,24 @@ impl Scope {
     }
 
     /// Part rules leave out protected subtrees, except under the built-in theme.
-    fn guard(&self, part_styles_in_guarded: bool) -> &'static str {
+    /// A preview scopes the exclusion to protected elements *inside* the preview container so
+    /// a specimen mounted inside a locked dialog still renders preview part styles.
+    fn guard(&self, part_styles_in_guarded: bool) -> String {
         match self.kind {
-            CompileScope::Builtin => "",
-            CompileScope::Root | CompileScope::Preview if part_styles_in_guarded => {
+            CompileScope::Builtin => String::new(),
+            CompileScope::Root if part_styles_in_guarded => {
                 ":not(:where([data-protected=\"locked\"], [data-protected=\"locked\"] *))"
+                    .to_owned()
             }
-            CompileScope::Root | CompileScope::Preview => {
-                ":not(:where([data-protected], [data-protected] *))"
-            }
+            CompileScope::Root => ":not(:where([data-protected], [data-protected] *))".to_owned(),
+            CompileScope::Preview if part_styles_in_guarded => format!(
+                ":not(:where([data-theme-preview=\"{}\"] [data-protected=\"locked\"], [data-theme-preview=\"{}\"] [data-protected=\"locked\"] *))",
+                self.id, self.id
+            ),
+            CompileScope::Preview => format!(
+                ":not(:where([data-theme-preview=\"{}\"] [data-protected], [data-theme-preview=\"{}\"] [data-protected] *))",
+                self.id, self.id
+            ),
         }
     }
 
