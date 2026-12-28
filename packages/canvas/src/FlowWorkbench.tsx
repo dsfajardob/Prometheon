@@ -76,6 +76,7 @@ import type {
   Spec002ApiClient,
   Spec003ApiClient,
   StorageApiClient,
+  ThemesApiClient,
   VersionsApiClient,
   WebSocketConnectionState,
   WorkerApiClient,
@@ -92,6 +93,9 @@ import { validationErrorText } from './flows/validationWords';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
+import { SafeThemeBanner } from './settings/SafeThemeBanner';
+import { useThemesClient } from './settings/ThemePackProvider';
+import { enterSafeTheme } from './settings/themeRuntimeHost';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { triggerNavFromKeyboard, useAppNavRegions } from './shell/nav/AppNav';
 import { ShellLayout } from './shell/ShellLayout';
@@ -129,6 +133,8 @@ export interface FlowWorkbenchProps {
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
   /** Held CLIs (`/api/limits`), injected by `main.tsx`. Without one no hold is shown. */
   readonly limitsClient?: LimitsApiClient | null | undefined;
+  /** Installed theme packs (`/api/themes`), injected by `main.tsx` or `ThemePackProvider`. */
+  readonly themesClient?: ThemesApiClient | null | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -228,12 +234,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     artifactsClient,
     invocationsClient,
     limitsClient,
+    themesClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
     healthClient,
     clientVersion,
   } = props;
+  const contextThemesClient = useThemesClient();
+  const resolvedThemesClient = themesClient ?? contextThemesClient;
 
   const resolvedApiBaseUrl = useMemo<string>(
     () => apiBaseUrl ?? resolveApiBaseUrl(),
@@ -1288,6 +1297,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     onPalette: () => { setPaletteOpen((was) => !was); },
     onShortcuts: showShortcuts,
     onSidebar: triggerNavFromKeyboard,
+    onSafeTheme: enterSafeTheme,
     onGo: setActivePage,
   });
   const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
@@ -1416,6 +1426,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           {...navRegions}
           main={
             <>
+            <SafeThemeBanner themesClient={resolvedThemesClient} workerClient={workerClient ?? null} />
               <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
@@ -1562,6 +1573,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             }}
             onOpenHit={openSearchHit}
             onSetLanguage={setLanguage}
+            onEnterSafeTheme={enterSafeTheme}
             entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />

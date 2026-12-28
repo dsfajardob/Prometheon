@@ -2586,7 +2586,11 @@
         "files": ["packages/canvas/src/trust/ExecutionDisclaimerPanel.tsx"]
       },
       { "surface": "theme-keep-or-revert", "level": "locked", "files": [] },
-      { "surface": "safe-theme-banner", "level": "locked", "files": [] },
+      {
+        "surface": "safe-theme-banner",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/SafeThemeBanner.tsx"]
+      },
       {
         "surface": "destructive-confirmation",
         "level": "guarded",

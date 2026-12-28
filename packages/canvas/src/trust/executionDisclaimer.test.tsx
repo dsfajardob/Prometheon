@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentProfile, DisclaimerView, LinkedFolder, Project, ProjectFlowView } from '@prometheon/contracts';
 import { Spec002ApiError, createDisclaimerApiClient, createFlowApiClient, isDisclaimerRequired, useDisclaimerStore } from '@prometheon/domain';
+import { ARMED_CONFIRM_DELAY_MS } from '@prometheon/ui';
 import { NewSessionModal } from '../session/NewSessionModal';
 import { FlowsTab } from '../workspace/FlowsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
@@ -60,12 +61,16 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
+const flush = (): Promise<void> => act(async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); });
+
 describe('execution disclaimer (1440x900)', () => {
-  it('shows inline in the new-session form, gates Start session, and accepting keeps the form', async () => {
+  it('shows inline in the new-session form, arms accept late, gates Start session, and accepting keeps the form', async () => {
     expect(window.innerWidth).toBe(1440);
+    vi.useFakeTimers();
     const accepted: unknown[] = [];
     stubDaemon(accepted);
     render(
@@ -75,15 +80,26 @@ describe('execution disclaimer (1440x900)', () => {
       </>,
     );
     fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Keep me' } });
-    const panel = await screen.findByTestId('execution-disclaimer-panel');
+    await flush();
+    const panel = screen.getByTestId('execution-disclaimer-panel');
     expect(screen.getByTestId('new-session-modal').contains(panel)).toBe(true);
     expect(screen.queryByTestId('execution-disclaimer-dialog')).toBeNull();
     expect(screen.getByTestId('new-session-submit')).toHaveProperty('disabled', true);
     expect(screen.getByTestId('execution-disclaimer-confirm')).toHaveProperty('disabled', true);
 
     fireEvent.click(screen.getByTestId('execution-disclaimer-understood'));
+    // Unarmed for its first ARMED_CONFIRM_DELAY_MS on screen (§4.3, APPEARANCE-04 gap 4).
     fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
-    await waitFor(() => { expect(screen.queryByTestId('execution-disclaimer-panel')).toBeNull(); });
+    act(() => { vi.advanceTimersByTime(ARMED_CONFIRM_DELAY_MS - 1); });
+    fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
+    await flush();
+    expect(accepted).toEqual([]);
+    expect(screen.getByTestId('execution-disclaimer-panel')).toBeTruthy();
+
+    act(() => { vi.advanceTimersByTime(1); });
+    fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
+    await flush();
+    expect(screen.queryByTestId('execution-disclaimer-panel')).toBeNull();
     expect(accepted).toEqual([{ text_version: 1 }]);
     expect(screen.getByTestId('new-session-title')).toHaveProperty('value', 'Keep me');
     expect(screen.getByTestId('new-session-submit')).toHaveProperty('disabled', false);
@@ -101,19 +117,31 @@ describe('execution disclaimer (1440x900)', () => {
     expect(screen.queryByText('Flow Validation Error')).toBeNull();
   });
 
-  it('an accept refused for a raised version shows why, clears the box and accepts the new version', async () => {
+  it('an accept refused for a raised version shows why, clears the box, re-arms for the new version and accepts', async () => {
+    vi.useFakeTimers();
     const accepted: unknown[] = [];
     stubDaemon(accepted, true);
     render(<ExecutionDisclaimerDialog />);
     act(() => { useDisclaimerStore.getState().openPrompt(); });
-    fireEvent.click(await screen.findByTestId('execution-disclaimer-understood'));
+    await flush();
+    fireEvent.click(screen.getByTestId('execution-disclaimer-understood'));
+    act(() => { vi.advanceTimersByTime(ARMED_CONFIRM_DELAY_MS); });
     fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
-    expect((await screen.findByRole('alert')).textContent).toContain('version 2');
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('version 2');
     expect(screen.getByTestId('execution-disclaimer-understood')).toHaveProperty('checked', false);
-    await waitFor(() => { expect(useDisclaimerStore.getState().view?.disclaimer.text_version).toBe(2); });
+    expect(useDisclaimerStore.getState().view?.disclaimer.text_version).toBe(2);
+
+    // Version changed from 1 -> 2, so the accept button waits again before confirming v2.
     fireEvent.click(screen.getByTestId('execution-disclaimer-understood'));
     fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
-    await waitFor(() => { expect(screen.queryByTestId('execution-disclaimer-dialog')).toBeNull(); });
+    await flush();
+    expect(accepted).toEqual([{ text_version: 1 }]);
+
+    act(() => { vi.advanceTimersByTime(ARMED_CONFIRM_DELAY_MS); });
+    fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
+    await flush();
+    expect(screen.queryByTestId('execution-disclaimer-dialog')).toBeNull();
     expect(accepted).toEqual([{ text_version: 1 }, { text_version: 2 }]);
   });
 

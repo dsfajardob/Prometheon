@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentProfile, LinkedFolder } from '@prometheon/contracts';
 import { canAgentRunShell, useDisclaimerStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, Icon, Protected, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, Icon, Protected, useArmedConfirm, useI18n } from '@prometheon/ui';
 
 export interface ExecutionDisclaimerPanelProps {
   /** The dialog variant: the confirm button is the one filled action and the box takes focus. */
@@ -27,6 +27,8 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
   const { t } = useI18n();
+  const confirmSubject = view !== null && view.status.status !== 'accepted' ? view.disclaimer.text_version : null;
+  const { guard } = useArmedConfirm(confirmSubject);
   if (view === null || (view.status.status === 'accepted' && !showAccepted)) return null;
   const accepted = view.status.status === 'accepted';
   const { disclaimer } = view;
@@ -81,7 +83,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
           size="sm"
           testId="execution-disclaimer-confirm"
           disabled={!understood || busy}
-          onClick={confirm}
+          onClick={(event): void => { guard((_e: unknown): void => { confirm(); })(event); }}
         >
           {disclaimer.accept_label}
         </Button>
