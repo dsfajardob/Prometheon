@@ -11,6 +11,8 @@
     "lint": "pnpm exec oxlint --type-aware",
     "build": "pnpm --filter @prometheon/canvas build",
     "dev": "pnpm --filter @prometheon/canvas dev",
+    "dev:sync-extensions": "node scripts/dev/sync-extensions.mjs",
+    "dev:sync-extensions:test": "node --test scripts/dev/sync-extensions.test.mjs",
     "test": "pnpm exec vitest run",
     "definitions:check": "node scripts/sync-definitions.mjs --check",
     "benchmark:test": "node --test scripts/benchmark-reference.test.mjs",

@@ -272,3 +272,109 @@ fn the_prompt_lab_plugin_passes_the_check_and_is_available_not_installed() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn plugin_check_prints_third_party_notice_and_refuses_bad_notice_text() -> TestResult {
+    let tmp = TempDir::new()?;
+    let app_data = tmp.path().join("app-data");
+    let make = |name: &str, manifest: Value| -> TestResult<PathBuf> {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("prometheon-plugin.json"),
+            serde_json::to_string_pretty(&manifest)?,
+        )?;
+        std::fs::write(dir.join("SKILL.md"), "# Skill\n")?;
+        Ok(dir)
+    };
+    let with_grants = make(
+        "with-grants",
+        serde_json::json!({
+            "schema_version": 2,
+            "plugin_id": "notice-with-grants",
+            "name": "Notice Plugin",
+            "version": "1.2.3",
+            "description": "Plugin requesting host grants.",
+            "author": "Ada Lovelace",
+            "capabilities": ["skill"],
+            "skill_file": "SKILL.md",
+            "permissions": {
+                "uses_grants": ["runs.start", "records.read", "definitions.propose"]
+            }
+        }),
+    )?;
+    let no_author = make(
+        "no-author",
+        serde_json::json!({
+            "schema_version": 1,
+            "plugin_id": "notice-no-author",
+            "name": "Anonymous Plugin",
+            "version": "0.1.0",
+            "description": "Plugin without stated author or grants.",
+            "capabilities": ["skill"],
+            "skill_file": "SKILL.md"
+        }),
+    )?;
+    let bad_author = make(
+        "bad-author",
+        serde_json::json!({
+            "schema_version": 1,
+            "plugin_id": "notice-bad-author",
+            "name": "Bad Author Plugin",
+            "version": "0.1.0",
+            "description": "Author holds a bidi override.",
+            "author": "Ada\u{202e}ecalevoL",
+            "capabilities": ["skill"],
+            "skill_file": "SKILL.md"
+        }),
+    )?;
+
+    let run = |dir: &Path| -> TestResult<(Option<i32>, String)> {
+        let out = Command::new(env!("CARGO_BIN_EXE_flow-daemon"))
+            .args(["plugin", "check"])
+            .arg(dir)
+            .env("FLOW_DATA_DIR", &app_data)
+            .stdin(Stdio::null())
+            .output()?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok((out.status.code(), text))
+    };
+
+    let (code, text) = run(&with_grants)?;
+    assert_eq!(code, Some(0), "{text}");
+    for expected in [
+        "Before install you confirm its notice:",
+        "Made by Ada Lovelace, as its manifest says.",
+        "It runs programs on this computer, as you.",
+        "It can ask to start agent runs, which spend your own CLI subscriptions (runs.start).",
+        "It can ask to read this project's sessions and past runs, through the runs it starts (records.read).",
+        "It can ask to propose changes to your agents and flows (definitions.propose).",
+        "Installing gives none of these: you give each one afterwards.",
+        "Prometheon has not reviewed it and cannot answer for what it does.",
+    ] {
+        assert!(text.contains(expected), "missing '{expected}' in:\n{text}");
+    }
+
+    let (code, text) = run(&no_author)?;
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("No stated author."), "{text}");
+    assert!(
+        !text.contains("Installing gives none of these"),
+        "unexpected grants line in:\n{text}"
+    );
+    assert!(
+        text.contains("Prometheon has not reviewed it and cannot answer for what it does."),
+        "{text}"
+    );
+
+    let (code, text) = run(&bad_author)?;
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("Refused: manifest.author"), "{text}");
+
+    assert!(!app_data.exists(), "the check never touches FLOW_DATA_DIR");
+    Ok(())
+}
