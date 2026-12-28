@@ -378,6 +378,9 @@ c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|acces
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
 
 node scripts/sync-definitions.mjs --check > "$tmp.sync" 2>&1 && echo "== definitions bundle ok" || { fail=1; echo "== definitions bundle STALE (run: node scripts/sync-definitions.mjs)"; tail -10 "$tmp.sync"; }
+if [ -f scripts/theme-tools/theme-tools.test.mjs ]; then
+  node --test scripts/theme-tools/theme-tools.test.mjs > "$tmp.themetools" 2>&1 && echo "== theme tools tests ok" || { fail=1; echo "== theme tools tests FAILED"; tail -15 "$tmp.themetools"; }
+fi
 if [ -f scripts/sync-builtin-theme.mjs ]; then
   node scripts/sync-builtin-theme.mjs --verify-css > "$tmp.basetheme" 2>&1 && echo "== base theme matches styles.css" || { fail=1; echo "== base theme DIFFERS from styles.css (node scripts/sync-builtin-theme.mjs --verify-css)"; tail -15 "$tmp.basetheme"; }
 fi
