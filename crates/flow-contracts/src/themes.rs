@@ -38,6 +38,7 @@
 //!   `compatibility.status = "needs_newer_core"`; every other problem of [`ThemePackRefusal`]
 //!   refuses the preview too.
 //! - `POST /api/themes` with an [`InstallThemePackRequest`]: 201 and the [`InstalledThemePack`].
+//!   Both POST routes take a body of [`THEME_PACK_BODY_MAX_BYTES`].
 //! - `GET /api/themes/{id}`: the [`InstalledThemePack`].
 //! - `GET /api/themes/{id}/compiled`: a [`CompiledThemePack`].
 //! - `GET /api/themes/{id}/assets/{hash}.{ext}`: an asset's bytes, immutable.
@@ -73,14 +74,30 @@ pub const THEME_PACKS_DIR: &str = "themes";
 pub const BUILTIN_THEME_ID: &str = "base";
 /// The most entries each list of a [`ThemePackReport`] names; its counts are always whole.
 pub const THEME_REPORT_MAX_LISTED: usize = 200;
+/// The most bytes of the body of `POST /api/themes/preview` and of `POST /api/themes`, and so
+/// of a single-file pack. It has room for the largest pack the contract allows (`pack_bytes`,
+/// 16 MiB, read as the sum of the pack's files) with every asset as base64, which is a third
+/// more, and for the JSON around it. A larger body is refused before it is read; the engine
+/// still holds each file to the contract's own caps.
+pub const THEME_PACK_BODY_MAX_BYTES: usize = 24 * 1024 * 1024;
+/// The grammar of a [`ThemePackId`].
+pub const THEME_PACK_ID_PATTERN: &str = "^[a-z][a-z0-9_-]{1,39}$";
+/// The fewest and the most characters of a [`ThemePackId`], for a check written without a
+/// pattern.
+pub const THEME_PACK_ID_MIN_CHARS: usize = 2;
+pub const THEME_PACK_ID_MAX_CHARS: usize = 40;
 
 /// One JSON object of a pack, or of what the compiler makes of it, whose keys are names of the
 /// theme contract. The wire fixes no key: the engine checks each against the contract.
 pub type ThemeJsonObject = BTreeMap<String, serde_json::Value>;
 
-/// A theme pack's id. It is also the pack's folder name once installed, so the pure check in
-/// `flow-engine` allows only a short lowercase name that is a safe folder name on every system,
-/// and refuses the ids the contract reserves.
+/// A theme pack's id: 2 to 40 characters, a lowercase letter first, then lowercase letters,
+/// digits, `-` and `_` ([`THEME_PACK_ID_PATTERN`]), such as `kiln` or `ink_2`. It is also the
+/// pack's folder name once installed, so the pure check in `flow-engine` allows nothing else.
+///
+/// Two kinds of id match the grammar and are refused all the same: the ids the contract
+/// reserves (`reserved_ids`, answered `builtin_theme`), and the device names of Windows (`con`,
+/// `prn`, `aux`, `nul`, `com0` to `com9`, `lpt0` to `lpt9`, answered `unsafe_id`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct ThemePackId(pub String);
@@ -97,29 +114,38 @@ pub enum ThemePackMode {
     Dark,
 }
 
-/// One thing a pack changes. A manifest states its list and the host works the list out
-/// itself: a manifest that says otherwise is refused, so the notice is true.
+/// One thing a pack changes, as the `touches` of its manifest names it. A manifest states its
+/// list and the host works the list out itself: a manifest whose list differs, compared as
+/// sets, is refused, so the notice is true.
+///
+/// The names are the contract's (`touches.names`, from contract 1.1), and so is what each one
+/// counts: the engine follows the contract, and the lines below only say it in short.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum ThemeTouch {
-    /// A token: color, type, radius, density, control sizes, elevation, motion.
+pub enum ThemePackTouch {
+    /// A token of any group, the custom tokens and the terminal's colors included.
     Tokens,
-    /// A packaged font.
+    /// A font token (local families, packaged faces or a reference to a role), the terminal's
+    /// font, or a packaged font file.
     Fonts,
-    /// The icon set.
+    /// An icon set.
     Icons,
-    /// A part style, its effects included.
+    /// A part style.
     Parts,
-    /// A slot: an alternative of the host, a voice, the margin notes.
+    /// A slot, whatever it picks: the shell's arrangement, an alternative, a voice, the margin
+    /// notes.
     Layout,
+    /// A field of the graph section.
     Graph,
+    /// A field of the terminal section. A terminal color alone is `tokens`.
     Terminal,
-    /// A packaged picture, a sprite or a drawing.
+    /// A packaged picture, or drawings.
     Images,
+    /// A packaged sound.
     Sounds,
-    /// The author's own stylesheet.
+    /// A raw CSS file.
     RawCss,
 }
 
@@ -150,6 +176,11 @@ pub struct ThemePackAsset {
 
 /// `prometheon-theme.json`: what a pack is, who made it and what it changes. A field this core
 /// does not know is read past and is not installed.
+///
+/// A mode, a touch or an asset kind this core does not know is not read past: the manifest
+/// then does not read as this type. The engine therefore reads `schema_version` and `core.min`
+/// from the plain JSON first, so that a pack written for a newer core answers
+/// `needs_newer_core` and not `unreadable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ThemePackManifest {
     /// [`THEME_PACK_SCHEMA_VERSION`].
@@ -186,7 +217,7 @@ pub struct ThemePackManifest {
     /// one lists `raw_css` in `touches`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_css: Option<String>,
-    pub touches: Vec<ThemeTouch>,
+    pub touches: Vec<ThemePackTouch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<ThemePackAsset>,
     /// The id of a packaged picture shown in the theme list.
@@ -196,8 +227,9 @@ pub struct ThemePackManifest {
 
 /// `theme.json`: the theme as its author wrote it, one object per section. The sections named
 /// today are `tokens`, `parts` (an effect is a property of a part's style block), `slots` (a
-/// voice and the margin-note switch are slots), `graph`, `terminal`, `sprites`, `annotations`
-/// and `sounds`. Whatever a theme leaves out keeps the built-in value.
+/// voice and the margin-note switch are slots), `graph`, `terminal`, `art` (what fills each art
+/// slot), `sprites`, `annotations` and `sounds`. Whatever a theme leaves out keeps the built-in
+/// value.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct ThemePackTheme(pub ThemeJsonObject);
@@ -259,7 +291,7 @@ pub struct ThemeContrastResult {
 /// How many entries of one layer of a pack this core applies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ThemeLayerCount {
-    pub layer: ThemeTouch,
+    pub layer: ThemePackTouch,
     pub applied: u32,
 }
 
@@ -300,15 +332,68 @@ pub struct ThemePackReport {
     pub aliased: u32,
     pub aliases: Vec<ThemeAliasUse>,
     /// The pairs measured, lowest ratio first. Each meets its floor: one that does not is a
-    /// refusal, never a warning.
+    /// refusal.
     pub contrast: Vec<ThemeContrastResult>,
+    /// The advisory pairs of the contract (`contrast_advisories`: the terminal's ANSI colors on
+    /// its background) that are under their floor, lowest ratio first. Warnings, each with its
+    /// ratio and its floor: an advisory never refuses a pack and fails no check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advisories: Vec<ThemeContrastResult>,
     /// The assets and their sizes, by id.
     pub assets: Vec<ThemeAssetReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_css: Option<ThemeRawCssReport>,
 }
 
+/// What the two numbers of a `too_large` refusal count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeSizeUnit {
+    /// The size of a file, of the pack as a whole, of the compiled stylesheet or of one text
+    /// value.
+    Bytes,
+    /// How many of something a pack holds: assets, fonts, drawings.
+    Entries,
+    /// The longer side of a picture.
+    Pixels,
+    /// The length of a sound, rounded up to a whole second.
+    Seconds,
+}
+
+/// Why an asset is refused. Closed, so that the app words each cause in its own language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeBadAssetCause {
+    /// Its first bytes are not those of a format its kind allows.
+    WrongFormat,
+    /// A picture that moves.
+    Animated,
+    /// A link, not a file.
+    Link,
+    /// Its path leads outside the pack.
+    OutsidePack,
+    /// A file in the pack that the manifest does not list.
+    Unlisted,
+    /// The manifest lists it and the pack does not hold it.
+    Missing,
+}
+
+/// Why a pack's raw CSS is refused. Closed, as [`ThemeBadAssetCause`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeRawCssCause {
+    /// A construct that takes an address: `url()`, `src()`, a string inside `image-set()` or
+    /// `image()`, `@import`, `@font-face`, `@namespace`.
+    TakesAddress,
+    /// An unclosed block, string or comment.
+    Malformed,
+}
+
 /// Why a pack is refused. Nothing is written when one is answered.
+///
+/// Every cause the app has to word is a code, a unit or a member of a closed list, never
+/// English text. The two `reason` fields that stay text (`invalid_manifest`, `invalid_value`)
+/// are details for the pack's author, shown as written, as for language packs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum ThemePackRefusal {
@@ -337,12 +422,19 @@ pub enum ThemePackRefusal {
         core: String,
         min: String,
     },
-    /// A cap of the contract is passed. `path` is the file, the asset's id, or the path of the
-    /// list or the value over its cap; `size` and `max` are bytes, or entries for a list.
+    /// A cap of the contract is passed (`assets.limits`, `assets.kinds`, the most drawings).
+    /// `path` is the file, the asset's id, or the path of what is over its cap; `size` is what
+    /// was found and `max` the limit, both counted in `unit`. Raw CSS over its cap answers this
+    /// code, in bytes.
+    ///
+    /// The count of a list that is a value (a dash, the layers of a shadow, the paths of an
+    /// icon: whatever the contract bounds with `min_items` and `max_items`) is not answered
+    /// here: it answers `out_of_bounds` with `items`, which can also say too few.
     TooLarge {
         path: String,
         size: u32,
         max: u32,
+        unit: ThemeSizeUnit,
     },
     /// A value is not in one of the forms the contract gives its type. `reason` never quotes
     /// the value.
@@ -350,18 +442,20 @@ pub enum ThemePackRefusal {
         path: String,
         reason: String,
     },
-    /// A number is outside the bounds the contract gives it.
+    /// A number is outside the bounds the contract gives it. With `items`, the number is how
+    /// many items a list holds, and the bounds are the fewest and the most it may hold.
     OutOfBounds {
         path: String,
         min: serde_json::Number,
         max: serde_json::Number,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        items: bool,
     },
-    /// Wrong first bytes for its kind, an animated picture, a link, a path outside the pack, a
-    /// file the manifest does not list or a listed file that is missing. `asset` is its id, or
-    /// its path inside the pack when it has none.
+    /// An asset cannot be used. `asset` is its id, or its path inside the pack when it has
+    /// none. One over a cap of its kind (bytes, pixels, seconds) answers `too_large`.
     BadAsset {
         asset: String,
-        reason: String,
+        cause: ThemeBadAssetCause,
     },
     /// A pair is under its floor. A pack tunes its own values; no floor is lowered for a pack.
     LowContrast {
@@ -369,8 +463,8 @@ pub enum ThemePackRefusal {
     },
     /// `touches` is not what the pack changes.
     TouchesMismatch {
-        stated: Vec<ThemeTouch>,
-        found: Vec<ThemeTouch>,
+        stated: Vec<ThemePackTouch>,
+        found: Vec<ThemePackTouch>,
     },
     /// A text of the pack, its raw CSS included, looks like a credential
     /// (`definitions/secret-patterns.json`). `location` is a manifest field or a path; the
@@ -379,11 +473,10 @@ pub enum ThemePackRefusal {
         location: String,
         pattern_id: String,
     },
-    /// The raw CSS holds a construct that takes an address, is not well formed or is over its
-    /// cap.
+    /// The raw CSS holds a construct that takes an address or is not well formed, at `line`.
     RawCssInvalid {
         line: u32,
-        reason: String,
+        cause: ThemeRawCssCause,
     },
     /// A consent to raw CSS was sent while the developer switch is off.
     RawCssOff,
@@ -429,7 +522,7 @@ pub struct ThemePackNotice {
     /// Always false: no one at Prometheon reviews a pack.
     pub reviewed_by_prometheon: bool,
     /// What the pack changes, as the host found it.
-    pub touches: Vec<ThemeTouch>,
+    pub touches: Vec<ThemePackTouch>,
     pub modes: Vec<ThemePackMode>,
     /// How many of its names this core does not know and will ignore.
     pub ignored: u32,
@@ -449,9 +542,14 @@ pub struct ThemeCompiledAsset {
     pub id: String,
     pub hash: Blake3Hash,
     pub media_type: String,
-    /// Where the app loads it from, without the daemon's own address: for an installed pack
-    /// `/api/themes/<id>/assets/<hash>.<ext>`. The app joins the two; `packages/ui` is handed
-    /// the result.
+    /// Where the app loads it from, in one of two forms.
+    ///
+    /// - An installed pack: a path on the daemon that starts with `/`
+    ///   (`/api/themes/<id>/assets/<hash>.<ext>`). The app puts the daemon's address before it.
+    /// - A preview, where nothing is installed and no route serves the pack: a whole `data:`
+    ///   URL. The app uses it as it is and never puts an address before it.
+    ///
+    /// `packages/ui` is handed the result of either.
     pub path: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub generated: bool,
@@ -497,7 +595,8 @@ pub struct CompiledThemePack {
     pub version: String,
     pub modes: Vec<ThemePackMode>,
     /// Changes when the pack changes and when a core update compiles it differently. The app
-    /// keeps its first-paint copy under this hash.
+    /// keeps its first-paint copy under this hash. It never covers the raw CSS: whether that
+    /// is in use is read from `report.raw_css.used`.
     pub compiled_hash: Blake3Hash,
     pub stylesheet: String,
     /// Every asset the stylesheet or the runtime object names.
@@ -528,7 +627,7 @@ pub struct ThemePackPreview {
     pub replaces_author: Option<String>,
     /// An update only: what this pack touches that the installed one does not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub new_touches: Vec<ThemeTouch>,
+    pub new_touches: Vec<ThemePackTouch>,
     /// The installed pack with this id is exactly this content: the notice worked out from the
     /// installed files, not from their record, has this notice's hash. Installing it again
     /// would change nothing. An install damaged by hand is therefore never `unchanged`, and a
@@ -536,7 +635,9 @@ pub struct ThemePackPreview {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
     /// The theme compiled for a preview subtree, for the specimen. Its data layers only: raw
-    /// CSS is never previewed. Missing when this core cannot use the pack.
+    /// CSS is never previewed. Its assets are `data:` URLs ([`ThemeCompiledAsset::path`]), so a
+    /// preview may weigh a third more than the pack. Missing when this core cannot use the
+    /// pack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled: Option<Box<CompiledThemePack>>,
 }
@@ -560,7 +661,9 @@ pub struct InstallThemePackRequest {
     /// `raw_css_off` while the developer switch is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_raw_css_notice_hash: Option<Blake3Hash>,
-    /// The dev build's sync of a sibling folder: the pack is recorded with the origin `dev`.
+    /// The dev build's sync of a sibling folder: the pack is recorded with the origin `dev`,
+    /// which tells that sync which packs are its own to refresh. It is a label and grants
+    /// nothing: the notice hash, every check and the raw CSS consent hold as for any install.
     /// No request can ask for `bundled`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dev: bool,
@@ -573,7 +676,8 @@ pub struct ThemeRawCssConsentRequest {
     /// Use the pack's raw CSS, or stop using it.
     #[serde(rename = "use")]
     pub use_raw_css: bool,
-    /// The hash of the raw CSS notice the user confirmed. Needed to use it.
+    /// The hash of the raw CSS notice the user confirmed. Needed to use it: without it, or
+    /// with another hash than the pack's, the answer is `notice_not_confirmed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_notice_hash: Option<Blake3Hash>,
 }
@@ -599,8 +703,9 @@ pub struct ThemePackInstallRecord {
     #[serde(flatten)]
     pub pack: PackInstallRecord,
     pub origin: ThemePackOrigin,
-    /// The raw CSS notice the user confirmed for this version. Missing: its raw CSS is not
-    /// used, whatever the developer switch says.
+    /// The raw CSS notice the user confirmed for this version. The raw CSS is used only while
+    /// this equals the hash of the pack's raw CSS notice as it is now, and the developer switch
+    /// is on. Missing: not used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_raw_css_notice_hash: Option<Blake3Hash>,
 }
@@ -617,8 +722,8 @@ pub struct InstalledThemePack {
     /// the stylesheet. Missing when the pack cannot be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_hash: Option<Blake3Hash>,
-    /// Where the daemon serves the manifest's `preview` picture, as
-    /// [`ThemeCompiledAsset::path`].
+    /// Where the daemon serves the manifest's `preview` picture: a path on the daemon, the
+    /// first form of [`ThemeCompiledAsset::path`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_path: Option<String>,
     /// The pack carries raw CSS: the notice to confirm before it is used.
@@ -635,6 +740,7 @@ pub struct InstalledThemePack {
 pub struct BuiltinTheme {
     /// [`BUILTIN_THEME_ID`].
     pub id: ThemePackId,
+    /// Its name in English. The app words the built-in look from its own catalog.
     pub name: String,
     pub modes: Vec<ThemePackMode>,
 }
@@ -647,6 +753,11 @@ pub struct ThemesListResponse {
     /// The version of the theme contract this core reads.
     pub contract_version: u32,
     pub builtin: BuiltinTheme,
+    /// The pack the configuration names as the default (`definitions/bundled-themes.json`,
+    /// D-108), installed or not, so that the list can mark it. The app wears it while
+    /// `AppearancePreferences::theme_pack` was never set and the pack is installed and usable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_pack: Option<ThemePackId>,
     pub installed: Vec<InstalledThemePack>,
 }
 
@@ -721,6 +832,8 @@ mod tests {
             "contrast": [pair, { "mode": "dark", "color": "foreground",
                                  "surface": "theme.json#/parts/card/fill", "ratio": 13,
                                  "floor": 4.5 }],
+            "advisories": [{ "mode": "dark", "color": "term-ansi-4",
+                             "surface": "term-background", "ratio": 2.1, "floor": 3 }],
             "assets": [{ "id": "grid", "kind": "image", "bytes": 2048 }],
             "raw_css": { "bytes": 17, "used": false }
         });
@@ -796,18 +909,27 @@ mod tests {
         let list = json!({
             "core_version": "0.2.0", "contract_version": 1,
             "builtin": { "id": "base", "name": "Base", "modes": ["light", "dark"] },
-            "installed": [installed]
+            "default_pack": "kiln", "installed": [installed]
         });
         assert_eq!(round_trip::<ThemesListResponse>(&list), Some(list));
         for refusal in [
             json!({ "code": "builtin_theme", "id": "base" }),
-            json!({ "code": "too_large", "path": "theme.json", "size": 600_000, "max": 524_288 }),
+            json!({ "code": "too_large", "path": "theme.json", "size": 600_000, "max": 524_288,
+                    "unit": "bytes" }),
+            json!({ "code": "too_large", "path": "prometheon-theme.json#/assets", "size": 70,
+                    "max": 64, "unit": "entries" }),
+            json!({ "code": "too_large", "path": "grid", "size": 5000, "max": 4096,
+                    "unit": "pixels" }),
+            json!({ "code": "too_large", "path": "blip", "size": 6, "max": 5, "unit": "seconds" }),
             json!({ "code": "out_of_bounds", "path": "theme.json#/tokens/shared/radius/lg",
                     "min": 0, "max": 32 }),
-            json!({ "code": "bad_asset", "asset": "grid", "reason": "It is an animated picture." }),
+            json!({ "code": "out_of_bounds", "path": "theme.json#/graph/edges/talk/dash",
+                    "min": 0, "max": 4, "items": true }),
+            json!({ "code": "bad_asset", "asset": "grid", "cause": "animated" }),
+            json!({ "code": "bad_asset", "asset": "assets/images/extra.png", "cause": "unlisted" }),
             json!({ "code": "touches_mismatch", "stated": ["tokens"],
                     "found": ["tokens", "sounds"] }),
-            json!({ "code": "raw_css_invalid", "line": 4, "reason": "url() takes an address." }),
+            json!({ "code": "raw_css_invalid", "line": 4, "cause": "takes_address" }),
             json!({ "code": "raw_css_off" }),
             json!({ "code": "already_installed", "id": "phosphor" }),
         ] {
@@ -854,6 +976,33 @@ mod tests {
             round_trip::<crate::DiagnosticsExtensions>(&themes),
             Some(themes)
         );
+    }
+
+    #[test]
+    fn the_body_cap_and_the_id_lengths_follow_what_they_are_sized_for()
+    -> Result<(), serde_json::Error> {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../definitions/theme-contract.json"))?;
+        let limits = &contract["assets"]["limits"];
+        // Every byte of the pack as base64, and each raw CSS byte as a JSON escape of six.
+        let room = limits["pack_bytes"]
+            .as_u64()
+            .zip(limits["raw_css_bytes"].as_u64())
+            .map(|(pack, css)| pack / 3 * 4 + css * 6);
+        let cap = u64::try_from(THEME_PACK_BODY_MAX_BYTES).ok();
+        assert!(
+            room.zip(cap).is_some_and(|(room, cap)| room < cap),
+            "{room:?}"
+        );
+        assert_eq!(
+            THEME_PACK_ID_PATTERN,
+            format!(
+                "^[a-z][a-z0-9_-]{{{},{}}}$",
+                THEME_PACK_ID_MIN_CHARS - 1,
+                THEME_PACK_ID_MAX_CHARS - 1
+            )
+        );
+        Ok(())
     }
 
     #[test]

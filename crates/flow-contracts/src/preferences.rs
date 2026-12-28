@@ -150,6 +150,10 @@ pub struct AppearancePreferences {
     /// The developer switch for raw theme CSS (D-104). Off when missing. On, a pack's raw CSS
     /// is still unused until the user confirms that pack version's raw CSS notice; turning it
     /// off drops raw CSS from every pack at once.
+    ///
+    /// It is turned on in Settings, behind its warning, and never by a file: where it is off,
+    /// an imported settings file that holds `true` is applied without it, and the import says
+    /// so. A file may turn it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_theme_css: Option<bool>,
 }

@@ -7,7 +7,7 @@ use specta::Type;
 
 use crate::{
     ExtensionCompatibility, LanguageTag, LibrarySourceKind, PluginHostGrant, PluginId, PluginState,
-    ThemePackId, ThemePackOrigin, ThemePackRefusal, ThemeTouch,
+    ThemePackId, ThemePackOrigin, ThemePackRefusal, ThemePackTouch,
 };
 
 /// Which prerequisite one diagnostics item checks.
@@ -121,17 +121,20 @@ pub struct DiagnosticThemePackEntry {
     pub origin: ThemePackOrigin,
     pub compatibility: ExtensionCompatibility,
     /// What it changes, as the host found it.
-    pub touches: Vec<ThemeTouch>,
+    pub touches: Vec<ThemePackTouch>,
     /// It is the look the app wears.
     pub active: bool,
     /// Its raw CSS is loaded: the look on screen is then not one Prometheon checked.
     pub raw_css_used: bool,
-    /// Why it cannot be used although it is installed.
+    /// Why it cannot be used although it is installed. Like everything in a problem report it
+    /// holds no path of this computer and no URL: a refusal's free text is left out where it
+    /// could hold one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unusable: Option<Box<ThemePackRefusal>>,
 }
 
-/// A pack that came with the app and that the first start did not install, with the reason.
+/// A pack that came with the app and that the first start did not install, with the reason,
+/// which holds no path of this computer either.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DiagnosticRefusedThemePack {
     pub id: ThemePackId,

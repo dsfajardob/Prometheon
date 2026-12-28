@@ -1180,7 +1180,7 @@ pub fn collect_types() -> Types {
         // Line C (D-095 to D-113): theme packs.
         .register::<crate::ThemePackId>()
         .register::<crate::ThemePackMode>()
-        .register::<crate::ThemeTouch>()
+        .register::<crate::ThemePackTouch>()
         .register::<crate::ThemeAssetKind>()
         .register::<crate::ThemePackAsset>()
         .register::<crate::ThemePackManifest>()
@@ -1193,6 +1193,9 @@ pub fn collect_types() -> Types {
         .register::<crate::ThemeAssetReport>()
         .register::<crate::ThemeRawCssReport>()
         .register::<crate::ThemePackReport>()
+        .register::<crate::ThemeSizeUnit>()
+        .register::<crate::ThemeBadAssetCause>()
+        .register::<crate::ThemeRawCssCause>()
         .register::<crate::ThemePackRefusal>()
         .register::<crate::ThemeRawCssNotice>()
         .register::<crate::ThemePackNotice>()
