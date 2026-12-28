@@ -78,3 +78,49 @@ What blocks is the verifier. It catches every changed value of a declaration it 
 - The app itself was not started: no `capture.sh` run and no daemon build. The browser check used the real stylesheet compiled over the real sources, on a static page. What that cannot show is a value the app sets at run time, and the source sets none.
 - The slots were checked to be the contract's defaults, not that each default is what the app does today. That is the contract's claim, reviewed with `CONTRACT-01`.
 - The epic tip has moved past the merge base (`GRAPH-01`). None of the files this task reads changed there: the contract, `styles.css`, `XtermLogViewer.tsx` and `IdenticonAvatar.tsx` are the same.
+
+## Fix check (4f8ad5df)
+
+Checked 2026-12-27. The delta is `git diff 8c103234 4f8ad5df`: one file, `scripts/sync-builtin-theme.mjs`, +272 −81. The pack, the contract and the stylesheet are byte for byte what the first round read, so the 350 values of "What holds" stand. In the worktree only `--verify-css` ran (exit 0, the tree stayed clean); the mutations ran on the scratch copy. The gate and the vitest suite were not run here.
+
+| Task | Tip | Verdict |
+|---|---|---|
+| BASE-01 | `4f8ad5df` | **PASS**, three follow-ups for `TOKENS-03`, which owns the script next |
+
+### The three findings
+
+1. **Removed declarations: fixed.** `NO_CSS_YET` names the 56 tokens with no CSS. A token or a React Flow variable that a mode lacks fails unless it is on the list; a listed name that is declared fails; a listed name that is no token fails. The three deletions of the first round fail, the 72 light declarations included. So do a React Flow variable deleted from `:root` and a token moved from `:root` into `.dark`.
+2. **Every rule is read: fixed.** A second `:root` or `.dark` rule, `.dark` before `:root`, and a token set in `html`, in `:root.dark` or in a media rule all fail. So do the forms I added: `:ROOT`, `:root, :host`, `:root` inside `@layer`, `.dark` inside `@supports`, a media rule inside a media rule, keyframes that move a token, a component rule, a React Flow variable set on `.react-flow`, the Compact selector reused for another token, the Compact rule inside a media rule, a rule nested in `:root`, a `.dark` that is not closed, and both rules turned into selector lists.
+3. **Units: fixed.** On the stylesheet side a length needs its unit unless it is 0, and a time needs `ms` or `s` even at 0. The five cases of the first round fail, and so do a bare control height, a bare shell length, one bare corner in a list of four, a bare blur in a dark shadow and a duration in `px`.
+
+The smaller takes are in as well: bounds of a corner list, of a color's alpha and of shadow layers and their count; an unread shadow length is a difference; a quoted generic family is not the generic; choices, font axes and tracking compare in their CSS forms; the first line says "172 of 175 set".
+
+### The rerun
+
+191 cases: the 139 of the first round and 52 new ones.
+
+- 25 respellings that mean the same pass. The new ones cover what a stricter reader could trip on: a brace inside a string, a comment that looks like a rule, a semicolon inside a `url()`, another rule with a variable that is no token, a shared token repeated in `.dark` with the same value.
+- 150 real differences fail: the 16 the first round saw pass, the three bounds cases, and 131 others.
+- No false alarm, and nothing missed.
+- 6 cases change a pack value that has no CSS inside its bounds (for example `text.xs` 13). They pass, as they must: no stylesheet can confirm them, so those values rest on the first round.
+- 10 cases are recorded under "What is left".
+
+The fix round reports 46 planted cases of its own. They are not in the diff, so they were not read.
+
+### What is left
+
+None of these is one of the three findings. They go to `TOKENS-03`.
+
+1. **The `@theme` blocks are not read.** This is the exception the first review wrote into its own fix. `@theme { --spacing: 0.3rem; --text-xs: 13px; --blur-md: 20px; }` exits 0, and Tailwind then writes the three into its theme layer (compiled and seen), so every spacing, the 12 px text and the blur of floating chrome change while the pack says 0.25 rem, 12 and 12. It is open for the 11 tokens with no CSS that bear Tailwind's own names: `--spacing`, `--text-xs` to `--text-3xl`, `--blur-xs` to `--blur-md`. `themeTokens.test.ts` already holds `@theme inline` to color mappings and `@theme reference` to the `:root` values; nothing holds the plain `@theme` block. Refuse a name of `NO_CSS_YET` there, in the script or in that test.
+2. **One file, top-level rules.** `TOKENS-03` moves the values into `theme.generated.css` and puts the sheet in layers. The script reads `styles.css` only and now refuses `:root` inside `@layer`, so it must learn both. Until then a local `@import` that sets a token is not seen.
+3. **The Compact rules are allowed by selector, not by value.** `--spacing: 0.5rem` in the first of them passes, though Compact then no longer reads `density.compact`. Hold the two values: `var(--spacing-compact)` and the Comfortable unit.
+
+Seen and fine: the bounds of a gradient and of a color's lightness, chroma and hue are not checked, and the header no longer promises them (they are the daemon's). A hex color, which the contract allows in a pack, is refused as unread; right for base, whose colors are OKLCH. A stray closing brace hides the rules after it from the script, but Tailwind refuses to compile such a sheet ("Missing opening {"), so it cannot ship.
+
+### `avatar-foreground`
+
+The fix round's claim holds. The ten avatar colors have a luminance of 0.126 to 0.278, so no ink reaches 4.5:1 on all of them: pure black does best with 3.52:1 at worst, pure white reaches 3.21:1, today's `oklch(0.985 0 0)` 3.07:1. Keeping today's value is right: it is at least 3:1 on every avatar color and nothing reads it. For the orchestrator: the avatar pair still to be added can be a 3:1 pair with these colors, or the avatar colors change with `BASE-02` or with the task that builds `avatar.model: monogram`.
+
+### Size
+
+The whole diff is now +952 (the script 595, the pack's data 357) against the 650-line guard, and the row has no `[size-ok]`. The orchestrator's mark to give.
