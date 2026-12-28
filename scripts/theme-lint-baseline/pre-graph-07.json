@@ -1,6 +1,0 @@
-{
-  "note": "XtermLogViewer buildTerminalPalette rgb() literals before GRAPH-07 (wave 12); shrinks only.",
-  "files": {
-    "packages/inspectors/src/XtermLogViewer.tsx": 26
-  }
-}

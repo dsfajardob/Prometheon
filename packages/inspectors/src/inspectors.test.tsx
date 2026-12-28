@@ -11,6 +11,7 @@ import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   AgentProfile,
   AssetHandle,
+  CompiledThemePack,
   ComposedSystemPrompt,
   FlowNode,
   FlowValue,
@@ -21,8 +22,14 @@ import type {
   NodeRuntimeState,
   OutputCheckResult,
   OutputKind,
+  Value,
 } from '@prometheon/contracts';
-import { setThemePreference } from '@prometheon/ui';
+import {
+  BUILTIN_THEME_RUNTIME,
+  ThemePreviewProvider,
+  clearActiveThemePack,
+  setThemePreference,
+} from '@prometheon/ui';
 import {
   STARTER_INSPECTOR_PLUGINS,
   STARTER_OUTPUT_RENDERER_PLUGINS,
@@ -34,17 +41,21 @@ import {
   summarizeUnifiedDiff,
 } from './index';
 import {
+  DEFAULT_TERMINAL_FONT_FAMILY,
   NodeInspectorDrawer,
   XtermLogViewer,
   buildTerminalPalette,
   formatBreakReason,
   formatLogChunkForXterm,
   formatLogsForClipboard,
+  resolveTerminalOptions,
+  resolveTerminalScheme,
 } from './drawer';
 import { terminalTakesKey } from './XtermLogViewer';
 
 afterEach(() => {
   cleanup();
+  clearActiveThemePack();
   setThemePreference('light');
   vi.restoreAllMocks();
 });
@@ -667,17 +678,30 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
   it('supports dual-theme XtermLogViewer palettes, clipboard copy, and smart bottom-pinned auto-scroll', async () => {
     const lightPalette = buildTerminalPalette('light');
     const darkPalette = buildTerminalPalette('dark');
+    const recordOf = (v: Value | undefined): Readonly<Record<string, Value>> =>
+      typeof v === 'object' && v !== null && !Array.isArray(v) ? v : {};
+    const baseColors = recordOf(BUILTIN_THEME_RUNTIME.terminal?.['colors']);
+    const lightBase = recordOf(baseColors['light']);
+    const darkBase = recordOf(baseColors['dark']);
 
-    expect(lightPalette.background).toBe('rgb(240, 242, 245)');
-    expect(lightPalette.foreground).toBe('rgb(17, 19, 24)');
-    expect(darkPalette.background).toBe('rgb(12, 14, 19)');
-    expect(darkPalette.foreground).toBe('rgb(241, 243, 247)');
+    expect(lightPalette.background).toBe(lightBase['background']);
+    expect(lightPalette.foreground).toBe(lightBase['foreground']);
+    expect(lightPalette.cursor).toBe(lightBase['cursor']);
+    expect(lightPalette.cursorAccent).toBe(lightBase['background']);
+    expect(lightPalette.selectionBackground).toBe(lightBase['selection']);
+    expect(darkPalette.background).toBe(darkBase['background']);
+    expect(darkPalette.foreground).toBe(darkBase['foreground']);
+    expect(darkPalette.cursor).toBe(darkBase['cursor']);
+    expect(darkPalette.cursorAccent).toBe(darkBase['background']);
+    expect(darkPalette.selectionBackground).toBe(darkBase['selection']);
 
     for (const colorValue of [
       ...Object.values(lightPalette),
       ...Object.values(darkPalette),
     ]) {
-      expect(String(colorValue).startsWith('#')).toBe(false);
+      expect(typeof colorValue).toBe('string');
+      expect(String(colorValue).startsWith('#')).toBe(true);
+      expect(String(colorValue)).not.toMatch(/rgba?\(/);
     }
 
     const writeTextMock = vi
@@ -824,6 +848,168 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
       />,
     );
     expect(currentScrollTop).toBe(760);
+  });
+
+  it('reads all 16 ANSI colors, typography, cursor, blink, reduced motion, and scheme: dark from theme runtime', async () => {
+    const kilnAnsiDark = Array.from({ length: 16 }, (_, i) =>
+      `#${String(i * 16 + 10).padStart(2, '0')}2030`,
+    );
+    const kilnTerminal = {
+      font: '"theme-terminal", "Mona Mono", monospace',
+      font_size: 14,
+      line_height: 1.5,
+      cursor: 'bar',
+      blink: true,
+      colors: {
+        light: {
+          scheme: 'dark',
+          background: '#f5f5f5',
+          foreground: '#111111',
+          cursor: '#111111',
+          selection: '#0000ff33',
+          ansi: Array.from({ length: 16 }, () => '#222222'),
+        },
+        dark: {
+          scheme: 'dark',
+          background: '#050506',
+          foreground: '#ededed',
+          cursor: '#ff7a2f',
+          selection: '#ff7a2f44',
+          ansi: kilnAnsiDark,
+        },
+      },
+    };
+
+    expect(resolveTerminalScheme('light', kilnTerminal)).toBe('dark');
+    expect(resolveTerminalScheme('dark', kilnTerminal)).toBe('dark');
+    expect(resolveTerminalScheme('light')).toBe('light');
+
+    const kilnPaletteInLight = buildTerminalPalette('light', kilnTerminal);
+    expect(kilnPaletteInLight.background).toBe('#050506');
+    expect(kilnPaletteInLight.foreground).toBe('#ededed');
+    expect(kilnPaletteInLight.cursor).toBe('#ff7a2f');
+    expect(kilnPaletteInLight.cursorAccent).toBe('#050506');
+    expect(kilnPaletteInLight.selectionBackground).toBe('#ff7a2f44');
+    expect(kilnPaletteInLight.black).toBe(kilnAnsiDark[0]);
+    expect(kilnPaletteInLight.red).toBe(kilnAnsiDark[1]);
+    expect(kilnPaletteInLight.green).toBe(kilnAnsiDark[2]);
+    expect(kilnPaletteInLight.yellow).toBe(kilnAnsiDark[3]);
+    expect(kilnPaletteInLight.blue).toBe(kilnAnsiDark[4]);
+    expect(kilnPaletteInLight.magenta).toBe(kilnAnsiDark[5]);
+    expect(kilnPaletteInLight.cyan).toBe(kilnAnsiDark[6]);
+    expect(kilnPaletteInLight.white).toBe(kilnAnsiDark[7]);
+    expect(kilnPaletteInLight.brightBlack).toBe(kilnAnsiDark[8]);
+    expect(kilnPaletteInLight.brightRed).toBe(kilnAnsiDark[9]);
+    expect(kilnPaletteInLight.brightGreen).toBe(kilnAnsiDark[10]);
+    expect(kilnPaletteInLight.brightYellow).toBe(kilnAnsiDark[11]);
+    expect(kilnPaletteInLight.brightBlue).toBe(kilnAnsiDark[12]);
+    expect(kilnPaletteInLight.brightMagenta).toBe(kilnAnsiDark[13]);
+    expect(kilnPaletteInLight.brightCyan).toBe(kilnAnsiDark[14]);
+    expect(kilnPaletteInLight.brightWhite).toBe(kilnAnsiDark[15]);
+
+    const fullOpts = resolveTerminalOptions('light', 'full', kilnTerminal);
+    expect(fullOpts).toEqual({
+      fontFamily: '"theme-terminal", "Mona Mono", monospace',
+      fontSize: 14,
+      lineHeight: 1.5,
+      cursorStyle: 'bar',
+      cursorBlink: true,
+      scheme: 'dark',
+    });
+
+    const reducedOpts = resolveTerminalOptions('light', 'reduced', kilnTerminal);
+    expect(reducedOpts.cursorBlink).toBe(false);
+    expect(reducedOpts.cursorStyle).toBe('bar');
+
+    // Base theme keeps today's macOS xterm font stack ordering (GAPS.md BASE-01).
+    const baseOpts = resolveTerminalOptions('light', 'full', undefined, '"Other Mono", monospace');
+    expect(baseOpts.fontFamily).toBe('"Other Mono", monospace');
+    const baseNoFallback = resolveTerminalOptions('light', 'full');
+    expect(baseNoFallback.fontFamily).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
+    expect(baseNoFallback.fontSize).toBe(12);
+    expect(baseNoFallback.lineHeight).toBe(1.35);
+    expect(baseNoFallback.cursorStyle).toBe('block');
+    expect(baseNoFallback.cursorBlink).toBe(false);
+
+    // Out-of-bounds values clamp to contract bounds.
+    const clampedOpts = resolveTerminalOptions('light', 'full', {
+      font_size: 40,
+      line_height: 0.2,
+      cursor: 'underline',
+      blink: true,
+    });
+    expect(clampedOpts.fontSize).toBe(16);
+    expect(clampedOpts.lineHeight).toBe(1);
+    expect(clampedOpts.cursorStyle).toBe('underline');
+
+    // ThemePreviewProvider applies kiln terminal options live without losing logs.
+    const kilnPack: CompiledThemePack = {
+      id: 'kiln',
+      version: '1.0.0',
+      compiled_hash: 'kiln-hash-1',
+      modes: ['light', 'dark'],
+      stylesheet: '',
+      runtime: {
+        slots: {},
+        annotations: [],
+        graph: {},
+        terminal: kilnTerminal,
+        icons: {},
+        art: {},
+        sounds: {},
+      },
+      assets: [],
+      preload_fonts: [],
+    };
+    const logs: readonly LogLineEntry[] = [
+      { stream: 'Stdout', text: 'first line kept', timestampUnixMs: 1_700_000_020_000 },
+      { stream: 'Stderr', text: 'second line kept', timestampUnixMs: 1_700_000_020_100 },
+    ];
+    act(() => {
+      setThemePreference('light');
+    });
+    const { rerender } = render(
+      <ThemePreviewProvider pack={null} effectsLevel="full">
+        <XtermLogViewer nodeId="node_kiln" logs={logs} testId="themed-xterm" />
+      </ThemePreviewProvider>,
+    );
+    const viewer = screen.getByTestId('themed-xterm');
+    expect(viewer.getAttribute('data-resolved-theme')).toBe('light');
+    expect(viewer.getAttribute('data-terminal-scheme')).toBe('light');
+
+    await waitFor(() => {
+      const container = screen.queryByTestId('xterm-container');
+      const fallback = screen.queryByTestId('xterm-fallback-log');
+      expect(container ?? fallback).not.toBeNull();
+    });
+
+    // Wait for xterm mount (if active) before switching themes to prove it does not recreate or clear scrollback.
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => {
+        resolve(undefined);
+      });
+    });
+
+    rerender(
+      <ThemePreviewProvider pack={kilnPack} effectsLevel="full">
+        <XtermLogViewer nodeId="node_kiln" logs={logs} testId="themed-xterm" />
+      </ThemePreviewProvider>,
+    );
+    expect(viewer.getAttribute('data-resolved-theme')).toBe('light');
+    expect(viewer.getAttribute('data-terminal-scheme')).toBe('dark');
+    expect(screen.getByTestId('xterm-accessible-log').textContent).toContain('first line kept');
+    expect(screen.getByTestId('xterm-accessible-log').textContent).toContain('second line kept');
+
+    // Switching to reduced effects keeps scheme and logs intact while disabling cursor blink.
+    rerender(
+      <ThemePreviewProvider pack={kilnPack} effectsLevel="reduced">
+        <XtermLogViewer nodeId="node_kiln" logs={logs} testId="themed-xterm" />
+      </ThemePreviewProvider>,
+    );
+    expect(viewer.getAttribute('data-resolved-theme')).toBe('light');
+    expect(viewer.getAttribute('data-terminal-scheme')).toBe('dark');
+    expect(screen.getByTestId('xterm-accessible-log').textContent).toContain('first line kept');
+    expect(screen.getByTestId('xterm-accessible-log').textContent).toContain('second line kept');
   });
 });
 

@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import type { Value } from '@prometheon/contracts';
 import { BUILTIN_THEME_RUNTIME } from './theming';
 import { getStoredThemePreference } from './theme';
 
@@ -147,10 +148,16 @@ const XTERM_DEFAULT_ANSI: Readonly<Record<number, readonly number[]>> = {
   8: [85, 87, 83], 12: [114, 159, 207], 13: [173, 127, 168], 15: [238, 238, 236],
 };
 const XTERM_KEYS: Readonly<Record<string, string>> = {
-  background: 'term-background', foreground: 'term-foreground', cursor: 'term-cursor', selectionBackground: 'term-selection',
-  red: 'term-ansi-1', green: 'term-ansi-2', yellow: 'term-ansi-3', cyan: 'term-ansi-6',
-  brightRed: 'term-ansi-9', brightGreen: 'term-ansi-10', brightYellow: 'term-ansi-11', brightCyan: 'term-ansi-14',
+  background: 'term-background', foreground: 'term-foreground', cursor: 'term-cursor', selection: 'term-selection',
 };
+
+function hexToRgb8(value: string): readonly number[] {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?$/i.exec(value);
+  if (m === null) return [];
+  const rgb = [Number.parseInt(m[1] ?? '0', 16), Number.parseInt(m[2] ?? '0', 16), Number.parseInt(m[3] ?? '0', 16)];
+  if (m[4] === undefined) return rgb;
+  return [...rgb, Math.round((Number.parseInt(m[4], 16) / 255) * 100) / 100];
+}
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -267,12 +274,22 @@ describe('run-time tokens & layered stylesheet (TOKENS-01, TOKENS-03)', () => {
     expect([...palette.matchAll(/'var\(--([\w-]+)\)'/g)].map((m) => m[1])).toEqual(steps('avatar-', 10));
 
     const xterm = readFileSync(join(PACKAGES, 'inspectors', 'src', 'XtermLogViewer.tsx'), 'utf8');
+    expect(xterm).not.toMatch(/rgba?\(/);
+
+    const recordOf = (v: Value | undefined): Readonly<Record<string, Value>> =>
+      typeof v === 'object' && v !== null && !Array.isArray(v) ? v : {};
+    const terminalColors = recordOf(BUILTIN_THEME_RUNTIME.terminal?.['colors']);
     for (const [mode, set] of [['light', root], ['dark', new Map([...root, ...dark])]] as const) {
-      const section = xterm.slice(xterm.indexOf(`case '${mode}':`), xterm.indexOf('};', xterm.indexOf(`case '${mode}':`)));
-      const given = new Map<string, readonly number[]>();
-      for (const m of section.matchAll(/(\w+): 'rgba?\(([\d., ]+)\)'/g)) given.set(m[1] ?? '', (m[2] ?? '').split(',').map(Number));
+      const modeColors = recordOf(terminalColors[mode]);
       for (const [key, token] of Object.entries(XTERM_KEYS)) {
-        expect(oklchToRgb8(set.get(token) ?? ''), `${mode} --${token}`).toEqual(given.get(key));
+        const hex = typeof modeColors[key] === 'string' ? modeColors[key] : '';
+        expect(hexToRgb8(hex), `${mode} --${token}`).toEqual(oklchToRgb8(set.get(token) ?? ''));
+      }
+      const ansi = Array.isArray(modeColors['ansi']) ? modeColors['ansi'] : [];
+      for (let slot = 0; slot < 16; slot += 1) {
+        const entry = ansi[slot];
+        const hex = typeof entry === 'string' ? entry : '';
+        expect(hexToRgb8(hex), `${mode} --term-ansi-${String(slot)}`).toEqual(oklchToRgb8(set.get(`term-ansi-${String(slot)}`) ?? ''));
       }
       for (const [slot, rgb] of Object.entries(XTERM_DEFAULT_ANSI)) {
         expect(oklchToRgb8(set.get(`term-ansi-${slot}`) ?? ''), `${mode} --term-ansi-${slot}`).toEqual(rgb);

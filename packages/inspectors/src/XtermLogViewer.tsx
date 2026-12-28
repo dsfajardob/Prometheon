@@ -1,11 +1,21 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ReactElement, UIEvent } from 'react';
-import type { LogLineEntry, LogStream, NodeId } from '@prometheon/contracts';
-import { Badge, Button, Icon, toast, useI18n, useTheme } from '@prometheon/ui';
-import type { ResolvedTheme } from '@prometheon/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, ReactElement, UIEvent } from 'react';
+import type { LogLineEntry, LogStream, NodeId, Value } from '@prometheon/contracts';
+import {
+  Badge,
+  Button,
+  Icon,
+  getThemeRuntime,
+  toast,
+  useEffectsLevel,
+  useI18n,
+  useTheme,
+  useThemeRuntime,
+} from '@prometheon/ui';
+import type { ResolvedTheme, ThemeEffectsLevel } from '@prometheon/ui';
 
 export interface XtermLogViewerProps {
   readonly nodeId: NodeId;
@@ -13,10 +23,86 @@ export interface XtermLogViewerProps {
   readonly testId?: string;
 }
 
+export type TerminalCursorStyle = 'block' | 'underline' | 'bar';
+
+export interface ResolvedTerminalOptions {
+  readonly fontFamily: string;
+  readonly fontSize: number;
+  readonly lineHeight: number;
+  readonly cursorStyle: TerminalCursorStyle;
+  readonly cursorBlink: boolean;
+  readonly scheme: ResolvedTheme;
+}
+
+/** Preserves today's macOS monospace ordering under `base` (GAPS.md BASE-01). */
+export const DEFAULT_TERMINAL_FONT_FAMILY: string =
+  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+const DEFAULT_TERMINAL_FONT_SIZE = 12;
+const DEFAULT_TERMINAL_LINE_HEIGHT = 1.35;
+const DEFAULT_TERMINAL_CURSOR_STYLE: TerminalCursorStyle = 'block';
+const DEFAULT_TERMINAL_CURSOR_BLINK = false;
+
+const ANSI_THEME_KEYS = [
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white',
+  'brightBlack',
+  'brightRed',
+  'brightGreen',
+  'brightYellow',
+  'brightBlue',
+  'brightMagenta',
+  'brightCyan',
+  'brightWhite',
+] as const;
+
 const ANSI_RED = '\x1b[31m';
 const ANSI_CYAN = '\x1b[36m';
 const ANSI_RESET = '\x1b[0m';
 const BOTTOM_PIN_THRESHOLD_PX = 24;
+
+function recordOf(value: Value | undefined): Readonly<Record<string, Value>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value
+    : {};
+}
+
+function pickColorString(value: Value | undefined): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function clampFinite(
+  value: Value | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+function resolveCursorStyle(value: Value | undefined): TerminalCursorStyle {
+  if (value === 'block' || value === 'bar' || value === 'underline') {
+    return value;
+  }
+  return DEFAULT_TERMINAL_CURSOR_STYLE;
+}
+
+function readMonoFontCss(element: Element | null): string | undefined {
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') {
+    return undefined;
+  }
+  const target = element ?? document.documentElement;
+  const raw = getComputedStyle(target).getPropertyValue('--font-mono').trim();
+  return raw.length > 0 ? raw : undefined;
+}
 
 function ensureTrailingNewline(text: string): string {
   if (text.endsWith('\n') || text.endsWith('\r')) {
@@ -25,43 +111,96 @@ function ensureTrailingNewline(text: string): string {
   return `${text}\n`;
 }
 
-export function buildTerminalPalette(theme: ResolvedTheme): ITheme {
-  switch (theme) {
-    case 'light':
-      return {
-        background: 'rgb(240, 242, 245)',
-        foreground: 'rgb(17, 19, 24)',
-        cursor: 'rgb(240, 242, 245)',
-        cursorAccent: 'rgb(240, 242, 245)',
-        selectionBackground: 'rgba(37, 99, 235, 0.2)',
-        red: 'rgb(190, 18, 60)',
-        brightRed: 'rgb(225, 29, 72)',
-        green: 'rgb(5, 122, 85)',
-        brightGreen: 'rgb(16, 185, 129)',
-        yellow: 'rgb(180, 83, 9)',
-        brightYellow: 'rgb(217, 119, 6)',
-        cyan: 'rgb(3, 105, 161)',
-        brightCyan: 'rgb(2, 132, 199)',
-      };
-    case 'dark':
-      return {
-        background: 'rgb(12, 14, 19)',
-        foreground: 'rgb(241, 243, 247)',
-        cursor: 'rgb(12, 14, 19)',
-        cursorAccent: 'rgb(12, 14, 19)',
-        selectionBackground: 'rgba(56, 189, 248, 0.24)',
-        red: 'rgb(251, 113, 133)',
-        brightRed: 'rgb(253, 164, 175)',
-        green: 'rgb(52, 211, 153)',
-        brightGreen: 'rgb(110, 231, 183)',
-        yellow: 'rgb(251, 191, 36)',
-        brightYellow: 'rgb(252, 211, 77)',
-        cyan: 'rgb(56, 189, 248)',
-        brightCyan: 'rgb(125, 211, 252)',
-      };
-    default:
-      return theme satisfies never;
+/** Resolves the effective terminal color mode, honouring per-mode `scheme: 'dark'`. */
+export function resolveTerminalScheme(
+  theme: ResolvedTheme,
+  runtimeTerminal?: Readonly<Record<string, Value>>,
+): ResolvedTheme {
+  const source = runtimeTerminal ?? getThemeRuntime().terminal;
+  const colorsByMode = recordOf(source['colors']);
+  const modeColors = recordOf(colorsByMode[theme]);
+  return modeColors['scheme'] === 'dark' ? 'dark' : theme;
+}
+
+/** Resolves xterm typography, cursor, blink (off under reduced effects) and scheme. */
+export function resolveTerminalOptions(
+  theme: ResolvedTheme,
+  effectsLevel: ThemeEffectsLevel,
+  runtimeTerminal?: Readonly<Record<string, Value>>,
+  monoFontFallback?: string,
+): ResolvedTerminalOptions {
+  const source = runtimeTerminal ?? getThemeRuntime().terminal;
+  const rawFont = source['font'];
+  const fontFamily =
+    typeof rawFont === 'string' && rawFont.trim().length > 0
+      ? rawFont
+      : monoFontFallback !== undefined && monoFontFallback.trim().length > 0
+        ? monoFontFallback
+        : DEFAULT_TERMINAL_FONT_FAMILY;
+  const fontSize = clampFinite(
+    source['font_size'],
+    10,
+    16,
+    DEFAULT_TERMINAL_FONT_SIZE,
+  );
+  const lineHeight = clampFinite(
+    source['line_height'],
+    1,
+    1.8,
+    DEFAULT_TERMINAL_LINE_HEIGHT,
+  );
+  const cursorStyle = resolveCursorStyle(source['cursor']);
+  const rawBlink =
+    typeof source['blink'] === 'boolean'
+      ? source['blink']
+      : DEFAULT_TERMINAL_CURSOR_BLINK;
+  const cursorBlink = effectsLevel === 'reduced' ? false : rawBlink;
+  const scheme = resolveTerminalScheme(theme, source);
+
+  return {
+    fontFamily,
+    fontSize,
+    lineHeight,
+    cursorStyle,
+    cursorBlink,
+    scheme,
+  };
+}
+
+/** Builds an xterm `ITheme` from the active (or supplied) theme runtime's terminal palette. */
+export function buildTerminalPalette(
+  theme: ResolvedTheme,
+  runtimeTerminal?: Readonly<Record<string, Value>>,
+): ITheme {
+  const source = runtimeTerminal ?? getThemeRuntime().terminal;
+  const colorsByMode = recordOf(source['colors']);
+  const effectiveMode = resolveTerminalScheme(theme, source);
+  const modeColors = recordOf(colorsByMode[effectiveMode]);
+
+  const background = pickColorString(modeColors['background']);
+  const foreground = pickColorString(modeColors['foreground']);
+  const cursor = pickColorString(modeColors['cursor']);
+  const cursorAccent = background ?? cursor;
+  const selectionBackground = pickColorString(modeColors['selection']);
+  const ansi = Array.isArray(modeColors['ansi']) ? modeColors['ansi'] : [];
+
+  const palette: ITheme = {
+    ...(background !== undefined ? { background } : {}),
+    ...(foreground !== undefined ? { foreground } : {}),
+    ...(cursor !== undefined ? { cursor } : {}),
+    ...(cursorAccent !== undefined ? { cursorAccent } : {}),
+    ...(selectionBackground !== undefined ? { selectionBackground } : {}),
+  };
+
+  for (let i = 0; i < ANSI_THEME_KEYS.length; i += 1) {
+    const key = ANSI_THEME_KEYS[i];
+    const color = pickColorString(ansi[i]);
+    if (key !== undefined && color !== undefined) {
+      palette[key] = color;
+    }
   }
+
+  return palette;
 }
 
 export function formatLogChunkForXterm(entry: LogLineEntry): string {
@@ -134,17 +273,66 @@ export function terminalTakesKey(event: Pick<KeyboardEvent, 'key'>): boolean {
 export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
   const { nodeId, logs, testId } = props;
   const { resolvedTheme } = useTheme();
+  const themeRuntime = useThemeRuntime();
+  const effectsLevel = useEffectsLevel();
   const { t } = useI18n();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fallbackPreRef = useRef<HTMLPreElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
   const mountedNodeIdRef = useRef<NodeId | null>(null);
   const writtenCountRef = useRef<number>(0);
   const firstEntryRef = useRef<LogLineEntry | undefined>(undefined);
-  const resolvedThemeRef = useRef<ResolvedTheme>(resolvedTheme);
+  const appliedMetricsRef = useRef<{
+    readonly fontFamily: string;
+    readonly fontSize: number;
+    readonly lineHeight: number;
+  } | null>(null);
   const logsRef = useRef<readonly LogLineEntry[]>(logs);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const hasExplicitFont =
+    typeof themeRuntime.terminal['font'] === 'string' &&
+    themeRuntime.terminal['font'].trim().length > 0;
+  const packStyleKey = `${themeRuntime.packId ?? ''}:${themeRuntime.compiledHash ?? ''}`;
+  const [monoFallbackState, setMonoFallbackState] = useState<{
+    readonly key: string;
+    readonly font: string | undefined;
+  }>({ key: '', font: undefined });
+  const monoFontFallback =
+    monoFallbackState.key === packStyleKey
+      ? monoFallbackState.font
+      : undefined;
+
+  const terminalPalette = useMemo(
+    (): ITheme => buildTerminalPalette(resolvedTheme, themeRuntime.terminal),
+    [resolvedTheme, themeRuntime.terminal],
+  );
+  const terminalOptions = useMemo(
+    (): ResolvedTerminalOptions =>
+      resolveTerminalOptions(
+        resolvedTheme,
+        effectsLevel,
+        themeRuntime.terminal,
+        !themeRuntime.isBuiltin && !hasExplicitFont
+          ? monoFontFallback
+          : undefined,
+      ),
+    [
+      resolvedTheme,
+      effectsLevel,
+      themeRuntime.isBuiltin,
+      themeRuntime.terminal,
+      hasExplicitFont,
+      monoFontFallback,
+    ],
+  );
+
+  const terminalPaletteRef = useRef<ITheme>(terminalPalette);
+  const terminalOptionsRef = useRef<ResolvedTerminalOptions>(terminalOptions);
+  const isBuiltinRef = useRef<boolean>(themeRuntime.isBuiltin);
+  const hasExplicitFontRef = useRef<boolean>(hasExplicitFont);
 
   const [xtermFallback, setXtermFallback] = useState<boolean>(false);
   const [pinState, setPinState] = useState<{
@@ -161,8 +349,28 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
   const pinnedToBottomRef = useRef<boolean>(pinnedToBottom);
 
   useEffect(() => {
-    resolvedThemeRef.current = resolvedTheme;
-  }, [resolvedTheme]);
+    terminalPaletteRef.current = terminalPalette;
+  }, [terminalPalette]);
+
+  useEffect(() => {
+    terminalOptionsRef.current = terminalOptions;
+  }, [terminalOptions]);
+
+  useEffect(() => {
+    isBuiltinRef.current = themeRuntime.isBuiltin;
+    hasExplicitFontRef.current = hasExplicitFont;
+    if (themeRuntime.isBuiltin || hasExplicitFont) {
+      return;
+    }
+    const detected = readMonoFontCss(
+      containerRef.current ?? fallbackPreRef.current,
+    );
+    setMonoFallbackState((prev) =>
+      prev.key === packStyleKey && prev.font === detected
+        ? prev
+        : { key: packStyleKey, font: detected },
+    );
+  }, [themeRuntime.isBuiltin, hasExplicitFont, packStyleKey]);
 
   useEffect(() => {
     logsRef.current = logs;
@@ -223,25 +431,40 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
         return;
       }
       try {
+        const baseOpts = terminalOptionsRef.current;
+        const initialFontFamily =
+          !isBuiltinRef.current && !hasExplicitFontRef.current
+            ? (readMonoFontCss(container) ?? baseOpts.fontFamily)
+            : baseOpts.fontFamily;
+        const initialOpts: ResolvedTerminalOptions =
+          initialFontFamily === baseOpts.fontFamily
+            ? baseOpts
+            : { ...baseOpts, fontFamily: initialFontFamily };
         const nextTerminal = new Terminal({
           disableStdin: true,
           convertEol: true,
-          cursorBlink: false,
+          cursorBlink: initialOpts.cursorBlink,
+          cursorStyle: initialOpts.cursorStyle,
           cols: 80,
           rows: 16,
-          fontSize: 12,
-          lineHeight: 1.35,
-          fontFamily:
-            'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+          fontSize: initialOpts.fontSize,
+          lineHeight: initialOpts.lineHeight,
+          fontFamily: initialOpts.fontFamily,
           scrollback: 5000,
-          theme: buildTerminalPalette(resolvedThemeRef.current),
+          theme: terminalPaletteRef.current,
         });
         terminal = nextTerminal;
 
         nextTerminal.attachCustomKeyEventHandler(terminalTakesKey);
         const fitAddon = new FitAddon();
+        fitAddonRef.current = fitAddon;
         nextTerminal.loadAddon(fitAddon);
         nextTerminal.open(container);
+        appliedMetricsRef.current = {
+          fontFamily: initialOpts.fontFamily,
+          fontSize: initialOpts.fontSize,
+          lineHeight: initialOpts.lineHeight,
+        };
 
         viewportElement = container.querySelector<HTMLElement>('.xterm-viewport');
         if (viewportElement !== null) {
@@ -311,6 +534,8 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
           }, 0);
         }
         terminalRef.current = null;
+        fitAddonRef.current = null;
+        appliedMetricsRef.current = null;
         mountedNodeIdRef.current = null;
         writtenCountRef.current = 0;
         firstEntryRef.current = undefined;
@@ -333,6 +558,8 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
         resizeObserver.disconnect();
       }
       terminalRef.current = null;
+      fitAddonRef.current = null;
+      appliedMetricsRef.current = null;
       mountedNodeIdRef.current = null;
       writtenCountRef.current = 0;
       firstEntryRef.current = undefined;
@@ -351,16 +578,43 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
     };
   }, [nodeId, syncPinFromElement, xtermFallback]);
 
-  // Live dual-theme sync without resetting terminal scrollback.
+  // Live theme and option sync without resetting terminal scrollback.
   useEffect(() => {
     if (xtermFallback) {
       return;
     }
     const terminal = terminalRef.current;
-    if (terminal !== null) {
-      terminal.options.theme = buildTerminalPalette(resolvedTheme);
+    if (terminal === null) {
+      return;
     }
-  }, [resolvedTheme, xtermFallback]);
+    terminal.options.theme = terminalPalette;
+    terminal.options.cursorStyle = terminalOptions.cursorStyle;
+    terminal.options.cursorBlink = terminalOptions.cursorBlink;
+
+    const prevMetrics = appliedMetricsRef.current;
+    const metricsChanged =
+      prevMetrics === null ||
+      prevMetrics.fontFamily !== terminalOptions.fontFamily ||
+      prevMetrics.fontSize !== terminalOptions.fontSize ||
+      prevMetrics.lineHeight !== terminalOptions.lineHeight;
+
+    terminal.options.fontFamily = terminalOptions.fontFamily;
+    terminal.options.fontSize = terminalOptions.fontSize;
+    terminal.options.lineHeight = terminalOptions.lineHeight;
+    appliedMetricsRef.current = {
+      fontFamily: terminalOptions.fontFamily,
+      fontSize: terminalOptions.fontSize,
+      lineHeight: terminalOptions.lineHeight,
+    };
+
+    if (metricsChanged && fitAddonRef.current !== null) {
+      try {
+        fitAddonRef.current.fit();
+      } catch {
+        // Ignore fit failures when container is detached or headless.
+      }
+    }
+  }, [terminalPalette, terminalOptions, xtermFallback]);
 
   // Incremental delta writer: appends only newly arrived chunks since writtenCountRef
   // and respects smart bottom-pinned auto-scroll.
@@ -506,11 +760,19 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
   };
 
   const lineCountLabel = t(logs.length === 1 ? 'xterm.lines.one' : 'xterm.lines.other', { count: logs.length });
+  const fallbackStyle: CSSProperties = {
+    fontFamily: terminalOptions.fontFamily,
+    fontSize: `${String(terminalOptions.fontSize)}px`,
+    lineHeight: String(terminalOptions.lineHeight),
+    ...(terminalPalette.background !== undefined ? { backgroundColor: terminalPalette.background } : {}),
+    ...(terminalPalette.foreground !== undefined ? { color: terminalPalette.foreground } : {}),
+  };
 
   return (
     <section
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       data-resolved-theme={resolvedTheme}
+      data-terminal-scheme={terminalOptions.scheme}
       className="flex flex-col overflow-hidden rounded-lg bg-muted text-foreground"
     >
       <header className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
@@ -570,6 +832,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             aria-label={t('xterm.outputFor', { node: nodeId })}
             data-testid="xterm-fallback-log"
             onScroll={handleFallbackScroll}
+            style={fallbackStyle}
             className="h-72 w-full overflow-auto bg-muted p-3 font-mono text-xs leading-5 text-foreground whitespace-pre-wrap break-words"
           >
             {logs.length === 0 ? (
