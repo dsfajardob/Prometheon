@@ -537,6 +537,25 @@ async fn a_write_the_daemon_did_not_finish_is_put_back_at_the_next_start() -> Te
     Ok(())
 }
 
+/// The data folder is trusted, links included: a `languages` folder kept elsewhere and linked in
+/// is written and read through its link alike, so its packs are usable.
+#[tokio::test]
+async fn a_linked_languages_folder_is_written_and_read_alike() -> TestResult {
+    let (data, elsewhere) = (TempDir::new()?, TempDir::new()?);
+    symlink(elsewhere.path(), data.path().join("languages"))?;
+    let d = boot(data.path()).await?;
+    let (status, installed) = install(&d, &folder(FIXTURE), false).await?;
+    assert_eq!(status, StatusCode::CREATED, "{installed}");
+    assert!(installed.get("unusable_reason").is_none(), "{installed}");
+    assert_eq!(names(elsewhere.path()), ["es"]);
+    let (status, served) = get(&d, "/api/languages/es/catalog").await?;
+    assert_eq!(status, StatusCode::OK, "{served}");
+    let (status, _) = install(&d, &folder(FIXTURE), false).await?;
+    assert_eq!(status, StatusCode::OK);
+    d.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_install_route_takes_a_three_mib_body_and_no_more() -> TestResult {
     let data = TempDir::new()?;

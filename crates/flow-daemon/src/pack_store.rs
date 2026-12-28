@@ -10,7 +10,8 @@
 //! `themes`), checks the pack's id and decides which files a pack holds.
 //!
 //! - **A read** opens first and checks what it opened. It never goes through a link at the end
-//!   of a path (the folder or the file named, not the folders above it), reads only a regular
+//!   of a path (the folder or the file named, not the folders above it, nor the store's own
+//!   folder, which is the app's like the data folder around it), reads only a regular
 //!   file (a FIFO or a device is refused without blocking) and reads at most a cap of bytes,
 //!   all from the one handle it checked. A folder is opened once and its files are opened inside
 //!   it, never through a link, so a folder swapped after it was opened is never followed. Off
@@ -91,8 +92,13 @@ fn seen(path: &Path) -> Option<(bool, bool)> {
     Some((meta.file_type().is_symlink(), meta.is_dir()))
 }
 
-/// Why an open failed, in the words of a look at what is there (`seen`).
+/// Why an open that does not follow a link failed, in the words of a look at what is there
+/// (`seen`). `O_NOFOLLOW` refuses a link with `ELOOP`: that is a link, even when it is gone by
+/// the time anyone looks.
 fn not_opened(err: &io::Error, seen: Option<(bool, bool)>, folder: bool) -> ReadProblem {
+    if os::refused_link(err) {
+        return ReadProblem::Link;
+    }
     match seen {
         Some((true, _)) => ReadProblem::Link,
         Some((false, is_dir)) if is_dir != folder => unreadable(if folder {
@@ -129,7 +135,8 @@ fn read_opened(file: fs::File, max: usize) -> Result<Vec<u8>, ReadProblem> {
 fn read_path(path: &Path, max: usize, follow: bool) -> Result<Vec<u8>, ReadProblem> {
     match os::open_file(path, follow) {
         Ok(file) => read_opened(file, max),
-        Err(err) => Err(not_opened(&err, seen(path).filter(|_| !follow), false)),
+        Err(err) if follow => Err(unreadable(err)),
+        Err(err) => Err(not_opened(&err, seen(path), false)),
     }
 }
 
@@ -162,7 +169,7 @@ pub fn open_source_folder(path: &Path) -> Result<Folder, ReadProblem> {
     if !path.is_absolute() {
         return Err(ReadProblem::NotAbsolute);
     }
-    Folder::open(path)
+    Folder::open(path, false)
 }
 
 /// A folder opened once, whose files are read through it.
@@ -177,9 +184,13 @@ pub struct Folder {
 /// Unix: the folder's handle, and its files opened from it.
 #[cfg(unix)]
 impl Folder {
-    fn open(path: &Path) -> Result<Self, ReadProblem> {
-        let opened = os::open_dir(path).map(|handle| Self { handle });
-        opened.map_err(|err| not_opened(&err, seen(path), true))
+    /// The folder at `path`; a link at its end is followed only when `follow`.
+    fn open(path: &Path, follow: bool) -> Result<Self, ReadProblem> {
+        match os::open_dir(path, follow) {
+            Ok(handle) => Ok(Self { handle }),
+            Err(err) if follow => Err(unreadable(err)),
+            Err(err) => Err(not_opened(&err, seen(path), true)),
+        }
     }
 
     fn open_child(&self, name: &str) -> Result<Self, ReadProblem> {
@@ -201,17 +212,21 @@ impl Folder {
 /// Elsewhere: the folder's path, checked again after each read.
 #[cfg(not(unix))]
 impl Folder {
-    fn open(path: &Path) -> Result<Self, ReadProblem> {
-        let folder = Self {
-            path: path.to_owned(),
+    /// The folder at `path`; a link at its end is followed (resolved once) only when `follow`.
+    fn open(path: &Path, follow: bool) -> Result<Self, ReadProblem> {
+        let path = if follow {
+            fs::canonicalize(path).map_err(unreadable)?
+        } else {
+            path.to_owned()
         };
+        let folder = Self { path };
         folder.still_there()?;
         Ok(folder)
     }
 
     fn open_child(&self, name: &str) -> Result<Self, ReadProblem> {
         self.still_there()?;
-        Self::open(&self.path.join(name))
+        Self::open(&self.path.join(name), false)
     }
 
     fn open_file(&self, name: &str) -> Result<fs::File, ReadProblem> {
@@ -288,12 +303,16 @@ mod os {
         )?))
     }
 
-    pub fn open_dir(path: &Path) -> io::Result<File> {
+    pub fn open_dir(path: &Path, follow: bool) -> io::Result<File> {
         Ok(File::from(rustix::fs::open(
             path,
-            flags(true, false),
+            flags(true, follow),
             Mode::empty(),
         )?))
+    }
+
+    pub fn refused_link(err: &io::Error) -> bool {
+        err.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
     }
 
     pub fn open_in(dir: &File, name: &str, folder: bool) -> io::Result<File> {
@@ -333,6 +352,10 @@ mod os {
         #[cfg(not(windows))]
         let _ = follow;
         options.open(path)
+    }
+
+    pub const fn refused_link(_err: &io::Error) -> bool {
+        false
     }
 }
 
@@ -438,15 +461,17 @@ impl PackStore {
             .is_ok_and(|dir| seen(&dir) == Some((false, true)))
     }
 
-    /// The folder of an installed pack, opened once: its files are read through it.
+    /// The folder of an installed pack, opened once: its files are read through it. The store's
+    /// own folder is followed if it is a link, as every write follows it; the pack's folder and
+    /// its files never are.
     ///
     /// # Errors
-    /// The [`ReadProblem`]; the store's folder or the pack's is missing, or is a link.
+    /// The [`ReadProblem`]; the store's folder or the pack's is missing, or the pack's is a link.
     pub fn open(&self, id: &str) -> Result<Folder, ReadProblem> {
         if !pack_id(id) {
             return Err(unreadable("it is not a pack id"));
         }
-        Folder::open(&self.root)?.child(id)
+        Folder::open(&self.root, true)?.child(id)
     }
 
     /// Installs a pack in the place of any with this id: `files` (plain names and their bytes)
@@ -467,7 +492,9 @@ impl PackStore {
         let placed = write_staged(&staged, files, record).and_then(|()| {
             step("staged");
             if fs::symlink_metadata(&target).is_err() {
-                return fs::rename(&staged, &target);
+                fs::rename(&staged, &target)?;
+                let _ = sync_dir(&self.root);
+                return Ok(());
             }
             let replaced = self.aside(REPLACED, &format!("-{id}"));
             fs::rename(&target, &replaced)?;
@@ -476,6 +503,8 @@ impl PackStore {
                 let _ = fs::rename(&replaced, &target);
                 return Err(err);
             }
+            // Kept across a power loss too: `recover` would otherwise restore the old pack.
+            let _ = sync_dir(&self.root);
             step("placed");
             let _ = fs::remove_dir_all(&replaced);
             Ok(())
@@ -498,6 +527,7 @@ impl PackStore {
         }
         let removed = self.aside(REMOVED, "");
         fs::rename(target, &removed)?;
+        let _ = sync_dir(&self.root);
         step("moved aside");
         fs::remove_dir_all(&removed)?;
         Ok(true)
@@ -532,8 +562,15 @@ fn write_staged(dir: &Path, files: &[(&str, &[u8])], record: &PackInstallRecord)
         file.sync_all()?;
         make_file_private(&path)?;
     }
+    sync_dir(dir)
+}
+
+/// Makes what was written or renamed in `dir` durable (on Unix; elsewhere the system does).
+fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
@@ -690,6 +727,26 @@ mod tests {
         assert!(store.remove("es")?);
         assert!(!store.remove("es")?);
         assert_eq!(left(&store)?, Vec::<String>::new());
+        Ok(())
+    }
+
+    /// The store's own folder is the app's: kept elsewhere and linked in, it is written and read
+    /// alike. A pack's folder that is a link is still refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_store_folder_is_written_and_read_alike() -> io::Result<()> {
+        let (data, elsewhere) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        std::os::unix::fs::symlink(elsewhere.path(), data.path().join("packs"))?;
+        let store = PackStore::new(data.path(), "packs");
+        store.install("es", &[("a.json", b"one")], &record(1))?;
+        assert!(elsewhere.path().join("es").is_dir());
+        assert_eq!(read(&store, "es", "a.json").as_deref(), Ok(&b"one"[..]));
+        assert_eq!(
+            store.open("es").ok().and_then(|f| f.record()),
+            Some(record(1))
+        );
+        std::os::unix::fs::symlink(elsewhere.path().join("es"), elsewhere.path().join("fr"))?;
+        assert_eq!(store.open("fr").err(), Some(ReadProblem::Link));
         Ok(())
     }
 
