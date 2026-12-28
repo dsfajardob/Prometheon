@@ -80,4 +80,102 @@ describe('DiagnosticsPage (1440x900)', () => {
     expect((await screen.findByTestId('diagnostics-error')).textContent).toContain('Invalid DiagnosticSeverity');
     expect(screen.queryByTestId('diagnostics-check-git-0')).toBeNull();
   });
+
+  it('lists installed plugins and language packs without altering overall status or exposing paths', async () => {
+    const withExtensions: DiagnosticsReport = {
+      ...HEALTHY,
+      extensions: {
+        plugins: [
+          {
+            plugin_id: 'prompt-lab',
+            name: 'Prompt Lab',
+            version: '1.2.0',
+            author: 'Ada',
+            source: 'LocalFolder',
+            state: 'on',
+            app_enabled: true,
+            projects_enabled: 2,
+            requested_grants: ['runs.start', 'records.read'],
+            granted: ['runs.start'],
+            projects_with_own_grants: 1,
+          },
+          {
+            plugin_id: 'notes',
+            name: 'Notes',
+            version: '0.3.0',
+            author: null,
+            source: 'GitHub',
+            state: 'incompatible',
+            app_enabled: false,
+            projects_enabled: 0,
+            requested_grants: [],
+            granted: [],
+            projects_with_own_grants: 0,
+          },
+        ],
+        language_packs: [
+          {
+            language: 'es',
+            name: 'Español',
+            version: '1.0.0',
+            author: 'Translator',
+            compatibility: { status: 'compatible' },
+            translated: 420,
+            english_keys: 500,
+            active: true,
+          },
+          {
+            language: 'fr',
+            name: 'Français',
+            version: '0.8.0',
+            author: 'Jean',
+            compatibility: { status: 'needs_newer_core', core: '0.1.0', min: '0.5.0' },
+            translated: 100,
+            english_keys: 500,
+            active: false,
+          },
+        ],
+      },
+    };
+    render(<DiagnosticsPage client={fakeClient(withExtensions)} />);
+    const promptLab = await screen.findByTestId('diagnostics-plugin-prompt-lab');
+    expect(promptLab.textContent).toContain('Prompt Lab');
+    expect(promptLab.textContent).toContain('1.2.0');
+    expect(promptLab.textContent).toContain('Ada');
+    expect(promptLab.textContent).toContain('Local folder');
+    expect(promptLab.textContent).toContain('On for app');
+    expect(promptLab.textContent).toContain('On in 2 projects');
+    expect(promptLab.textContent).toContain('runs.start, records.read');
+    expect(promptLab.textContent).toContain('Granted for app: runs.start');
+    expect(promptLab.textContent).toContain('1 project with own grant answers');
+
+    const notes = screen.getByTestId('diagnostics-plugin-notes');
+    expect(notes.textContent).toContain('No stated author');
+    expect(notes.textContent).toContain('Git repository');
+    expect(notes.textContent).toContain('Incompatible');
+
+    const es = screen.getByTestId('diagnostics-language-es');
+    expect(es.textContent).toContain('Español');
+    expect(es.textContent).toContain('es');
+    expect(es.textContent).toContain('420 of 500 keys translated');
+    expect(es.textContent).toContain('Active');
+
+    const fr = screen.getByTestId('diagnostics-language-fr');
+    expect(fr.textContent).toContain('Needs Prometheon 0.5.0');
+    expect(fr.textContent).not.toContain('Active');
+
+    // Overall stays OK despite an incompatible plugin and language pack.
+    expect(screen.getByTestId('diagnostics-overall').textContent).toBe('OK');
+    expect(FORBIDDEN_CLASSES.test(screen.getByTestId('page-diagnostics').outerHTML)).toBe(false);
+  });
+
+  it('shows empty states when no plugins or language packs are installed', async () => {
+    const empty: DiagnosticsReport = {
+      ...HEALTHY,
+      extensions: { plugins: [], language_packs: [] },
+    };
+    render(<DiagnosticsPage client={fakeClient(empty)} />);
+    expect((await screen.findByTestId('diagnostics-plugins-empty')).textContent).toContain('No plugins installed.');
+    expect(screen.getByTestId('diagnostics-languages-empty').textContent).toContain('No language packs installed.');
+  });
 });

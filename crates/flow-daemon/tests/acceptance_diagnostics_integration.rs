@@ -30,8 +30,10 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    AgentProfile, CliProviderDetector, EventPayload, FlowConfigFile, FlowEngineBackend,
-    HarnessDetection, HarnessId, LoginState, Session, SessionEvent, SessionStatus, StoredEvent,
+    AgentProfile, CliProviderDetector, DiagnosticSeverity, DiagnosticsReport, EventPayload,
+    ExtensionCompatibility, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId,
+    LanguageTag, LibrarySourceKind, LoginState, PluginHostGrant, PluginId, PluginState, Session,
+    SessionEvent, SessionStatus, StoredEvent,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::persist_global_agent_profile_file_first,
@@ -501,6 +503,296 @@ async fn a_foreign_origin_is_refused_on_requests_and_sockets() -> TestResult {
     );
     let own = s.ws_open("/ws/global", &app).await?;
     assert!(own.is_ok(), "the app's own socket opens: {:?}", own.err());
+    s.d.shutdown().await;
+    Ok(())
+}
+
+/// C9: `DiagnosticsReport::extensions` lists every installed plugin and language pack on both
+/// `GET /api/diagnostics` and `doctor --json`, carries no path and no URL, and changes neither
+/// `overall` nor `checks`.
+#[tokio::test]
+async fn diagnostics_and_doctor_list_installed_extensions_without_paths_or_urls() -> TestResult {
+    let s = Setup::start().await?;
+    let baseline: DiagnosticsReport =
+        serde_json::from_value(s.api(Method::GET, "/api/diagnostics", json!({})).await?)?;
+    assert_eq!(baseline.overall, DiagnosticSeverity::Ok);
+    assert_eq!(
+        baseline
+            .extensions
+            .as_ref()
+            .map(|e| (e.plugins.len(), e.language_packs.len())),
+        Some((0, 0))
+    );
+
+    // Two registered projects so per-project enablement and grant overrides can be counted.
+    let ws_a = s.ws.join("proj-a");
+    let ws_b = s.ws.join("proj-b");
+    std::fs::create_dir_all(&ws_a)?;
+    std::fs::create_dir_all(&ws_b)?;
+    let proj_a = s
+        .api(
+            Method::POST,
+            "/api/projects",
+            json!({"name": "Proj A", "description": "", "root_path": ws_a}),
+        )
+        .await?;
+    let proj_b = s
+        .api(
+            Method::POST,
+            "/api/projects",
+            json!({"name": "Proj B", "description": "", "root_path": ws_b}),
+        )
+        .await?;
+    let proj_a_id = proj_a["id"].as_str().ok_or("no proj_a id")?.to_owned();
+    let proj_b_id = proj_b["id"].as_str().ok_or("no proj_b id")?.to_owned();
+
+    // Prepare two local-folder plugins from the fixture.
+    let plugin_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/plugins/fixture-notes");
+    let raw_manifest = std::fs::read_to_string(plugin_fixture.join("prometheon-plugin.json"))?;
+    let beta_dir = s.ws.join("ext-beta-lab");
+    let alpha_dir = s.ws.join("ext-alpha-notes");
+    for (dir, id, name, author, homepage, grants) in [
+        (
+            &beta_dir,
+            "beta-lab",
+            "Beta Lab",
+            Some("Ada"),
+            Some("https://example.invalid/beta-lab"),
+            json!(["runs.start", "records.read", "definitions.propose"]),
+        ),
+        (
+            &alpha_dir,
+            "alpha-notes",
+            "Alpha Notes",
+            None,
+            None,
+            json!([]),
+        ),
+    ] {
+        std::fs::create_dir_all(dir)?;
+        let mut manifest: Value = serde_json::from_str(&raw_manifest)?;
+        manifest["plugin_id"] = json!(id);
+        manifest["name"] = json!(name);
+        manifest["version"] = json!("1.0.0");
+        match author {
+            Some(a) => manifest["author"] = json!(a),
+            None => {
+                if let Some(obj) = manifest.as_object_mut() {
+                    obj.remove("author");
+                }
+            }
+        }
+        if let Some(url) = homepage {
+            manifest["homepage"] = json!(url);
+        }
+        manifest["permissions"]["uses_grants"] = grants;
+        std::fs::write(dir.join("prometheon-plugin.json"), manifest.to_string())?;
+        std::fs::copy(plugin_fixture.join("server.mjs"), dir.join("server.mjs"))?;
+        let source = json!({ "kind": "local_folder", "path": dir });
+        let preview = s
+            .api(Method::POST, "/api/plugins/preview", source.clone())
+            .await?;
+        let install = json!({
+            "source": source,
+            "approved_review_hash": preview["review_hash"],
+            "expected_pin": preview["pin"],
+            "confirmed_notice_hash": preview["notice"]["notice_hash"],
+        });
+        s.api(Method::POST, "/api/plugins/install", install).await?;
+    }
+
+    // Turn beta-lab on for the app and on in Proj A (explicitly off in Proj B), grant runs.start
+    // at app scope, and record per-project grant answers (one allow, one deny) on both projects.
+    s.api(
+        Method::PUT,
+        "/api/plugins/beta-lab/enablement",
+        json!({ "scope": { "kind": "app" }, "enabled": true }),
+    )
+    .await?;
+    s.api(
+        Method::PUT,
+        "/api/plugins/beta-lab/enablement",
+        json!({ "scope": { "kind": "project", "workspace": ws_a }, "enabled": true }),
+    )
+    .await?;
+    s.api(
+        Method::PUT,
+        "/api/plugins/beta-lab/enablement",
+        json!({ "scope": { "kind": "project", "workspace": ws_b }, "enabled": false }),
+    )
+    .await?;
+    s.api(
+        Method::PUT,
+        "/api/plugins/beta-lab/grants",
+        json!({
+            "scope": { "kind": "app" },
+            "grants": [{ "grant": "runs.start", "allowed": true }]
+        }),
+    )
+    .await?;
+    s.api(
+        Method::PUT,
+        "/api/plugins/beta-lab/grants",
+        json!({
+            "scope": { "kind": "project", "project_id": proj_a_id },
+            "grants": [{ "grant": "records.read", "allowed": true }]
+        }),
+    )
+    .await?;
+    s.api(
+        Method::PUT,
+        "/api/plugins/beta-lab/grants",
+        json!({
+            "scope": { "kind": "project", "project_id": proj_b_id },
+            "grants": [{ "grant": "runs.start", "allowed": false }]
+        }),
+    )
+    .await?;
+
+    // Mutate alpha-notes after install so its state becomes `needs_approval`.
+    std::fs::write(alpha_dir.join("server.mjs"), "// drifted after install\n")?;
+
+    // Install two language packs: `es` (compatible, active) and `pt-BR` (outdated, inactive).
+    let es_fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/languages/es");
+    let es_source = json!({ "kind": "folder", "path": es_fixture });
+    let es_preview = s
+        .api(Method::POST, "/api/languages/preview", es_source.clone())
+        .await?;
+    s.api(
+        Method::POST,
+        "/api/languages",
+        json!({
+            "source": es_source,
+            "confirmed_notice_hash": es_preview["notice"]["notice_hash"],
+        }),
+    )
+    .await?;
+
+    let pt_source = json!({
+        "kind": "inline",
+        "pack": {
+            "manifest": {
+                "schema_version": 1,
+                "language": "pt-BR",
+                "name": "Português (Brasil)",
+                "version": "0.5.0",
+                "author": "Community",
+                "homepage": "https://example.invalid/pt-br",
+                "core": { "min": "0.0.1", "max": "0.0.1" },
+                "catalog": "catalog.json"
+            },
+            "catalog": {
+                "diagnostics.rerun": "Executar novamente"
+            }
+        }
+    });
+    let pt_preview = s
+        .api(Method::POST, "/api/languages/preview", pt_source.clone())
+        .await?;
+    s.api(
+        Method::POST,
+        "/api/languages",
+        json!({
+            "source": pt_source,
+            "confirmed_notice_hash": pt_preview["notice"]["notice_hash"],
+        }),
+    )
+    .await?;
+
+    // Set active language to `es`.
+    s.api(
+        Method::PATCH,
+        "/api/settings",
+        json!({ "locale": { "language": "es" } }),
+    )
+    .await?;
+
+    // Read GET /api/diagnostics twice: extensions are listed, GET is idempotent, and neither
+    // overall nor checks changed despite a needs_approval plugin and an outdated pack.
+    let api_report: DiagnosticsReport =
+        serde_json::from_value(s.api(Method::GET, "/api/diagnostics", json!({})).await?)?;
+    let api_again: DiagnosticsReport =
+        serde_json::from_value(s.api(Method::GET, "/api/diagnostics", json!({})).await?)?;
+    assert_eq!(api_again, api_report);
+    assert_eq!(api_report.overall, baseline.overall);
+    assert_eq!(api_report.checks, baseline.checks);
+    assert_eq!(api_report.remediation_steps, baseline.remediation_steps);
+
+    let ext = api_report.extensions.as_ref().ok_or("missing extensions")?;
+    assert_eq!(ext.plugins.len(), 2);
+    assert_eq!(ext.plugins[0].plugin_id, PluginId::new("alpha-notes"));
+    assert_eq!(ext.plugins[0].name, "Alpha Notes");
+    assert_eq!(ext.plugins[0].version, "1.0.0");
+    assert_eq!(ext.plugins[0].author, None);
+    assert_eq!(ext.plugins[0].source, LibrarySourceKind::LocalFolder);
+    assert_eq!(ext.plugins[0].state, PluginState::NeedsApproval);
+    assert!(!ext.plugins[0].app_enabled);
+    assert_eq!(ext.plugins[0].projects_enabled, 0);
+    assert!(ext.plugins[0].requested_grants.is_empty());
+    assert!(ext.plugins[0].granted.is_empty());
+    assert_eq!(ext.plugins[0].projects_with_own_grants, Some(0));
+
+    assert_eq!(ext.plugins[1].plugin_id, PluginId::new("beta-lab"));
+    assert_eq!(ext.plugins[1].name, "Beta Lab");
+    assert_eq!(ext.plugins[1].version, "1.0.0");
+    assert_eq!(ext.plugins[1].author.as_deref(), Some("Ada"));
+    assert_eq!(ext.plugins[1].source, LibrarySourceKind::LocalFolder);
+    assert_eq!(ext.plugins[1].state, PluginState::On);
+    assert!(ext.plugins[1].app_enabled);
+    assert_eq!(ext.plugins[1].projects_enabled, 1);
+    assert_eq!(
+        ext.plugins[1].requested_grants,
+        [
+            PluginHostGrant::RunsStart,
+            PluginHostGrant::RecordsRead,
+            PluginHostGrant::DefinitionsPropose,
+        ]
+    );
+    assert_eq!(ext.plugins[1].granted, [PluginHostGrant::RunsStart]);
+    assert_eq!(ext.plugins[1].projects_with_own_grants, Some(2));
+
+    assert_eq!(ext.language_packs.len(), 2);
+    assert_eq!(ext.language_packs[0].language, LanguageTag::new("es"));
+    assert_eq!(
+        ext.language_packs[0].compatibility,
+        ExtensionCompatibility::Compatible
+    );
+    assert!(ext.language_packs[0].translated > 0);
+    assert!(ext.language_packs[0].english_keys >= ext.language_packs[0].translated);
+    assert!(ext.language_packs[0].active);
+
+    assert_eq!(ext.language_packs[1].language, LanguageTag::new("pt-BR"));
+    assert!(matches!(
+        ext.language_packs[1].compatibility,
+        ExtensionCompatibility::Outdated { .. }
+    ));
+    assert_eq!(ext.language_packs[1].translated, 1);
+    assert!(!ext.language_packs[1].active);
+
+    // No path and no URL anywhere inside `extensions`.
+    let serialized = serde_json::to_string(ext)?;
+    for forbidden in [
+        s.data.display().to_string(),
+        s.ws.display().to_string(),
+        beta_dir.display().to_string(),
+        alpha_dir.display().to_string(),
+        "http://".to_owned(),
+        "https://".to_owned(),
+        "example.invalid".to_owned(),
+    ] {
+        assert!(
+            !serialized.contains(&forbidden),
+            "extensions leaked '{forbidden}': {serialized}"
+        );
+    }
+
+    // `doctor --json` carries the exact same extensions list.
+    let (doctor_json, _healthy) = flow_daemon::cli::doctor(&s.data, "127.0.0.1", 0, true).await;
+    let doctor_report: DiagnosticsReport = serde_json::from_str(&doctor_json)?;
+    assert_eq!(doctor_report.extensions, api_report.extensions);
+
     s.d.shutdown().await;
     Ok(())
 }

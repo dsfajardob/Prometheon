@@ -226,13 +226,20 @@ pub async fn doctor(data_dir: &Path, host: &str, port: u16, json: bool) -> (Stri
         }),
     };
     let ports: Vec<PortProbe> = probe.into_iter().collect();
-    let report = diagnostics::report(
+    let roots = diagnostics::read_workspace_roots_readonly(data_dir).await;
+    let ext_dir = data_dir.to_path_buf();
+    let extensions =
+        tokio::task::spawn_blocking(move || diagnostics::gather_extensions(&ext_dir, &roots))
+            .await
+            .unwrap_or_default();
+    let report = diagnostics::report_with_extensions(
         git.as_deref(),
         &harnesses,
         registry.as_ref(),
         &ports,
         data_dir,
         Some(server),
+        Some(&extensions),
     );
     let healthy = report.overall != DiagnosticSeverity::Error;
     let text = if json {

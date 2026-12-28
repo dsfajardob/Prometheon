@@ -1,9 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport } from '@prometheon/contracts';
+import type {
+  DiagnosticCheckId,
+  DiagnosticCheckItem,
+  DiagnosticLanguagePackEntry,
+  DiagnosticPluginEntry,
+  DiagnosticSeverity,
+  DiagnosticsExtensions,
+  DiagnosticsReport,
+  ExtensionCompatibility,
+  LibrarySourceKind,
+  PluginState,
+} from '@prometheon/contracts';
 import type { DiagnosticsApiClient } from '@prometheon/domain';
 import { ActionMenu, Badge, Button, DropdownMenuItem, PageContainer, PageHeader, SectionHeading, getLocale, toast, translate, useI18n } from '@prometheon/ui';
-import type { BadgeTone, MessageKey } from '@prometheon/ui';
+import type { BadgeTone, MessageKey, UseI18nResult } from '@prometheon/ui';
+
+type T = UseI18nResult['t'];
 
 /** The page's words, as catalog keys; the checks' own sentences are the daemon's. */
 const SEVERITY: Readonly<Record<DiagnosticSeverity, MessageKey>> = {
@@ -12,9 +25,153 @@ const SEVERITY: Readonly<Record<DiagnosticSeverity, MessageKey>> = {
 const GROUPS: Readonly<Record<DiagnosticCheckId, MessageKey>> = {
   git: 'diagnostics.group.git', harness: 'diagnostics.group.harness', port: 'diagnostics.group.port', data_dir: 'diagnostics.group.data_dir', server: 'diagnostics.group.server',
 };
+const PLUGIN_STATE_LABEL: Readonly<Record<PluginState, MessageKey>> = {
+  on: 'diagnostics.extensions.pluginState.on',
+  off: 'diagnostics.extensions.pluginState.off',
+  needs_approval: 'diagnostics.extensions.pluginState.needs_approval',
+  incompatible: 'diagnostics.extensions.pluginState.incompatible',
+};
+const PLUGIN_STATE_TONE: Readonly<Record<PluginState, BadgeTone>> = {
+  on: 'success', off: 'neutral', needs_approval: 'warning', incompatible: 'danger',
+};
+const SOURCE_KIND_LABEL: Readonly<Record<LibrarySourceKind, MessageKey>> = {
+  LocalFolder: 'diagnostics.extensions.source.LocalFolder',
+  GitHub: 'diagnostics.extensions.source.GitHub',
+  BuiltinPlugin: 'diagnostics.extensions.source.BuiltinPlugin',
+  LocalMcp: 'diagnostics.extensions.source.LocalMcp',
+};
 
 const TONE: Readonly<Record<DiagnosticSeverity, BadgeTone>> = { ok: 'success', warning: 'warning', error: 'danger' };
 const DOT: Readonly<Record<DiagnosticSeverity, string>> = { ok: 'bg-status-success', warning: 'bg-status-warning', error: 'bg-status-error' };
+
+function compatibilityLabel(compat: ExtensionCompatibility, t: T): string {
+  switch (compat.status) {
+    case 'compatible': return t('diagnostics.extensions.compat.compatible');
+    case 'outdated': return t('diagnostics.extensions.compat.outdated', { max: compat.max });
+    case 'needs_newer_core': return t('diagnostics.extensions.compat.needsNewerCore', { min: compat.min });
+    case 'unsupported_schema_version': return t('diagnostics.extensions.compat.unsupported', { version: compat.schema_version });
+    default: return compat satisfies never;
+  }
+}
+
+function compatibilityTone(compat: ExtensionCompatibility): BadgeTone | null {
+  switch (compat.status) {
+    case 'compatible': return null;
+    case 'outdated': return 'warning';
+    case 'needs_newer_core':
+    case 'unsupported_schema_version': return 'danger';
+    default: return compat satisfies never;
+  }
+}
+
+function PluginExtensionRow(props: { readonly plugin: DiagnosticPluginEntry }): ReactElement {
+  const { plugin } = props;
+  const { t } = useI18n();
+  const author = plugin.author != null && plugin.author.trim().length > 0 ? plugin.author : t('diagnostics.extensions.noAuthor');
+  const ownGrantProjects = plugin.projects_with_own_grants ?? 0;
+  const scopeParts: string[] = [
+    author,
+    t(SOURCE_KIND_LABEL[plugin.source]),
+    t(plugin.app_enabled ? 'diagnostics.extensions.appOn' : 'diagnostics.extensions.appOff'),
+  ];
+  if (plugin.projects_enabled === 1) scopeParts.push(t('diagnostics.extensions.projectsEnabledOne'));
+  else if (plugin.projects_enabled > 1) scopeParts.push(t('diagnostics.extensions.projectsEnabledMany', { count: plugin.projects_enabled }));
+
+  const grantParts: string[] = [];
+  if (plugin.requested_grants.length > 0) {
+    grantParts.push(t('diagnostics.extensions.requestedGrants', { grants: plugin.requested_grants.join(', ') }));
+    const grantedText = plugin.granted.length > 0 ? plugin.granted.join(', ') : t('diagnostics.extensions.none');
+    grantParts.push(t('diagnostics.extensions.granted', { grants: grantedText }));
+  }
+  if (ownGrantProjects === 1) grantParts.push(t('diagnostics.extensions.projectsWithGrantsOne'));
+  else if (ownGrantProjects > 1) grantParts.push(t('diagnostics.extensions.projectsWithGrantsMany', { count: ownGrantProjects }));
+
+  return (
+    <li data-testid={`diagnostics-plugin-${plugin.plugin_id}`} className="flex items-start justify-between gap-3 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <span className="text-sm font-medium text-foreground">{plugin.name}</span>
+          <span className="font-mono text-xs text-muted-foreground">{plugin.plugin_id}</span>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">{plugin.version}</span>
+        </div>
+        <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{scopeParts.join(' · ')}</p>
+        {grantParts.length > 0 ? (
+          <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">{grantParts.join(' · ')}</p>
+        ) : null}
+      </div>
+      <Badge tone={PLUGIN_STATE_TONE[plugin.state]}>{t(PLUGIN_STATE_LABEL[plugin.state])}</Badge>
+    </li>
+  );
+}
+
+function LanguagePackExtensionRow(props: { readonly pack: DiagnosticLanguagePackEntry }): ReactElement {
+  const { pack } = props;
+  const { t } = useI18n();
+  const author = pack.author.trim().length > 0 ? pack.author : t('diagnostics.extensions.noAuthor');
+  const compatText = compatibilityLabel(pack.compatibility, t);
+  const compatBadgeTone = compatibilityTone(pack.compatibility);
+  const details = [
+    author,
+    t('diagnostics.extensions.translated', { translated: pack.translated, total: pack.english_keys }),
+    compatText,
+  ].join(' · ');
+
+  return (
+    <li data-testid={`diagnostics-language-${pack.language}`} className="flex items-start justify-between gap-3 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <span className="text-sm font-medium text-foreground">{pack.name}</span>
+          <span className="font-mono text-xs text-muted-foreground">{pack.language}</span>
+          {pack.version.length > 0 ? <span className="font-mono text-xs text-muted-foreground tabular-nums">{pack.version}</span> : null}
+        </div>
+        <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{details}</p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {pack.active ? <Badge tone="info">{t('diagnostics.extensions.active')}</Badge> : null}
+        {compatBadgeTone !== null ? <Badge tone={compatBadgeTone}>{compatText}</Badge> : null}
+      </div>
+    </li>
+  );
+}
+
+function ExtensionsSections(props: { readonly extensions: DiagnosticsExtensions }): ReactElement {
+  const { extensions } = props;
+  const { t } = useI18n();
+  return (
+    <>
+      <section aria-label={t('diagnostics.extensions.plugins')} className="flex flex-col gap-3">
+        <SectionHeading
+          title={t('diagnostics.extensions.plugins')}
+          testId="diagnostics-group-plugins"
+          count={extensions.plugins.length > 0 ? extensions.plugins.length : undefined}
+          hint={t('diagnostics.extensions.pluginsHint')}
+        />
+        {extensions.plugins.length === 0 ? (
+          <p data-testid="diagnostics-plugins-empty" className="text-xs text-muted-foreground">{t('diagnostics.extensions.noPlugins')}</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+            {extensions.plugins.map((plugin) => <PluginExtensionRow key={plugin.plugin_id} plugin={plugin} />)}
+          </ul>
+        )}
+      </section>
+      <section aria-label={t('diagnostics.extensions.languagePacks')} className="flex flex-col gap-3">
+        <SectionHeading
+          title={t('diagnostics.extensions.languagePacks')}
+          testId="diagnostics-group-language-packs"
+          count={extensions.language_packs.length > 0 ? extensions.language_packs.length : undefined}
+          hint={t('diagnostics.extensions.languagePacksHint')}
+        />
+        {extensions.language_packs.length === 0 ? (
+          <p data-testid="diagnostics-languages-empty" className="text-xs text-muted-foreground">{t('diagnostics.extensions.noLanguagePacks')}</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+            {extensions.language_packs.map((pack) => <LanguagePackExtensionRow key={pack.language} pack={pack} />)}
+          </ul>
+        )}
+      </section>
+    </>
+  );
+}
 
 /** The checks grouped by kind, in the order the report first names each kind. */
 function groupChecks(checks: readonly DiagnosticCheckItem[]): readonly (readonly [DiagnosticCheckId, readonly DiagnosticCheckItem[]])[] {
@@ -123,6 +280,7 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
             </ul>
           </section>
         )) : null}
+        {report?.extensions != null ? <ExtensionsSections extensions={report.extensions} /> : null}
       </PageContainer>
     </div>
   );

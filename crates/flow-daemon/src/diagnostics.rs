@@ -4,7 +4,7 @@
 //! GET starts no process.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -16,14 +16,26 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use flow_contracts::{DiagnosticsReport, HarnessDetection, HarnessRegistry};
-use flow_engine::diagnostics_rules::{
-    DataDirState, DiagnosticsInputs, HarnessFacts, HostOs, PortProbe, ServerState,
-    evaluate_diagnostics_report, evaluate_git,
+use flow_contracts::{
+    DiagnosticsExtensions, DiagnosticsReport, HarnessDetection, HarnessRegistry, LanguageTag,
+    LibrarySourceKind, PluginHostGrant, PluginListEntry, PluginPin, PluginState,
+    ProjectSettingsFile, WorkspacePaths,
 };
+use flow_engine::{
+    diagnostics_rules::{
+        DataDirState, DiagnosticsInputs, HarnessFacts, HostOs, PluginDiagnosticFacts, PortProbe,
+        ServerState, count_projects_enabling_plugin, evaluate_diagnostics_extensions,
+        evaluate_diagnostics_report, evaluate_git,
+    },
+    is_safe_language_tag, requested_host_grants,
+};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tokio_util::sync::CancellationToken;
 
-use crate::routes::AppState;
+use crate::{
+    languages_routes::list_installed_packs, library_db::LibraryConfigStore, plugins_routes,
+    routes::AppState, settings::settings_file_path,
+};
 
 /// How long `git --version` may take before Git counts as missing.
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -109,6 +121,133 @@ fn data_dir_state(data_dir: &Path) -> DataDirState {
     }
 }
 
+/// Reads the known, non-removed workspace roots directly from `{data_dir}/state.db` in strictly
+/// read-only mode (never creates or migrates the database). Returns empty when no database exists.
+pub(crate) async fn read_workspace_roots_readonly(data_dir: &Path) -> Vec<PathBuf> {
+    let db_path = data_dir.join("state.db");
+    let Ok(meta) = tokio::fs::symlink_metadata(&db_path).await else {
+        return Vec::new();
+    };
+    if !meta.file_type().is_file() {
+        return Vec::new();
+    }
+    let opts = SqliteConnectOptions::new()
+        .filename(&db_path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(2));
+    let Ok(mut conn) = SqliteConnection::connect_with(&opts).await else {
+        return Vec::new();
+    };
+    let rows: Result<Vec<String>, _> = sqlx::query_scalar(
+        "SELECT root_path FROM workspaces WHERE removed_at_utc_ms IS NULL ORDER BY id ASC",
+    )
+    .fetch_all(&mut conn)
+    .await;
+    let _ = conn.close().await;
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Reads `<workspace>/.prometheon/settings.json` strictly read-only without following a symlink
+/// at `.prometheon` or `settings.json`.
+fn read_project_settings_readonly(root: &Path) -> Option<ProjectSettingsFile> {
+    let paths = WorkspacePaths::of(root);
+    let dir_meta = std::fs::symlink_metadata(&paths.root).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
+    let file_meta = std::fs::symlink_metadata(&paths.settings_file).ok()?;
+    if file_meta.file_type().is_symlink() || !file_meta.is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&paths.settings_file).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Reads `locale.language` from `{data_dir}/settings.json` strictly read-only.
+fn read_active_language_readonly(data_dir: &Path) -> Option<LanguageTag> {
+    let raw = std::fs::read_to_string(settings_file_path(data_dir)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let tag = value.get("locale")?.get("language")?.as_str()?;
+    is_safe_language_tag(tag).then(|| LanguageTag::new(tag))
+}
+
+/// Gathers every installed plugin and language pack under `data_dir` without modifying any file
+/// or starting any process. Carries no path and no URL.
+#[must_use]
+pub(crate) fn gather_extensions(
+    data_dir: &Path,
+    workspace_roots: &[PathBuf],
+) -> DiagnosticsExtensions {
+    let cfg = LibraryConfigStore::new(data_dir).load().unwrap_or_default();
+    let projects: Vec<ProjectSettingsFile> = workspace_roots
+        .iter()
+        .filter_map(|root| read_project_settings_readonly(root))
+        .collect();
+    let records = cfg.installed_plugins.as_deref().unwrap_or_default();
+    let inspected: Vec<(Option<PluginListEntry>, Vec<PluginHostGrant>)> = records
+        .iter()
+        .map(|record| {
+            let entry =
+                plugins_routes::listed_in(&cfg, workspace_roots, false, record.plugin_id.as_str());
+            let fallback = entry
+                .as_ref()
+                .map(|e| requested_host_grants(&e.manifest))
+                .unwrap_or_default();
+            (entry, fallback)
+        })
+        .collect();
+    let plugin_facts: Vec<PluginDiagnosticFacts<'_>> = records
+        .iter()
+        .zip(&inspected)
+        .map(|(record, (entry, fallback))| {
+            let source = cfg
+                .sources
+                .iter()
+                .find(|s| s.id == record.source_id)
+                .map_or_else(
+                    || match &record.pin {
+                        PluginPin::Commit { .. } => LibrarySourceKind::GitHub,
+                        PluginPin::ContentHash { .. } => LibrarySourceKind::LocalFolder,
+                    },
+                    |s| s.kind,
+                );
+            let name = entry
+                .as_ref()
+                .map(|e| e.manifest.name.as_str())
+                .or_else(|| record.manifest.as_ref().map(|m| m.name.as_str()))
+                .unwrap_or(record.plugin_id.as_str());
+            let version = entry
+                .as_ref()
+                .map(|e| e.manifest.version.as_str())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(record.version.as_str());
+            let author = entry
+                .as_ref()
+                .and_then(|e| e.manifest.author.as_deref())
+                .or_else(|| record.manifest.as_ref().and_then(|m| m.author.as_deref()));
+            let state = entry
+                .as_ref()
+                .map_or(PluginState::Incompatible, |e| e.state);
+            PluginDiagnosticFacts {
+                record,
+                name,
+                version,
+                author,
+                source,
+                state,
+                projects_enabled: count_projects_enabling_plugin(&projects, &record.plugin_id),
+                fallback_requested_grants: fallback,
+            }
+        })
+        .collect();
+    let language_packs = list_installed_packs(data_dir);
+    let active_language = read_active_language_readonly(data_dir);
+    evaluate_diagnostics_extensions(&plugin_facts, &language_packs, active_language.as_ref())
+}
+
 /// The report over gathered facts; each CLI is named from its descriptor. `server: None`
 /// leaves the server item out.
 #[must_use]
@@ -119,6 +258,29 @@ pub fn report(
     ports: &[PortProbe],
     data_dir: &Path,
     server: Option<ServerState>,
+) -> DiagnosticsReport {
+    let extensions = gather_extensions(data_dir, &[]);
+    report_with_extensions(
+        git_version_output,
+        harnesses,
+        registry,
+        ports,
+        data_dir,
+        server,
+        Some(&extensions),
+    )
+}
+
+/// Same as [`report`], attaching a pre-gathered [`DiagnosticsExtensions`] summary.
+#[must_use]
+pub fn report_with_extensions(
+    git_version_output: Option<&str>,
+    harnesses: &[HarnessDetection],
+    registry: &dyn HarnessRegistry,
+    ports: &[PortProbe],
+    data_dir: &Path,
+    server: Option<ServerState>,
+    extensions: Option<&DiagnosticsExtensions>,
 ) -> DiagnosticsReport {
     let descriptors: Vec<_> = harnesses
         .iter()
@@ -146,6 +308,7 @@ pub fn report(
         data_dir,
         data_dir_state: data_dir_state(data_dir),
         server,
+        extensions,
     })
 }
 
@@ -156,17 +319,31 @@ pub fn install_router() -> Router<AppState> {
         .route("/daemon/stop", post(stop_daemon))
 }
 
-/// The cached harness detection (`POST /api/harnesses/refresh` renews it) and the Git version
-/// read at start. The port and the server are left out: the app reading this is answering.
+/// The cached harness detection (`POST /api/harnesses/refresh` renews it), the Git version read
+/// at start, and the installed plugins and language packs. The port and the server are left out:
+/// the app reading this is answering.
 async fn get_diagnostics(State(state): State<AppState>) -> Json<DiagnosticsReport> {
     let harnesses = state.detection_cache.get().await;
-    Json(report(
+    let roots: Vec<PathBuf> = state
+        .db
+        .list_workspaces()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| w.root_path)
+        .collect();
+    let data_dir = state.data_dir.clone();
+    let extensions = tokio::task::spawn_blocking(move || gather_extensions(&data_dir, &roots))
+        .await
+        .unwrap_or_default();
+    Json(report_with_extensions(
         state.install.git_version_output.as_deref(),
         &harnesses,
         state.harness_registry.as_ref(),
         &[],
         &state.data_dir,
         None,
+        Some(&extensions),
     ))
 }
 
