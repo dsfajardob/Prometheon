@@ -338,3 +338,9 @@ export type {
   MessageParams,
   UseI18nResult,
 } from './i18n';
+
+// The theme contract in the components: part names, protected surfaces and icons (EPC-025).
+// Whole-module exports, so the tasks that fill these folders never edit this file.
+export * from './theming';
+export * from './meters';
+export * from './effects';
