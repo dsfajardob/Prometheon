@@ -41,7 +41,8 @@ function Section(props: { readonly section: PluginViewSection; readonly place: s
         </div>
       ) : null}
       {section.description != null ? <p className="text-xs text-muted-foreground">{section.description}</p> : null}
-      {open ? <Body data={section.view} place={place} /> : null}
+      {/* The view has its own place: a form in it draws its own answers, the section's buttons theirs. */}
+      {open ? <Body data={section.view} place={`${place}/view`} /> : null}
       <InlineSlot places={[place]} />
     </section>
   );

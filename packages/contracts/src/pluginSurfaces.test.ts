@@ -207,6 +207,30 @@ describe('the one view reader (D-094)', () => {
     }
   });
 
+  it('refuses nesting deeper than the daemon reads, as a view it cannot show (review C6-3)', () => {
+    const deep = (n: number): string => `${'['.repeat(n)}${']'.repeat(n)}`;
+    const answer = (n: number): Value => [{ type: 'text', text: `{"message":"Done.","view":${deep(n)}}` }];
+    expect(unreadable(() => parsePluginActionAnswer(answer(200_000), true))).toBe('too_deep');
+    expect(unreadable(() => parsePluginActionAnswer(answer(200_000), false))).toBe('too_deep');
+    expect(unreadable(() => parsePluginViewData(JSON.parse(`{"kind":"table","columns":["a"],"rows":[[${deep(200_000)}]]}`)))).toBe('too_deep');
+    // 128 levels in all, as serde allows: the view (1), its rows (2), a row (3), then 125 more.
+    expect(unreadable(() => parsePluginViewData(JSON.parse(`{"kind":"table","columns":["a"],"rows":[[${deep(125)}]]}`)))).toBe('read');
+    expect(unreadable(() => parsePluginViewData(JSON.parse(`{"kind":"table","columns":["a"],"rows":[[${deep(126)}]]}`)))).toBe('too_deep');
+  });
+
+  it('reads own keys only: a view under a `__proto__` key is not a view (review C6-5)', () => {
+    expect(unreadable(() => parsePluginViewData(JSON.parse('{"__proto__":{"kind":"text","text":"x"}}')))).toBe('shape');
+    const form = parsePluginViewData(JSON.parse('{"kind":"form","submit":{"action":"a"},"values":{"__proto__":"p"},"fields":[{"key":"__proto__","label":"P","field":{"type":"text"}}]}'));
+    expect(form.kind === 'form' && form.values !== null && form.values !== undefined && Object.hasOwn(form.values, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(form.kind === 'form' ? form.values : null)).toBe(Object.prototype);
+  });
+
+  it('refuses a pattern that only compiles inside the wrapper (review C6-4)', () => {
+    expect(pluginPatternFlags('a)|(.*')).toBeNull();
+    expect(pluginPatternFlags(')(')).toBeNull();
+    expect(unreadable(() => parsePluginViewData({ kind: 'form', submit: { action: 'a' }, fields: [field('t', { type: 'text', pattern: 'a)|(.*' })] }))).toBe('bad_pattern');
+  });
+
   it('knows which patterns may run, and counts characters as the daemon does', () => {
     expect(pluginPatternFlags('\\p{L}+')).toBe('u');
     expect(pluginPatternFlags('[a-z]{2,}')).toBe('u');

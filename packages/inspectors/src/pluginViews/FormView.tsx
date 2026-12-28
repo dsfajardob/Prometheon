@@ -17,11 +17,22 @@ type Row = { readonly [key: string]: Value };
 
 const isRow = (v: Value | undefined): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v);
 const sameJson = (a: Value | undefined, b: Value): boolean => JSON.stringify(a ?? null) === JSON.stringify(b);
+/**
+ * A field's value by its key, own keys only: a field keyed `constructor` or `toString` starts
+ * empty, not with `Object.prototype`'s function.
+ */
+const own = (values: Values, key: string): Value | undefined => (Object.hasOwn(values, key) ? values[key] : undefined);
 
-/** A field shows, and sends its value, only while the field it names holds one of the values given. */
-export function pluginFieldVisible(field: PluginFormField, values: Values): boolean {
+/**
+ * A field shows, and sends its value, only while the field it names holds one of the values
+ * given and that field shows too. A loop of conditions shows none of its fields.
+ */
+export function pluginFieldVisible(field: PluginFormField, fields: readonly PluginFormField[], values: Values, seen: ReadonlySet<string> = new Set()): boolean {
   const when = field.visible_when;
-  return when == null || when.is_one_of.some((v) => sameJson(values[when.key], v));
+  if (when == null) return true;
+  if (seen.has(field.key) || !when.is_one_of.some((v) => sameJson(own(values, when.key), v))) return false;
+  const controller = fields.find((f) => f.key === when.key);
+  return controller === undefined || pluginFieldVisible(controller, fields, values, new Set([...seen, field.key]));
 }
 
 function emptyValue(field: PluginFormField): Value {
@@ -47,8 +58,9 @@ function startValue(field: PluginFormField, given: Value | undefined): Value {
   return (Array.isArray(start) ? start : []).slice(0, PLUGIN_FORM_MAX_LIST_ITEMS).map((row) => startRow(sub, isRow(row) ? row : {}));
 }
 
+// `Object.fromEntries` makes every key an own property, a `__proto__` key included.
 function startRow(fields: readonly PluginFormField[], given: Values): Row {
-  return Object.fromEntries(fields.map((f) => [f.key, startValue(f, given[f.key])]));
+  return Object.fromEntries(fields.map((f) => [f.key, startValue(f, own(given, f.key))]));
 }
 
 /** What a form holds when it opens: its `values`, else each field's default, else empty. */
@@ -72,21 +84,21 @@ export interface PatternTask {
  * Every rule of the fields shown, but `pattern`, by field path (`key`, or `list[2].key` in a
  * list row); and the pattern checks still to run. A hidden field is neither checked nor sent.
  */
-export function checkPluginForm(fields: readonly PluginFormField[], values: Values, prefix = ''): { readonly problems: Record<string, FormProblem>; readonly patterns: PatternTask[] } {
-  const problems: Record<string, FormProblem> = {};
+export function checkPluginForm(fields: readonly PluginFormField[], values: Values, prefix = ''): { readonly problems: Map<string, FormProblem>; readonly patterns: PatternTask[] } {
+  const problems = new Map<string, FormProblem>();
   const patterns: PatternTask[] = [];
   const items = (path: string, n: number, min: number | null | undefined, max: number | null | undefined): void => {
-    if (min != null && n < min) problems[path] = { key: 'pluginView.form.minItems', params: { n: min } };
-    else if (max != null && n > max) problems[path] = { key: 'pluginView.form.maxItems', params: { n: max } };
+    if (min != null && n < min) problems.set(path, { key: 'pluginView.form.minItems', params: { n: min } });
+    else if (max != null && n > max) problems.set(path, { key: 'pluginView.form.maxItems', params: { n: max } });
   };
   for (const field of fields) {
-    if (!pluginFieldVisible(field, values)) continue;
+    if (!pluginFieldVisible(field, fields, values)) continue;
     const path = `${prefix}${field.key}`;
-    const v = values[field.key] ?? null;
+    const v = own(values, field.key) ?? null;
     const kind = field.field;
     const empty = v === null || v === '' || (Array.isArray(v) && v.length === 0);
     if (empty && field.required) {
-      problems[path] = { key: 'pluginView.form.required' };
+      problems.set(path, { key: 'pluginView.form.required' });
       continue;
     }
     if (empty && kind.type !== 'list' && kind.type !== 'multi_select') continue;
@@ -94,44 +106,44 @@ export function checkPluginForm(fields: readonly PluginFormField[], values: Valu
       case 'text': {
         const length = typeof v === 'string' ? pluginCharCount(v) : -1;
         const flags = kind.pattern == null ? null : pluginPatternFlags(kind.pattern);
-        if (typeof v !== 'string') problems[path] = { key: 'pluginView.form.required' };
-        else if (kind.min_length != null && length < kind.min_length) problems[path] = { key: 'pluginView.form.minLength', params: { n: kind.min_length } };
-        else if (kind.max_length != null && length > kind.max_length) problems[path] = { key: 'pluginView.form.maxLength', params: { n: kind.max_length } };
-        else if (kind.pattern != null && flags === null) problems[path] = { key: 'pluginView.form.patternCut' };
+        if (typeof v !== 'string') problems.set(path, { key: 'pluginView.form.required' });
+        else if (kind.min_length != null && length < kind.min_length) problems.set(path, { key: 'pluginView.form.minLength', params: { n: kind.min_length } });
+        else if (kind.max_length != null && length > kind.max_length) problems.set(path, { key: 'pluginView.form.maxLength', params: { n: kind.max_length } });
+        else if (kind.pattern != null && flags === null) problems.set(path, { key: 'pluginView.form.patternCut' });
         else if (kind.pattern != null && flags !== null) patterns.push({ path, pattern: kind.pattern, flags, value: v, message: kind.pattern_message ?? null });
         break;
       }
       case 'number':
-        if (typeof v !== 'number' || !Number.isFinite(v)) problems[path] = { key: 'pluginView.form.notNumber' };
-        else if (kind.integer === true && !Number.isInteger(v)) problems[path] = { key: 'pluginView.form.wholeNumber' };
-        else if (kind.min != null && v < kind.min) problems[path] = { key: 'pluginView.form.atLeast', params: { n: kind.min } };
-        else if (kind.max != null && v > kind.max) problems[path] = { key: 'pluginView.form.atMost', params: { n: kind.max } };
+        if (typeof v !== 'number' || !Number.isFinite(v)) problems.set(path, { key: 'pluginView.form.notNumber' });
+        else if (kind.integer === true && !Number.isInteger(v)) problems.set(path, { key: 'pluginView.form.wholeNumber' });
+        else if (kind.min != null && v < kind.min) problems.set(path, { key: 'pluginView.form.atLeast', params: { n: kind.min } });
+        else if (kind.max != null && v > kind.max) problems.set(path, { key: 'pluginView.form.atMost', params: { n: kind.max } });
         break;
       case 'boolean':
-        if (typeof v !== 'boolean') problems[path] = { key: 'pluginView.form.chooseOne' };
+        if (typeof v !== 'boolean') problems.set(path, { key: 'pluginView.form.chooseOne' });
         break;
       case 'select':
-        if (!kind.options.some((o) => o.value === v)) problems[path] = { key: 'pluginView.form.chooseOne' };
+        if (!kind.options.some((o) => o.value === v)) problems.set(path, { key: 'pluginView.form.chooseOne' });
         break;
       case 'multi_select': {
         const picked = Array.isArray(v) ? v : [];
-        if (picked.some((x) => !kind.options.some((o) => o.value === x))) problems[path] = { key: 'pluginView.form.chooseOne' };
+        if (picked.some((x) => !kind.options.some((o) => o.value === x))) problems.set(path, { key: 'pluginView.form.chooseOne' });
         else items(path, picked.length, kind.min_items, kind.max_items);
         break;
       }
       case 'agent':
       case 'invocation':
-        if (typeof v !== 'string') problems[path] = { key: 'pluginView.form.chooseOne' };
+        if (typeof v !== 'string') problems.set(path, { key: 'pluginView.form.chooseOne' });
         break;
       case 'definition_setting':
-        if (!isRow(v)) problems[path] = { key: 'pluginView.form.chooseOne' };
+        if (!isRow(v)) problems.set(path, { key: 'pluginView.form.chooseOne' });
         break;
       case 'list': {
         const rows = Array.isArray(v) ? v : [];
         items(path, rows.length, kind.min_items, Math.min(kind.max_items ?? PLUGIN_FORM_MAX_LIST_ITEMS, PLUGIN_FORM_MAX_LIST_ITEMS));
         rows.forEach((row, i) => {
           const inner = checkPluginForm(kind.fields, isRow(row) ? row : {}, `${path}[${String(i)}].`);
-          Object.assign(problems, inner.problems);
+          for (const [at, problem] of inner.problems) problems.set(at, problem);
           patterns.push(...inner.patterns);
         });
         break;
@@ -143,14 +155,12 @@ export function checkPluginForm(fields: readonly PluginFormField[], values: Valu
 
 /** The values a form sends: the fields shown only, and in each list row likewise. */
 export function pluginFormValues(fields: readonly PluginFormField[], values: Values): Record<string, Value> {
-  const out: Record<string, Value> = {};
-  for (const field of fields) {
-    if (!pluginFieldVisible(field, values)) continue;
-    const v = values[field.key] ?? null;
+  return Object.fromEntries(fields.flatMap((field): [string, Value][] => {
+    if (!pluginFieldVisible(field, fields, values)) return [];
+    const v = own(values, field.key) ?? null;
     const sub = field.field.type === 'list' ? field.field.fields : null;
-    out[field.key] = sub !== null && Array.isArray(v) ? v.map((row) => pluginFormValues(sub, isRow(row) ? row : {})) : v;
-  }
-  return out;
+    return [[field.key, sub !== null && Array.isArray(v) ? v.map((row) => pluginFormValues(sub, isRow(row) ? row : {})) : v]];
+  }));
 }
 
 // ── The pattern checker: a worker, cut after 50 ms ───────────────────────────────────────
@@ -245,9 +255,11 @@ interface FieldProps {
   readonly path: string;
   readonly value: Value;
   readonly row: Values;
-  readonly problems: Readonly<Record<string, FormProblem>>;
+  readonly problems: ReadonlyMap<string, FormProblem>;
   readonly onChange: (key: string, value: Value) => void;
   readonly idPrefix: string;
+  /** Shown and not editable, its own `read_only` or that of the list it is in; still sent. */
+  readonly readOnly: boolean;
 }
 
 function Picker(props: FieldProps & { readonly request: PluginChoiceRequest; readonly id: string; readonly invalid: boolean }): ReactElement {
@@ -264,8 +276,8 @@ function Picker(props: FieldProps & { readonly request: PluginChoiceRequest; rea
   const chosen = choices.some((c) => JSON.stringify(c.value) === current) ? current : '';
   return (
     <Select
-      id={props.id} value={chosen} disabled={props.field.read_only === true} ariaInvalid={props.invalid} testId={`plugin-form-field-${props.path}`} className="w-full"
-      onValueChange={(next): void => { props.onChange(props.field.key, choices.find((c) => JSON.stringify(c.value) === next)?.value ?? null); }}
+      id={props.id} value={chosen} disabled={props.readOnly} ariaInvalid={props.invalid} testId={`plugin-form-field-${props.path}`} className="w-full"
+      onValueChange={(next): void => { if (!props.readOnly) props.onChange(props.field.key, choices.find((c) => JSON.stringify(c.value) === next)?.value ?? null); }}
     >
       <SelectItem value="">{t('pluginView.form.choose')}</SelectItem>
       {choices.map((c) => <SelectItem key={JSON.stringify(c.value)} value={JSON.stringify(c.value)}>{c.detail != null ? `${c.label} · ${c.detail}` : c.label}</SelectItem>)}
@@ -277,11 +289,12 @@ function FieldControl(props: FieldProps): ReactElement {
   const { t } = useI18n();
   const { field, path, value, onChange } = props;
   const id = `${props.idPrefix}-${path}`;
-  const problem = props.problems[path];
+  const problem = props.problems.get(path);
   const invalid = problem !== undefined;
-  const readOnly = field.read_only === true;
+  const { readOnly } = props;
   const testId = `plugin-form-field-${path}`;
-  const set = (next: Value): void => { onChange(field.key, next); };
+  // A read-only field keeps its value whatever event reaches it.
+  const set = (next: Value): void => { if (!readOnly) onChange(field.key, next); };
   // A number keeps the text being typed; what it sends is the number, or null when left empty.
   const [draft, setDraft] = useState<string | null>(null);
   const kind = field.field;
@@ -371,7 +384,7 @@ function FieldControl(props: FieldProps): ReactElement {
       control = <Picker {...props} id={id} invalid={invalid} request={{ kind: 'definition_setting', promptsOnly: kind.prompts_only === true }} />;
       break;
     case 'invocation': {
-      const agent = kind.agent_key == null ? null : props.row[kind.agent_key];
+      const agent = kind.agent_key == null ? null : own(props.row, kind.agent_key);
       control = <Picker {...props} id={id} invalid={invalid} request={{ kind: 'invocation', agentId: typeof agent === 'string' ? agent : null }} />;
       break;
     }
@@ -398,12 +411,12 @@ function FieldControl(props: FieldProps): ReactElement {
 
 function ListControl(props: FieldProps): ReactElement | null {
   const { t } = useI18n();
-  const { field, path, value, onChange } = props;
+  const { field, path, value, onChange, readOnly } = props;
   if (field.field.type !== 'list') return null;
   const { fields, add_label: addLabel } = field.field;
   const max = Math.min(field.field.max_items ?? PLUGIN_FORM_MAX_LIST_ITEMS, PLUGIN_FORM_MAX_LIST_ITEMS);
   const rows = (Array.isArray(value) ? value : []).map((r) => (isRow(r) ? r : {}));
-  const setRows = (next: readonly Row[]): void => { onChange(field.key, [...next]); };
+  const setRows = (next: readonly Row[]): void => { if (!readOnly) onChange(field.key, [...next]); };
   return (
     <fieldset className="space-y-2">
       <legend className="text-xs font-medium text-foreground">
@@ -414,18 +427,18 @@ function ListControl(props: FieldProps): ReactElement | null {
         <div key={i} className="space-y-2 rounded-md bg-muted/50 p-3" data-testid={`plugin-form-item-${path}-${String(i)}`}>
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground tabular-nums">{t('pluginView.form.row', { n: i + 1 })}</span>
-            <Button variant="ghost" size="xs" disabled={field.read_only === true} testId={`plugin-form-remove-${path}-${String(i)}`} onClick={(): void => { setRows(rows.filter((_, j) => j !== i)); }}>
+            <Button variant="ghost" size="xs" disabled={readOnly} testId={`plugin-form-remove-${path}-${String(i)}`} onClick={(): void => { setRows(rows.filter((_, j) => j !== i)); }}>
               {t('pluginView.form.removeRow')}
             </Button>
           </div>
           <FieldList
-            fields={fields} values={row} prefix={`${path}[${String(i)}].`} problems={props.problems} idPrefix={props.idPrefix}
+            fields={fields} values={row} prefix={`${path}[${String(i)}].`} problems={props.problems} idPrefix={props.idPrefix} readOnly={readOnly}
             onChange={(key, next): void => { setRows(rows.map((r, j) => (j === i ? { ...r, [key]: next } : r))); }}
           />
         </div>
       ))}
       <Button
-        variant="secondary" size="xs" disabled={field.read_only === true || rows.length >= max} testId={`plugin-form-add-${path}`}
+        variant="secondary" size="xs" disabled={readOnly || rows.length >= max} testId={`plugin-form-add-${path}`}
         onClick={(): void => { setRows([...rows, startRow(fields, {})]); }}
       >
         {addLabel ?? t('pluginView.form.addRow')}
@@ -438,16 +451,18 @@ function FieldList(props: {
   readonly fields: readonly PluginFormField[];
   readonly values: Values;
   readonly prefix: string;
-  readonly problems: Readonly<Record<string, FormProblem>>;
+  readonly problems: ReadonlyMap<string, FormProblem>;
   readonly idPrefix: string;
   readonly onChange: (key: string, value: Value) => void;
+  /** The list these fields are a row of is read-only. */
+  readonly readOnly?: boolean | undefined;
 }): ReactElement {
   return (
     <div className="space-y-3">
-      {props.fields.filter((f) => pluginFieldVisible(f, props.values)).map((f) => (
+      {props.fields.filter((f) => pluginFieldVisible(f, props.fields, props.values)).map((f) => (
         <FieldControl
-          key={f.key} field={f} path={`${props.prefix}${f.key}`} value={props.values[f.key] ?? null} row={props.values}
-          problems={props.problems} idPrefix={props.idPrefix} onChange={props.onChange}
+          key={f.key} field={f} path={`${props.prefix}${f.key}`} value={own(props.values, f.key) ?? null} row={props.values}
+          problems={props.problems} idPrefix={props.idPrefix} onChange={props.onChange} readOnly={props.readOnly === true || f.read_only === true}
         />
       ))}
     </div>
@@ -466,13 +481,13 @@ export function FormView(props: { readonly data: FormData; readonly place: strin
   const idPrefix = useId();
   const seed = useMemo(() => JSON.stringify([data.fields, data.values ?? null]), [data]);
   const [state, setState] = useState(() => ({ seed, values: pluginFormStart(data) }));
-  const [problems, setProblems] = useState<Readonly<Record<string, FormProblem>>>({});
+  const [problems, setProblems] = useState<ReadonlyMap<string, FormProblem>>(() => new Map());
   const [checked, setChecked] = useState(false);
   const [checking, setChecking] = useState(false);
   // New data from the plugin (another form, or the same one with other values) starts the form again.
   if (state.seed !== seed) {
     setState({ seed, values: pluginFormStart(data) });
-    setProblems({});
+    setProblems(new Map());
     setChecked(false);
   }
   const values = state.values;
@@ -489,11 +504,11 @@ export function FormView(props: { readonly data: FormData; readonly place: strin
     const { problems: found, patterns } = checkPluginForm(data.fields, values);
     const results = await Promise.all(patterns.map(async (task) => ({ task, result: await ctx.checkPattern(task.pattern, task.flags, task.value) })));
     for (const { task, result } of results) {
-      if (result === 'cut') found[task.path] = { key: 'pluginView.form.patternCut' };
-      else if (result === 'no_match') found[task.path] = task.message !== null ? { text: task.message } : { key: 'pluginView.form.pattern' };
+      if (result === 'cut') found.set(task.path, { key: 'pluginView.form.patternCut' });
+      else if (result === 'no_match') found.set(task.path, task.message !== null ? { text: task.message } : { key: 'pluginView.form.pattern' });
     }
     setProblems(found);
-    if (Object.keys(found).length === 0) {
+    if (found.size === 0) {
       await ctx.run({ action: data.submit.action, label: data.submit.label ?? null, arguments: data.submit.arguments ?? null, confirm: data.submit.confirm ?? null }, place, pluginFormValues(data.fields, values));
     }
     setChecking(false);

@@ -505,8 +505,8 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
       if (result.outcome === 'ok' && !result.is_error) {
         try {
           answer = parsePluginActionAnswer(result.content, def.presents != null);
-        } catch (err: unknown) {
-          if (!(err instanceof PluginViewUnreadable)) throw err;
+        } catch {
+          // The action ran: an answer that cannot be read only loses its view and its words.
           unreadable = true;
         }
       }

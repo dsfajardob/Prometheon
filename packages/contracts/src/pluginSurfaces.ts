@@ -240,14 +240,24 @@ type Reader<T> = (v: Value | undefined, at: string) => T;
 const fail = (problem: PluginViewProblem, at: string): never => { throw new PluginViewUnreadable(problem, at); };
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Any input as JSON data: finite numbers, no functions, no `undefined`. */
-function json(v: unknown, at: string): Value {
+/** How deep arrays and objects may nest in one view, as the daemon's JSON reader allows (serde). */
+const JSON_MAX_DEPTH = 128;
+
+/**
+ * Any input as JSON data: finite numbers, no functions, no `undefined`, nested at most 128 deep
+ * (an action's answer is text the daemon never parses). Every key becomes an own property, a
+ * `__proto__` key included, so no key reaches an object's prototype.
+ */
+function json(v: unknown, at: string, depth = 0): Value {
   if (v === null || typeof v === 'boolean' || typeof v === 'string') return v;
   if (typeof v === 'number') return Number.isFinite(v) ? v : fail('shape', at);
-  if (Array.isArray(v)) return v.map((x: unknown, i) => json(x, `${at}[${String(i)}]`));
   if (typeof v !== 'object') return fail('shape', at);
+  if (depth >= JSON_MAX_DEPTH) return fail('too_deep', at);
+  if (Array.isArray(v)) return v.map((x: unknown, i) => json(x, `${at}[${String(i)}]`, depth + 1));
   const out: { [key: string]: Value } = {};
-  for (const [k, x] of Object.entries(v)) out[k] = json(x, `${at}.${k}`);
+  for (const [k, x] of Object.entries(v)) {
+    Object.defineProperty(out, k, { value: json(x, `${at}.${k}`, depth + 1), enumerable: true, writable: true, configurable: true });
+  }
   return out;
 }
 
@@ -267,7 +277,8 @@ const optStr = maybe(str);
 /** Reads the named keys of one object, each at its own path. */
 function fields(v: Value | undefined, at: string): <T>(key: string, read: Reader<T>) => T {
   const r = isObj(v) ? v : fail('shape', at);
-  return (key, read) => read(r[key], `${at}.${key}`);
+  // Own keys only: a missing `kind` is missing, not `Object.prototype`'s.
+  return (key, read) => read(Object.hasOwn(r, key) ? r[key] : undefined, `${at}.${key}`);
 }
 
 const TONES: readonly PluginTone[] = ['neutral', 'info', 'success', 'warning', 'danger'];
@@ -305,14 +316,17 @@ export function pluginCharCount(text: string): number {
 
 /**
  * The flags a text field's `pattern` compiles with (`u` first, then none), or `null` when the
- * view must not be drawn: over 200 characters, a look-around, a back-reference, or no compile.
+ * view must not be drawn: over 200 characters, a look-around, a back-reference, or no compile
+ * on its own.
  * Compiling runs no match; matching only ever runs in the pattern worker.
  */
 export function pluginPatternFlags(pattern: string): 'u' | '' | null {
   if (pluginCharCount(pattern) > PLUGIN_FORM_PATTERN_MAX_CHARS || !plainPattern(pattern)) return null;
   for (const flags of ['u', ''] as const) {
     try {
-      if (new RegExp(`^(?:${pattern})$`, flags).flags === flags) return flags;
+      // Alone first: a pattern that only compiles inside the wrapper (`a)|(.*`) would break out
+      // of `^(?:…)$` and stop matching the whole value.
+      if (new RegExp(pattern, flags).flags === flags && new RegExp(`^(?:${pattern})$`, flags).flags === flags) return flags;
     } catch {
       // Not valid with these flags: try the next.
     }
@@ -513,7 +527,7 @@ function view(depth: number): Reader<PluginViewData> {
         const formFieldList = f('fields', formFields({ n: 0 }, false));
         const values = f('values', maybe(args));
         for (const field of formFieldList) {
-          const rows = values?.[field.key] ?? field.default_value;
+          const rows = (values !== null && Object.hasOwn(values, field.key) ? values[field.key] : null) ?? field.default_value;
           if (field.field.type === 'list' && Array.isArray(rows) && rows.length > PLUGIN_FORM_MAX_LIST_ITEMS) fail('too_many_items', `${at}.values.${field.key}`);
         }
         return {

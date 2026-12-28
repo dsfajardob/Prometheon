@@ -255,6 +255,76 @@ describe('declared plugin views (1440x900)', () => {
     await waitFor(() => { expect(runAction).toHaveBeenCalledWith('go', {}); });
   });
 
+  it('draws a form\'s inline answer once inside a stack (review C6-1)', async () => {
+    const view: PluginViewData = {
+      kind: 'stack', sections: [{ title: 'Draft', actions: [{ action: 'go', label: 'Check' }], view: { kind: 'form', submit: { action: 'save' }, fields: [field('t', { type: 'text' })] } }],
+    };
+    const actions = [action('save', { presents: 'inline' }), action('go', { presents: 'inline' })];
+    draw(view, { actions, runAction: (id) => Promise.resolve(answered(json({ view: { kind: 'text', text: `answer of ${id}` } }))) });
+    fireEvent.click(await screen.findByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(screen.getAllByTestId('plugin-inline-answer')).toHaveLength(1); });
+    expect(screen.getByTestId('plugin-inline-answer').textContent).toContain('answer of save');
+    fireEvent.click(screen.getByTestId('plugin-call-go'));
+    await waitFor(() => { expect(screen.getByTestId('plugin-inline-answer').textContent).toContain('answer of go'); });
+    expect(screen.getAllByTestId('plugin-inline-answer')).toHaveLength(1);
+  });
+
+  it('keeps a read-only list as it is, and still sends it (review C6-2)', async () => {
+    const view: PluginViewData = {
+      kind: 'form', submit: { action: 'save' }, values: { crit: [{ label: 'A' }] },
+      fields: [field('crit', { type: 'list', fields: [field('label', { type: 'text' })] }, { read_only: true })],
+    };
+    const { runAction } = draw(view);
+    const input = await screen.findByTestId('plugin-form-field-crit[0].label');
+    expect(input.hasAttribute('readonly')).toBe(true);
+    expect(screen.getByTestId<HTMLButtonElement>('plugin-form-add-crit').disabled).toBe(true);
+    fireEvent.change(input, { target: { value: 'EDITED' } });
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('save', { crit: [{ label: 'A' }] }); });
+  });
+
+  it('shows a deep answer as a view it cannot show, and reads the data again (review C6-3)', async () => {
+    const n = 200_000;
+    const deep: Value = [{ type: 'text', text: `{"message":"Done.","view":${'['.repeat(n)}${']'.repeat(n)}}` }];
+    const loadData = vi.fn(() => Promise.resolve<PluginViewData>({ kind: 'cards', cards: [{ title: 'Note', actions: [{ action: 'graph' }] }] }));
+    render(<PluginViewRenderer surface={surface('cards')} actions={[]} declaredActions={[action('graph', { presents: 'dialog' })]} confirmActions={false} host={{ loadData, runAction: () => Promise.resolve(answered(deep)) }} checkPattern={matches} />);
+    fireEvent.click(await screen.findByTestId('plugin-call-graph'));
+    expect(within(await screen.findByTestId('plugin-answer-dialog')).getByText("This plugin's data can't be shown.")).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('Do graph finished.');
+    await waitFor(() => { expect(loadData).toHaveBeenCalledTimes(2); });
+  });
+
+  it('starts and sends fields keyed like Object.prototype members as any other (review C6-5)', async () => {
+    const view: PluginViewData = {
+      kind: 'form', submit: { action: 'save' },
+      fields: [field('constructor', { type: 'text' }), field('toString', { type: 'boolean' }), field('__proto__', { type: 'text' }, { default_value: 'p' })],
+    };
+    const { runAction } = draw(view);
+    fireEvent.click(await screen.findByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledTimes(1); });
+    const sent: unknown = runAction.mock.calls[0]?.[1];
+    expect(Object.entries(typeof sent === 'object' && sent !== null ? sent : {})).toEqual([['constructor', ''], ['toString', false], ['__proto__', 'p']]);
+  });
+
+  it('hides a field whose controlling field is hidden, and does not send it (review C6-6)', async () => {
+    const options = (...values: string[]): { value: string; label: string }[] => values.map((v) => ({ value: v, label: v }));
+    const view: PluginViewData = {
+      kind: 'form', submit: { action: 'save' }, values: { mode: 'b', sub: 'x' },
+      fields: [
+        field('mode', { type: 'select', options: options('a', 'b') }),
+        field('sub', { type: 'select', options: options('x', 'y') }, { visible_when: { key: 'mode', is_one_of: ['a'] } }),
+        field('detail', { type: 'text' }, { visible_when: { key: 'sub', is_one_of: ['x'] } }),
+      ],
+    };
+    const { runAction } = draw(view);
+    expect(await screen.findByTestId('plugin-form-field-mode')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-form-field-detail')).toBeNull();
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('save', { mode: 'b' }); });
+    fireEvent.change(screen.getByTestId('plugin-form-field-mode'), { target: { value: 'a' } });
+    expect(screen.getByTestId('plugin-form-field-detail')).toBeTruthy();
+  });
+
   it('never turns a plugin string into HTML, markdown, a link or a colour', async () => {
     const evil = '<a href="https://x.test" style="color:red">**bold**</a> javascript:alert(1) #ff0000';
     const view: PluginViewData = {

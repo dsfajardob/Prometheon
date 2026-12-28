@@ -12,7 +12,9 @@ self.addEventListener('message', (event: MessageEvent<unknown>) => {
   if (typeof id !== 'number' || typeof pattern !== 'string' || typeof flags !== 'string' || typeof value !== 'string') return;
   let matched: boolean | null = null;
   try {
-    matched = new RegExp(`^(?:${pattern})$`, flags).test(value);
+    // It must compile alone (this throws otherwise), so the wrapper holds the whole pattern.
+    const alone = new RegExp(pattern, flags);
+    matched = alone.flags === flags && new RegExp(`^(?:${pattern})$`, flags).test(value);
   } catch {
     matched = null;
   }
