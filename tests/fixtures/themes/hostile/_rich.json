@@ -63,8 +63,8 @@
       "tokens": {
         "shared": {
           "color": {
-            "primary": "oklch(0.6 0.15 250)",
-            "ring": "{color.primary} / 0.5",
+            "primary": "oklch(0.50 0.15 250)",
+            "ring": "{color.primary} / 0.85",
             "scrim": "oklch(0.1 0 0 / 0.5)"
           },
           "custom": {
@@ -159,7 +159,7 @@
                 "color": "{color.primary}"
               },
               "after": {
-                "fill": "{color.card}",
+                "fill": "{color.primary} / 0.08",
                 "inset": 2
               }
             },
@@ -194,7 +194,7 @@
           "base": {
             "background": {
               "kind": "dots",
-              "color": "{color.primary}",
+              "color": "{color.muted}",
               "size": 6
             },
             "frame": {
@@ -295,8 +295,8 @@
             "dark": "smoke"
           },
           "opacity": {
-            "light": 0.3,
-            "dark": 0.4
+            "light": 0,
+            "dark": 0.1
           },
           "drift": "slow"
         },

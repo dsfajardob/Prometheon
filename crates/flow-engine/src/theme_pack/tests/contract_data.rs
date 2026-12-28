@@ -237,7 +237,7 @@ fn a_reference_to_an_old_token_follows_its_alias_and_is_written_back() -> TestRe
             "theme.json".to_owned(),
             json!({
                 "tokens": { "shared": {
-                    "color": { "ring": "{color.old-primary} / 0.5" },
+                    "color": { "ring": "{color.old-primary} / 0.85" },
                     "font": { "heading": "{font.old-sans}" }
                 } },
                 "parts": { "row": { "base": {
@@ -267,7 +267,7 @@ fn a_reference_to_an_old_token_follows_its_alias_and_is_written_back() -> TestRe
     assert_eq!(
         theme.pointer("/tokens/shared"),
         Some(&json!({
-            "color": { "ring": "{color.primary} / 0.5" },
+            "color": { "ring": "{color.primary} / 0.85" },
             "font": { "heading": "{font.sans}" },
             "radius": { "md": 6 }
         }))

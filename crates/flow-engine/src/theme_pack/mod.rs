@@ -7,7 +7,7 @@
 //! path of what is wrong (`theme.json#/tokens/shared/radius/md`). A name this core does not
 //! know is never a refusal: it is listed in the report and left out of what is returned, so a
 //! pack written for a newer core still installs and shows what this one can draw. An entry this
-//! core knows but never draws (a guarded surface, a block for a mode the pack does not have) is
+//! core knows but never draws (a guarded surface, or an art form the contract marks ignored) is
 //! checked like any other, then left out and listed in [`CheckedThemePack::ignored`].
 //!
 //! The bounds of the value parsers (`theme_values`) are compiled into this core and pinned to
@@ -20,11 +20,10 @@
 //! when an object names one key twice), the files and their caps, the secret
 //! scan of every text, the assets by their bytes, the drawings, the theme and the icons, then
 //! the rules that look across values (reference cycles, the scrim's alpha, compact spacing,
-//! the meter zones, the axes a font declares), and last `touches`.
+//! the meter zones, the axes a font declares, and the contrast floors), and last `touches`.
 //!
-//! Not here: the contrast floors (ENGINE-06, which gets [`picture_extremes`] for pictures) and
-//! the inside of raw CSS (ENGINE-07): this module checks only the size of raw CSS, that it is
-//! text, and the secret scan.
+//! Not here: the inside of raw CSS (ENGINE-07): this module checks only the size of raw CSS,
+//! that it is text, and the secret scan.
 //!
 //! Pure: no I/O. The caller reads the pack's files and says which of them are links.
 //!
@@ -125,12 +124,12 @@ pub struct CheckedThemePack {
     /// What the pack changes, as the host found it; equal to the manifest's as sets.
     pub touches: Vec<ThemePackTouch>,
     pub assets: Vec<CheckedThemeAsset>,
-    /// The contrast lists are left empty: ENGINE-06 fills them.
+    /// The report, including contrast results and advisories from `theme_contrast`.
     pub report: ThemePackReport,
     /// The entries checked and left out because this core never draws them (an entry for a
-    /// guarded surface, a token block for a mode the pack does not have), as JSON paths in
-    /// order. Not on the wire yet: PACK-01 carries it to the report, and `theme check
-    /// --strict` fails on it.
+    /// guarded surface, or an art form the contract marks ignored), as JSON paths in order. Not
+    /// on the wire yet: PACK-01 carries it to the report, and `theme check --strict` fails on
+    /// it.
     pub ignored: Vec<String>,
 }
 

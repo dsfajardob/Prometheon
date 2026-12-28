@@ -194,7 +194,10 @@
   },
   "art": {
     "backdrop.app": {
-      "dim": 0.6,
+      "dim": {
+        "dark": 0.6,
+        "light": 0
+      },
       "drift": "slow",
       "drift_image": "extreme-sheet",
       "drift_seconds": 120,
@@ -204,8 +207,8 @@
         "light": "extreme-sheet"
       },
       "opacity": {
-        "dark": 0,
-        "light": 1
+        "dark": 0.08,
+        "light": 0
       },
       "position": "bottom-right",
       "rendering": "pixelated"

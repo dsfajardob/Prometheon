@@ -1,6 +1,6 @@
 //! The manifest: its format, texts, files and list of assets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     ExtensionCoreRange, PACK_MANIFEST_TEXT_MAX_CHARS, THEME_MANIFEST_FILE, THEME_PACK_ID_MAX_CHARS,
@@ -180,6 +180,51 @@ pub(super) fn manifest_shape_problem(object: &Map<String, Value>) -> ThemePackRe
     manifest_invalid("", "It is not in the form of a theme manifest.")
 }
 
+/// Tracks every file path and folder prefix in a pack case-folded so no two files share a
+/// name, no file collides with a folder prefix (in any case), and no folder is spelled with
+/// inconsistent casing across paths.
+struct PackNames {
+    files: BTreeSet<String>,
+    folders: BTreeMap<String, String>,
+}
+
+impl PackNames {
+    fn new() -> Self {
+        Self {
+            files: BTreeSet::new(),
+            folders: BTreeMap::new(),
+        }
+    }
+
+    fn insert(&mut self, path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        if self.files.contains(&lower) || self.folders.contains_key(&lower) {
+            return false;
+        }
+        let mut prefix_end = 0usize;
+        while let Some(rel) = path.get(prefix_end..).and_then(|rest| rest.find('/')) {
+            let end = prefix_end + rel;
+            let Some(folder) = path.get(..end) else {
+                return false;
+            };
+            let folder_lower = folder.to_ascii_lowercase();
+            if self.files.contains(&folder_lower) {
+                return false;
+            }
+            if let Some(existing) = self.folders.get(&folder_lower) {
+                if existing != folder {
+                    return false;
+                }
+            } else {
+                self.folders.insert(folder_lower, folder.to_owned());
+            }
+            prefix_end = end + 1;
+        }
+        self.files.insert(lower);
+        true
+    }
+}
+
 /// Reads and checks the manifest, its texts and its list of assets.
 pub(super) fn read_manifest(
     entry: &ThemePackEntry<'_>,
@@ -276,8 +321,10 @@ pub(super) fn read_manifest(
     if manifest.modes.iter().collect::<BTreeSet<_>>().len() != manifest.modes.len() {
         return Err(manifest_invalid("modes", "A mode is named twice."));
     }
-    // Names compared case-folded: on a disk that ignores case, two of them would be one file.
-    let mut names: BTreeSet<String> = BTreeSet::from([THEME_MANIFEST_FILE.to_ascii_lowercase()]);
+    // Names compared case-folded (files and folder prefixes): on a disk that ignores case,
+    // two files, a file and a folder, or a folder spelled in two cases would collide.
+    let mut names = PackNames::new();
+    names.insert(THEME_MANIFEST_FILE);
     let files = [
         ("theme", Some(&manifest.theme), "json"),
         ("icons", manifest.icons.as_ref(), "json"),
@@ -293,7 +340,7 @@ pub(super) fn read_manifest(
                 "It is not a safe file name at the top of the pack, with its extension.",
             ));
         }
-        if !names.insert(name.to_ascii_lowercase()) {
+        if !names.insert(name) {
             return Err(manifest_invalid(
                 field,
                 "Two files of the manifest have one name.",
@@ -335,10 +382,10 @@ pub(super) fn read_manifest(
             }
             PackPath::Inside => {}
         }
-        if !names.insert(asset.file.to_ascii_lowercase()) {
+        if !names.insert(&asset.file) {
             return Err(manifest_invalid(
                 &field("file"),
-                "Two files of the manifest have one name.",
+                "Two files or folders of the manifest clash in name.",
             ));
         }
         if asset.kind != ThemeAssetKind::Font && !asset.axes.is_empty() {

@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::theme_compile::ModeValues;
 use crate::theme_contract::ThemeContract;
+use crate::theme_contrast::{ContrastInput, ContrastReport, check_contrast};
 use crate::theme_values::{Bounds, Color, Length, LengthUnit, RefGroup, number_from_json};
 
 use super::{AssetFacts, At, R, invalid, number_at, number_of, out_of_bounds};
@@ -438,5 +440,25 @@ impl Across<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Contrast floors (ENGINE-06): evaluates every contract pair, derived part-style pair,
+    /// backdrop/picture and advisory pair across every mode of the pack.
+    pub(super) fn contrast(&self) -> R<ContrastReport> {
+        let empty = Map::new();
+        let base = self.base.as_object().unwrap_or(&empty);
+        let theme = self.theme.as_object().unwrap_or(&empty);
+        let modes: Vec<ModeValues> = self
+            .modes
+            .iter()
+            .map(|m| ModeValues::new(self.c, base, theme, m))
+            .collect();
+        check_contrast(&ContrastInput {
+            contract: self.c,
+            modes: &modes,
+            base,
+            theme,
+            pictures: None,
+        })
     }
 }
