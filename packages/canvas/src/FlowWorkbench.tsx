@@ -93,7 +93,7 @@ import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
-import { AppSidebar, toggleSidebarFromKeyboard } from './AppSidebar';
+import { triggerNavFromKeyboard, useAppNavRegions } from './shell/nav/AppNav';
 import { ShellLayout } from './shell/ShellLayout';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
@@ -1287,7 +1287,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   useAppShortcuts({
     onPalette: () => { setPaletteOpen((was) => !was); },
     onShortcuts: showShortcuts,
-    onSidebar: toggleSidebarFromKeyboard,
+    onSidebar: triggerNavFromKeyboard,
     onGo: setActivePage,
   });
   const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
@@ -1390,6 +1390,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
+  const navRegions = useAppNavRegions(chromeless, {
+    savedFlows,
+    activeFlowId: flowId,
+    onSelectFlow: handleSelectSavedFlow,
+    onSelectWorkspaceProject: handleSelectWorkspaceProject,
+    onOpenAgentLibrary: handleOpenAgentLibrary,
+    spec002Client: resolvedSpec002Client,
+  });
 
   return (
     <I18nProvider>
@@ -1405,18 +1413,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           mainId={MAIN_CONTENT_ID}
           mainLive={offline ? 'offline' : 'online'}
           skipLink={<SkipToContentLink />}
-          nav={
-            chromeless ? null : (
-              <AppSidebar
-                savedFlows={savedFlows}
-                activeFlowId={flowId}
-                onSelectFlow={handleSelectSavedFlow}
-                onSelectWorkspaceProject={handleSelectWorkspaceProject}
-                onOpenAgentLibrary={handleOpenAgentLibrary}
-                spec002Client={resolvedSpec002Client}
-              />
-            )
-          }
+          {...navRegions}
           main={
             <>
               <ConnectionStatusStrip />
