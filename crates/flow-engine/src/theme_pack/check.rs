@@ -11,6 +11,7 @@ use flow_contracts::{
 use serde_json::Value;
 
 use crate::extension_pack::extension_compatibility;
+use crate::theme_raw_css::check_raw_css;
 
 use super::across::Across;
 use super::assets::{bad_asset, check_asset};
@@ -139,8 +140,7 @@ pub fn check_theme_pack(
         (Some(name), Some(entry)) => {
             let css = std::str::from_utf8(entry.bytes)
                 .map_err(|_| unreadable(format!("{name} is not UTF-8 text.")))?;
-            secret_in(name, css)?;
-            // The inside of raw CSS is checked by ENGINE-07 (`theme_raw_css`), called here.
+            check_raw_css(name, css, limits.raw_css_bytes)?;
             Some(css.to_owned())
         }
         _ => None,
