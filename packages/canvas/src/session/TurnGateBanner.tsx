@@ -16,6 +16,7 @@ import {
   FIELD_CLASS,
   Icon,
   Protected,
+  part,
   useI18n,
 } from '@prometheon/ui';
 
@@ -86,6 +87,7 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
           }}
         >
           <input
+            {...part('field')}
             aria-label={t('board.whatChanges')}
             data-testid="turn-gate-send-back-note"
             value={note}

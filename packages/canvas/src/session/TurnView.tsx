@@ -39,7 +39,7 @@ import {
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
@@ -155,7 +155,7 @@ function beforeOutputsFeeding(session: Session, turn: SessionTurn): string[] {
       && step.inputs?.find((input) => input.source === edge.from_node)?.mode !== 'none');
   return flow.turns
     .filter((from) => from.id !== step.id && stepPlace(from) === 'before' && feeds(from))
-    .map((from) => [from.output_name?.trim() ?? '', from.output_kind ?? ''].filter((part) => part.length > 0).join(' · ') || from.title);
+    .map((from) => [from.output_name?.trim() ?? '', from.output_kind ?? ''].filter((item) => item.length > 0).join(' · ') || from.title);
 }
 
 function canReviseSpecForTurn(session: Session, turn: SessionTurn): boolean {
@@ -605,7 +605,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold tabular-nums text-secondary-foreground">
+            <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold tabular-nums text-secondary-foreground">
               {getTurnBadgeText(turn)}
             </span>
             <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
@@ -724,13 +724,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {reviewQueue.length > 0 ? (
           <section data-testid="turn-review-queue" aria-label={t('turn.reviewQueue')} className="space-y-2">
             <SectionHeading title={`${t('turn.reviewQueue')} (${String(reviewQueue.length)})`} hint={t('turn.reviewQueueHint')} />
-            <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+            <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card">
               {reviewQueue.map(({ card }, index) => {
                 const selected = index === activeReviewIndex;
                 return (
                   <li key={card.id}>
                     <button
                       type="button"
+                      {...part('row', { state: { selected } })}
                       data-testid={`turn-review-queue-item-${card.code}`}
                       data-selected={selected ? 'true' : 'false'}
                       aria-current={selected ? 'true' : undefined}
@@ -832,6 +833,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <div className="grid grid-cols-12 gap-2">
             <input
               type="text"
+              {...part('field')}
               data-testid="turn-output-label-input"
               aria-label={t('turn.outputLabel')}
               value={outputLabel}
@@ -842,6 +844,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               className={`${FIELD_CLASS} col-span-4`}
             />
             <select
+              {...part('field')}
               aria-label={t('turn.outputKind')}
               value={outputKind}
               onChange={(e) => {
@@ -862,6 +865,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             </select>
             <input
               type="text"
+              {...part('field')}
               data-testid="turn-output-summary-input"
               aria-label={t('turn.outputSummary')}
               value={outputSummary}
@@ -917,6 +921,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
           <textarea
             rows={6}
+            {...part('field')}
             data-testid="turn-cards-json-input"
             aria-label={t('turn.cardsJson')}
             value={cardsJsonDraft}
@@ -979,7 +984,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       {output.card_code}
                     </span>
                   ) : (
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
+                    <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                       {output.kind}
                     </span>
                   )}
@@ -1014,7 +1019,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   ) : null}
                   {output.status_badge !== null &&
                   output.status_badge !== undefined ? (
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
+                    <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                       {output.status_badge}
                     </span>
                   ) : null}
@@ -1121,7 +1126,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             const asked = !inv.succeeded && invocationAsked(sessionQuestions, inv.id);
             return (
               <li key={inv.id} className="border-t border-border first:border-t-0">
-                <button type="button" data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
+                <button type="button" {...part('row', { state: { disabled: onInspectInvocation === undefined } })} data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
                   <span className="flex min-w-0 items-center gap-3">
                     <span className="font-medium text-foreground">{agentLabel}</span>
                     <span className="truncate font-mono text-2xs text-muted-foreground">{inv.id}</span>
@@ -1153,6 +1158,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             {turn.conversation.map((item) => (
               <div
                 key={item.id}
+                {...part('chat-bubble', { kind: item.role === 'Reviewer' ? 'user' : 'agent' })}
                 className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"
               >
                 <div className="flex items-center justify-between text-2xs text-muted-foreground">
@@ -1175,6 +1181,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <form onSubmit={handleSendMessage} className="flex gap-2">
           <input
             type="text"
+            {...part('field')}
             aria-label={t('turn.message')}
             value={messageText}
             onChange={(e) => {
@@ -1238,14 +1245,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <form onSubmit={(event) => { void handleReviseSpecSubmit(event); }} className="space-y-3 px-5 py-4">
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.comment')}</span>
-              <textarea rows={2} data-testid="revise-spec-note-input" aria-label={t('turn.revise.comment')} value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder={t('turn.revise.commentPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
+              <textarea rows={2} {...part('field')} data-testid="revise-spec-note-input" aria-label={t('turn.revise.comment')} value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder={t('turn.revise.commentPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.markdown')}</span>
-              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-2xs`} />
+              <textarea rows={5} {...part('field')} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-2xs`} />
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-              <input type="checkbox" data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
+              <input type="checkbox" {...part('checkbox', { state: { checked: reviseResetCards } })} data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
               <span>{t('turn.revise.resetCards')}</span>
             </label>
             {reviseError !== null ? <p data-testid="revise-spec-error" className="text-xs text-status-error">{reviseError}</p> : null}

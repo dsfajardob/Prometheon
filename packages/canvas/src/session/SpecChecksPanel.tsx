@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { OutputFinding, SessionId, SessionTurn, SpecCheckAttempt, TurnId } from '@prometheon/contracts';
 import { checkNotRun, specCheckWaits, useSessionStore } from '@prometheon/domain';
 import type { SpecCheckAnswer } from '@prometheon/domain';
-import { ActionMenu, Button, DropdownMenuItem, FIELD_CLASS, Icon, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, FIELD_CLASS, Icon, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatDateTimeStamp } from './sessionFormatters';
 
@@ -54,6 +54,7 @@ export function SpecCheckActions(props: SpecCheckActionsProps): ReactElement {
           }}
         >
           <input
+            {...part('field')}
             aria-label={tr('board.whatChanges')}
             data-testid={`${testId}-comment-text`}
             value={comment}
@@ -132,7 +133,7 @@ export function SpecChecksPanel(props: { readonly turn: SessionTurn }): ReactEle
     <section data-testid="spec-checks-panel" aria-label={tr('specCheck.title')} className="space-y-2 text-xs">
       <SectionHeading title={tr('specCheck.title')} count={checks.length > 0 ? checks.length : undefined} />
       {checks.length > 0 ? (
-        <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+        <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card">
           {checks.map((check, i) => <CheckAttempt key={`${String(i)}:${String(check.checked_at_utc_ms)}`} check={check} position={i + 1} />)}
         </ul>
       ) : null}

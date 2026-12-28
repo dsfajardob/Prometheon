@@ -41,6 +41,7 @@ import {
   Icon,
   SectionHeading,
   TextWithPictures,
+  part,
   useAttachmentHost,
   useI18n,
 } from '@prometheon/ui';
@@ -286,7 +287,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
       <ul className="grid grid-cols-3 gap-2">
         {images.map((image) => (
           <li key={image.artifact_id}>
-            <button type="button" data-testid={`${testIdPrefix}-${image.artifact_id}`} aria-pressed={open === image.artifact_id} onClick={() => { setOpen(open === image.artifact_id ? null : image.artifact_id); }} className="block w-full overflow-hidden rounded-md border border-border bg-muted text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <button type="button" {...part('button', { variant: 'ghost', state: { pressed: open === image.artifact_id } })} data-testid={`${testIdPrefix}-${image.artifact_id}`} aria-pressed={open === image.artifact_id} onClick={() => { setOpen(open === image.artifact_id ? null : image.artifact_id); }} className="block w-full overflow-hidden rounded-md border border-border bg-muted text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <img src={contentUrl(image.artifact_id)} alt={image.name} loading="lazy" className="aspect-video w-full object-cover" />
               <span className="block truncate px-2 py-1 text-2xs text-muted-foreground">{image.name}</span>
             </button>
@@ -294,7 +295,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
         ))}
       </ul>
       {shown !== undefined ? (
-        <figure data-testid={`${testIdPrefix}-open`} className="relative rounded-md border border-border bg-card p-2">
+        <figure {...part('card')} data-testid={`${testIdPrefix}-open`} className="relative rounded-md border border-border bg-card p-2">
           <img src={contentUrl(shown.artifact_id)} alt={shown.name} className="max-h-[60vh] w-full object-contain" />
           <figcaption className="pt-1 text-2xs text-muted-foreground">{shown.name}</figcaption>
           <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} ariaLabel={t('summary.closeScreenshot')} className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><Icon name="x" /></Button>
@@ -740,6 +741,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           <span>{feedback}</span>
           <button
             type="button"
+            {...part('link')}
             onClick={() => {
               setFeedback(null);
             }}
@@ -752,6 +754,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
 
       {showPlainText ? (
         <pre
+          {...part('code')}
           data-testid="summary-plain-text"
           className="whitespace-pre-wrap rounded-md bg-muted/50 p-4 font-mono text-xs text-foreground"
         >
@@ -843,8 +846,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           <SectionHeading title={tr('summary.mediaAssets')} count={mediaThumbs.length} />
           <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {mediaThumbs.map((item) => (
-              <li key={item.id} data-testid={`summary-asset-thumb-${item.id}`} className="flex items-start gap-2.5 rounded-md border border-border bg-card p-2.5 text-xs">
-                <img src={item.src} alt={item.path} loading="lazy" className="h-14 w-14 shrink-0 rounded-sm bg-muted object-cover" />
+              <li key={item.id} {...part('card')} data-testid={`summary-asset-thumb-${item.id}`} className="flex items-start gap-2.5 rounded-md border border-border bg-card p-2.5 text-xs">
+                <img {...part('well')} src={item.src} alt={item.path} loading="lazy" className="h-14 w-14 shrink-0 rounded-sm bg-muted object-cover" />
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="truncate font-mono font-medium text-card-foreground" title={item.path}>{item.path}</p>
                   <p className="text-2xs tabular-nums text-muted-foreground">{item.facts}</p>

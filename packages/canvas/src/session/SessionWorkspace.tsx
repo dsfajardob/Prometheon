@@ -90,7 +90,7 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
 import { createDefaultPluginRegistry } from '../registry';
@@ -814,6 +814,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             >
               <input
                 type="text"
+                {...part('field', { size: 'sm', state: { invalid: titleError !== null } })}
                 data-testid="session-title-input"
                 value={titleDraft}
                 aria-label={t('session.nameLabel')}
@@ -897,7 +898,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.trigger_attribution != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                <button type="button" {...part('chip', { tone: 'neutral' })} data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Icon name="zap" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{t('session.startedBy', { name: session.trigger_attribution.trigger_name })}</span>
                   <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
@@ -907,7 +908,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.spec_id != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-linked-spec-link" onClick={handleOpenLinkedSpec} className="inline-flex max-w-60 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                <button type="button" {...part('chip', { tone: 'neutral' })} data-testid="session-linked-spec-link" onClick={handleOpenLinkedSpec} className="inline-flex max-w-60 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Icon name="file-text" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{linkedSpec?.title ?? session.spec_id}</span>
                   {linkedSpecVersion !== null ? <span className="shrink-0 tabular-nums text-muted-foreground">{`v${String(linkedSpecVersion)}`}</span> : null}
@@ -992,6 +993,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                     {t('session.commitAuthor')}
                   </span>
                   <select
+                    {...part('field', { size: 'sm' })}
                     aria-label={t('session.commitAuthorMode')}
                     value={session.commit_author_mode}
                     onChange={(e) => {
@@ -1017,6 +1019,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 <div className="flex flex-col gap-0.5 border-t border-border pt-2">
                   <button
                     type="button"
+                    {...part('menu-item')}
                     data-testid="session-copy-to-project"
                     onClick={() => { setCopyDialogOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -1026,6 +1029,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   </button>
                   <button
                     type="button"
+                    {...part('menu-item')}
                     data-testid="session-take-back-delivery"
                     onClick={() => { setSessionMenuOpen(false); setDeliveryNotice(null); setTakeBackOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -1199,6 +1203,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <button
               key={view.id}
               type="button"
+              {...part('tab', { state: { selected: isActive } })}
               data-testid={`session-tab-${view.id}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {
