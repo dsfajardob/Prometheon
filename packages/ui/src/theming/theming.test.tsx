@@ -622,6 +622,8 @@ describe('@prometheon/ui exports', () => {
     }
     expect(Object.keys(theming)).toContain('part');
     expect(Object.keys(meters)).toEqual([]);
-    expect(Object.keys(effects)).toEqual([]);
+    expect(Object.keys(effects)).toEqual(
+      expect.arrayContaining(['Backdrop', 'Sprite', 'SlotArt', 'GlassBudget', 'ensureEffectsLevel', 'useDragLook']),
+    );
   });
 });
