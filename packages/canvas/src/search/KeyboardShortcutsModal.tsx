@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import type { AppPage, KeyboardShortcut } from '@prometheon/domain';
 import { resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
-import { CATALOGS, Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { CATALOGS, Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
@@ -93,7 +93,7 @@ export function ShortcutKeys(props: { readonly keys: readonly string[]; readonly
   return (
     <span className="flex gap-1">
       {props.keys.map((key, i) => (
-        <kbd key={`${key}-${String(i)}`} className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+        <kbd {...part('kbd')} key={`${key}-${String(i)}`} className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
           {key === 'Mod' ? props.mod : key}
         </kbd>
       ))}

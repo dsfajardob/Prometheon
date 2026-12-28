@@ -10,7 +10,7 @@ import type {
 } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle, Button, Input, PageContainer, PageHeader, Skeleton, cn, formatNumber, useI18n,
+  AlertDialogHeader, AlertDialogTitle, Button, Input, PageContainer, PageHeader, Skeleton, cn, formatNumber, part, useI18n,
 } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { searchSettings } from './settingsSearch';
@@ -145,6 +145,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
                 {hits.map((hit) => (
                   <li key={`${hit.sectionId}:${hit.entryId ?? ''}`}>
                     <button
+                      {...part('nav-item', { variant: 'sidebar' })}
                       type="button" className={cn(LIST_ITEM, 'flex w-full flex-col text-foreground hover:text-primary')}
                       data-testid={`settings-search-hit-${hit.sectionId}-${hit.entryId ?? 'section'}`}
                       onClick={(): void => { openSection(hit.sectionId, hit.entryId); }}
@@ -160,6 +161,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
                 {sections.map((section) => (
                   <li key={section.id}>
                     <button
+                      {...part('nav-item', { variant: 'sidebar', state: { current: section.id === open?.id } })}
                       type="button" aria-current={section.id === open?.id ? 'page' : undefined}
                       data-testid={`settings-nav-${section.id}`} data-section-nav={section.id}
                       className={cn(LIST_ITEM, 'w-full', section.id === open?.id ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}

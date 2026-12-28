@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { Project, ProjectId, SearchEntityKind, SearchHit, SearchIndexStatus, SearchQuery } from '@prometheon/contracts';
 import type { SearchApiClient } from '@prometheon/domain';
 import {
-  Alert, AlertDescription, Button, Input, NativeSelect, PageContainer, PageHeader, SectionHeading, VirtualList, formatNumber, formatRelative, translate, useI18n,
+  Alert, AlertDescription, Button, Input, NativeSelect, PageContainer, PageHeader, SectionHeading, VirtualList, formatNumber, formatRelative, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { useMinuteNow } from '../home/NeedsYouSection';
@@ -140,6 +140,7 @@ export function SearchPage(props: SearchPageProps): ReactElement {
             }}
             renderRow={(hit, i): ReactElement => (
               <button
+                {...part('row')}
                 type="button" data-testid={`search-hit-${String(i)}`} onClick={(): void => { onOpenHit(hit); }}
                 className="flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 px-4 text-left text-mid transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >

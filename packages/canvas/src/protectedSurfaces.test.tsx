@@ -473,4 +473,23 @@ describe('the plugin notices start on Cancel and arm late (§4.3)', () => {
       confirmed_notice_hash: 'nh-2',
     });
   });
+
+  it('moves focus back to Cancel when a plugin look finishes after Chromium drops focus to document.body', async () => {
+    let resolvePreview: ((p: PluginPreview) => void) | null = null;
+    const client = fakePlugins({
+      preview: vi.fn(() => new Promise<PluginPreview>((resolve) => { resolvePreview = resolve; })),
+    });
+    showInstall(client);
+    fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: 'https://example.test/n.git' } });
+    fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
+    // Simulate Chromium dropping focus to <body> when "Look at it" becomes disabled.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      resolvePreview?.(PREVIEW);
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(screen.getByTestId('plugin-install-cancel'));
+  });
 });

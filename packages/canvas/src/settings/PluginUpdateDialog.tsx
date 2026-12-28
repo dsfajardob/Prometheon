@@ -43,20 +43,24 @@ export function PluginUpdateBody(props: PluginUpdateBodyProps): ReactElement {
   };
   // One element of its own (spaced as the dialog spaces its rows), so every answer is the notice.
   return (
-    <Protected level="locked" as="div" className="space-y-3">
-      {versions}
-      {current ? null : refused !== null ? (
-        <p className="text-xs text-muted-foreground" data-testid="plugin-update-incompatible">{refused}</p>
-      ) : (
-        <>
-          {widens
-            ? <><DialogDescription>{t('pluginUpdate.widens')}</DialogDescription><PluginTrustReview review={added} added unprotected={unprotected} /></>
-            : <DialogDescription>{t('pluginUpdate.nothingNew')}</DialogDescription>}
-          <DialogFooter>
-            <Button variant="ghost" size="sm" testId="plugin-update-cancel" autoFocus onClick={onCancel}>{t('ui.common.cancel')}</Button>
-            <Button variant="primary" size="sm" testId="plugin-update-confirm" disabled={busy} onClick={guard((): void => { void apply(); })}>{widens ? t('pluginUpdate.approveAndUpdate') : t('agentCard.update')}</Button>
-          </DialogFooter>
-        </>
+    <Protected level="locked" as="div" className="flex flex-col">
+      <div className="space-y-3 px-5 py-4">
+        {versions}
+        {current ? null : refused !== null ? (
+          <p className="text-xs text-muted-foreground" data-testid="plugin-update-incompatible">{refused}</p>
+        ) : (
+          <>
+            {widens
+              ? <><DialogDescription>{t('pluginUpdate.widens')}</DialogDescription><PluginTrustReview review={added} added unprotected={unprotected} /></>
+              : <DialogDescription>{t('pluginUpdate.nothingNew')}</DialogDescription>}
+          </>
+        )}
+      </div>
+      {current || refused !== null ? null : (
+        <DialogFooter>
+          <Button variant="ghost" size="sm" testId="plugin-update-cancel" autoFocus onClick={onCancel}>{t('ui.common.cancel')}</Button>
+          <Button variant="primary" size="sm" testId="plugin-update-confirm" disabled={busy} onClick={guard((): void => { void apply(); })}>{widens ? t('pluginUpdate.approveAndUpdate') : t('agentCard.update')}</Button>
+        </DialogFooter>
       )}
     </Protected>
   );

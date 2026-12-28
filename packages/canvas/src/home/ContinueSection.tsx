@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { Session, SessionId, SessionViewTab } from '@prometheon/contracts';
-import { Button, Icon, SectionHeading, VirtualList, formatNumber, useI18n } from '@prometheon/ui';
+import { Button, Icon, SectionHeading, VirtualList, formatNumber, part, useI18n } from '@prometheon/ui';
 import { formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
 import { getSessionStatusLightClass, getTurnDotClass, isCurrentTurn } from './homeFormat';
 import { FlowStepSegments, SessionsInsideCount } from './SessionsInside';
@@ -34,6 +34,7 @@ export function ContinueRow(props: ContinueRowProps): ReactElement {
       />
       <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
         <button
+          {...part('link')}
           type="button"
           title={session.title}
           onClick={(): void => {
@@ -60,6 +61,7 @@ export function ContinueRow(props: ContinueRowProps): ReactElement {
         >
           {session.turns.map((turn) => (
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               key={turn.id}
               type="button"
               title={`${turn.title} (${turn.status})`}
@@ -157,6 +159,7 @@ export function ContinueSection(props: ContinueSectionProps): ReactElement | nul
             onLoadMore={onShowMoreHistory}
             renderRow={(session): ReactElement => (
               <button
+                {...part('row')}
                 type="button" data-testid={`home-history-row-${session.id}`} onClick={(): void => { onOpenSession(session.id); }}
                 className="flex h-full w-full cursor-pointer items-center gap-3 px-4 text-left text-mid transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >

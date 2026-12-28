@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { IdentityOverview, Project, ProjectId, Session } from '@prometheon/contracts';
-import { ActionMenu, Button, DropdownMenuItem, Icon, SectionHeading, useI18n } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
 import { formatSessionStand } from '../session/sessionFormatters';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { getPrimaryFolder } from '../workspace/shared';
@@ -30,6 +30,7 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
 
   return (
     <article
+      {...part('row', { state: { current: isActive } })}
       data-testid={`project-card-${project.id}`}
       data-available={isUnavailable ? 'false' : 'true'}
       className={
@@ -45,6 +46,7 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
         />
         <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
           <button
+            {...part('link')}
             type="button"
             data-testid={`open-project-${project.id}`}
             aria-label={t('home.projects.openNamed', { name: project.name })}

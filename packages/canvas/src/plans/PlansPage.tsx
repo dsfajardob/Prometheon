@@ -5,7 +5,7 @@ import { PlanWindowsContext, liveWindow, windowNotes, windowShare, windowTone } 
 import type { MeterTone, PlanText } from '@prometheon/contracts';
 import { thresholdsError, usePlanMeterStore, useAgentRosterStore } from '@prometheon/domain';
 import type { PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
-import { Badge, Button, Input, Meter, PageContainer, PageHeader, SectionHeading, formatDateTime, formatNumber, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Input, Meter, PageContainer, PageHeader, SectionHeading, formatDateTime, formatNumber, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MeterTone as UiMeterTone } from '@prometheon/ui';
 import PlansPricesSection from '../settings/PlansPricesSection';
 import { SettingsClientsContext } from '../settings/SettingsPage';
@@ -73,7 +73,7 @@ function CliPlan(props: {
   const since = facts.tokens_since_last_limit;
   const { t, locale } = useI18n();
   return (
-    <section data-testid={`plan-cli-${facts.harness_id}`} aria-label={name} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+    <section {...part('card')} data-testid={`plan-cli-${facts.harness_id}`} aria-label={name} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold text-foreground">{name}</h2>
         <Badge tone={facts.login === 'signed_out' ? 'warning' : 'neutral'} variant="outline">{t(LOGIN_KEYS[facts.login])}</Badge>
@@ -108,7 +108,7 @@ function LimitTimeline(props: { readonly hits: readonly ProviderLimitEvent[]; re
       {shown.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t('plans.noLimits')}</p>
       ) : (
-        <ol data-testid="plans-limit-timeline" className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+        <ol {...part('card')} data-testid="plans-limit-timeline" className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
           {shown.map((hit, i) => (
             <li key={`${hit.harness_id}-${String(hit.hit_at_utc_ms)}-${String(i)}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-xs">
               <span className="tabular-nums text-foreground">{when(hit.hit_at_utc_ms, locale)}</span>

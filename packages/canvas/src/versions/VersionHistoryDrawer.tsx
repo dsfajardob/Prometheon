@@ -18,6 +18,7 @@ import {
   cn,
   formatDateTime,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -293,6 +294,7 @@ export function VersionHistoryDrawer(
           </p>
         ) : versions.length === 0 ? (
           <div
+            {...part('empty')}
             data-testid="version-history-empty"
             className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground"
           >
@@ -324,6 +326,7 @@ export function VersionHistoryDrawer(
                   return (
                     <li key={ver.revision}>
                       <button
+                        {...part('row', { state: { selected: isSelected } })}
                         type="button"
                         data-testid={`version-item-${String(ver.revision)}`}
                         data-selected={isSelected ? 'true' : 'false'}
@@ -377,6 +380,7 @@ export function VersionHistoryDrawer(
             </section>
 
             <section
+              {...part('card')}
               aria-label={t('versionHistory.restoreSelected')}
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
             >
@@ -447,6 +451,7 @@ export function VersionHistoryDrawer(
                 </p>
               ) : diff === null || diff.entries.length === 0 ? (
                 <p
+                  {...part('well')}
                   data-testid="version-diff-empty"
                   className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
                 >
@@ -461,6 +466,7 @@ export function VersionHistoryDrawer(
                 >
                   {diff.entries.map((entry) => (
                     <li
+                      {...part('card')}
                       key={entry.field}
                       data-testid={`version-diff-entry-${entry.field}`}
                       className="rounded-lg border border-border bg-card p-2.5"
@@ -472,6 +478,7 @@ export function VersionHistoryDrawer(
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-xs">
                         <div
+                          {...part('code')}
                           className={cn(
                             'min-w-0 rounded-md border p-2',
                             entry.before !== undefined && entry.before !== null
@@ -487,6 +494,7 @@ export function VersionHistoryDrawer(
                           </pre>
                         </div>
                         <div
+                          {...part('code')}
                           className={cn(
                             'min-w-0 rounded-md border p-2',
                             entry.after !== undefined && entry.after !== null

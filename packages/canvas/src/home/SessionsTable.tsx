@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { AgentProfile, SessionId, SessionViewTab } from '@prometheon/contracts';
 import type { RunningNowStrip } from '@prometheon/domain';
-import { Segments, StatusIndicator, part, useI18n } from '@prometheon/ui';
+import { Segments, StatusIndicator, part, useI18n, useListHotkeys } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { AgentAvatarStack, formatElapsed, turnSegmentState } from './RunningNowSection';
 
@@ -23,6 +23,13 @@ const HEAD_COLUMNS: readonly { readonly key: MessageKey; readonly className: str
 export function SessionsTable(props: SessionsTableProps): ReactElement {
   const { strips, agents, onOpenSession } = props;
   const { t } = useI18n();
+  const { active: numbered, hotkeyFor } = useListHotkeys({
+    count: strips.length,
+    onSelect: (index): void => {
+      const strip = strips[index];
+      if (strip !== undefined) onOpenSession(strip.session.id);
+    },
+  });
 
   return (
     <div className="overflow-x-auto">
@@ -42,10 +49,11 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
           </tr>
         </thead>
         <tbody>
-          {strips.map((strip) => {
+          {strips.map((strip, index) => {
             const { session } = strip;
             const percent = Math.round(strip.progressRatio * 100);
             const completedTurns = strip.turnDots.filter((dot) => dot.status === 'Done' || dot.status === 'Skipped').length;
+            const hotkey = hotkeyFor(index);
 
             return (
               <tr
@@ -56,6 +64,15 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
               >
                 <td {...part('table-cell', { variant: 'body' })} className="px-3 py-2">
                   <div className="flex min-w-0 items-center gap-2">
+                    {numbered && hotkey !== null ? (
+                      <kbd
+                        {...part('kbd')}
+                        data-testid={`home-running-hotkey-${session.id}`}
+                        className="shrink-0 rounded-xs border border-border bg-muted px-1 font-mono text-3xs tabular-nums text-muted-foreground"
+                      >
+                        {String(hotkey)}
+                      </kbd>
+                    ) : null}
                     <StatusIndicator shape={session.status === 'Running' ? 'running' : 'waiting'} className="shrink-0" />
                     <button
                       type="button"

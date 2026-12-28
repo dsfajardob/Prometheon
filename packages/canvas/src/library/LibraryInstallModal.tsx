@@ -6,7 +6,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter,
-  DialogHeader, DialogTitle, ErrorBanner, FolderPickerModal, Input, formatNumber, useI18n,
+  DialogHeader, DialogTitle, ErrorBanner, FolderPickerModal, Input, formatNumber, part, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
@@ -96,7 +96,7 @@ function LibraryInstallBody(props: Omit<LibraryInstallModalProps, 'isOpen'>): Re
             {error !== null ? <ErrorBanner messages={[error]} /> : null}
             {preview !== null ? (
               <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+                <div {...part('well')} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
                   <div className="flex items-center gap-2">
                     <Badge tone="info">{t(sourceKindKey(preview.kind))}</Badge>
                     <span className="font-mono text-muted-foreground">{preview.normalized_url ?? preview.source_location}</span>
@@ -113,8 +113,9 @@ function LibraryInstallBody(props: Omit<LibraryInstallModalProps, 'isOpen'>): Re
                 ) : null}
                 <ul className="max-h-72 space-y-1.5 overflow-y-auto">
                   {preview.items.map((item) => (
-                    <li key={item.id} className="flex items-start gap-2.5 rounded-md border border-border bg-card p-2.5">
+                    <li {...part('row')} key={item.id} className="flex items-start gap-2.5 rounded-md border border-border bg-card p-2.5">
                       <input
+                        {...part('checkbox', { state: { checked: !deselectedSet.has(item.id) } })}
                         type="checkbox" data-testid={`library-preview-item-${item.id}`} aria-label={t('library.installModal.selectItem', { name: item.name })}
                         checked={!deselectedSet.has(item.id)} onChange={(): void => { toggleItem(item.id); }}
                         className="mt-0.5 size-3.5 rounded-xs border-input bg-card accent-primary"

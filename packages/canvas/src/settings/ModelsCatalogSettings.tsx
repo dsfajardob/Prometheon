@@ -7,7 +7,7 @@ import {
   canListModelsFromClis, catalogEntriesForEditor, findRemovedModelWarnings, useCatalogStore,
 } from '@prometheon/domain';
 import type { CatalogApiClient } from '@prometheon/domain';
-import { Badge, Button, Input, useI18n } from '@prometheon/ui';
+import { Badge, Button, Input, part, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 const PROVENANCE: Record<CatalogEntryProvenance, { readonly label: MessageKey; readonly tone: BadgeTone }> = {
@@ -33,7 +33,7 @@ function DiffPreview(props: { readonly diffs: readonly CatalogRefreshDiff[]; rea
     ];
   });
   return (
-    <div data-testid="catalog-diff-preview" className="flex flex-col gap-3 rounded-md border border-border bg-card p-4">
+    <div {...part('card')} data-testid="catalog-diff-preview" className="flex flex-col gap-3 rounded-md border border-border bg-card p-4">
       <p className="text-xs font-medium text-foreground">{rows.length === 0 ? t('modelsCatalog.noChanges') : t('modelsCatalog.changesLead')}</p>
       {rows.length > 0 ? (
         <ul className="flex flex-col gap-1">

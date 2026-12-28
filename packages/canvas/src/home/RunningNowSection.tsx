@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
 import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
-import { IdenticonAvatar, SectionHeading, Segments, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n, useThemeSlot } from '@prometheon/ui';
+import { IdenticonAvatar, SectionHeading, Segments, StatusIndicator, agentAvatarSrc, part, useAgentAvatarUrls, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { SegmentState, StatusShape } from '@prometheon/ui';
 import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
@@ -135,6 +135,7 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
             <li key={session.id} data-testid={`home-running-${session.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-mid">
               <StatusIndicator shape={session.status === 'Running' ? 'running' : 'waiting'} />
               <button
+                {...part('link')}
                 type="button"
                 title={session.title}
                 onClick={(): void => { onOpenSession(session.id); }}

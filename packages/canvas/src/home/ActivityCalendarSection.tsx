@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type { ActivityCalendarResponse, ActivityDay, ActivityDayDetail, ActivityMetric, SessionId } from '@prometheon/contracts';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Button, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 
 export type ActivityCalendarClient = Pick<Spec003ApiClient, 'getActivityCalendar' | 'getActivityDay'>;
@@ -149,6 +149,7 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
           ))}
           {days.map((day, i) => (
             <button
+              {...part('chip', { state: { pressed: selected?.day.day_iso === day.day_iso } })}
               key={day.day_iso}
               type="button"
               ref={(el) => { if (el === null) cells.current.delete(i); else cells.current.set(i, el); }}
@@ -167,7 +168,7 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
         </div>
       </div>
       {selected !== null ? (
-        <div data-testid="activity-day-list" className="rounded-lg border border-border bg-card p-3">
+        <div {...part('card')} data-testid="activity-day-list" className="rounded-lg border border-border bg-card p-3">
           <p className="text-xs font-medium text-foreground tabular-nums">{describeDay(selected.day, metric, locale)}</p>
           {selected.sessions.length === 0 ? (
             <p className="mt-1 text-xs text-muted-foreground">{t('home.activity.quietDay')}</p>
@@ -175,7 +176,7 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
             <ul className="mt-2 space-y-1">
               {selected.sessions.map((s) => (
                 <li key={s.session_id} data-testid={`activity-day-session-${s.session_id}`} className="flex items-center justify-between gap-3 text-xs">
-                  <button type="button" className="truncate text-left text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { props.onOpenSession?.(s.session_id); }}>
+                  <button {...part('link')} type="button" className="truncate text-left text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { props.onOpenSession?.(s.session_id); }}>
                     {s.title} <span className="text-muted-foreground">· {s.project_name}</span>
                   </button>
                   <span className="shrink-0 text-muted-foreground tabular-nums">

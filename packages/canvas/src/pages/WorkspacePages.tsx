@@ -92,6 +92,7 @@ import {
   TokenChip,
   formatCurrency,
   formatNumber,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import { SearchPage } from '../search/SearchPage';
@@ -578,6 +579,7 @@ function DashboardActiveRunCard(props: {
 
   return (
     <section
+      {...part('card')}
       data-testid="dashboard-active-run"
       aria-label={t('workspacePages.activeRun')}
       className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
@@ -709,7 +711,7 @@ function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactEl
               {t('workspacePages.noSessions')}
             </p>
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
+            <div {...part('card')} className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr>
@@ -858,6 +860,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
         {activeRunId !== null ? (
           <>
             <section
+              {...part('card')}
               data-testid="watch-active-run"
               aria-label={t('workspacePages.activeRun')}
               className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
@@ -892,7 +895,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                   {t('workspacePages.waitingFirstNode')}
                 </p>
               ) : (
-                <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
+                <div {...part('card')} className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr>
@@ -944,7 +947,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 className="space-y-2"
               >
                 <SectionHeading title={t('workspacePages.liveLogs')} />
-                <div className="max-h-72 space-y-1 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground">
+                <div {...part('code')} className="max-h-72 space-y-1 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground">
                   {logEntries.map((entry) => (
                     <div key={entry.key} className="flex items-start gap-2">
                       <span className="shrink-0 text-muted-foreground">
@@ -983,7 +986,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                   title={t('workspacePages.activeSessions')}
                   count={liveSessions.length}
                 />
-                <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
+                <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
                   {withRowsInside(liveSessions, sessionsInside, openTrees).map((session) => (
                     <li
                       key={session.id}

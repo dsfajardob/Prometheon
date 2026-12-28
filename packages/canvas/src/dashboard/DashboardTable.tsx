@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DashboardCut, DashboardLevel, DashboardRow } from '@prometheon/contracts';
-import { Badge, Button, NativeSelect, ToggleGroup, ToggleGroupItem, formatDate, formatNumber, useI18n } from '@prometheon/ui';
+import { Badge, Button, NativeSelect, ToggleGroup, ToggleGroupItem, formatDate, formatNumber, part, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
 import { moneyFiguresIn, tokensShownIn } from './consumptionWords';
 
@@ -63,14 +63,14 @@ export function DashboardTable(props: DashboardTableProps): ReactElement {
     const active = sort === key;
     return (
       <th key={key} scope="col" aria-sort={active ? (ascending ? 'ascending' : 'descending') : 'none'} className={alignRight ? 'text-right' : 'text-left'}>
-        <button type="button" className="font-medium hover:text-foreground" onClick={() => { props.onSort(key, active ? !ascending : key === 'label'); }}>
+        <button {...part('button', { variant: 'ghost' })} type="button" className="font-medium hover:text-foreground" onClick={() => { props.onSort(key, active ? !ascending : key === 'label'); }}>
           {label}{active ? (ascending ? ' ↑' : ' ↓') : ''}
         </button>
       </th>
     );
   };
   return (
-    <section className="space-y-3 rounded-lg border border-border bg-card p-4" aria-label={t('dashboard.rows')}>
+    <section {...part('card')} className="space-y-3 rounded-lg border border-border bg-card p-4" aria-label={t('dashboard.rows')}>
       <div className="flex flex-wrap items-end justify-between gap-2">
         {tabbed ? (
           <ToggleGroup value={tab} onValueChange={(v) => { setTab(v === 'sessions' ? 'sessions' : 'folders'); }} ariaLabel={t('dashboard.show')}>
@@ -93,7 +93,7 @@ export function DashboardTable(props: DashboardTableProps): ReactElement {
             <tr key={`${r.kind}-${r.key}`} className="border-t border-border" title={rowTitle(r.kind)}>
               <td className="py-1.5">
                 {r.opens == null ? <span>{r.label}</span> : (
-                  <button type="button" className="text-left text-foreground underline-offset-2 hover:underline" onClick={() => { props.onOpen(r); }}>{r.label}</button>
+                  <button {...part('link')} type="button" className="text-left text-foreground underline-offset-2 hover:underline" onClick={() => { props.onOpen(r); }}>{r.label}</button>
                 )}
                 {r.removed === true && r.kind !== 'deleted' ? <Badge className="ml-2" variant="outline">{t('dashboard.removed')}</Badge> : null}
                 {r.removed === true && r.kind === 'project' && props.onForget !== undefined ? (

@@ -3,7 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import type { ProjectId } from '@prometheon/contracts';
 import { createBuilderApiClient, useBuilderStore, useNavigationStore } from '@prometheon/domain';
 import type { BuilderApiClient } from '@prometheon/domain';
-import { Button, Icon, useI18n } from '@prometheon/ui';
+import { Button, Icon, part, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { buildInputClassName } from '../workspace/shared';
 
@@ -54,6 +54,7 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
 
   return (
     <section
+      {...part('card')}
       data-testid="home-builder-starter"
       aria-label={t('home.builder.label')}
       className="rounded-lg border border-border bg-card p-3.5 shadow-card"
@@ -61,6 +62,7 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
       <form onSubmit={(e): void => { void handleBuilderStarterSubmit(e); }} className="flex flex-wrap items-center gap-2">
         <Icon name="sparkles" className="size-4 shrink-0 text-primary" aria-hidden="true" />
         <input
+          {...part('field')}
           type="text"
           data-testid="home-builder-prompt-input"
           aria-label={t('home.builder.prompt')}

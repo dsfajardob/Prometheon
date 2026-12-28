@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { CapabilityAvailability, KeepAwakeStatus, OsKind, PlatformCapabilities, PlatformCapability } from '@prometheon/contracts';
 import { capabilityAvailability, useAppSettingsStore } from '@prometheon/domain';
 import type { PlatformApiClient } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, SettingRow, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, SettingRow, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 /** The anchor other screens link to (Diagnostics): the panel's element id and its Settings search entry. */
@@ -124,7 +124,7 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
       >
         {(control) => (
           <input
-            {...control} type="checkbox" role="switch" aria-checked={awake?.while_running ?? false} checked={awake?.while_running ?? false}
+            {...control} {...part('switch', { state: { checked: awake?.while_running ?? false } })} type="checkbox" role="switch" aria-checked={awake?.while_running ?? false} checked={awake?.while_running ?? false}
             disabled={awake === null || saving} data-testid="platform-keep-awake-switch" className="size-4 accent-primary disabled:opacity-50"
             onChange={(e): void => { void toggle(e.currentTarget.checked); }}
           />

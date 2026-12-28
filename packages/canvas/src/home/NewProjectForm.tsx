@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type { BrowseDirectoryResponse, CheckDirectoryResponse, CreateProjectRequest, Project, ProjectId } from '@prometheon/contracts';
-import { Button, FieldErrorText, FolderPickerModal, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, FieldErrorText, FolderPickerModal, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { buildInputClassName, extractSubmissionError, mergeFieldErrors } from '../workspace/shared';
 
 /** A field of the new project form, by its name on the wire. */
@@ -210,6 +210,7 @@ export function NewProjectFormPanel(props: { readonly editor: ProjectEditor }): 
 
   return (
     <section
+      {...part('card')}
       data-testid="new-project-form-panel"
       aria-labelledby="home-new-project-heading"
       className="rounded-lg border border-border bg-card p-5 shadow-card"
@@ -245,6 +246,7 @@ export function NewProjectFormPanel(props: { readonly editor: ProjectEditor }): 
             </label>
             <div className="flex items-stretch gap-2">
               <input
+                {...part('field', { state: { invalid: rootPathError !== undefined } })}
                 id="home-new-project-root-path"
                 name="root_path"
                 type="text"
@@ -269,6 +271,7 @@ export function NewProjectFormPanel(props: { readonly editor: ProjectEditor }): 
               />
               {/* Raw button so it stretches to the field's height. */}
               <button
+                {...part('button', { variant: 'secondary', size: 'md' })}
                 type="button"
                 disabled={submittingProject}
                 data-testid="browse-root-folder-button"
@@ -304,6 +307,7 @@ export function NewProjectFormPanel(props: { readonly editor: ProjectEditor }): 
               </span>
             </label>
             <input
+              {...part('field', { state: { invalid: nameError !== undefined } })}
               id="home-new-project-name"
               name="name"
               type="text"
@@ -336,6 +340,7 @@ export function NewProjectFormPanel(props: { readonly editor: ProjectEditor }): 
               {t('home.newProject.description')}
             </label>
             <input
+              {...part('field', { state: { invalid: descriptionError !== undefined } })}
               id="home-new-project-description"
               name="description"
               type="text"
@@ -371,6 +376,7 @@ export function NewProjectFormPanel(props: { readonly editor: ProjectEditor }): 
               {t('home.newProject.subdir')}
             </label>
             <input
+              {...part('field', { state: { invalid: subdirError !== undefined } })}
               id="home-new-project-subdir"
               name="asset_output_subdir"
               type="text"

@@ -17,6 +17,7 @@ import {
   Icon,
   Input,
   cn,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -102,6 +103,7 @@ export function CompactLibraryPanel(
       >
         {t('agentsPage.libraryEmpty')}{' '}
         <button
+          {...part('link')}
           type="button"
           data-testid="agents-open-library-link"
           onClick={onOpenLibrary}
@@ -176,6 +178,7 @@ export function CompactLibraryPanel(
 
   return (
     <aside
+      {...part('panel')}
       data-testid="compact-library-panel"
       aria-label={t('compactLibrary.aria')}
       className={cn(
@@ -197,6 +200,7 @@ export function CompactLibraryPanel(
           </span>
         </div>
         <button
+          {...part('link')}
           type="button"
           data-testid="agents-open-library-link"
           onClick={onOpenLibrary}
@@ -225,6 +229,7 @@ export function CompactLibraryPanel(
       </div>
 
       <button
+        {...part('row', { state: { 'drop-target': isAllDropOver } })}
         type="button"
         data-testid="library-attach-all-agents"
         onDragOver={handleAllDragOver}
@@ -265,6 +270,7 @@ export function CompactLibraryPanel(
             const isPicked = pickedItemId === item.id;
             return (
               <div
+                {...part('row', { state: { selected: isPicked } })}
                 key={item.id}
                 draggable={true}
                 data-testid={`compact-library-item-${item.id}`}

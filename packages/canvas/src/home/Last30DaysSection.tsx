@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { SessionId, UsageTotals } from '@prometheon/contracts';
 import type { Last30DaysDayBucket, Last30DaysOverview, RecentActivityEntry, Spec002ApiClient } from '@prometheon/domain';
-import { SectionHeading, StatTile, formatNumber, useI18n } from '@prometheon/ui';
+import { SectionHeading, StatTile, formatNumber, part, useI18n } from '@prometheon/ui';
 import { HomeRecentConsumption, OpenDashboardButton } from '../dashboard/dashboardLinks';
 import { RecentMoneyTile } from '../session/RecentMoneyTile';
 import { ActivityCalendarSection } from './ActivityCalendarSection';
@@ -54,7 +54,7 @@ export function DailyActivityCard(props: { readonly buckets: readonly Last30Days
   const { locale, t } = useI18n();
   const maxActivity = useMemo<number>(() => maxBucketActivity(buckets), [buckets]);
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-2">
+    <div {...part('card')} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-2">
       <h3 className="text-xs font-medium text-muted-foreground">
         {t('home.last30.daily')}
       </h3>
@@ -75,6 +75,7 @@ export function DailyActivityCard(props: { readonly buckets: readonly Last30Days
             bucket.totalTokens > 0 || bucket.turnsCompleted > 0;
           return (
             <div
+              {...part('meter-fill', { variant: 'bar' })}
               key={bucket.dayIso}
               title={t('home.last30.day', { day: bucket.dayIso, turns: formatNumber(bucket.turnsCompleted, locale), tokens: formatCompactTokens(bucket.totalTokens, locale) })}
               style={{ height: `${String(heightPercent)}%` }}
@@ -101,7 +102,7 @@ export function RecentTurnsCard(props: RecentTurnsCardProps): ReactElement {
   const { entries, onOpenSession } = props;
   const { t } = useI18n();
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-3">
+    <div {...part('card')} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-3">
       <h3 className="text-xs font-medium text-muted-foreground">
         {t('home.last30.whatHappened')}
       </h3>
@@ -126,6 +127,7 @@ export function RecentTurnsCard(props: RecentTurnsCardProps): ReactElement {
                 </span>
               </div>
               <button
+                {...part('link')}
                 type="button"
                 onClick={(): void => {
                   onOpenSession(entry.sessionId);

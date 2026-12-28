@@ -2,7 +2,7 @@ import { useContext, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AppSettings, ConfirmableAction, DateStyle, HourCycle, SettingsSectionProps, StartPage } from '@prometheon/contracts';
 import { shouldConfirm, useAppSettingsStore, withConfirmation } from '@prometheon/domain';
-import { FIELD_CLASS, LanguagePicker, SectionHeading, SettingRow, formatDate, setLocale, useI18n } from '@prometheon/ui';
+import { FIELD_CLASS, LanguagePicker, SectionHeading, SettingRow, formatDate, part, setLocale, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, SettingRowControlProps } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -41,7 +41,7 @@ function ChoiceSelect<T extends string>(props: {
   const { control, value, options, onChange, disabled, testId } = props;
   return (
     <select
-      {...control} data-testid={testId} disabled={disabled} value={value} className={`${FIELD_CLASS} max-w-48 tabular-nums`}
+      {...control} {...part('field', { size: 'sm' })} data-testid={testId} disabled={disabled} value={value} className={`${FIELD_CLASS} max-w-48 tabular-nums`}
       onChange={(e): void => { const next = options.find((o) => o.value === e.currentTarget.value); if (next !== undefined) onChange(next.value); }}
     >
       {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -89,7 +89,7 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
       >
         {(control) => (
           <input
-            {...control} type="text" maxLength={DISPLAY_NAME_MAX} placeholder={t('settings.personal.you')} data-testid="settings-display-name-input"
+            {...control} {...part('field', { size: 'sm' })} type="text" maxLength={DISPLAY_NAME_MAX} placeholder={t('settings.personal.you')} data-testid="settings-display-name-input"
             disabled={disabled} value={nameDraft} onChange={(e): void => { setNameDraft(e.currentTarget.value); }}
             onBlur={commitName} onKeyDown={(e): void => { if (e.key === 'Enter') commitName(); }}
             className={`${FIELD_CLASS} w-48`}
@@ -156,7 +156,7 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
           >
             {(control) => (
               <input
-                {...control} type="checkbox" role="switch" data-testid={`settings-ask-${row.action}-switch`} disabled={disabled}
+                {...control} {...part('switch', { state: { checked: ask } })} type="checkbox" role="switch" data-testid={`settings-ask-${row.action}-switch`} disabled={disabled}
                 checked={ask} onChange={(e): void => { setAsk(e.currentTarget.checked); }} className="size-4 shrink-0 cursor-pointer accent-primary"
               />
             )}
