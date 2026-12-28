@@ -1,26 +1,39 @@
 #!/usr/bin/env node
-// The comparison sheet of the themes epic (KIT-01, docs/plan/LINE-C-THEMES-BUILD.md §F.3, §F.6).
+// The comparison sheet of the themes epic, and the one tool that says whether two captures are the
+// same (KIT-01, docs/plan/LINE-C-THEMES-BUILD.md §F.3, §F.6).
 //
 //   node scripts/theme-compare.mjs <captures> <proposal folder> <out.html>
+//   node scripts/theme-compare.mjs --same <captures a> <captures b> [--levels N] [--pixels N]
 //
-// One page with each proposal picture (<proposal>/screens/<nn>-<name>-<mode>.jpg) beside the
-// capture of the same screen and mode taken by theme-screens.driver.mjs, at the same width. A
-// proposal taller than 900 px is set beside the full-page twin. Each pair carries a coarse
+// The sheet: one page with each proposal picture (<proposal>/screens/<nn>-<name>-<mode>.jpg)
+// beside the capture of the same screen and mode taken by theme-screens.driver.mjs, at the same
+// width. A proposal taller than 900 px is set beside the full-page twin. Each pair carries a coarse
 // difference number (mean colour distance of 16 px blocks over the shared height, 0 to 100) and
 // a heat grid over the capture: hints for where to look, never a pass or a fail. Also writes
-// <out>.json with the numbers. Plain Node; JPEG pictures are read through macOS `sips`, and
-// without it the sheet is written without numbers.
+// <out>.json with the numbers. The page and the JSON name no full path (pictures are linked
+// relative to the sheet). Plain
+// Node; JPEG pictures are read through macOS `sips`, and without it the sheet has no numbers.
+//
+// --same: compares every PNG of two capture folders pixel by pixel and lists the files that
+// differ, with the number of pixels that differ and the largest difference of one colour channel.
+// Two pictures are the same when no channel differs by more than SAME_LEVELS of 255 and at most
+// SAME_PIXELS pixels differ at all (the raster noise of two runs). Exit 0 when every pair is the
+// same, 1 when one is not or a file is missing on one side, 2 on bad usage.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
 const BLOCK = 16;
 const CELL = 120;
+/** The tolerance of --same: levels of 255 one channel may differ, pixels that may differ at all. */
+export const SAME_LEVELS = 4;
+export const SAME_PIXELS = 100;
 
 /** Decodes an 8 or 16 bit PNG (grey, grey+alpha, RGB, RGBA; not interlaced) to RGB rows. */
-function decodePng(buf) {
+export function decodePng(buf) {
   let pos = 8;
   let width = 0, height = 0, depth = 8, type = 6;
   const idat = [];
@@ -59,7 +72,7 @@ function decodePng(buf) {
 }
 
 /** Width and height from the file's header (PNG IHDR or a JPEG start-of-frame). */
-function pictureSize(buf) {
+export function pictureSize(buf) {
   if (buf.readUInt32BE(0) === 0x89504e47) return [buf.readUInt32BE(16), buf.readUInt32BE(20)];
   for (let i = 2; i < buf.length - 9;) {
     const marker = buf[i + 1];
@@ -108,6 +121,46 @@ function difference(a, b) {
   return { score: Math.round(total / (rows * cols)), shared_height: height, grid: grid.map((r) => r.map((v) => Math.round(v))) };
 }
 
+/** Pixels that differ and the largest channel difference of two decoded pictures of one size. */
+export function pixelDifference(a, b) {
+  let pixels = 0, max = 0;
+  for (let y = 0; y < a.height; y += 1) {
+    for (let x = 0; x < a.width; x += 1) {
+      let d = 0;
+      for (let ch = 0; ch < 3; ch += 1) d = Math.max(d, Math.abs(a.rgb(x, y, ch) - b.rgb(x, y, ch)));
+      if (d > 0) { pixels += 1; max = Math.max(max, d); }
+    }
+  }
+  return { pixels, max };
+}
+
+function same(args) {
+  const opt = (name, fallback) => { const i = args.indexOf(name); if (i < 0) return fallback; const v = Number(args.splice(i, 2)[1]); return Number.isInteger(v) && v >= 0 ? v : NaN; };
+  const levels = opt('--levels', SAME_LEVELS), allowed = opt('--pixels', SAME_PIXELS);
+  const [aArg, bArg] = args;
+  if (!aArg || !bArg || args.length !== 2 || Number.isNaN(levels) || Number.isNaN(allowed)) {
+    console.error('usage: node scripts/theme-compare.mjs --same <captures a> <captures b> [--levels N] [--pixels N]');
+    process.exit(2);
+  }
+  const pngs = (dir) => readdirSync(dir).filter((f) => /\.png$/i.test(f)).sort();
+  const a = resolve(aArg), b = resolve(bArg);
+  const names = [...new Set([...pngs(a), ...pngs(b)])].sort();
+  const differ = [];
+  let identical = 0;
+  for (const name of names) {
+    if (!existsSync(join(a, name)) || !existsSync(join(b, name))) { differ.push(`${name}: only in ${existsSync(join(a, name)) ? 'a' : 'b'}`); continue; }
+    const pa = decodePng(readFileSync(join(a, name))), pb = decodePng(readFileSync(join(b, name)));
+    if (pa.width !== pb.width || pa.height !== pb.height) { differ.push(`${name}: ${pa.width}x${pa.height} against ${pb.width}x${pb.height}`); continue; }
+    const d = pixelDifference(pa, pb);
+    if (d.pixels === 0) identical += 1;
+    else if (d.max > levels || d.pixels > allowed) differ.push(`${name}: ${d.pixels} pixels differ, by up to ${d.max} of 255`);
+    else console.log(`${name}: within the tolerance (${d.pixels} pixels, up to ${d.max} of 255)`);
+  }
+  for (const line of differ) console.log(`DIFFERS ${line}`);
+  console.log(`${names.length} pictures: ${identical} identical, ${names.length - identical - differ.length} within ${levels} of 255 on at most ${allowed} pixels, ${differ.length} differ`);
+  process.exit(differ.length === 0 && names.length > 0 ? 0 : 1);
+}
+
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 function main() {
@@ -139,6 +192,9 @@ function main() {
   rmSync(scratch, { recursive: true, force: true });
 
   const rel = (p) => relative(dirname(out), p).split('\\').join('/');
+  // The page and the JSON name folders by their last two parts and files by name: a path from the
+  // sheet to the proposals can run through the home folder.
+  const shortName = (p) => p.split(/[\\/]/).filter(Boolean).slice(-2).join('/');
   const heat = (p) => (p.grid ?? []).flatMap((row, y) => row.map((v, x) => (v < 8 ? '' : `<i style="left:${x * CELL}px;top:${y * CELL}px;width:${CELL}px;height:${CELL}px;opacity:${Math.min(0.5, v / 80).toFixed(2)}"></i>`))).join('');
   const rows = pairs.map((p) => `<section><h2>${esc(p.screen)} · ${p.mode} <small>${p.score === undefined ? (p.error ? `no number: ${esc(p.error)}` : 'no number') : `difference ${p.score} over ${p.shared_height}px`} · proposal ${p.proposal_size}</small></h2>
 <div class="pair"><figure><figcaption>Proposal: ${esc(basename(p.proposal))}</figcaption><img src="${esc(rel(p.proposal))}" alt="proposal ${esc(p.screen)} ${p.mode}"></figure>
@@ -149,15 +205,17 @@ function main() {
 .cap{position:relative;overflow:hidden}.heat{position:absolute;left:0;top:0;width:1440px;transform-origin:0 0;pointer-events:none}.heat i{position:absolute;background:#e5484d;box-shadow:inset 0 0 0 1px #fff}
 body.noheat .heat{display:none}.missing{padding:40px;border:1px dashed #aaa;text-align:center;color:#666}</style></head><body>
 <h1>Proposal ${esc(basename(dirname(screens)))} beside the captures</h1>
-<p>Captures: ${esc(captures)}<br>Proposal pictures: ${esc(screens)}<br>The numbers and the red cells only show where the pictures differ most; they decide nothing. Accepted differences: docs/plan/LINE-C-THEMES-BUILD.md §F.6.</p>
+<p>Captures: ${esc(shortName(captures))}<br>Proposal pictures: ${esc(shortName(screens))}<br>The numbers and the red cells only show where the pictures differ most; they decide nothing. Accepted differences: docs/plan/LINE-C-THEMES-BUILD.md §F.6.</p>
 <label><input type="checkbox" checked onchange="document.body.classList.toggle('noheat', !this.checked)"> Show the heat grid</label>
 ${rows}
 <script>for (const c of document.querySelectorAll('.cap')) { const img = c.querySelector('img'); const fit = () => { c.querySelector('.heat').style.transform = 'scale(' + img.clientWidth / 1440 + ')'; }; img.complete ? fit() : img.addEventListener('load', fit); addEventListener('resize', fit); }</script>
 </body></html>
 `;
   writeFileSync(out, html);
-  writeFileSync(out.replace(/\.html?$/i, '') + '.json', JSON.stringify(pairs.map(({ grid, ...p }) => p), null, 2));
+  writeFileSync(out.replace(/\.html?$/i, '') + '.json', JSON.stringify(pairs.map(({ grid, ...p }) => ({ ...p, proposal: shortName(p.proposal), capture: p.capture && shortName(p.capture) })), null, 2));
   console.log(`wrote ${out}: ${pairs.length} pairs, ${pairs.filter((p) => !p.capture).length} without a capture`);
 }
 
-main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === '--same') same(process.argv.slice(3)); else main();
+}

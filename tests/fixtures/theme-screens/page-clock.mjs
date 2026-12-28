@@ -10,7 +10,9 @@
 // - the capture's folder (`folders`, where the projects and the fake CLIs live) reads as
 //   SHOWN_FOLDER, so the out folder a capture writes to never shows;
 // What the page sends back (its /api addresses and bodies, its socket messages) gets the real
-// folder again, so the daemon answers as usual. Only numbers within 400 days of seedRef (epoch
+// folder again, so the daemon answers as usual; a time it sends back inside the first HUSH maps to
+// the capture's start, so a `before=now` cursor would cut what was made later (none of the ten
+// screens sends one). Only numbers within 400 days of seedRef (epoch
 // milliseconds or seconds), ISO dates and those paths are touched. Also hides the text caret,
 // which blinks. STEADY_IDS, run in the page right before a picture, gives the ids made anew on
 // every run a stand-in on screen only.
@@ -70,11 +72,12 @@ export function pageClockSource(seedRef, folders = []) {
   const mapText = (text) => { try { return JSON.stringify(mapValue(JSON.parse(text))); } catch { return text; } };
   const isApi = (url) => { try { return /^\\/(api|ws)\\//.test(new URL(url, location.href).pathname); } catch { return false; } };
 
-  class FixedDate extends RealDate {
-    constructor(...args) { if (args.length === 0) super(PIN); else super(...args); }
-    static now() { return PIN; }
-  }
-  globalThis.Date = FixedDate;
+  // \`new Date()\`, \`Date()\` and \`Date.now()\` all read the pinned time; everything else is the real Date.
+  globalThis.Date = new Proxy(RealDate, {
+    construct: (target, args, newTarget) => Reflect.construct(target, args.length === 0 ? [PIN] : args, newTarget),
+    apply: () => new RealDate(PIN).toString(),
+    get: (target, key, receiver) => (key === 'now' ? () => PIN : Reflect.get(target, key, receiver)),
+  });
 
   const realFetch = globalThis.fetch.bind(globalThis);
   const outUrl = (url) => {

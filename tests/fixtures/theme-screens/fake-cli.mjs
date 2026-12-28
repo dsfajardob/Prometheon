@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// The CLI every fake harness of the ten-screen capture runs (claude, codex, agy, pi, opencode).
-// It wraps tests/fixtures/fake-cli-provider.mjs and picks, per run, what the run does from the
-// plan the seed wrote (THEME_SCREENS_PLAN): finish at once, hold (stream a few lines, then wait),
-// ask the person one question, or fail. `agy usage` prints the plan's quota windows.
+// The CLI every fake harness of the ten-screen capture runs (claude, codex, agy, pi, opencode;
+// hermes is a stand-in that is not installed). It wraps tests/fixtures/fake-cli-provider.mjs and
+// picks, per run, what the run does from the plan the seed wrote (THEME_SCREENS_PLAN): finish at
+// once, hold (stream the rule's log, then wait), ask the person one question, or fail; a chat
+// reply answers with its rule's text. `agy usage` prints the plan's quota windows.
 // Nothing here calls a real CLI or the network beyond the daemon's own tool address.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,11 +32,18 @@ function run(extraEnv, stdinText) {
   child.on('exit', (code, signal) => { clearInterval(watch); process.exit(signal ? 130 : (code ?? 0)); });
 }
 
-// The daemon names the node of every flow run; detection, commands and chat replies pass through.
+const note = (entry) => fs.appendFileSync(path.join(path.dirname(process.env.THEME_SCREENS_PLAN ?? ''), 'fake-cli.log'), `${JSON.stringify({ provider, ...entry })}\n`);
+// The daemon names the node of every flow run; detection and commands pass through, and a chat
+// reply that names no node is told by the person's message in its arguments.
 const isRun = (process.env.FLOW_NODE_ID ?? '') !== '';
+const chat = isRun ? undefined : plan.rules.find((r) => r.chat && argv.join(' ').includes(r.match));
 if (provider === 'agy' && argv[0] === 'usage') {
   process.stdout.write(plan.agy_usage);
+} else if (chat !== undefined) {
+  note({ node: null, does: 'chat', match: chat.match });
+  run({ FAKE_CLI_RESULT_TEXT: chat.result }, null);
 } else if (!isRun) {
+  note({ node: null, does: 'pass', args: argv.slice(0, 3) });
   run({}, null);
 } else {
   let stdin = '';
@@ -43,11 +51,14 @@ if (provider === 'agy' && argv[0] === 'usage') {
   const text = `${stdin}\n${argv.join(' ')}`;
   const node = process.env.FLOW_NODE_ID ?? '';
   const rule = plan.rules.find((r) => (r.node === undefined || r.node === node) && text.includes(r.match)) ?? { does: 'finish' };
+  const log = plan.logs[rule.log ?? 'live_log'];
   const env = {};
   if (rule.does === 'hold') {
+    // The quota line carries times of this run: left out where the terminal shows the raw lines.
     const lines = [
-      JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: plan.plan_windows } }),
-      ...plan.live_log.map((line) => JSON.stringify(line)),
+      ...(rule.quota === false ? [] : [JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: plan.plan_windows } })]),
+      // One line at a time, as a CLI streams, so the app shows each as its own log line.
+      ...log.flatMap((line) => [JSON.stringify({ fake_cli: { sleep_ms: 120 } }), JSON.stringify(line)]),
       JSON.stringify({ fake_cli: { sleep_ms: plan.hold_ms } }),
     ];
     env.FAKE_CLI_STREAM_SCRIPT = lines.join('\n');
@@ -60,7 +71,6 @@ if (provider === 'agy' && argv[0] === 'usage') {
   } else {
     env.FAKE_CLI_RESULT_TEXT = rule.result ?? 'Done.';
   }
-  fs.appendFileSync(path.join(path.dirname(process.env.THEME_SCREENS_PLAN ?? ''), 'fake-cli.log'),
-    `${JSON.stringify({ provider, node, does: rule.does, match: rule.match ?? null })}\n`);
+  note({ node, does: rule.does, match: rule.match ?? null });
   run(env, stdin);
 }

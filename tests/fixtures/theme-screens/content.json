@@ -1,5 +1,5 @@
 {
-  "about": "What the ten-screen capture shows (KIT-01, docs/plan/LINE-C-THEMES-BUILD.md §F.3). seed.mjs makes it through the public API with fake CLIs only. Times are offsets in minutes from the capture's start, so every run shows the same clock. No personal data.",
+  "about": "What the ten-screen capture shows (KIT-01, docs/plan/LINE-C-THEMES-BUILD.md §F.3, the screen table of docs/plan/themes/reviews/KIT-01.md). seed.mjs makes it through the public API with fake CLIs only, in two steps: the sessions of step 1 (Home, 01, nothing waiting), then those of step 2. Sessions are listed in the order they are made; Home shows the newest first. Times are offsets in minutes from the capture start, so every run shows the same clock. No personal data.",
   "projects": [
     {
       "key": "hop",
@@ -169,7 +169,8 @@
           "output_name": "notes",
           "output_kind": "Text"
         }
-      ]
+      ],
+      "question_policy": "when_unclear"
     },
     {
       "id": "flw_trading_desk",
@@ -203,7 +204,8 @@
           "output_name": "fill",
           "output_kind": "Data"
         }
-      ]
+      ],
+      "next_round": true
     },
     {
       "id": "flw_deploy_check",
@@ -211,7 +213,7 @@
       "description": "One check before a deploy.",
       "steps": [
         {
-          "id": "build",
+          "id": "verify",
           "title": "Build",
           "agent": "deployer",
           "output_name": "report",
@@ -222,20 +224,13 @@
   ],
   "sessions": [
     {
-      "key": "sound",
-      "title": "Sound effects",
-      "project": "hop",
-      "flow": "flw_code_it",
-      "brief": "Make the jump, landing and coin sounds.",
-      "running_step": "code"
-    },
-    {
-      "key": "level",
-      "title": "Level two art, with a much longer title that has to wrap onto a second line",
+      "key": "title",
+      "title": "Title screen art",
       "project": "hop",
       "flow": "flw_paint_write",
-      "brief": "Paint the backgrounds of level two and write their notes.",
-      "running_step": "write"
+      "brief": "Paint the title screen.",
+      "running_step": "paint",
+      "step": 1
     },
     {
       "key": "physics",
@@ -243,15 +238,35 @@
       "project": "hop",
       "flow": "flw_code_it",
       "brief": "Tune the jump arc and the landing.",
-      "running_step": "code"
+      "running_step": "code",
+      "step": 1
     },
     {
-      "key": "title",
-      "title": "Title screen art",
+      "key": "level",
+      "title": "Level two art, with a much longer title that may need to be cut",
       "project": "hop",
       "flow": "flw_paint_write",
-      "brief": "Paint the title screen.",
-      "running_step": "paint"
+      "brief": "Paint the backgrounds of level two and write their notes.",
+      "running_step": "write",
+      "step": 1
+    },
+    {
+      "key": "sound",
+      "title": "Sound effects",
+      "project": "hop",
+      "flow": "flw_code_it",
+      "brief": "Make the jump, landing and coin sounds.",
+      "running_step": "code",
+      "step": 1
+    },
+    {
+      "key": "headline",
+      "step": 2,
+      "title": "Launch headline",
+      "project": "site",
+      "flow": "flw_paint_write",
+      "brief": "Paint the launch banner, then write the headline of the launch page.",
+      "asks": true
     },
     {
       "key": "launch",
@@ -298,15 +313,12 @@
             "K-2"
           ]
         }
-      ]
-    },
-    {
-      "key": "headline",
-      "title": "Launch headline",
-      "project": "site",
-      "flow": "flw_ask_first",
-      "brief": "Write the headline of the launch page.",
-      "asks": true
+      ],
+      "step": 2,
+      "chat": {
+        "message": "How far along is the launch page?",
+        "reply": "Hero banner is done. Download button and Screenshots strip are being built. Release notes stopped on a failed build, and Footer links waits for the download button."
+      }
     }
   ],
   "rules": [
@@ -334,9 +346,22 @@
       "does": "hold"
     },
     {
+      "match": "launch banner",
+      "node": "agent-paint",
+      "does": "finish",
+      "result": "Painted the launch banner."
+    },
+    {
       "match": "headline of the launch page",
-      "node": "agent-plan",
+      "node": "agent-write",
       "does": "ask"
+    },
+    {
+      "match": "",
+      "node": "agent-verify",
+      "does": "hold",
+      "log": "deploy_log",
+      "quota": false
     }
   ],
   "question": {
@@ -344,9 +369,7 @@
     "why": "The brief names the game but not the words.",
     "choices": [
       "Hop is out now",
-      "Jump into Hop",
-      "A small hopping game",
-      "Hop, one jump at a time"
+      "Jump into Hop"
     ],
     "default_answer": "Hop is out now"
   },
@@ -366,13 +389,13 @@
     [
       "Claude and GPT models",
       "Weekly Limit Remaining",
-      "46%",
+      "12%",
       6100
     ],
     [
       "Claude and GPT models",
       "Five Hour Limit Remaining",
-      "12%",
+      "4%",
       75
     ]
   ],
@@ -387,6 +410,22 @@
     }
   },
   "live_log": [
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "The title screen needs the logo, the hero mid-jump and a start prompt. I will look at the art folder first."
+          }
+        ],
+        "usage": {
+          "input_tokens": 900,
+          "output_tokens": 60
+        }
+      }
+    },
     {
       "type": "assistant",
       "message": {
@@ -449,6 +488,89 @@
         "usage": {
           "input_tokens": 400,
           "output_tokens": 30
+        }
+      }
+    }
+  ],
+  "deploy_log": [
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Step 1: read the deploy settings of the site."
+          }
+        ],
+        "usage": {
+          "input_tokens": 600,
+          "output_tokens": 20
+        }
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Step 2: built the site."
+          }
+        ],
+        "usage": {
+          "input_tokens": 400,
+          "output_tokens": 15
+        }
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_dc_1",
+            "name": "Bash",
+            "input": {
+              "command": "make check"
+            }
+          }
+        ],
+        "usage": {
+          "input_tokens": 300,
+          "output_tokens": 10
+        }
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_dc_1",
+            "content": "12 checks passed"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Step 3: checked the build output."
+          }
+        ],
+        "usage": {
+          "input_tokens": 350,
+          "output_tokens": 15
         }
       }
     }
