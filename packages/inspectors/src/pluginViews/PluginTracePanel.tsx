@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { PluginTraceList, PluginTraceStep, Value } from '@prometheon/contracts';
-import { getLocale, translate, useI18n } from '@prometheon/ui';
+import { getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { PluginViewBody } from './PluginViewRenderer';
 
 export interface PluginTracePanelProps {
@@ -34,10 +34,10 @@ export function PluginTracePanel(props: PluginTracePanelProps): ReactElement | n
   useI18n();
   if (loaded.length === 0) return null;
   return (
-    <div data-testid="plugin-trace-panel" className="max-h-72 space-y-4 overflow-y-auto border-t border-border bg-background px-3 py-3">
+    <div {...part('plugin-surface')} data-testid="plugin-trace-panel" className="max-h-72 space-y-4 overflow-y-auto border-t border-border bg-background px-3 py-3">
       {loaded.map(({ pluginId, label, list }) => (
         <section key={pluginId} className="space-y-2">
-          <h3 className="text-xs font-medium text-foreground">{label}</h3>
+          <h3 {...part('view-heading')} className="text-xs font-medium text-foreground">{label}</h3>
           {list.traces.map((t) => {
             const steps = toSteps(t.content);
             return (

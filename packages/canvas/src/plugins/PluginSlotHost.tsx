@@ -17,7 +17,7 @@ import type {
   Value,
 } from '@prometheon/contracts';
 import { parseJsonValue } from '@prometheon/domain';
-import { getLocale, translate } from '@prometheon/ui';
+import { getLocale, part, translate } from '@prometheon/ui';
 import { PluginViewRenderer } from '@prometheon/inspectors';
 import { findPluginUi, loadPluginUi } from './pluginUiRegistry';
 
@@ -184,7 +184,7 @@ export function PluginSlotHost(props: PluginSlotHostProps): ReactElement | null 
   const hosts = useMemo(() => new Map(selected.map((s) => [s.entry.manifest.plugin_id, createHost(s.entry)])), [selected, createHost]);
   if (selected.length === 0) return null;
   return (
-    <div className="space-y-6">
+    <div {...part('plugin-surface')} data-slot={slot} className="space-y-6">
       {selected.map((s) => {
         const host = hosts.get(s.entry.manifest.plugin_id);
         return host === undefined ? null : (
