@@ -676,7 +676,7 @@ function descriptorToSchema(spec, contract, opts = {}) {
     const forms = Object.values(spec.forms ?? {}).map((form) =>
       descriptorToSchema(form, contract, opts),
     );
-    return { oneOf: forms };
+    return { anyOf: forms };
   }
   return {};
 }
@@ -699,6 +699,7 @@ function fieldsObjectSchema(fields, contract, exactlyOneOf, opts = {}) {
   const properties = {};
   const required = [];
   for (const [key, spec] of Object.entries(fields)) {
+    if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) continue;
     const base = descriptorToSchema(spec, contract, opts);
     properties[key] = spec.per_mode && spec.type !== 'asset' ? perModeSchema(base) : base;
     if (spec.required === true) required.push(key);
@@ -714,6 +715,19 @@ function fieldsObjectSchema(fields, contract, exactlyOneOf, opts = {}) {
 function effectToSchema(name, contract) {
   const spec = contract.effects[name];
   if (spec === undefined) return {};
+  if (Array.isArray(spec.layers) && spec.kinds !== undefined) {
+    const kindSchemas = Object.entries(spec.kinds).map(([kindName, kindSpec]) => {
+      const schema = fieldsObjectSchema(kindSpec.fields ?? {}, contract);
+      if (kindName === 'layer') {
+        schema.not = { required: ['kind'] };
+      }
+      return schema;
+    });
+    const layerSchema = { anyOf: kindSchemas };
+    const properties = {};
+    for (const layer of spec.layers) properties[layer] = layerSchema;
+    return { type: 'object', properties, additionalProperties: false };
+  }
   if (spec.fields !== undefined) {
     return fieldsObjectSchema(spec.fields, contract, spec.exactly_one_of);
   }
@@ -1015,7 +1029,7 @@ export function renderSchema(contract) {
       },
       'token-color': {
         type: 'string',
-        pattern: '^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?))?$',
+        pattern: '^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?$',
         maxLength: contract.value_rules.max_bytes,
       },
       color: {
@@ -1023,12 +1037,20 @@ export function renderSchema(contract) {
         maxLength: contract.value_rules.max_bytes,
         description:
           'oklch(L C H [/ A]), #rgb/#rgba/#rrggbb/#rrggbbaa, rgb()/rgba(), transparent, {color.<token>} [/ A], or {custom.<name>} [/ A].',
-        oneOf: [
+        anyOf: [
           { const: 'transparent' },
           { pattern: '^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$' },
-          { pattern: '^oklch\\(\\s*[0-9.]+\\s+[0-9.]+\\s+[0-9.]+(?:\\s*/\\s*[0-9.]+)?\\s*\\)$' },
-          { pattern: '^rgba?\\(\\s*[0-9.,/\\s]+\\)$' },
-          { pattern: '^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?))?$' },
+          {
+            pattern:
+              '^oklch\\(\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?\\s+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?\\s+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:deg)?(?:\\s*/\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?\\s*\\)$',
+          },
+          {
+            pattern:
+              '^rgba?\\(\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?[\\s,]+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?[\\s,]+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?(?:(?:\\s*,\\s*|\\s*/\\s*|\\s+)(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?\\s*\\)$',
+          },
+          {
+            pattern: '^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?$',
+          },
         ],
       },
       'vector-color': {

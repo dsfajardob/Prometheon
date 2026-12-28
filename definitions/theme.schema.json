@@ -2866,8 +2866,7 @@
                 "vector",
                 "tile"
               ]
-            },
-            "transparent": {}
+            }
           },
           "additionalProperties": true
         },
@@ -2929,8 +2928,7 @@
                 "none",
                 "edge"
               ]
-            },
-            "target": {}
+            }
           },
           "additionalProperties": true
         },
@@ -4160,14 +4158,14 @@
     },
     "token-color": {
       "type": "string",
-      "pattern": "^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?))?$",
+      "pattern": "^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?$",
       "maxLength": 128
     },
     "color": {
       "type": "string",
       "maxLength": 128,
       "description": "oklch(L C H [/ A]), #rgb/#rgba/#rrggbb/#rrggbbaa, rgb()/rgba(), transparent, {color.<token>} [/ A], or {custom.<name>} [/ A].",
-      "oneOf": [
+      "anyOf": [
         {
           "const": "transparent"
         },
@@ -4175,13 +4173,13 @@
           "pattern": "^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
         },
         {
-          "pattern": "^oklch\\(\\s*[0-9.]+\\s+[0-9.]+\\s+[0-9.]+(?:\\s*/\\s*[0-9.]+)?\\s*\\)$"
+          "pattern": "^oklch\\(\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?\\s+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?\\s+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:deg)?(?:\\s*/\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?\\s*\\)$"
         },
         {
-          "pattern": "^rgba?\\(\\s*[0-9.,/\\s]+\\)$"
+          "pattern": "^rgba?\\(\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?[\\s,]+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?[\\s,]+(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?(?:(?:\\s*,\\s*|\\s*/\\s*|\\s+)(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?\\s*\\)$"
         },
         {
-          "pattern": "^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?))?$"
+          "pattern": "^\\{(?:color|custom)\\.[a-z][a-z0-9_-]*\\}(?:\\s*/\\s*(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%?)?$"
         }
       ]
     },
@@ -4666,7 +4664,7 @@
                     "$ref": "#/$defs/pack-name"
                   },
                   "weight": {
-                    "oneOf": [
+                    "anyOf": [
                       {
                         "$ref": "#/$defs/font-weight"
                       },
@@ -6008,7 +6006,7 @@
       "additionalProperties": true,
       "properties": {
         "background": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/color"
             },
@@ -6337,7 +6335,7 @@
           "additionalProperties": true
         },
         "radius": {
-          "oneOf": [
+          "anyOf": [
             {
               "enum": [
                 "xs",
@@ -6387,7 +6385,7 @@
           ]
         },
         "shadow": {
-          "oneOf": [
+          "anyOf": [
             {
               "enum": [
                 "2xs",
@@ -6487,7 +6485,7 @@
           "type": "object",
           "properties": {
             "duration": {
-              "oneOf": [
+              "anyOf": [
                 {
                   "enum": [
                     "fast",
@@ -6512,7 +6510,7 @@
               ]
             },
             "easing": {
-              "oneOf": [
+              "anyOf": [
                 {
                   "enum": [
                     "ease",
@@ -7033,7 +7031,698 @@
           ]
         },
         "decoration": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "before": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "fill": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/color"
+                        },
+                        {
+                          "$ref": "#/$defs/gradient"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "enum": [
+                                "dots",
+                                "grid",
+                                "lines",
+                                "weave",
+                                "hatch",
+                                "checker",
+                                "dither",
+                                "stripes",
+                                "vector"
+                              ]
+                            },
+                            "size": {
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 2,
+                                  "maximum": 48,
+                                  "default": 8
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                                },
+                                {
+                                  "$ref": "#/$defs/custom-ref"
+                                }
+                              ],
+                              "default": 8
+                            },
+                            "vector": {
+                              "$ref": "#/$defs/pack-name"
+                            },
+                            "tile": {
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 16,
+                                  "maximum": 480
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                                },
+                                {
+                                  "$ref": "#/$defs/custom-ref"
+                                }
+                              ]
+                            },
+                            "color": {
+                              "$ref": "#/$defs/token-color"
+                            },
+                            "color_2": {
+                              "$ref": "#/$defs/token-color"
+                            },
+                            "level": {
+                              "enum": [
+                                25,
+                                50,
+                                75,
+                                100
+                              ],
+                              "default": 50
+                            },
+                            "angle": {
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 180,
+                                  "default": 45
+                                },
+                                {
+                                  "$ref": "#/$defs/custom-ref"
+                                }
+                              ]
+                            },
+                            "animate": {
+                              "enum": [
+                                "none",
+                                "shift"
+                              ],
+                              "default": "none"
+                            }
+                          },
+                          "additionalProperties": true,
+                          "required": [
+                            "kind",
+                            "color"
+                          ]
+                        }
+                      ]
+                    },
+                    "image": {
+                      "$ref": "#/$defs/pack-name"
+                    },
+                    "fit": {
+                      "enum": [
+                        "cover",
+                        "contain",
+                        "tile",
+                        "stretch"
+                      ],
+                      "default": "cover"
+                    },
+                    "opacity": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ]
+                    },
+                    "border": {
+                      "type": "object",
+                      "properties": {
+                        "width": {
+                          "oneOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4,
+                              "default": 1
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                            },
+                            {
+                              "$ref": "#/$defs/custom-ref"
+                            }
+                          ],
+                          "default": 1
+                        },
+                        "style": {
+                          "enum": [
+                            "solid",
+                            "dashed",
+                            "dotted",
+                            "double",
+                            "none"
+                          ],
+                          "default": "solid"
+                        },
+                        "color": {
+                          "$ref": "#/$defs/color"
+                        }
+                      },
+                      "additionalProperties": true,
+                      "required": [
+                        "color"
+                      ]
+                    },
+                    "radius": {
+                      "oneOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 32
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 32
+                              },
+                              {
+                                "type": "string",
+                                "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                              }
+                            ]
+                          },
+                          "minItems": 4,
+                          "maxItems": 4
+                        }
+                      ]
+                    },
+                    "inset": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": -8,
+                          "maximum": 8,
+                          "default": 0
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ],
+                      "default": 0
+                    },
+                    "blend": {
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "soft-light"
+                      ],
+                      "default": "normal"
+                    },
+                    "animation": {
+                      "$ref": "#/$defs/animation"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "not": {
+                    "required": [
+                      "kind"
+                    ]
+                  }
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "screw",
+                        "bracket",
+                        "cross"
+                      ]
+                    },
+                    "corners": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "top-left",
+                          "top-right",
+                          "bottom-right",
+                          "bottom-left"
+                        ]
+                      },
+                      "minItems": 1,
+                      "maxItems": 4,
+                      "default": [
+                        "top-left",
+                        "top-right",
+                        "bottom-right",
+                        "bottom-left"
+                      ]
+                    },
+                    "size": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": 6,
+                          "maximum": 14,
+                          "default": 8
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ],
+                      "default": 8
+                    },
+                    "inset": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": 4,
+                          "maximum": 16,
+                          "default": 8
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ],
+                      "default": 8
+                    },
+                    "color": {
+                      "$ref": "#/$defs/token-color"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "required": [
+                    "kind",
+                    "color"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "double"
+                      ]
+                    },
+                    "color": {
+                      "$ref": "#/$defs/token-color"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "required": [
+                    "kind",
+                    "color"
+                  ]
+                }
+              ]
+            },
+            "after": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "fill": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/color"
+                        },
+                        {
+                          "$ref": "#/$defs/gradient"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "enum": [
+                                "dots",
+                                "grid",
+                                "lines",
+                                "weave",
+                                "hatch",
+                                "checker",
+                                "dither",
+                                "stripes",
+                                "vector"
+                              ]
+                            },
+                            "size": {
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 2,
+                                  "maximum": 48,
+                                  "default": 8
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                                },
+                                {
+                                  "$ref": "#/$defs/custom-ref"
+                                }
+                              ],
+                              "default": 8
+                            },
+                            "vector": {
+                              "$ref": "#/$defs/pack-name"
+                            },
+                            "tile": {
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 16,
+                                  "maximum": 480
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                                },
+                                {
+                                  "$ref": "#/$defs/custom-ref"
+                                }
+                              ]
+                            },
+                            "color": {
+                              "$ref": "#/$defs/token-color"
+                            },
+                            "color_2": {
+                              "$ref": "#/$defs/token-color"
+                            },
+                            "level": {
+                              "enum": [
+                                25,
+                                50,
+                                75,
+                                100
+                              ],
+                              "default": 50
+                            },
+                            "angle": {
+                              "oneOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 180,
+                                  "default": 45
+                                },
+                                {
+                                  "$ref": "#/$defs/custom-ref"
+                                }
+                              ]
+                            },
+                            "animate": {
+                              "enum": [
+                                "none",
+                                "shift"
+                              ],
+                              "default": "none"
+                            }
+                          },
+                          "additionalProperties": true,
+                          "required": [
+                            "kind",
+                            "color"
+                          ]
+                        }
+                      ]
+                    },
+                    "image": {
+                      "$ref": "#/$defs/pack-name"
+                    },
+                    "fit": {
+                      "enum": [
+                        "cover",
+                        "contain",
+                        "tile",
+                        "stretch"
+                      ],
+                      "default": "cover"
+                    },
+                    "opacity": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ]
+                    },
+                    "border": {
+                      "type": "object",
+                      "properties": {
+                        "width": {
+                          "oneOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4,
+                              "default": 1
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                            },
+                            {
+                              "$ref": "#/$defs/custom-ref"
+                            }
+                          ],
+                          "default": 1
+                        },
+                        "style": {
+                          "enum": [
+                            "solid",
+                            "dashed",
+                            "dotted",
+                            "double",
+                            "none"
+                          ],
+                          "default": "solid"
+                        },
+                        "color": {
+                          "$ref": "#/$defs/color"
+                        }
+                      },
+                      "additionalProperties": true,
+                      "required": [
+                        "color"
+                      ]
+                    },
+                    "radius": {
+                      "oneOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 32
+                            },
+                            {
+                              "type": "string",
+                              "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 32
+                              },
+                              {
+                                "type": "string",
+                                "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                              }
+                            ]
+                          },
+                          "minItems": 4,
+                          "maxItems": 4
+                        }
+                      ]
+                    },
+                    "inset": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": -8,
+                          "maximum": 8,
+                          "default": 0
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ],
+                      "default": 0
+                    },
+                    "blend": {
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "soft-light"
+                      ],
+                      "default": "normal"
+                    },
+                    "animation": {
+                      "$ref": "#/$defs/animation"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "not": {
+                    "required": [
+                      "kind"
+                    ]
+                  }
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "screw",
+                        "bracket",
+                        "cross"
+                      ]
+                    },
+                    "corners": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "top-left",
+                          "top-right",
+                          "bottom-right",
+                          "bottom-left"
+                        ]
+                      },
+                      "minItems": 1,
+                      "maxItems": 4,
+                      "default": [
+                        "top-left",
+                        "top-right",
+                        "bottom-right",
+                        "bottom-left"
+                      ]
+                    },
+                    "size": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": 6,
+                          "maximum": 14,
+                          "default": 8
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ],
+                      "default": 8
+                    },
+                    "inset": {
+                      "oneOf": [
+                        {
+                          "type": "number",
+                          "minimum": 4,
+                          "maximum": 16,
+                          "default": 8
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^-?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)px$"
+                        },
+                        {
+                          "$ref": "#/$defs/custom-ref"
+                        }
+                      ],
+                      "default": 8
+                    },
+                    "color": {
+                      "$ref": "#/$defs/token-color"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "required": [
+                    "kind",
+                    "color"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "double"
+                      ]
+                    },
+                    "color": {
+                      "$ref": "#/$defs/token-color"
+                    }
+                  },
+                  "additionalProperties": true,
+                  "required": [
+                    "kind",
+                    "color"
+                  ]
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
         },
         "tape": {
           "type": "object",
@@ -7239,7 +7928,7 @@
           "maxItems": 4
         },
         "march": {
-          "oneOf": [
+          "anyOf": [
             {
               "enum": [
                 "none"
@@ -7329,7 +8018,7 @@
           ]
         },
         "arrow": {
-          "oneOf": [
+          "anyOf": [
             {
               "enum": [
                 "triangle",
@@ -7585,7 +8274,7 @@
           "maxItems": 4
         },
         "march": {
-          "oneOf": [
+          "anyOf": [
             {
               "enum": [
                 "none"
@@ -7675,7 +8364,7 @@
           ]
         },
         "arrow": {
-          "oneOf": [
+          "anyOf": [
             {
               "enum": [
                 "triangle",

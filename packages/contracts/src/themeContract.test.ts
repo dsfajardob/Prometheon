@@ -855,6 +855,25 @@ describe('the theme contract', () => {
     expect(Object.keys(record(record(props['slots'], 'schema.slots')['properties'], 'slots.props'))).toEqual(Object.keys(slots));
     expect(Object.keys(record(record(props['art'], 'schema.art')['properties'], 'art.props'))).toEqual(Object.keys(artSlots));
 
+    const defs = record(schema['$defs'], 'schema.$defs');
+    const styleProps = record(record(defs['style-block'], 'style-block')['properties'], 'style-block.properties');
+    const transitionEasing = record(record(record(styleProps['transition'], 'transition')['properties'], 'transition.properties')['easing'], 'easing');
+    expect(transitionEasing['anyOf']).toBeDefined();
+    expect(transitionEasing['oneOf']).toBeUndefined();
+    const decoration = record(styleProps['decoration'], 'decoration');
+    expect(Object.keys(record(decoration['properties'], 'decoration.properties'))).toEqual(['before', 'after']);
+    expect(decoration['additionalProperties']).toBe(false);
+    const graphProps = record(props['graph'], 'schema.graph');
+    const bgProps = record(record(record(graphProps['properties'], 'graph.properties')['background'], 'background')['properties'], 'bg.properties');
+    const portProps = record(record(record(graphProps['properties'], 'graph.properties')['ports'], 'ports')['properties'], 'port.properties');
+    expect(bgProps['transparent']).toBeUndefined();
+    expect(portProps['target']).toBeUndefined();
+    const tokenColorRe = new RegExp(text(record(defs['token-color'], 'token-color')['pattern'], 'token-color.pattern'));
+    expect(tokenColorRe.test('{color.primary} / .5')).toBe(true);
+    expect(tokenColorRe.test('{color.primary} / 50%')).toBe(true);
+    const colorAnyOf = list(record(defs['color'], 'color')['anyOf'], 'color.anyOf').map((b) => record(b, 'branch'));
+    expect(colorAnyOf.some((b) => typeof b['pattern'] === 'string' && new RegExp(b['pattern']).test('oklch(0.6 0.15 45deg / .5)'))).toBe(true);
+
     // Starter template is a valid token-only copy of kiln with matching manifest touches.
     const templateManifest = record(JSON.parse(source('docs', 'theme-template', 'prometheon-theme.json')), 'template manifest');
     const templateTheme = record(JSON.parse(source('docs', 'theme-template', 'theme.json')), 'template theme');
