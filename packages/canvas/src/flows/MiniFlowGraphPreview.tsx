@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { FlowGraph, FlowId, FlowTurnDef } from '@prometheon/contracts';
 import { part, useI18n } from '@prometheon/ui';
-import { strokeProps, useGraphSkin } from './graphSkin';
+import { strokeProps, usePreviewGraphSkin } from './previewSkin';
 
 export interface MiniFlowGraphPreviewProps {
   readonly flowId: FlowId;
@@ -14,7 +14,7 @@ export function MiniFlowGraphPreview(
 ): ReactElement {
   const { flowId, graph, fallbackNodeCount = 3 } = props;
   const { t } = useI18n();
-  const { preview } = useGraphSkin();
+  const preview = usePreviewGraphSkin();
   const link = strokeProps(preview.link);
 
   const sortedTurns: readonly FlowTurnDef[] =

@@ -11,7 +11,7 @@ import {
 import type { LanguageChoice, Locale, SettingRowControlProps, UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { PackNotice } from './PackNotice';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 type T = UseI18nResult['t'];
 

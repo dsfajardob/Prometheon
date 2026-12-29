@@ -30,7 +30,8 @@ import {
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { NewSessionModal } from '../session/NewSessionModal';
-import { formatDateTimeStamp, formatSessionStand, formatSessionStatusLabel, formatSessionStop, getSessionStatusTone } from '../session/sessionFormatters';
+import { describeSessionRounds } from '../session/describeSessionRounds';
+import { formatSessionStand, formatSessionStatusLabel, getSessionStatusTone } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -53,16 +54,7 @@ export interface ProjectSessionsTabProps {
   readonly onSessionCreated?: ((session: Session) => void) | undefined;
 }
 
-/**
- * A session list's line for a session that repeats: where and why it stopped, or when its next
- * round starts while it waits between rounds. Null for any other session, whose row stays as it was.
- */
-export function describeSessionRounds(session: Session): string | null {
-  const stopped = formatSessionStop(session);
-  if (stopped !== null) return stopped;
-  const nextAt = session.status === 'BetweenRounds' ? session.repeat_state?.next_round_at_utc_ms : null;
-  return nextAt == null ? null : translate(getLocale(), 'session.roundStarts', { round: Math.max(1, session.current_round) + 1, at: formatDateTimeStamp(nextAt) });
-}
+export { describeSessionRounds } from '../session/describeSessionRounds';
 
 export function ProjectSessionsTab(
   props: ProjectSessionsTabProps,

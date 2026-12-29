@@ -463,7 +463,7 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
         .getState()
         .setMetadata('Release Pipeline (Local)', initialFlow.description);
     });
-    fireEvent.click(screen.getByTestId('toolbar-save'));
+    fireEvent.click(await screen.findByTestId('toolbar-save'));
 
     const dialog = await screen.findByTestId('concurrency-conflict-dialog');
     expect(dialog.textContent).toContain('Another window renamed this flow.');

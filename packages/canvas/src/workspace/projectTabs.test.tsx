@@ -1826,7 +1826,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     await waitFor(() => { expect(onRemoveProject).toHaveBeenCalledTimes(1); });
   });
 
-  it('renders the 7-tab bar (Sessions..Settings, no Knowledge tab) and surfaces documents_folder in InstructionTab', () => {
+  it('renders the 7-tab bar (Sessions..Settings, no Knowledge tab) and surfaces documents_folder in InstructionTab', async () => {
     const project = makeProject({
       settings: {
         documents_folder: 'architecture-docs',
@@ -1900,14 +1900,14 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
 
     fireEvent.click(screen.getByTestId('workspace-tab-instruction'));
     expect(
-      screen.getByTestId('instruction-context-files-note').textContent,
+      (await screen.findByTestId('instruction-context-files-note')).textContent,
     ).toContain('architecture-docs');
 
     fireEvent.click(screen.getByTestId('workspace-tab-sessions'));
-    expect(screen.getByTestId('project-sessions-tab')).toBeTruthy();
+    expect(await screen.findByTestId('project-sessions-tab')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('workspace-tab-settings'));
-    expect(screen.getByTestId('project-settings-tab')).toBeTruthy();
+    expect(await screen.findByTestId('project-settings-tab')).toBeTruthy();
   });
 
   it('filters sessions by project_id, navigates on click, and launches NewSessionModal pre-seeded with ProjectSettings defaults', async () => {

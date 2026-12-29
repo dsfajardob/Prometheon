@@ -1162,7 +1162,7 @@ describe('ProjectWorkspaceView', () => {
     cleanup();
   });
 
-  it('renders project header metadata and switches smoothly across all 5 workspace tabs', () => {
+  it('renders project header metadata and switches smoothly across all 5 workspace tabs', async () => {
     const project = makeProject();
     const harnesses = makeHarnesses();
     const agents = [makeAgent()];
@@ -1222,21 +1222,21 @@ describe('ProjectWorkspaceView', () => {
     expect(
       screen.getByTestId('workspace-tab-flows').getAttribute('aria-selected'),
     ).toBe('true');
-    expect(screen.getByTestId('flows-tab')).toBeTruthy();
+    expect(await screen.findByTestId('flows-tab')).toBeTruthy();
 
     // 2. Switch to Agents
     fireEvent.click(screen.getByTestId('workspace-tab-agents'));
     expect(
       screen.getByTestId('workspace-tab-agents').getAttribute('aria-selected'),
     ).toBe('true');
-    expect(screen.getByTestId('agents-tab')).toBeTruthy();
+    expect(await screen.findByTestId('agents-tab')).toBeTruthy();
 
     // 3. Switch to Specs
     fireEvent.click(screen.getByTestId('workspace-tab-specs'));
     expect(
       screen.getByTestId('workspace-tab-specs').getAttribute('aria-selected'),
     ).toBe('true');
-    expect(screen.getByTestId('specs-tab')).toBeTruthy();
+    expect(await screen.findByTestId('specs-tab')).toBeTruthy();
 
     // 4. Switch to Instruction
     fireEvent.click(screen.getByTestId('workspace-tab-instruction'));
@@ -1245,14 +1245,14 @@ describe('ProjectWorkspaceView', () => {
         .getByTestId('workspace-tab-instruction')
         .getAttribute('aria-selected'),
     ).toBe('true');
-    expect(screen.getByTestId('instruction-tab')).toBeTruthy();
+    expect(await screen.findByTestId('instruction-tab')).toBeTruthy();
 
     // 5. Switch to Folders
     fireEvent.click(screen.getByTestId('workspace-tab-folders'));
     expect(
       screen.getByTestId('workspace-tab-folders').getAttribute('aria-selected'),
     ).toBe('true');
-    expect(screen.getByTestId('folders-tab')).toBeTruthy();
+    expect(await screen.findByTestId('folders-tab')).toBeTruthy();
   });
 
   it('displays Non-Git badge when primary workspace folder has no git branch', () => {

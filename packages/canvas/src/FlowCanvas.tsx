@@ -76,6 +76,7 @@ import {
   toolbarPanelPosition,
   useGraphSkin,
 } from './flows/graphSkin';
+import { ensureNodePluginRegistry } from './registry';
 import {
   FLOW_PALETTE_MIME_TYPE,
   allocateNextPalettePosition,
@@ -216,7 +217,7 @@ export interface FlowCanvasProps {
 
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const {
-    registry,
+    registry: rawRegistry,
     edgeMode,
     mode = 'edit',
     edgeInteraction,
@@ -239,6 +240,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     expandedPipeline = null,
     onOpenSubflow,
   } = props;
+  const registry = useMemo(
+    () => ensureNodePluginRegistry(rawRegistry),
+    [rawRegistry],
+  );
   const isLiveMode = mode === 'live';
 
   const { resolvedTheme } = useTheme();

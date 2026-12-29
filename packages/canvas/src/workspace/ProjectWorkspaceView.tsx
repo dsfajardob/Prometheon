@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useDeferredValue, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ChosenBranch,
@@ -15,7 +15,6 @@ import type {
   UpdateProjectRequest,
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS, createRetentionApiClient, useProjectStore } from '@prometheon/domain';
-import { ProjectDashboardTab } from './ProjectDashboardTab';
 import { ProjectConsumptionNumbers } from '../dashboard/dashboardLinks';
 import type {
   ArtDirectionApiClient,
@@ -34,23 +33,56 @@ import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, Ico
 import { resolveApiBaseUrl } from '../origin';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { RenameField } from '../settings/RenameField';
-import { AgentsTab } from './AgentsTab';
 import type { AgentsTabProps } from './AgentsTab';
-import { ArtDirectionTab } from './ArtDirectionTab';
-import { FlowsTab } from './FlowsTab';
 import type { FlowsTabProps } from './FlowsTab';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
-import { FoldersTab } from './FoldersTab';
 import type { FoldersTabProps } from './FoldersTab';
-import { InstructionTab } from './InstructionTab';
 import type { InstructionTabProps } from './InstructionTab';
-import { ProjectAgentsOverridesView } from './ProjectAgentsOverridesView';
-import { ProjectSessionsTab } from './ProjectSessionsTab';
-import { ProjectSettingsTab } from './ProjectSettingsTab';
-import { SpecsTab } from './SpecsTab';
-import { TriggersTab } from './TriggersTab';
 import type { SpecsTabProps } from './SpecsTab';
 import { getPrimaryFolder } from './shared';
+
+const loadProjectSessionsTab = () => import('./ProjectSessionsTab').then((m) => ({ default: m.ProjectSessionsTab }));
+const loadProjectDashboardTab = () => import('./ProjectDashboardTab').then((m) => ({ default: m.ProjectDashboardTab }));
+const loadTriggersTab = () => import('./TriggersTab').then((m) => ({ default: m.TriggersTab }));
+const loadFlowsTab = () => import('./FlowsTab').then((m) => ({ default: m.FlowsTab }));
+const loadProjectAgentsOverridesView = () => import('./ProjectAgentsOverridesView').then((m) => ({ default: m.ProjectAgentsOverridesView }));
+const loadAgentsTab = () => import('./AgentsTab').then((m) => ({ default: m.AgentsTab }));
+const loadSpecsTab = () => import('./SpecsTab').then((m) => ({ default: m.SpecsTab }));
+const loadInstructionTab = () => import('./InstructionTab').then((m) => ({ default: m.InstructionTab }));
+const loadArtDirectionTab = () => import('./ArtDirectionTab').then((m) => ({ default: m.ArtDirectionTab }));
+const loadFoldersTab = () => import('./FoldersTab').then((m) => ({ default: m.FoldersTab }));
+const loadProjectSettingsTab = () => import('./ProjectSettingsTab').then((m) => ({ default: m.ProjectSettingsTab }));
+
+const LazyProjectSessionsTab = lazy(loadProjectSessionsTab);
+const LazyProjectDashboardTab = lazy(loadProjectDashboardTab);
+const LazyTriggersTab = lazy(loadTriggersTab);
+const LazyFlowsTab = lazy(loadFlowsTab);
+const LazyProjectAgentsOverridesView = lazy(loadProjectAgentsOverridesView);
+const LazyAgentsTab = lazy(loadAgentsTab);
+const LazySpecsTab = lazy(loadSpecsTab);
+const LazyInstructionTab = lazy(loadInstructionTab);
+const LazyArtDirectionTab = lazy(loadArtDirectionTab);
+const LazyFoldersTab = lazy(loadFoldersTab);
+const LazyProjectSettingsTab = lazy(loadProjectSettingsTab);
+
+function preloadWorkspaceTab(tab: ProjectWorkspaceTab): void {
+  switch (tab) {
+    case 'sessions': void loadProjectSessionsTab().catch((): void => undefined); return;
+    case 'dashboard': void loadProjectDashboardTab().catch((): void => undefined); return;
+    case 'triggers': void loadTriggersTab().catch((): void => undefined); return;
+    case 'flows': void loadFlowsTab().catch((): void => undefined); return;
+    case 'agents':
+      void loadProjectAgentsOverridesView().catch((): void => undefined);
+      void loadAgentsTab().catch((): void => undefined);
+      return;
+    case 'specs': void loadSpecsTab().catch((): void => undefined); return;
+    case 'instruction': void loadInstructionTab().catch((): void => undefined); return;
+    case 'art-direction': void loadArtDirectionTab().catch((): void => undefined); return;
+    case 'folders': void loadFoldersTab().catch((): void => undefined); return;
+    case 'settings': void loadProjectSettingsTab().catch((): void => undefined); return;
+    default: tab satisfies never;
+  }
+}
 
 export interface ProjectWorkspaceViewProps {
   readonly project: Project;
@@ -263,6 +295,9 @@ export function ProjectWorkspaceView(
   };
 
   const activeTab: ProjectWorkspaceTab = controlledTab ?? uncontrolledTab;
+  // Deferring the rendered tab keeps the active panel interactive while an uncached tab chunk
+  // loads (<20 ms) instead of committing a Suspense fallback for React 19's 300 ms throttle.
+  const deferredActiveTab = useDeferredValue(activeTab);
 
   function handleTabChange(nextTab: ProjectWorkspaceTab): void {
     if (controlledTab === undefined) {
@@ -279,7 +314,7 @@ export function ProjectWorkspaceView(
     switch (tab) {
       case 'sessions':
         return (
-          <ProjectSessionsTab
+          <LazyProjectSessionsTab
             project={project}
             sessions={sessions ?? []}
             agents={agents}
@@ -295,12 +330,12 @@ export function ProjectWorkspaceView(
         return (
           <div className="space-y-6">
             <ProjectConsumptionNumbers projectId={project.id} />
-            <ProjectDashboardTab project={project} client={dashboardClient ?? null} />
+            <LazyProjectDashboardTab project={project} client={dashboardClient ?? null} />
           </div>
         );
       case 'triggers':
         return (
-          <TriggersTab
+          <LazyTriggersTab
             project={project}
             flows={flows ?? []}
             spec003Client={spec003Client}
@@ -309,7 +344,7 @@ export function ProjectWorkspaceView(
         );
       case 'flows':
         return (
-          <FlowsTab
+          <LazyFlowsTab
             project={project}
             projectFlows={projectFlows}
             agents={agents}
@@ -328,7 +363,7 @@ export function ProjectWorkspaceView(
       case 'agents':
         return (
           <div className="prometheon-sidebar-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
-            <ProjectAgentsOverridesView
+            <LazyProjectAgentsOverridesView
               projectId={project.id}
               projectName={project.name}
               agents={agents}
@@ -340,7 +375,7 @@ export function ProjectWorkspaceView(
               className="shrink-0"
             />
             <div className="border-t border-border">
-              <AgentsTab
+              <LazyAgentsTab
                 projectId={project.id}
                 projectName={project.name}
                 agents={agents}
@@ -371,7 +406,7 @@ export function ProjectWorkspaceView(
         );
       case 'specs':
         return (
-          <SpecsTab
+          <LazySpecsTab
             project={project}
             specs={specs}
             activeSpecDetail={activeSpecDetail}
@@ -389,7 +424,7 @@ export function ProjectWorkspaceView(
         );
       case 'instruction':
         return (
-          <InstructionTab
+          <LazyInstructionTab
             project={project}
             saving={savingProject}
             errorMessage={projectErrorMessage}
@@ -402,14 +437,14 @@ export function ProjectWorkspaceView(
         );
       case 'art-direction':
         return (
-          <ArtDirectionTab
+          <LazyArtDirectionTab
             project={project}
             artDirectionClient={artDirectionClient}
           />
         );
       case 'folders':
         return (
-          <FoldersTab
+          <LazyFoldersTab
             project={project}
             saving={savingProject}
             errorMessage={projectErrorMessage}
@@ -425,7 +460,7 @@ export function ProjectWorkspaceView(
         );
       case 'settings':
         return (
-          <ProjectSettingsTab
+          <LazyProjectSettingsTab
             project={project}
             saving={savingProject}
             errorMessage={projectErrorMessage}
@@ -556,6 +591,8 @@ export function ProjectWorkspaceView(
                   aria-selected={isSelected}
                   aria-controls={`workspace-tabpanel-${tab}`}
                   data-testid={`workspace-tab-${tab}`}
+                  onPointerEnter={(): void => { preloadWorkspaceTab(tab); }}
+                  onFocus={(): void => { preloadWorkspaceTab(tab); }}
                   onClick={(): void => {
                     handleTabChange(tab);
                   }}
@@ -582,7 +619,9 @@ export function ProjectWorkspaceView(
         data-testid={`workspace-tabpanel-${activeTab}`}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        {renderActiveTabContent(activeTab)}
+        <Suspense fallback={null}>
+          {renderActiveTabContent(deferredActiveTab)}
+        </Suspense>
       </div>
     </div>
   );

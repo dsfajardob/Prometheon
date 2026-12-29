@@ -92,7 +92,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
-import { createDefaultPluginRegistry } from '../registry';
+import { createShellPluginRegistry } from '../shellRegistry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { OfflineGuard } from '../ConnectionStatusStrip';
@@ -284,7 +284,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
-    () => registry ?? createDefaultPluginRegistry(),
+    () => registry ?? createShellPluginRegistry(),
     [registry],
   );
 

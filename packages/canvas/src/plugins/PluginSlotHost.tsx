@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { Suspense, lazy, useMemo } from 'react';
 import type { ReactElement } from 'react';
 import {
   PluginViewUnreadable,
@@ -36,7 +36,7 @@ import {
 } from '@prometheon/domain';
 import { formatDateTime, getLocale, part, translate } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { PluginViewRenderer } from '@prometheon/inspectors';
+const LazyPluginViewRenderer = lazy(() => import('./LazyPluginViewRenderer'));
 
 /** The settings of one CLI agent a `definition_setting` field may pick, matching `settings_of`. */
 function agentSettingChoices(agent: AgentProfile, promptsOnly: boolean): PluginChoice[] {
@@ -253,15 +253,17 @@ export function PluginSurfaceView(props: PluginSurfaceViewProps): ReactElement |
   const declared = entry.manifest.contributes?.actions ?? [];
   const actions = (surface.actions ?? []).flatMap((id) => declared.filter((a) => a.id === id));
   return (
-    <PluginViewRenderer
-      surface={surface}
-      actions={actions}
-      declaredActions={declared}
-      confirmActions={entry.trust_review.spends_quota}
-      host={host}
-      scope={scope}
-      unavailable={unavailable}
-    />
+    <Suspense fallback={null}>
+      <LazyPluginViewRenderer
+        surface={surface}
+        actions={actions}
+        declaredActions={declared}
+        confirmActions={entry.trust_review.spends_quota}
+        host={host}
+        scope={scope}
+        unavailable={unavailable}
+      />
+    </Suspense>
   );
 }
 

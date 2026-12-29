@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   CardId,
@@ -29,7 +29,7 @@ import {
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient, PluginHostApiClient } from '@prometheon/domain';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, SectionHeading, formatNumber, formatRelativeTime, part, useI18n } from '@prometheon/ui';
-import { RunBatchCard } from '@prometheon/inspectors';
+const LazyRunBatchCard = lazy(() => import('./LazyRunBatchCard'));
 import { resolveApiBaseUrl } from '../origin';
 import { rememberSession } from '../session/SessionTreeBreadcrumb';
 
@@ -470,19 +470,21 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
           </DialogHeader>
           {reviewingBatch !== null && reviewingRunsApi !== null ? (
             <div className="p-4">
-              <RunBatchCard
-                batch={reviewingBatch.batch}
-                api={reviewingRunsApi}
-                onUpdated={(next): void => {
-                  setReviewingBatch((prev) => (prev === null ? null : { ...prev, batch: next }));
-                  setLoadedBatches((prev) => ({
-                    key: prev.key,
-                    items: next.state === 'awaiting_confirmation'
-                      ? prev.items.map((e) => (e.batch.batch_id === next.batch_id ? { ...e, batch: next } : e))
-                      : prev.items.filter((e) => e.batch.batch_id !== next.batch_id),
-                  }));
-                }}
-              />
+              <Suspense fallback={null}>
+                <LazyRunBatchCard
+                  batch={reviewingBatch.batch}
+                  api={reviewingRunsApi}
+                  onUpdated={(next): void => {
+                    setReviewingBatch((prev) => (prev === null ? null : { ...prev, batch: next }));
+                    setLoadedBatches((prev) => ({
+                      key: prev.key,
+                      items: next.state === 'awaiting_confirmation'
+                        ? prev.items.map((e) => (e.batch.batch_id === next.batch_id ? { ...e, batch: next } : e))
+                        : prev.items.filter((e) => e.batch.batch_id !== next.batch_id),
+                    }));
+                  }}
+                />
+              </Suspense>
             </div>
           ) : null}
         </DialogContent>

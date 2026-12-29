@@ -4,7 +4,7 @@ import type { Project, ProjectId, SettingsSectionProps } from '@prometheon/contr
 import { useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
 import { Button, FIELD_CLASS, FolderPickerModal, Icon, SectionHeading, SettingRow, getLocale, part, translate, useI18n } from '@prometheon/ui';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 /** How many of the three defaults a project sets itself: default CLI, auto-decide and cards at once (D-066). */
 export function projectOverrideCount(project: Project): number {

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": ["./src/i18n/store.ts"],
   "exports": {
     ".": {
       "types": "./src/index.ts",

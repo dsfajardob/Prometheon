@@ -5,7 +5,7 @@ import type { PlanMeterView, PlanText } from '@prometheon/contracts';
 import { part, useI18n } from '@prometheon/ui';
 import { useAgentRosterStore, useNavigationStore, usePlanMeterStore, useSessionStore } from '@prometheon/domain';
 import type { PlanMeterClient } from '@prometheon/domain';
-import { TONE_FILL } from './PlansPage';
+import { TONE_FILL } from './planToneFill';
 
 /** The one clock of the plan meter: once a minute, the windows are weighed again (a reset
  *  passes, a reading turns stale, a limit ends) without reading anything. It runs only while

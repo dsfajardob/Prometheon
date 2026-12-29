@@ -52,29 +52,30 @@ describe("the project's session lists say where and why a session stopped (1440x
   it.each([
     ['Stopped', session({ status: 'Stopped', stop: { cause: { cause: 'user', when: 'after_round' }, round: 2, reason: 'Stopped by you.', at_utc_ms: NOW } }), 'Stopped by you. · Round 2'],
     ['StoppedAtLimit', session({ status: 'StoppedAtLimit', stop: { cause: { cause: 'limit', kind: 'rounds' }, round: 20, turn_id: 'trn_exec', reason: 'Limit of 20 rounds reached.', at_utc_ms: NOW } }), 'Stopped: Limit of 20 rounds reached. · Round 20 · Execute'],
-  ])('both lists show the reason and the round of a %s session', (_status, s, text) => {
+  ])('both lists show the reason and the round of a %s session', async (_status, s, text) => {
     renderBoth(s);
     expect(stand()).toBe(text);
     expect(screen.queryByTestId('project-session-round-ses_s')).toBeNull();
-    expect(dashboardLine()).toBe(text);
+    expect((await screen.findByTestId('dashboard-session-rounds-ses_s')).textContent).toBe(text);
   });
 
-  it('a session between rounds shows "Between rounds" and when the next one starts', () => {
+  it('a session between rounds shows "Between rounds" and when the next one starts', async () => {
     const nextAt = NOW + 42_000;
     renderBoth(session({ status: 'BetweenRounds', repeat_state: { next_round_at_utc_ms: nextAt } }));
     const text = `Round 4 starts ${formatDateTimeStamp(nextAt)}`;
     expect(screen.getByTestId('project-session-status-ses_s').textContent).toBe('Between rounds');
     expect(stand()).toBe(text);
+    expect((await screen.findByTestId('dashboard-session-rounds-ses_s')).textContent).toBe(text);
     expect(screen.getByTestId('page-dashboard').textContent).toContain('Between rounds');
-    expect(dashboardLine()).toBe(text);
   });
 
   it.each([
     ['running', session({ status: 'Running' })],
     ['stopped before rounds kept a reason', session({ status: 'Stopped' })],
     ['between rounds with no time yet', session({ status: 'BetweenRounds' })],
-  ])('a session without a stop shows what it shows today: %s', (_name, s) => {
+  ])('a session without a stop shows what it shows today: %s', async (_name, s) => {
     renderBoth(s);
+    await screen.findByTestId('dashboard-session-row-ses_s');
     expect(stand()).toBe(describeSessionStand(s));
     expect(screen.getByTestId('project-session-round-ses_s').textContent).toBe('Round 3');
     expect(dashboardLine()).toBeNull();

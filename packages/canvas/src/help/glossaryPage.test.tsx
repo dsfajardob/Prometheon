@@ -70,7 +70,7 @@ describe('Glossary page and Help menu at 1440x900 (HELP-02)', () => {
   it('the palette lists each term and opens it on the Glossary', async () => {
     await renderShell();
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
-    fireEvent.change(screen.getByTestId('global-command-input'), { target: { value: 'worktree' } });
+    fireEvent.change(await screen.findByTestId('global-command-input'), { target: { value: 'worktree' } });
     expect(screen.getByTestId('palette-entry-glossary-worktree').textContent).toContain('Glossary: Worktree');
     fireEvent.click(screen.getByTestId('palette-entry-glossary-worktree'));
     await flush();

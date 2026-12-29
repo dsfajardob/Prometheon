@@ -4,7 +4,7 @@ import type { SettingsSectionProps } from '@prometheon/contracts';
 import { useNavigationStore } from '@prometheon/domain';
 import { Button, SettingRow, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 /** About: the product, the daemon's version and where the app talks to it. */
 export default function AboutSection(props: SettingsSectionProps): ReactElement {

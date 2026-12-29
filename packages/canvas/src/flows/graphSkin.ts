@@ -16,19 +16,11 @@ import type {
 } from '@prometheon/contracts';
 import { BUILTIN_THEME_RUNTIME, useTheme, useThemeRuntime, useThemeSlot } from '@prometheon/ui';
 import type { ResolvedTheme, ThemeRuntime } from '@prometheon/ui';
+import { strokeProps } from './previewSkin';
+import type { GraphColor, GraphLineCap, GraphStroke } from './previewSkin';
 
-export type GraphColor = `var(--${string})` | `color-mix(${string})` | 'transparent' | 'currentColor';
-export type GraphLineCap = 'butt' | 'round' | 'square';
-
-/** One line: its color, width in px, and optionally its opacity, dash, cap and crisp flag. */
-export interface GraphStroke {
-  readonly color: GraphColor;
-  readonly width: number;
-  readonly opacity?: number;
-  readonly dash?: string;
-  readonly cap?: GraphLineCap;
-  readonly crisp?: boolean;
-}
+export { strokeProps } from './previewSkin';
+export type { GraphColor, GraphLineCap, GraphStroke, GraphStrokeProps } from './previewSkin';
 
 /** An arrowhead `size` px square, in `color` or else the stroke's color; `shape: 'none'` omits it. */
 export interface GraphArrow {
@@ -559,23 +551,6 @@ export function useGraphSkin(): GraphSkin {
   const { resolvedTheme } = useTheme();
   const activeMode: ResolvedTheme = runtime.modes.length === 1 ? (runtime.modes[0] ?? resolvedTheme) : resolvedTheme;
   return useMemo((): GraphSkin => (runtime.isBuiltin ? BASE_GRAPH_SKIN : resolveGraphSkin(runtime, { position, align }, activeMode)), [runtime, position, align, activeMode]);
-}
-
-/** A stroke as SVG attributes or a style object (`stroke`, `strokeOpacity`, `strokeWidth`, `strokeDasharray`). */
-export interface GraphStrokeProps {
-  readonly stroke: string; readonly strokeOpacity?: number; readonly strokeWidth: number;
-  readonly strokeDasharray?: string; readonly strokeLinecap?: GraphLineCap; readonly shapeRendering?: 'crispEdges';
-}
-
-export function strokeProps(stroke: GraphStroke): GraphStrokeProps {
-  return {
-    stroke: stroke.color,
-    ...(stroke.opacity !== undefined ? { strokeOpacity: stroke.opacity } : {}),
-    strokeWidth: stroke.width,
-    ...(stroke.dash !== undefined ? { strokeDasharray: stroke.dash } : {}),
-    ...(stroke.cap !== undefined ? { strokeLinecap: stroke.cap } : {}),
-    ...(stroke.crisp === true ? { shapeRendering: 'crispEdges' } : {}),
-  };
 }
 
 export function arrowMarker(paint: GraphEdgePaint): EdgeMarker | undefined {

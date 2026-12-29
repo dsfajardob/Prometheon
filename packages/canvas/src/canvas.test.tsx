@@ -216,12 +216,12 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
 
     // Navigate to Flows directory, then open active Graph View
     fireEvent.click(screen.getByTestId('nav-item-flows'));
-    expect(screen.getByTestId('flows-overview-page')).toBeTruthy();
+    expect(await screen.findByTestId('flows-overview-page')).toBeTruthy();
     expect(screen.queryByTestId('flow-canvas')).toBeNull();
     fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
     expect(screen.getByTestId('flow-workbench')).toBeTruthy();
-    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
     expect(screen.getByTestId('workbench-toolbar')).toBeTruthy();
     expect(screen.queryByTestId('template-parallel-fanout')).toBeNull();
     expect(screen.queryByTestId('template-bounded-loop')).toBeNull();
@@ -273,7 +273,8 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     });
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
-    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+    fireEvent.click(await screen.findByTestId('flows-open-active-graph'));
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
     expect(screen.queryByTestId('template-bounded-loop')).toBeNull();
     expect(screen.queryByTestId('template-parallel-fanout')).toBeNull();
 
@@ -716,7 +717,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     // Click each non-Flows nav item and verify its workspace page mounts
     for (const item of navItems) {
       fireEvent.click(screen.getByTestId(item.testId));
-      expect(screen.getByTestId(item.pageTestId)).toBeTruthy();
+      expect(await screen.findByTestId(item.pageTestId)).toBeTruthy();
       expect(screen.queryByTestId('flow-canvas')).toBeNull();
       expect(
         screen.getByTestId(item.testId).getAttribute('aria-current'),
@@ -727,10 +728,10 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
 
     // Click Flows to open FlowsOverviewPage, then open active Graph View
     fireEvent.click(screen.getByTestId('nav-item-flows'));
-    expect(screen.getByTestId('flows-overview-page')).toBeTruthy();
+    expect(await screen.findByTestId('flows-overview-page')).toBeTruthy();
     expect(screen.queryByTestId('page-library')).toBeNull();
     fireEvent.click(screen.getByTestId('flows-open-active-graph'));
-    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
+    expect(await screen.findByTestId('flow-canvas')).toBeTruthy();
 
     // Toggle sidebar collapse and expand
     const toggleBtn = screen.getByTestId('sidebar-toggle');

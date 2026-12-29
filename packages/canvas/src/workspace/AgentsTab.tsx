@@ -37,12 +37,14 @@ import {
   createVersionsApiClient,
   createWorkerApiClient,
   extractConcurrencyConflict,
+  localChatModels,
   newAgentFallback,
   useAgentCardsStore,
   useAgentRosterStore,
   useAppSettingsStore,
   useCatalogStore,
   useLibraryStore,
+  useLocalModelsStore,
   useNavigationStore,
   usePluginsStore,
   useProjectStore,
@@ -65,6 +67,7 @@ import type {
 import { TrialRunPanel } from '@prometheon/inspectors';
 import {
   AgentCard,
+  LocalChatModelsProvider,
   TestAgentDialog,
   getAgentCategoryMeta,
 } from '@prometheon/nodes';
@@ -90,7 +93,7 @@ import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
 import { projectPictureHost } from '../pictureHost';
-import { createDefaultPluginRegistry } from '../registry';
+import { createShellPluginRegistry } from '../shellRegistry';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { RenameField } from '../settings/RenameField';
@@ -180,6 +183,15 @@ export interface AgentsTabProps {
 }
 
 export function AgentsTab(props: AgentsTabProps): ReactElement {
+  const probe = useLocalModelsStore((s) => s.probe);
+  return (
+    <LocalChatModelsProvider models={localChatModels(probe)}>
+      <AgentsTabInner {...props} />
+    </LocalChatModelsProvider>
+  );
+}
+
+function AgentsTabInner(props: AgentsTabProps): ReactElement {
   const { locale, t } = useI18n();
   const {
     projectId,
@@ -313,7 +325,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     return undefined;
   }, [agentCardsClient, harnessClient, loadAgentCards, projectId, resolvedAgentCardsClient, spec002Client]);
 
-  const resolvedRegistry = useMemo<PluginRegistry>(() => registry ?? createDefaultPluginRegistry(), [registry]);
+  const resolvedRegistry = useMemo<PluginRegistry>(() => registry ?? createShellPluginRegistry(), [registry]);
 
   // The roster holds archived agents too; the list below hides them unless Show archived is on.
   const effectiveAgents = useMemo<readonly AgentProfile[]>(() => {

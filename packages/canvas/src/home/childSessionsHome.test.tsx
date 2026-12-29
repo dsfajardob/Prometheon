@@ -104,11 +104,11 @@ describe('sessions inside on Home and in the session lists (1440x900)', () => {
     ['the project sessions tab', (): void => { render(<ProjectSessionsTab project={PROJECT} sessions={ALL} agents={[]} />); }, 'project-session', ['ses_top', 'ses_alone']],
     ['the dashboard', (): void => { renderPage('dashboard'); }, 'dashboard-session', ['ses_top', 'ses_alone']],
     ['the watch page', (): void => { renderPage('watch'); }, 'watch-session', ['ses_top']],
-  ])('%s lists top sessions; "N inside" shows the sessions inside under their top, and hides them again', (_name, draw, prefix, tops) => {
+  ])('%s lists top sessions; "N inside" shows the sessions inside under their top, and hides them again', async (_name, draw, prefix, tops) => {
     useSessionStore.getState().setSessions(ALL);
     draw();
+    const toggle = await screen.findByTestId(`${prefix}-inside-ses_top`);
     expect(idsOf(`${prefix}-row-`)).toEqual(tops);
-    const toggle = screen.getByTestId(`${prefix}-inside-ses_top`);
     expect(toggle.textContent).toBe('2 inside · 1 waiting');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByTestId(`${prefix}-inside-ses_alone`)).toBeNull();

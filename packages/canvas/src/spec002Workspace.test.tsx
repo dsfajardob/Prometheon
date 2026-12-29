@@ -1233,8 +1233,8 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
 
     // Click Global Agent Library shortcut in Left Activity Rail -> opens page-agents
     fireEvent.click(screen.getByTestId('sidebar-global-agent-library'));
-    expect(screen.getByTestId('page-agents')).toBeTruthy();
-    expect(screen.getByTestId('agents-tab').getAttribute('data-scope')).toBe(
+    expect(await screen.findByTestId('page-agents')).toBeTruthy();
+    expect((await screen.findByTestId('agents-tab')).getAttribute('data-scope')).toBe(
       'global',
     );
     await waitFor(() => {
@@ -1348,7 +1348,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
       expect(screen.getByTestId('project-workspace-view')).toBeTruthy();
     });
     fireEvent.click(screen.getByTestId('workspace-tab-agents'));
-    expect(screen.getByTestId('agents-tab').getAttribute('data-scope')).toBe(
+    expect((await screen.findByTestId('agents-tab')).getAttribute('data-scope')).toBe(
       'project',
     );
     expect(screen.getByTestId('agent-scope-filter-tabs')).toBeTruthy();
@@ -1571,7 +1571,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
 
     // --- SPECS TAB ---
     fireEvent.click(screen.getByTestId('workspace-tab-specs'));
-    expect(screen.getByTestId('specs-tab')).toBeTruthy();
+    expect(await screen.findByTestId('specs-tab')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('new-spec-button'));
     fireEvent.change(screen.getByLabelText(/^Title/i), {
@@ -1613,7 +1613,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
 
     // --- INSTRUCTION TAB ---
     fireEvent.click(screen.getByTestId('workspace-tab-instruction'));
-    expect(screen.getByTestId('instruction-tab')).toBeTruthy();
+    expect(await screen.findByTestId('instruction-tab')).toBeTruthy();
 
     // Seeded 3 default empty headings -> effectively empty / omitted at runtime
     expect(screen.getByTestId('instruction-status-pill').textContent).toContain(
@@ -1645,7 +1645,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
 
     // --- FOLDERS TAB ---
     fireEvent.click(screen.getByTestId('workspace-tab-folders'));
-    expect(screen.getByTestId('folders-tab')).toBeTruthy();
+    expect(await screen.findByTestId('folders-tab')).toBeTruthy();
     expect(screen.getByTestId('primary-root-path').textContent).toBe(
       '/Users/dev/prometheon-studio',
     );

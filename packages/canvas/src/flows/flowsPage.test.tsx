@@ -382,7 +382,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     // Directory view is separate from Graph view
-    const overviewPage = screen.getByTestId('flows-overview-page');
+    const overviewPage = await screen.findByTestId('flows-overview-page');
     expect(screen.queryByTestId('flow-canvas')).toBeNull();
     expect(screen.queryByTestId('workbench-toolbar')).toBeNull();
     expect(screen.queryByTestId('dedicated-flow-graph-view')).toBeNull();
@@ -563,11 +563,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Instantiate Software Factory -> transitions to DedicatedFlowGraphView
     fireEvent.click(
-      screen.getByTestId('use-flow-template-tpl_software_factory'),
+      await screen.findByTestId('use-flow-template-tpl_software_factory'),
     );
 
+    const graphView = await screen.findByTestId('dedicated-flow-graph-view');
     expect(screen.queryByTestId('flows-overview-page')).toBeNull();
-    const graphView = screen.getByTestId('dedicated-flow-graph-view');
     expect(graphView).toBeTruthy();
 
     const activeState = useFlowGraphStore.getState();
@@ -787,8 +787,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     // Click + New Flow -> transitions to DedicatedFlowGraphView
-    fireEvent.click(screen.getByTestId('flows-create-new'));
-    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    fireEvent.click(await screen.findByTestId('flows-create-new'));
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
     const blankState = useFlowGraphStore.getState();
     expect(blankState.name).toBe('Untitled Flow');
@@ -877,9 +877,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-agents'));
 
-    const agentsPage = screen.getByTestId('page-agents');
+    const agentsPage = await screen.findByTestId('page-agents');
     expect(
-      within(agentsPage).getByTestId('agents-count-badge').textContent,
+      (await within(agentsPage).findByTestId('agents-count-badge')).textContent,
     ).toBe('26 agents');
 
     // 6 raw CLI harnesses
@@ -979,9 +979,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     fireEvent.click(
-      screen.getByTestId('use-flow-template-tpl_software_factory'),
+      await screen.findByTestId('use-flow-template-tpl_software_factory'),
     );
-    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
     // Verify enhanced toReactFlowEdge routing, interactionWidth, and selected state
     const activeEdges = useFlowGraphStore.getState().edges;
@@ -1169,9 +1169,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     fireEvent.click(
-      screen.getByTestId('use-flow-template-tpl_software_factory'),
+      await screen.findByTestId('use-flow-template-tpl_software_factory'),
     );
-    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
     // 1. All steps badge shows 5 steps, and timeline steps show clean step names
     expect(screen.getByTestId('flow-turn-filter-all-count').textContent).toBe(
@@ -1280,9 +1280,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     fireEvent.click(
-      screen.getByTestId('use-flow-template-tpl_software_factory'),
+      await screen.findByTestId('use-flow-template-tpl_software_factory'),
     );
-    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
     // 1. Software Factory has 0 graph edges touching node-end
     const initialEdges = useFlowGraphStore.getState().edges;
@@ -1657,7 +1657,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
     });
 
-    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
     const importedState = useFlowGraphStore.getState();
     expect(importedState.flowId).toBe('flw_custom_review_factory');
     expect(importedState.name).toBe('Custom Review Factory');
@@ -2855,7 +2855,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     act(() => {
       useNavigationStore.getState().setActivePage('library');
     });
-    expect(screen.getByTestId('page-library')).toBeTruthy();
+    expect(await screen.findByTestId('page-library')).toBeTruthy();
     firstMount.unmount();
 
     // 3. Successful daemon template fetch renders the daemon's copy verbatim without swapping for the bundle.

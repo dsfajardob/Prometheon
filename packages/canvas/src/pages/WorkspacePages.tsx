@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ChosenBranch,
@@ -43,7 +43,6 @@ import {
   createSearchApiClient,
   createSettingsApiClient,
   computeSessionUsage,
-  localChatModels,
   selectActiveProjectRecord,
   useAgentRosterStore,
   useCatalogStore,
@@ -95,25 +94,27 @@ import {
   part,
   useI18n,
 } from '@prometheon/ui';
-import { SearchPage } from '../search/SearchPage';
 import type { MessageKey } from '@prometheon/ui';
-import { BuilderPage } from '../builder';
-import { HarnessesPage } from '../harness/HarnessesPage';
+import { GlossaryPage } from '../help/GlossaryPage';
 import { HomeOverviewPage } from '../home';
-import { GlossaryPage } from '../help';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
-import { LibraryPage } from '../library/LibraryPage';
-import { SettingsPage } from '../settings/SettingsPage';
-import { PlansPage } from '../plans/PlansPage';
-import { DiagnosticsPage } from './DiagnosticsPage';
-import { SessionComparePage } from './SessionComparePage';
-import { WatchWallPage } from './WatchWallPage';
-import { AgentsTab, ProjectWorkspaceView } from '../workspace';
-import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
-import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
-import { DashboardPage as ConsumptionDashboardPage } from '../dashboard/DashboardPage';
-import { DashboardClientContext } from '../dashboard/dashboardLinks';
-import { LocalChatModelsProvider } from '@prometheon/nodes';
+import type { FlowsStartWith } from '../flows/FlowRunFacts';
+import {
+  LazyAgentsTab,
+  LazyBuilderPage,
+  LazyDashboardPage,
+  LazyDiagnosticsPage,
+  LazyHarnessesPage,
+  LazyLibraryPage,
+  LazyPlansPage,
+  LazyProjectWorkspaceView,
+  LazySearchPage,
+  LazySessionComparePage,
+  LazySettingsPage,
+  LazyWatchWallPage,
+} from '../lazyRoutes';
+import { describeSessionRounds } from '../session/describeSessionRounds';
+import { DashboardClientContext } from '../dashboard/dashboardClientContext';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
@@ -163,13 +164,15 @@ export interface WorkspacePagesProps {
   readonly onWatchSecondScreenChange?: ((on: boolean) => void) | undefined;
   /** Goes where a search hit is, as the Cmd-K palette does. */
   readonly onOpenSearchHit?: ((hit: SearchHit) => void) | undefined;
+  /** True when the caller already wraps this switch in a persistent outer `<Suspense>` boundary. */
+  readonly hasOuterSuspense?: boolean | undefined;
 }
 
 /** The Search page, on the daemon of this window. */
 function SearchRoute(props: { readonly onOpenHit: (hit: SearchHit) => void }): ReactElement {
   const client = useMemo(() => createSearchApiClient(resolveApiBaseUrl()), []);
   const projects = useProjectStore((state) => state.projects);
-  return <SearchPage client={client} projects={projects} onOpenHit={props.onOpenHit} />;
+  return <LazySearchPage client={client} projects={projects} onOpenHit={props.onOpenHit} />;
 }
 
 function HomePage(props: {
@@ -253,12 +256,14 @@ function HomePage(props: {
 
   const sessions = useSessionStore((state) => state.sessions);
   const activeSessionId = useNavigationStore((state) => state.activeSessionId);
+  const deferredSessionId = useDeferredValue(activeSessionId);
+  const deferredBackendProject = useDeferredValue(activeBackendProject);
 
   const [savingProject, setSavingProject] = useState<boolean>(false);
 
   const activeSession =
-    activeSessionId !== null
-      ? (sessions.find((session) => session.id === activeSessionId) ?? null)
+    deferredSessionId !== null
+      ? (sessions.find((session) => session.id === deferredSessionId) ?? null)
       : null;
 
   if (activeSession !== null && renderSessionWorkspace !== undefined) {
@@ -326,8 +331,8 @@ function HomePage(props: {
     useNavigationStore.getState().openSession(sessionId, tab);
   };
 
-  if (activeBackendProject !== null) {
-    const projectId = activeBackendProject.id;
+  if (deferredBackendProject !== null) {
+    const projectId = deferredBackendProject.id;
 
     const handleAssignFlowSlot = (
       flowTemplateId: FlowTemplateId,
@@ -416,15 +421,15 @@ function HomePage(props: {
         data-testid="page-home"
         className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
       >
-        <ProjectWorkspaceView
-          project={activeBackendProject}
+        <LazyProjectWorkspaceView
+          project={deferredBackendProject}
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
           onBackToProjects={(): void => {
             onSelectWorkspaceProject(null);
           }}
           onRemoveProject={async (deleteBranches): Promise<boolean> => {
-            const removed = await handleDeleteProject(activeBackendProject.id, deleteBranches);
+            const removed = await handleDeleteProject(deferredBackendProject.id, deleteBranches);
             if (removed) onSelectWorkspaceProject(null);
             return removed;
           }}
@@ -601,7 +606,7 @@ function WatchWallRoute(props: {
   const reader = useMemo(() => ({ getWatchActive }), [getWatchActive]);
   const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
   return (
-    <WatchWallPage
+    <LazyWatchWallPage
       reader={reader}
       stream={props.stream}
       apiBaseUrl={apiBaseUrl}
@@ -628,7 +633,7 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
     );
   }
   return (
-    <SessionComparePage
+    <LazySessionComparePage
       client={client}
       sessions={sessions}
       onOpenSession={(id) => { useNavigationStore.getState().openSession(id); }}
@@ -644,7 +649,7 @@ function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactEleme
   const { t } = useI18n();
   return (
     <div data-testid="page-dashboard" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
-      <ConsumptionDashboardPage
+      <LazyDashboardPage
         client={client}
         onWatch={(): void => { useNavigationStore.getState().setActivePage('watch'); }}
         actions={(
@@ -656,7 +661,7 @@ function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactEleme
         )}
       >
         <DashboardSessions onOpenFlows={props.onOpenFlows} />
-      </ConsumptionDashboardPage>
+      </LazyDashboardPage>
     </div>
   );
 }
@@ -1012,6 +1017,7 @@ function AgentsPage(props: {
   const { spec002Client, harnessClient, workerClient, registry } = props;
 
   const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
+  const deferredHarnessId = useDeferredValue(activeHarnessId);
   const agents = useAgentRosterStore((state) => state.agents);
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const loadingHarnesses = useAgentRosterStore(
@@ -1052,14 +1058,14 @@ function AgentsPage(props: {
     });
   };
 
-  if (activeHarnessId !== null) {
+  if (deferredHarnessId !== null) {
     return (
       <div
         data-testid="page-agents"
         className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
       >
-        <HarnessesPage
-          harnessId={activeHarnessId}
+        <LazyHarnessesPage
+          harnessId={deferredHarnessId}
           harnesses={harnesses.length > 0 ? harnesses : undefined}
           harnessClient={harnessClient}
           registry={registry}
@@ -1076,7 +1082,7 @@ function AgentsPage(props: {
       data-testid="page-agents"
       className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
     >
-      <AgentsTab
+      <LazyAgentsTab
         projectId={null}
         agents={agents}
         harnesses={
@@ -1130,22 +1136,21 @@ function AgentsPage(props: {
 
 /** Offers the local server's chat models to every agent form; checks the saved address once when a client is injected. */
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
-  const { workerClient } = props;
-  const probe = useLocalModelsStore((s) => s.probe);
+  const { workerClient, hasOuterSuspense = false } = props;
+  const deferredPage = useDeferredValue(props.activePage);
   // The page and what is open on it: another session, project or harness lets a crash go.
   const openItem = useNavigationStore((s) => `${s.activeSessionId ?? ''}:${s.activeHarnessId ?? ''}`);
   const openProject = useProjectStore((s) => s.activeProjectId ?? '');
   useEffect((): void => {
     if (workerClient !== undefined && useLocalModelsStore.getState().probe === null) void useLocalModelsStore.getState().check(workerClient);
   }, [workerClient]);
-  return (
-    <LocalChatModelsProvider models={localChatModels(probe)}>
-      {/* Each page in its own boundary: a crash leaves the sidebar and the strips working. */}
-      <ErrorBoundary key={props.activePage} resetKey={`${openItem}:${openProject}`} page onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="page-error-boundary">
-        <WorkspacePageSwitch {...props} />
-      </ErrorBoundary>
-    </LocalChatModelsProvider>
+  const content = (
+    /* Each page in its own boundary: a crash leaves the sidebar and the strips working. */
+    <ErrorBoundary key={deferredPage} resetKey={`${openItem}:${openProject}`} page onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="page-error-boundary">
+      <WorkspacePageSwitch {...props} activePage={deferredPage} />
+    </ErrorBoundary>
   );
+  return hasOuterSuspense ? content : <Suspense fallback={null}>{content}</Suspense>;
 }
 
 function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
@@ -1232,7 +1237,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       );
     case 'library':
       return (
-        <LibraryPage
+        <LazyLibraryPage
           libraryClient={props.libraryClient}
           activeProjectId={props.activeProject?.id}
           onBrowseDirectory={onBrowseDirectory}
@@ -1246,7 +1251,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           data-testid="page-builder"
           className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas text-foreground"
         >
-          <BuilderPage
+          <LazyBuilderPage
             registry={registry}
             settingsClient={workerClient}
             projectId={props.activeProject?.id}
@@ -1259,7 +1264,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       );
     case 'settings':
       return (
-        <SettingsPage
+        <LazySettingsPage
           workerClient={workerClient}
           storageClient={storageClient}
           catalogClient={catalogClient}
@@ -1278,9 +1283,9 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     case 'glossary':
       return <GlossaryPage />;
     case 'plans':
-      return <PlansPage client={workerClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
+      return <LazyPlansPage client={workerClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
     case 'diagnostics':
-      return <DiagnosticsPage client={workerClient === undefined ? null : diagnosticsClient} />;
+      return <LazyDiagnosticsPage client={workerClient === undefined ? null : diagnosticsClient} />;
     default:
       return activePage satisfies never;
   }

@@ -290,7 +290,7 @@ describe('What happened on Home', () => {
 
     fireEvent.click(screen.getByTestId('attention-plugin-batch-prb_wait'));
     const dialog = await screen.findByTestId('needs-you-plugin-batch-dialog');
-    fireEvent.click(within(dialog).getByTestId('plugin-run-confirm-prb_wait'));
+    fireEvent.click(await within(dialog).findByTestId('plugin-run-confirm-prb_wait'));
     await waitFor(() => {
       expect(confirmRunBatch).toHaveBeenCalledWith('prompt-lab', 'prb_wait', { project_id: 'prj_lab', confirmed_preflight_hash: 'hash_wait' });
     });

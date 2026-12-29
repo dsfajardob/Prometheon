@@ -13,7 +13,7 @@ import { MAX_FALLBACKS, proposeFallbackCandidates } from '@prometheon/nodes';
 import { FIELD_CLASS, SectionHeading, SettingRow, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams, SettingRowControlProps } from '@prometheon/ui';
 import { defaultCliOptionsIn } from './defaultCliWords';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 /** What the orchestrator may do, one line per command (the compiler refuses a missing one). */
 const COMMAND_TEXT: Record<CoordinatorCommandKind, MessageKey> = {

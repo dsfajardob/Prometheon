@@ -17,7 +17,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { PluginGrantsPanel } from './PluginGrantsPanel';
 import { PluginInstallBody } from './PluginInstallDialog';
 import { PluginUpdateBody, updateIsCurrent, updateIsSameVersionAndPin } from './PluginUpdateDialog';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 const STATE_WORD = { on: 'settings.plugins.state.on', off: 'settings.plugins.state.off', needs_approval: 'settings.plugins.state.review', incompatible: 'settings.plugins.state.incompatible' } as const satisfies Record<PluginState, string>;
 

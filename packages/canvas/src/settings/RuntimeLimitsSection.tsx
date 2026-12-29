@@ -9,7 +9,7 @@ import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { GeneralGuardSettings } from './GeneralGuardSettings';
 import { LocalModelServerSettings } from './LocalModelServerSettings';
 import { ModelsCatalogSettings } from './ModelsCatalogSettings';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 /** One older panel, kept whole; the search focuses it by its entry id. */
 function PanelSlot(props: { readonly id: string; readonly focused: boolean; readonly children: ReactNode }): ReactElement {

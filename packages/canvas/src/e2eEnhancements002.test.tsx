@@ -1082,7 +1082,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     // ─── STAGE 1A: Zero-code-change Declarative Agent JSON Import + Secret Rejection ───
     fireEvent.click(screen.getByTestId('nav-item-agents'));
-    const agentsPage = screen.getByTestId('page-agents');
+    const agentsPage = await screen.findByTestId('page-agents');
     expect(agentsPage).toBeTruthy();
 
     const validAgentConfig = buildCustomBacklogArchitectAgentConfig();
@@ -1092,7 +1092,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       system_prompt: 'Do not embed sk-ant-api03-a1a1a1a1a1a1a1a1 in JSON configs.',
     };
 
-    fireEvent.click(screen.getByTestId('agents-more-actions'));
+    fireEvent.click(await screen.findByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-import-json-button'));
     const agentImportModal = screen.getByTestId('agent-import-json-modal');
 
@@ -1133,7 +1133,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     // ─── STAGE 1B: Zero-code-change Declarative Flow JSON Import + End-Edge Rejection ───
     fireEvent.click(screen.getByTestId('nav-item-flows'));
-    expect(screen.getByTestId('flows-overview-page')).toBeTruthy();
+    expect(await screen.findByTestId('flows-overview-page')).toBeTruthy();
 
     const validFactoryConfig = buildCustomCardsFactoryFlowConfig();
     const invalidEndFactoryConfig: FlowConfigFile = {
@@ -1180,7 +1180,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
     });
 
-    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
     expect(screen.getByTestId('toolbar-validation-status').textContent).toBe(
       'Valid',
     );
@@ -1377,7 +1377,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     expect(screen.getByTestId('home-overview-page')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('home-new-session-button'));
-    const modalA = screen.getByTestId('new-session-modal');
+    const modalA = await screen.findByTestId('new-session-modal');
 
     // Verify declarative template Kanban badges via the template select
     const templateSelectA = within(modalA).getByTestId(
@@ -1621,7 +1621,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     // Import flw_custom_cards_factory
     fireEvent.click(screen.getByTestId('nav-item-flows'));
-    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    fireEvent.click(await screen.findByTestId('flows-import-json-button'));
     const flowModal = screen.getByTestId('flow-import-json-modal');
     fireEvent.change(within(flowModal).getByTestId('flow-import-json-textarea'), {
       target: { value: JSON.stringify(buildCustomCardsFactoryFlowConfig()) },
@@ -1638,8 +1638,8 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     // Return Home -> NewSessionModal -> import custom SessionTemplateConfigFile with NO PM & expected_kind: Text
     fireEvent.click(screen.getByTestId('nav-item-home'));
-    fireEvent.click(screen.getByTestId('home-new-session-button'));
-    const sessionModal = screen.getByTestId('new-session-modal');
+    fireEvent.click(await screen.findByTestId('home-new-session-button'));
+    const sessionModal = await screen.findByTestId('new-session-modal');
 
     const customSessionTemplate: SessionTemplateConfigFile = {
       schema_version: 1,

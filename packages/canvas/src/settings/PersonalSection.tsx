@@ -5,7 +5,7 @@ import { shouldConfirm, useAppSettingsStore, withConfirmation } from '@prometheo
 import { FIELD_CLASS, SectionHeading, SettingRow, formatDate, part, setLocale, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, SettingRowControlProps } from '@prometheon/ui';
 import { LanguageControl, LanguagePacksPanel } from './LanguagePacksPanel';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 const DISPLAY_NAME_MAX = 80;
 

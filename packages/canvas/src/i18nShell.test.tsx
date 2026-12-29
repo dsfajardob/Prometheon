@@ -77,7 +77,7 @@ describe('the shell speaks the chosen language (LANGUAGE-03, C2)', () => {
     expect(copy()).toEqual(['[Home]', '[Settings]', expect.stringMatching(/^\[Local server: /u), '[New session]']);
     expect(document.documentElement.lang).toBe('qps');
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
-    const palette = screen.getByTestId('global-command-palette');
+    const palette = await screen.findByTestId('global-command-palette');
     expect(within(palette).getByTestId('palette-page-glossary').textContent).toBe('[Glossary]');
     expect(within(palette).queryByTestId('palette-language-en')).toBeNull();
     fireEvent.click(within(palette).getByTestId('palette-page-glossary'));

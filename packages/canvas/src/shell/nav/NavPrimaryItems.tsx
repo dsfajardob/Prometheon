@@ -8,6 +8,7 @@ import {
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import { part, useI18n } from '@prometheon/ui';
+import { preloadForAppPage } from '../../lazyRoutes';
 import { getNavPageMeta, navItemClassName, resolveNavLabelPlacement } from './navPageMeta';
 import type { NavLabelPlacement, NavSectionProps } from './navPageMeta';
 
@@ -70,6 +71,8 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
             data-testid={meta.testId}
             title={label}
             {...(!showLabel ? { 'aria-label': label } : {})}
+            onPointerEnter={(): void => { preloadForAppPage(page); }}
+            onFocus={(): void => { preloadForAppPage(page); }}
             onClick={(): void => {
               useNavigationStore.getState().setActivePage(page);
               if (

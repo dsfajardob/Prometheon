@@ -1,15 +1,14 @@
-import { createContext, useContext, useEffect, useState } from 'react';
-import type { Context, ReactElement } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import type { ReactElement } from 'react';
 import type { DashboardQueryParams, DashboardResponse, DashboardRow, RecentConsumptionSummary } from '@prometheon/contracts';
 import { consumptionQuery, readDashboardState, tokensShownParts, useNavigationStore, writeDashboardState } from '@prometheon/domain';
-import type { DashboardApiClient } from '@prometheon/domain';
 import { Button, SectionHeading, StatTile, formatNumber, translate, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { BigNumbers, Disclosures } from './DashboardChartsAndKpis';
 import { figureText, moneyFiguresIn } from './consumptionWords';
+import { DashboardClientContext } from './dashboardClientContext';
 
-/** The consumption Dashboard's client, given by the workbench; `null` without a daemon. */
-export const DashboardClientContext: Context<DashboardApiClient | null> = createContext<DashboardApiClient | null>(null);
+export { DashboardClientContext } from './dashboardClientContext';
 
 /** Opens the Dashboard at `params`: the place goes into the page's address, which the page reads. */
 export function openDashboard(params: DashboardQueryParams): void {

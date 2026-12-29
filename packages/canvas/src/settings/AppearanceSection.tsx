@@ -32,7 +32,7 @@ import {
 } from '@prometheon/ui';
 import { RawCssUseDialog } from './RawCssUseDialog';
 import { RawCssWarningDialog } from './RawCssWarningDialog';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 import { ThemeInstallDialog, formatThemeModes } from './ThemeInstallDialog';
 import { hasKeptRawCssVersion, hasKeptThemeVersion, useThemeKeepStore } from './ThemeKeepBar';
 import { useThemesClient } from './ThemePackProvider';

@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { HarnessEnvFacts, HarnessOverview } from '@prometheon/contracts';
 import { useAppSettingsStore } from '@prometheon/domain';
 import { FieldErrorText, SectionHeading, cn, part, useI18n } from '@prometheon/ui';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 /** The setting, and the prefix of the fields a refused write names (`builder_billing_opt_in[0]`). */
 const FIELD = 'builder_billing_opt_in';

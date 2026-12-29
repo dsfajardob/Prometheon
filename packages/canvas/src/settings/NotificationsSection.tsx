@@ -11,7 +11,7 @@ import {
 import type { NotificationPermissionState } from '@prometheon/domain';
 import { Button, SettingRow, part, useI18n } from '@prometheon/ui';
 import type { SettingRowControlProps } from '@prometheon/ui';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 const notifier = createDesktopNotifier(browserNotificationPort());
 

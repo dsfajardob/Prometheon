@@ -77,6 +77,7 @@ import { BuilderModalSheet } from '../builder/BuilderModalSheet';
 import type { BuilderDraftEditorContext } from '../builder/BuilderWorkspace';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
+import { ensureNodePluginRegistry } from '../registry';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
 import { FlowConfigModal } from './FlowConfigModal';
 import { FlowDefaultPinsDialog } from './FlowDefaultPinsDialog';
@@ -236,7 +237,7 @@ export function DedicatedFlowGraphView(
   props: DedicatedFlowGraphViewProps,
 ): ReactElement {
   const {
-    registry,
+    registry: rawRegistry,
     apiBaseUrl,
     rosterAgents,
     savedFlows,
@@ -280,6 +281,10 @@ export function DedicatedFlowGraphView(
     handoversClient,
     harnessClient,
   } = props;
+  const registry = useMemo(
+    () => ensureNodePluginRegistry(rawRegistry),
+    [rawRegistry],
+  );
   const { locale, t } = useI18n();
   const paletteModel = useThemeSlot('palette.model');
   const paletteSide = useThemeSlot('palette.side');

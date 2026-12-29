@@ -194,7 +194,7 @@ describe('shell resilience at 1440x900', () => {
     expect(screen.getByTestId('session-fine')).toBeTruthy();
     act(() => { useNavigationStore.getState().openSession('ses_boom'); });
     fireEvent.click(screen.getByTestId('nav-item-library'));
-    expect(screen.getByTestId('page-library')).toBeTruthy();
+    expect(await screen.findByTestId('page-library')).toBeTruthy();
     expect(screen.queryByTestId('page-error-boundary')).toBeNull();
   });
 

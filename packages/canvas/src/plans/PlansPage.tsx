@@ -8,14 +8,9 @@ import type { PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
 import { Badge, Button, Input, Meter, PageContainer, PageHeader, SectionHeading, formatDateTime, formatNumber, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MeterTone as UiMeterTone } from '@prometheon/ui';
 import PlansPricesSection from '../settings/PlansPricesSection';
-import { SettingsClientsContext } from '../settings/SettingsPage';
+import { SettingsClientsContext } from '../settings/settingsClientsContext';
 
-export const TONE_FILL: Readonly<Record<MeterTone, string>> = {
-  calm: 'bg-status-success',
-  amber: 'bg-status-warning',
-  red: 'bg-status-error',
-  none: 'bg-muted-foreground/30',
-};
+export { TONE_FILL } from './planToneFill';
 
 const PLAN_TO_UI_TONE: Readonly<Record<MeterTone, UiMeterTone>> = {
   calm: 'good',

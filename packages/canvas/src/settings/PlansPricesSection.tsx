@@ -10,7 +10,7 @@ import type { PlansApiClient, WorkerApiClient } from '@prometheon/domain';
 import { Badge, Button, Input, NativeSelect, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 import { dollarsIn } from '../dashboard/consumptionWords';
 
 /** The daemon's artifact limit when the settings do not set one (200 MB). */

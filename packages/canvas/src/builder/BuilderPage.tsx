@@ -1,5 +1,7 @@
+import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import { BuilderDraftGraphEditor } from '../flows/DedicatedFlowGraphView';
+import { ensureNodePluginRegistry } from '../registry';
 import { BuilderWorkspace } from './BuilderWorkspace';
 import type { BuilderDraftEditorContext, BuilderWorkspaceProps } from './BuilderWorkspace';
 
@@ -12,5 +14,9 @@ const renderDraftEditor = (context: BuilderDraftEditorContext): ReactElement => 
 );
 
 export function BuilderPage(props: BuilderPageProps): ReactElement {
-  return <BuilderWorkspace {...props} renderDraftEditor={renderDraftEditor} />;
+  const effectiveRegistry = useMemo(
+    () => ensureNodePluginRegistry(props.registry),
+    [props.registry],
+  );
+  return <BuilderWorkspace {...props} registry={effectiveRegistry} renderDraftEditor={renderDraftEditor} />;
 }

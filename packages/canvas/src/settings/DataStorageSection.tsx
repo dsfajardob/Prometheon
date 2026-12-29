@@ -46,7 +46,7 @@ import {
 import type { Locale } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentlyDeletedPanel } from './RecentlyDeletedPanel';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 /** The daemon's reason codes in words; any other reason shows the daemon's own sentence. */
 const REASONS = {

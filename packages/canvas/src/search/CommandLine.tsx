@@ -9,7 +9,7 @@ import {
   part,
   useI18n,
 } from '@prometheon/ui';
-import { modifierKeyLabel } from './KeyboardShortcutsModal';
+import { modifierKeyLabel } from './appShortcuts';
 
 export interface CommandLineRow {
   readonly id: string;

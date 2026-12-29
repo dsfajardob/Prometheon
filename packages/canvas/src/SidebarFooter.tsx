@@ -3,7 +3,8 @@ import { useConnectionStore, useDisclaimerStore, useNavigationStore } from '@pro
 import type { ConnectionReach } from '@prometheon/domain';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, StatusIndicator, ThemeToggle, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, StatusShape } from '@prometheon/ui';
-import { openKeyboardShortcuts } from './search/KeyboardShortcutsModal';
+import { preloadForAppPage } from './lazyRoutes';
+import { openKeyboardShortcuts } from './search/appShortcuts';
 
 const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; readonly label: MessageKey }>> = {
   online: { shape: 'done', label: 'shell.server.online' },
@@ -33,6 +34,8 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
       {...part('nav-item', { variant: 'sidebar', state: { current: activePage === item.page } })}
       data-testid={item.testId} aria-label={t(item.label)} title={t(item.label)}
       {...(activePage === item.page ? { 'aria-current': 'page' as const } : {})}
+      onPointerEnter={(): void => { preloadForAppPage(item.page); }}
+      onFocus={(): void => { preloadForAppPage(item.page); }}
       onClick={(): void => { useNavigationStore.getState().setActivePage(item.page); }}
       className={activePage === item.page
         ? 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type {
@@ -30,7 +30,7 @@ import type {
 } from '@prometheon/contracts';
 import { PlanWindowsContext } from '@prometheon/contracts';
 import { usePlanMeterView } from './plans/PlanMeterStrip';
-import { DashboardClientContext } from './dashboard/dashboardLinks';
+import { DashboardClientContext } from './dashboard/dashboardClientContext';
 import {
   FlowApiError,
   createBlankTurnAwareFlow,
@@ -85,7 +85,7 @@ import type {
 import { LimitHoldsProvider } from '@prometheon/nodes';
 import {
   AgentAvatarUrlsContext, ErrorBoundary, GlossaryNavigationProvider, I18nProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
-  TooltipProvider, glossaryTerms, translate, useAnnounceTransition, useI18n,
+  TooltipProvider, glossaryTerms, translate, useAnnounceTransition, useI18n, useThemeSlot,
 } from '@prometheon/ui';
 import type { GlossaryTermId } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
@@ -93,7 +93,7 @@ import { connectionErrorText } from './connectionErrorText';
 import { validationErrorText } from './flows/validationWords';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
-import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
+import { StartupWarningStrip } from './workspace/StartupWarningStrip';
 import { SafeThemeBanner } from './settings/SafeThemeBanner';
 import { ThemeKeepBar } from './settings/ThemeKeepBar';
 import { useThemesClient } from './settings/ThemePackProvider';
@@ -101,19 +101,27 @@ import { enterSafeTheme } from './settings/themeRuntimeHost';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { triggerNavFromKeyboard, useAppNavRegions } from './shell/nav/AppNav';
 import { ShellLayout } from './shell/ShellLayout';
-import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
-import type { DedicatedFlowGraphViewProps, FlowsOverviewPageProps } from './flows';
+import type { DedicatedFlowGraphViewProps } from './flows/DedicatedFlowGraphView';
+import type { FlowsOverviewPageProps } from './flows/FlowsOverviewPage';
+import type { FlowsStartWith } from './flows/FlowRunFacts';
+import {
+  LazyDedicatedFlowGraphView,
+  LazyFlowsOverviewPage,
+  LazyGlobalCommandPalette,
+  LazyNewSessionModal,
+  LazySessionWorkspace,
+} from './lazyRoutes';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
-import { createDefaultPluginRegistry } from './registry';
-import { GlobalCommandPalette } from './search/GlobalCommandPalette';
+import { createShellPluginRegistry } from './shellRegistry';
 import type { GlobalCommandPaletteProps, PaletteEntry } from './search/GlobalCommandPalette';
-import type { FlowsStartWith } from './flows/FlowsOverviewPage';
-import { KeyboardShortcutsModal, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/KeyboardShortcutsModal';
+import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
+import { useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/appShortcuts';
 import { daemonAgentAvatarUrls } from './agentAvatarUrls';
-import { NewSessionModal, SessionWorkspace } from './session';
-import type { NewSessionModalProps, SessionWorkspaceProps } from './session';
-import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
+import type { NewSessionModalProps } from './session/NewSessionModal';
+import type { SessionWorkspaceProps } from './session/SessionWorkspace';
+import { VersionRecoveryOverlay } from './versions/UndoBanner';
+import type { ConflictState, UndoActionState } from './versions/UndoBanner';
 
 export interface FlowWorkbenchProps {
   readonly apiBaseUrl?: string;
@@ -314,7 +322,7 @@ function ConnectedFlowsOverviewPage(
   props: Omit<FlowsOverviewPageProps, 'activeFlowGraph'>,
 ): ReactElement {
   const activeFlowGraph = useActiveFlowGraph();
-  return <FlowsOverviewPage {...props} activeFlowGraph={activeFlowGraph} />;
+  return <LazyFlowsOverviewPage {...props} activeFlowGraph={activeFlowGraph} />;
 }
 
 interface ConnectedDedicatedFlowGraphViewProps
@@ -396,7 +404,7 @@ function ConnectedDedicatedFlowGraphView(
   const canDismissBanner = lastConnectionError !== null || apiErrors.length > 0;
 
   return (
-    <DedicatedFlowGraphView
+    <LazyDedicatedFlowGraphView
       {...viewProps}
       rosterAgents={rosterAgents}
       selectedNode={selectedNode}
@@ -438,14 +446,16 @@ function OpenNewSessionModal(
     [rosterAgents],
   );
   return (
-    <NewSessionModal
-      {...modalProps}
-      isOpen
-      projects={projects}
-      defaultProjectId={defaultProjectId}
-      agents={agents}
-      flows={knownFlows}
-    />
+    <Suspense fallback={null}>
+      <LazyNewSessionModal
+        {...modalProps}
+        isOpen
+        projects={projects}
+        defaultProjectId={defaultProjectId}
+        agents={agents}
+        flows={knownFlows}
+      />
+    </Suspense>
   );
 }
 
@@ -487,7 +497,7 @@ function ConnectedSessionWorkspace(
     useNavigationStore.getState().closeSession();
   }, []);
   return (
-    <SessionWorkspace
+    <LazySessionWorkspace
       {...workspaceProps}
       activeTab={activeSessionTab}
       agents={rosterAgents}
@@ -505,6 +515,16 @@ interface ConnectedGlobalCommandPaletteProps
 }
 
 function ConnectedGlobalCommandPalette(
+  props: ConnectedGlobalCommandPaletteProps,
+): ReactElement | null {
+  const commandModel = useThemeSlot('command.model');
+  if (!props.open && commandModel !== 'line') {
+    return null;
+  }
+  return <MountedGlobalCommandPalette {...props} />;
+}
+
+function MountedGlobalCommandPalette(
   props: ConnectedGlobalCommandPaletteProps,
 ): ReactElement {
   const { flowTemplates, onUseFlowTemplate, onGoTo, ...paletteProps } = props;
@@ -548,12 +568,14 @@ function ConnectedGlobalCommandPalette(
   ], [flowTemplates, rosterHarnesses, onUseFlowTemplate, onGoTo, locale]);
 
   return (
-    <GlobalCommandPalette
-      {...paletteProps}
-      needsYou={needsYou}
-      onGoTo={onGoTo}
-      entries={paletteEntries}
-    />
+    <Suspense fallback={null}>
+      <LazyGlobalCommandPalette
+        {...paletteProps}
+        needsYou={needsYou}
+        onGoTo={onGoTo}
+        entries={paletteEntries}
+      />
+    </Suspense>
   );
 }
 
@@ -627,7 +649,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const resolvedArtifactsClient = artifactsClient ?? null;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
-    () => registry ?? createDefaultPluginRegistry(),
+    () => registry ?? createShellPluginRegistry(),
     [registry],
   );
 
@@ -647,6 +669,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const selectNode = useFlowGraphStore((state) => state.selectNode);
 
   const [flowsSubView, setFlowsSubView] = useState<FlowsSubView>('directory');
+  // Deferring the rendered page & subview keeps the current route interactive while a lazy route
+  // chunk loads (<20 ms) instead of committing a Suspense fallback for React 19's 300 ms throttle.
+  const deferredActivePage = useDeferredValue(activePage);
+  const deferredFlowsSubView = useDeferredValue(flowsSubView);
   const [edgeMode, setEdgeMode] = useState<EdgeKind>('Forward');
   const [edgeInteraction, setEdgeInteraction] =
     useState<EdgeInteraction>('OutputHandoff');
@@ -1652,9 +1678,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
             <ConnectedLimitHoldStrip client={limitsClient} />
-            {activePage === 'flows' ? (
-              <ErrorBoundary key={`flows-${flowsSubView}`} resetKey={flowId} page onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
-              {flowsSubView === 'directory' ? (
+            <Suspense fallback={null}>
+            {deferredActivePage === 'flows' ? (
+              <ErrorBoundary key={`flows-${deferredFlowsSubView}`} resetKey={flowId} page onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
+              {deferredFlowsSubView === 'directory' ? (
                 <ConnectedFlowsOverviewPage
                   savedFlows={savedFlows}
                   createdFlows={createdFlows}
@@ -1720,7 +1747,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               </ErrorBoundary>
             ) : (
               <WorkspacePages
-                activePage={activePage}
+                activePage={deferredActivePage}
+                hasOuterSuspense
                 onOpenSearchHit={openSearchHit}
                 activeProject={activeProject}
                 savedFlows={savedFlows}
@@ -1749,6 +1777,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
+            </Suspense>
             </>
           }
           overlays={
@@ -1787,18 +1816,22 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onOpenHit={openSearchHit}
             onEnterSafeTheme={enterSafeTheme}
           />
-          <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-          <VersionRecoveryOverlay
-            entityKindLabel="flow" conflictState={flowConflict} onUpdateConflict={setFlowConflict}
-            onKeepMine={async (s): Promise<void> => { if ((await saveCurrentFlow(s.conflict.current_revision)) !== null) setFlowConflict(null); }}
-            onTakeTheirs={async (s): Promise<void> => { await reloadFlowAfterResolve(s.id); setFlowConflict(null); }}
-            undoState={flowUndo} onClearUndo={(): void => { setFlowUndo(null); }}
-            onUndo={async (s): Promise<void> => {
-              if (s.kind === 'save') { await resolvedVersionsClient.restoreVersion('flow', s.id, s.prevRevision); await reloadFlowAfterResolve(s.id); handleRefreshSavedFlows(); }
-              else { const r = await resolvedVersionsClient.restoreDeletedItem('flow', s.id); if ('nodes' in r) applyRestoredFlowGraph(r); }
-            }}
-            onUndoError={(err): void => { setApiErrors(formatApiErrorMessages(err, 'Failed to undo.')); }}
-          />
+          {shortcutsOpen ? (
+            <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+          ) : null}
+          {flowConflict !== null || flowUndo !== null ? (
+            <VersionRecoveryOverlay<FlowGraph>
+              entityKindLabel="flow" conflictState={flowConflict} onUpdateConflict={setFlowConflict}
+              onKeepMine={async (s): Promise<void> => { if ((await saveCurrentFlow(s.conflict.current_revision)) !== null) setFlowConflict(null); }}
+              onTakeTheirs={async (s): Promise<void> => { await reloadFlowAfterResolve(s.id); setFlowConflict(null); }}
+              undoState={flowUndo} onClearUndo={(): void => { setFlowUndo(null); }}
+              onUndo={async (s): Promise<void> => {
+                if (s.kind === 'save') { await resolvedVersionsClient.restoreVersion('flow', s.id, s.prevRevision); await reloadFlowAfterResolve(s.id); handleRefreshSavedFlows(); }
+                else { const r = await resolvedVersionsClient.restoreDeletedItem('flow', s.id); if ('nodes' in r) applyRestoredFlowGraph(r); }
+              }}
+              onUndoError={(err): void => { setApiErrors(formatApiErrorMessages(err, 'Failed to undo.')); }}
+            />
+          ) : null}
           <Toaster />
           <LiveAnnouncer />
           <ShellAnnouncements />

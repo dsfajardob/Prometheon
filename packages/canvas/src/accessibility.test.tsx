@@ -21,28 +21,33 @@ const SESSION = makeSession({ id: 'ses_a11y', turns: [makeTurn({ id: 'trn_a11y',
 
 const flush = async (): Promise<void> => { await act(async () => { await new Promise((r) => { setTimeout(r, 0); }); }); };
 
-const go = (page: AppPage) => async (): Promise<void> => { act(() => { useNavigationStore.getState().setActivePage(page); }); await flush(); };
+const go = (page: AppPage, readyTestId?: string) => async (): Promise<void> => {
+  act(() => { useNavigationStore.getState().setActivePage(page); });
+  if (readyTestId !== undefined) await screen.findByTestId(readyTestId);
+  await flush();
+};
 
 /** Each screen of the app and how to reach it from a fresh shell. */
 const SCREENS: readonly (readonly [string, () => Promise<void>])[] = [
-  ['Home', go('home')],
-  ['Flows directory', go('flows')],
-  ['Dedicated flow editor', async () => { await go('flows')(); fireEvent.click(screen.getByTestId('flows-create-new')); await flush(); }],
-  ['Session workspace', async () => { act(() => { useSessionStore.getState().setSessions([SESSION]); useNavigationStore.getState().openSession(SESSION.id); }); await flush(); }],
+  ['Home', go('home', 'home-overview-page')],
+  ['Flows directory', go('flows', 'flows-overview-page')],
+  ['Dedicated flow editor', async () => { await go('flows', 'flows-overview-page')(); fireEvent.click(await screen.findByTestId('flows-create-new')); await screen.findByTestId('dedicated-flow-graph-view'); await flush(); }],
+  ['Session workspace', async () => { act(() => { useSessionStore.getState().setSessions([SESSION]); useNavigationStore.getState().openSession(SESSION.id); }); await screen.findByTestId('session-workspace'); await flush(); }],
   // The project workspace's tabs are one screen: each is checked on its own.
   ...PROJECT_WORKSPACE_TABS.map((tab) => [`Project workspace (${tab})`, async (): Promise<void> => {
     act(() => { useProjectStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id, activeTab: tab }); useNavigationStore.getState().setActivePage('home'); });
+    const view = await screen.findByTestId('project-workspace-view');
     await flush();
-    expect(screen.getByTestId('project-workspace-view').getAttribute('data-active-tab')).toBe(tab);
+    expect(view.getAttribute('data-active-tab')).toBe(tab);
   }] as const),
-  ['Watch', go('watch')],
-  ['Agents', go('agents')],
-  ['Library', go('library')],
-  ['Search', go('search')],
-  ['Plans', go('plans')],
-  ['Glossary', go('glossary')],
-  ['Settings', go('settings')],
-  ['Compare sessions', go('compare')],
+  ['Watch', go('watch', 'page-watch')],
+  ['Agents', go('agents', 'agents-tab')],
+  ['Library', go('library', 'page-library')],
+  ['Search', go('search', 'page-search')],
+  ['Plans', go('plans', 'page-plans')],
+  ['Glossary', go('glossary', 'page-glossary')],
+  ['Settings', go('settings', 'page-settings')],
+  ['Compare sessions', go('compare', 'page-compare')],
 ];
 
 beforeEach(() => {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -43,7 +43,9 @@ import {
   useI18n,
   useThemeSlot,
 } from '@prometheon/ui';
-import { PictureRequestDialog } from '../session/PictureRequestDialog';
+const LazyPictureRequestDialog = lazy(() =>
+  import('../session/PictureRequestDialog').then((mod) => ({ default: mod.PictureRequestDialog })),
+);
 import type { ActivityCalendarClient } from './ActivityCalendarSection';
 import { resolveApiBaseUrl } from '../origin';
 import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
@@ -259,17 +261,19 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           onHandInPicture={handInPicture}
         />
         {wantedPicture !== null ? (
-          <PictureRequestDialog
-            request={wantedPicture.request}
-            client={pictureClient}
-            assetUrl={(hash) => `${resolveApiBaseUrl().replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`}
-            onFulfilled={(done) => {
-              usePictureRequestStore.getState().receive(done);
-              useAttentionStore.getState().dropItem(wantedPicture.rowId);
-              setWantedPicture(null);
-            }}
-            onClose={() => { setWantedPicture(null); }}
-          />
+          <Suspense fallback={null}>
+            <LazyPictureRequestDialog
+              request={wantedPicture.request}
+              client={pictureClient}
+              assetUrl={(hash) => `${resolveApiBaseUrl().replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`}
+              onFulfilled={(done) => {
+                usePictureRequestStore.getState().receive(done);
+                useAttentionStore.getState().dropItem(wantedPicture.rowId);
+                setWantedPicture(null);
+              }}
+              onClose={() => { setWantedPicture(null); }}
+            />
+          </Suspense>
         ) : null}
         <RunningNowSection sessions={sessions} agents={agents} agentsClient={agentsClient} onOpenSession={onOpenSession} />
 

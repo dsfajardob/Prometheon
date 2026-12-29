@@ -5,8 +5,8 @@ import { instantiateTemplateWithFallback, useFlowGraphStore, useNavigationStore 
 import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
 import { Button, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
-import { FlowRunFacts } from '../flows/FlowsOverviewPage';
-import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
+import { FlowRunFacts } from '../flows/FlowRunFacts';
+import type { FlowsStartWith } from '../flows/FlowRunFacts';
 import type { DefinitionUpdatesView } from '../flows/useDefinitionUpdates';
 
 export interface FlowsSectionProps {

@@ -12,6 +12,7 @@ import {
 import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { Icon, StatusIndicator, part, useI18n } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
+import { preloadProjectWorkspace, preloadSessionWorkspace } from '../../lazyRoutes';
 import { resolveApiBaseUrl } from '../../origin';
 import { FolderUnavailableNote } from '../../workspace/FolderUnavailableNote';
 import { getPrimaryFolder, sortProjectsByRecency } from '../../workspace/shared';
@@ -74,6 +75,8 @@ export function ProjectRowDetail(props: {
             key={session.id} type="button"
             {...part('row')}
             data-testid={`sidebar-session-${session.id}`}
+            onPointerEnter={preloadSessionWorkspace}
+            onFocus={preloadSessionWorkspace}
             onClick={(): void => { useNavigationStore.getState().openSession(session.id); }} className={ROW_LINK}
           >
             <StatusIndicator shape={SESSION_SHAPE[session.status]} testId={`sidebar-session-status-${session.id}`} />
@@ -91,6 +94,8 @@ export function ProjectRowDetail(props: {
           type="button"
           {...part('row')}
           data-testid={`sidebar-project-show-all-${project.id}`} className={`${ROW_LINK} text-primary`}
+          onPointerEnter={preloadProjectWorkspace}
+          onFocus={preloadProjectWorkspace}
           onClick={(): void => { useProjectStore.getState().setActiveTab('sessions'); onOpenProject(project.id); }}
         >
           {t('shell.sidebar.showAll', { count: total })}

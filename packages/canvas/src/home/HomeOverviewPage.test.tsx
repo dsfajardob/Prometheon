@@ -525,7 +525,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
 
     // Library shows empty-by-default library page without Parallel Fan-Out or Bounded Loop
     fireEvent.click(screen.getByTestId('nav-item-library'));
-    expect(screen.getByTestId('page-library')).toBeTruthy();
+    expect(await screen.findByTestId('page-library')).toBeTruthy();
     expect(screen.getByTestId('library-empty-state')).toBeTruthy();
     expect(screen.getByTestId('library-install-open')).toBeTruthy();
     expect(screen.queryByText('Parallel Fan-Out')).toBeNull();
@@ -583,8 +583,8 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     // Switching to Usage and clicking Open in the dashboard navigates to DashboardPage
     fireEvent.click(within(tabsBar).getByTestId('session-tab-usage'));
     fireEvent.click(await screen.findByText('Open in the dashboard'));
-    expect(screen.getByTestId('page-dashboard')).toBeTruthy();
-    expect(screen.getByText('Usage by session')).toBeTruthy();
+    expect(await screen.findByTestId('page-dashboard')).toBeTruthy();
+    expect(await screen.findByText('Usage by session')).toBeTruthy();
   });
 
   it('shows unavailable projects as Folder unavailable in project lists and disables Run in FlowsTab without deleting anything', () => {

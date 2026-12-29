@@ -9,6 +9,7 @@ import {
   useProjectStore,
 } from '@prometheon/domain';
 import { Icon, part, useI18n } from '@prometheon/ui';
+import { preloadAgentsPage, preloadFlowGraph } from '../../lazyRoutes';
 import type { NavSectionProps } from './navPageMeta';
 import { PinToggle } from './NavProjects';
 
@@ -51,6 +52,8 @@ export function NavAgentLibrary(props: NavAgentLibraryProps): ReactElement | nul
       type="button"
       {...part('nav-item', { variant: 'sidebar', state: { current: activePage === 'agents' } })}
       data-testid="sidebar-global-agent-library"
+      onPointerEnter={preloadAgentsPage}
+      onFocus={preloadAgentsPage}
       onClick={handleOpenGlobalAgentLibrary}
       className={
         activePage === 'agents'
@@ -101,6 +104,8 @@ export function NavFlows(props: NavFlowsProps): ReactElement | null {
             type="button"
             {...part('nav-item', { variant: 'sidebar', state: { current: activePage === 'flows' && flow.id === activeFlowId } })}
             data-testid={`sidebar-flow-${flow.id}`}
+            onPointerEnter={preloadFlowGraph}
+            onFocus={preloadFlowGraph}
             onClick={(): void => {
               onSelectFlow(flow.id);
             }}

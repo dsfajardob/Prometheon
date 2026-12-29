@@ -16,7 +16,7 @@ import { Button, FIELD_CLASS, SectionHeading, SettingRow, part, useI18n } from '
 import { YoloSwitchesPopover } from '../session/YoloSwitchesPopover';
 import { BuilderKeysSettings } from './BuilderKeysSettings';
 import { defaultCliOptionsIn, defaultCliStatusText } from './defaultCliWords';
-import { SettingsClientsContext } from './SettingsPage';
+import { SettingsClientsContext } from './settingsClientsContext';
 
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const TONE_CLASS = { muted: 'text-muted-foreground', warning: 'text-status-warning', error: 'text-status-error' } as const;
