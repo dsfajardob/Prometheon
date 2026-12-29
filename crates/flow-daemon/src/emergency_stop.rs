@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::Notify,
+    sync::{Notify, OwnedRwLockReadGuard, RwLock},
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
@@ -53,6 +53,20 @@ const CLI_STEP: Duration = Duration::from_secs(2);
 /// keeps that state alive.
 type HookFactory = Arc<dyn Fn(&AppState) -> Arc<dyn EmergencyStopHook> + Send + Sync>;
 
+/// Guards an in-flight run or session-driver registration against a concurrent emergency stop.
+///
+/// While held, [`EmergencyStopCoordinator::stop`] waits at its launch barrier before snapshotting
+/// active runs and sessions so a launch that already passed the check is never missed.
+pub struct LaunchGuard {
+    _guard: OwnedRwLockReadGuard<()>,
+}
+
+/// Blocks new runs, session drivers, and loose CLIs for as long as it is held (used by both
+/// [`EmergencyStopCoordinator::stop`] and daemon shutdown).
+pub(crate) struct LaunchBlockGuard {
+    _stopping: Stopping,
+}
+
 /// The registered parts the stop halts, the CLIs that run outside any run, and the app-wide
 /// hold on triggers.
 #[derive(Default)]
@@ -60,6 +74,8 @@ pub struct EmergencyStopCoordinator {
     hooks: Mutex<Vec<HookFactory>>,
     triggers_suspended: AtomicBool,
     loose_clis: Arc<LooseClis>,
+    /// Synchronizes new run/driver registration against [`Self::stop`]'s hook snapshot.
+    launch_gate: Arc<RwLock<()>>,
 }
 
 impl EmergencyStopCoordinator {
@@ -75,6 +91,31 @@ impl EmergencyStopCoordinator {
     /// cancel handle here, so the stop ends it.
     pub fn loose_clis(&self) -> Arc<LooseClis> {
         Arc::clone(&self.loose_clis)
+    }
+
+    /// Whether an emergency stop or daemon shutdown launch block is currently active.
+    #[must_use]
+    pub fn is_stopping(&self) -> bool {
+        self.loose_clis.is_stopping()
+    }
+
+    /// Enters the short critical section where a new run or session driver registers itself.
+    /// Returns `None` while an emergency stop or shutdown launch block is active.
+    #[must_use]
+    pub fn try_enter_launch(&self) -> Option<LaunchGuard> {
+        let guard = Arc::clone(&self.launch_gate).try_read_owned().ok()?;
+        if self.is_stopping() {
+            return None;
+        }
+        Some(LaunchGuard { _guard: guard })
+    }
+
+    /// Blocks new launches (runs, session drivers, and loose CLIs) until the returned guard drops.
+    #[must_use]
+    pub(crate) fn block_launches(&self) -> LaunchBlockGuard {
+        LaunchBlockGuard {
+            _stopping: self.loose_clis.stopping(),
+        }
     }
 
     /// Whether triggers are held back since the last emergency stop.
@@ -139,7 +180,7 @@ impl EmergencyStopCoordinator {
     /// so a restart keeps it. No CLI outside a run starts until the stop answers.
     pub async fn stop(&self, state: &AppState) -> EmergencyStopReport {
         let started = Instant::now();
-        let _stopping = self.loose_clis.stopping();
+        let _stopping = self.block_launches();
         // Held at once, before waiting on a settings writer; set again under the lock, so a
         // resume that held the lock meanwhile cannot let triggers go.
         self.triggers_suspended.store(true, Ordering::SeqCst);
@@ -160,6 +201,10 @@ impl EmergencyStopCoordinator {
             }
         }
         drop(writing);
+        // Barrier: wait for any in-flight run/driver registration that already passed
+        // `try_enter_launch` before hooks snapshot active runs and sessions. Any launch arriving
+        // after `_stopping` was set is refused by `is_stopping()` even after this barrier drops.
+        drop(self.launch_gate.write().await);
         let deadline = started + STOP_DEADLINE;
         let hooks = crate::lock::lock_mutex(&self.hooks).clone();
         // Each hook runs in its own task, so one past the deadline keeps stopping on its own.
@@ -592,6 +637,44 @@ mod tests {
             clis.start().is_some(),
             "a CLI is refused after the stop answered"
         );
+    }
+
+    #[tokio::test]
+    async fn launch_gate_blocks_new_launches_and_waits_for_inflight_registration() {
+        let coordinator = Arc::new(EmergencyStopCoordinator::default());
+        assert!(!coordinator.is_stopping());
+
+        let inflight = coordinator.try_enter_launch();
+        assert!(inflight.is_some());
+
+        let block = coordinator.block_launches();
+        assert!(coordinator.is_stopping());
+        assert!(
+            coordinator.try_enter_launch().is_none(),
+            "new launches must be refused once stop starts"
+        );
+
+        let barrier_coord = Arc::clone(&coordinator);
+        let mut barrier = tokio::spawn(async move {
+            drop(barrier_coord.launch_gate.write().await);
+        });
+        assert!(
+            timeout(Duration::from_millis(40), &mut barrier)
+                .await
+                .is_err(),
+            "stop barrier must wait for in-flight LaunchGuard to drop"
+        );
+
+        drop(inflight);
+        assert!(
+            timeout(Duration::from_secs(2), barrier).await.is_ok(),
+            "stop barrier must complete once in-flight LaunchGuard drops"
+        );
+
+        // Still refused while `_stopping` holds the launch block.
+        assert!(coordinator.try_enter_launch().is_none());
+        drop(block);
+        assert!(coordinator.try_enter_launch().is_some());
     }
 
     #[test]

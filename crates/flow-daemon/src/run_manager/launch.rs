@@ -1778,6 +1778,17 @@ impl RunManager {
         Ok((coordinator, checkpoint, kept))
     }
 
+    /// Returns the emergency-stop coordinator wired into this manager's limit-hold scheduler.
+    #[must_use]
+    pub(crate) fn emergency_stop(
+        &self,
+    ) -> Option<&Arc<crate::emergency_stop::EmergencyStopCoordinator>> {
+        self.invocation_runner
+            .holds
+            .as_ref()
+            .and_then(crate::limit_holds::LimitHoldScheduler::emergency_stop)
+    }
+
     async fn start_launch(
         &self,
         launch: RunLaunch,
@@ -1791,6 +1802,12 @@ impl RunManager {
         crate::disclaimer::require_accepted_in(data_dir)
             .await
             .map_err(StartRunError::Spec002)?;
+        if self.emergency_stop().is_some_and(|es| es.is_stopping()) {
+            return Err(StartRunError::Spec002(Spec002ApiError::conflict(
+                "An emergency stop is under way; nothing new starts",
+                Vec::new(),
+            )));
+        }
 
         let workspace = resolve_launch_workspace(&launch, data_dir).await?;
         let mut bound = Box::pin(self.bind_launch_flow(
@@ -1831,6 +1848,13 @@ impl RunManager {
                 .map_err(|err| DaemonError::Database(err.to_string()))?;
         }
 
+        if self.emergency_stop().is_some_and(|es| es.is_stopping()) {
+            return Err(StartRunError::Spec002(Spec002ApiError::conflict(
+                "An emergency stop is under way; nothing new starts",
+                Vec::new(),
+            )));
+        }
+
         runtime
             .db
             .insert_run(
@@ -1858,6 +1882,26 @@ impl RunManager {
         };
 
         {
+            let Some(_launch_guard) = self
+                .emergency_stop()
+                .map_or(Some(None), |es| es.try_enter_launch().map(Some))
+            else {
+                let _ = runtime
+                    .db
+                    .update_run_terminal(
+                        &run_id,
+                        RunStatus::Cancelled,
+                        now_unix_ms(),
+                        flow_contracts::TokenUsage::default(),
+                        Some("Cancelled by emergency stop before starting"),
+                        None,
+                    )
+                    .await;
+                return Err(StartRunError::Spec002(Spec002ApiError::conflict(
+                    "An emergency stop is under way; nothing new starts",
+                    Vec::new(),
+                )));
+            };
             let mut reg = self.registry.write().await;
             // Checked under the lock that shutdown reads the runs with: a run is either
             // registered before shutdown looks (and cancelled with the rest) or refused. Its

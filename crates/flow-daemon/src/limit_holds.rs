@@ -31,6 +31,8 @@ use crate::{
 
 /// How long one probe may run.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an interrupted probe is allowed to finish process-tree teardown after cancel.
+const PROBE_CANCEL_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeResult {
@@ -148,8 +150,15 @@ impl LimitProbe for AdapterProbe {
         // The log is not read: the adapter writes it to the run folder and ignores a closed channel.
         let (log_tx, _) = mpsc::channel(1);
         let cancel = cli.token();
-        let exec = self.adapter.execute(req, log_tx, cancel.clone());
-        let outcome = tokio::time::timeout(PROBE_TIMEOUT, exec).await;
+        let outcome = run_adapter_probe_with_timeout(
+            self.adapter.as_ref(),
+            req,
+            log_tx,
+            &cancel,
+            PROBE_TIMEOUT,
+            PROBE_CANCEL_GRACE,
+        )
+        .await;
         cancel.cancel();
         drop(cli);
         if let Err(err) = tokio::fs::remove_dir_all(&dir).await {
@@ -163,7 +172,29 @@ impl LimitProbe for AdapterProbe {
             })) => ProbeResult::Held {
                 reset_at_utc_ms: reset_unix_ms.and_then(|r| i64::try_from(r).ok()),
             },
-            Ok(Ok(_) | Err(_)) | Err(_) => held,
+            Ok(Ok(_) | Err(_)) | Err(()) => held,
+        }
+    }
+}
+
+/// Runs one adapter probe with a timeout that cancels the adapter's token and awaits clean
+/// process-tree teardown before dropping the future.
+async fn run_adapter_probe_with_timeout(
+    adapter: &dyn HarnessAdapter,
+    req: HarnessRequest,
+    log_tx: mpsc::Sender<RawLogChunk>,
+    cancel: &CancellationToken,
+    timeout: Duration,
+    cancel_grace: Duration,
+) -> Result<ContractResult<HarnessOutcome>, ()> {
+    let exec = adapter.execute(req, log_tx, cancel.clone());
+    tokio::pin!(exec);
+    tokio::select! {
+        res = &mut exec => Ok(res),
+        () = tokio::time::sleep(timeout) => {
+            cancel.cancel();
+            let _ = tokio::time::timeout(cancel_grace, &mut exec).await;
+            Err(())
         }
     }
 }
@@ -184,7 +215,10 @@ struct Waiter {
 
 #[derive(Default)]
 struct State {
+    shutting_down: bool,
+    next_probe_id: u64,
     timers: HashMap<HarnessId, (i64, AbortHandle)>,
+    active_probes: HashMap<u64, AbortHandle>,
     probing: HashSet<HarnessId>,
     /// CLIs whose automatic probe came due while the emergency stop held triggers back; each is
     /// probed when the person turns triggers on again.
@@ -192,6 +226,34 @@ struct State {
     waiters: HashMap<String, Waiter>,
     affected: Agents,
     moved: Agents,
+}
+
+/// Ensures `probing` releases `harness` even if a probe panics or its task is aborted.
+struct ProbingGuard {
+    state: Arc<Mutex<State>>,
+    harness: HarnessId,
+}
+
+impl Drop for ProbingGuard {
+    fn drop(&mut self) {
+        crate::lock::lock_mutex(&self.state)
+            .probing
+            .remove(&self.harness);
+    }
+}
+
+/// Removes a finished, panicked, or aborted probe's abort handle from `active_probes`.
+struct ActiveProbeGuard {
+    state: Arc<Mutex<State>>,
+    probe_id: u64,
+}
+
+impl Drop for ActiveProbeGuard {
+    fn drop(&mut self) {
+        crate::lock::lock_mutex(&self.state)
+            .active_probes
+            .remove(&self.probe_id);
+    }
 }
 
 type Agents = HashMap<HarnessId, Vec<AgentId>>;
@@ -341,6 +403,12 @@ impl LimitHoldScheduler {
         }
     }
 
+    /// Returns the attached emergency-stop coordinator, when configured.
+    #[must_use]
+    pub(crate) fn emergency_stop(&self) -> Option<&Arc<EmergencyStopCoordinator>> {
+        self.emergency_stop.as_ref()
+    }
+
     /// Wakes `attention` whenever a hold or its waiting runs change.
     #[must_use]
     pub fn with_attention(self, attention: Arc<AttentionWatch>) -> Self {
@@ -407,17 +475,30 @@ impl LimitHoldScheduler {
         }
     }
 
-    /// Stops every pending probe (daemon shutdown).
+    /// Stops every pending and active probe (daemon shutdown).
     pub fn shutdown(&self) {
-        self.lock()
-            .timers
-            .drain()
-            .for_each(|(_, (_, timer))| timer.abort());
+        let (timers, probes): (Vec<AbortHandle>, Vec<AbortHandle>) = {
+            let mut state = self.lock();
+            state.shutting_down = true;
+            let timers = state.timers.drain().map(|(_, (_, timer))| timer).collect();
+            let probes = state
+                .active_probes
+                .drain()
+                .map(|(_, handle)| handle)
+                .collect();
+            (timers, probes)
+        };
+        for handle in timers.into_iter().chain(probes) {
+            handle.abort();
+        }
     }
 
     /// Keeps one probe of `harness` pending, at `at` unless an earlier one is already set.
     fn schedule(&self, harness: &HarnessId, at: i64) {
         let mut state = self.lock();
+        if state.shutting_down {
+            return;
+        }
         let pending = state.timers.get(harness);
         if pending.is_some_and(|(t, timer)| *t <= at && !timer.is_finished()) {
             return;
@@ -428,6 +509,9 @@ impl LimitHoldScheduler {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             let mut state = me.lock();
             state.timers.remove(&id);
+            if state.shutting_down {
+                return;
+            }
             // Held back with triggers: it waits, with no CLI started, for them to be turned on.
             if me.held_back() {
                 state.parked.insert(id);
@@ -511,8 +595,32 @@ impl LimitHoldScheduler {
     /// Runs the probe in its own task, so a dropped request or an aborted timer cannot cut it
     /// halfway and leave its CLI marked as probing.
     fn spawn_probe(&self, harness: &HarnessId) -> tokio::task::JoinHandle<()> {
+        let probe_id = {
+            let mut state = self.lock();
+            if state.shutting_down {
+                return tokio::spawn(async {});
+            }
+            let id = state.next_probe_id;
+            state.next_probe_id = state.next_probe_id.wrapping_add(1);
+            id
+        };
         let (me, id) = (self.clone(), harness.clone());
-        tokio::spawn(async move { me.probe_now(&id).await })
+        let task = tokio::spawn(async move {
+            let _active_guard = ActiveProbeGuard {
+                state: Arc::clone(&me.state),
+                probe_id,
+            };
+            me.probe_now(&id).await;
+        });
+        let abort_handle = task.abort_handle();
+        let mut state = self.lock();
+        if state.shutting_down {
+            drop(state);
+            abort_handle.abort();
+        } else if !task.is_finished() {
+            state.active_probes.insert(probe_id, abort_handle);
+        }
+        task
     }
 
     /// The one probe of a held CLI: clears its holds and wakes its waiters, or backs them off.
@@ -520,6 +628,10 @@ impl LimitHoldScheduler {
         if !self.lock().probing.insert(harness.clone()) {
             return;
         }
+        let probing_guard = ProbingGuard {
+            state: Arc::clone(&self.state),
+            harness: harness.clone(),
+        };
         let rows = self.rows(Some(harness)).await;
         let result = match rows.first() {
             Some(row) => {
@@ -564,7 +676,7 @@ impl LimitHoldScheduler {
             }
         }
         drop(gate);
-        self.lock().probing.remove(harness);
+        drop(probing_guard);
         match (result, next) {
             (ProbeResult::Clear, _) => self.clear(harness),
             (ProbeResult::Held { .. }, Some(at)) => self.schedule(harness, at),
@@ -696,5 +808,187 @@ async fn emit_limit_cleared(store: &WorkspaceStore, harness_id: HarnessId) {
         let _ = events
             .append(NewEvent::session(SessionId::new(id), None, ev.clone()))
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    struct PanicOnceProbe {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl LimitProbe for PanicOnceProbe {
+        async fn probe(&self, _harness_id: &HarnessId, _paths: &WorkspacePaths) -> ProbeResult {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            assert!(n != 0, "simulated probe panic");
+            ProbeResult::Clear
+        }
+    }
+
+    struct BlockingProbe {
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl LimitProbe for BlockingProbe {
+        async fn probe(&self, _harness_id: &HarnessId, _paths: &WorkspacePaths) -> ProbeResult {
+            self.entered.notify_waiters();
+            std::future::pending::<ProbeResult>().await
+        }
+    }
+
+    struct CancelObservingAdapter {
+        cleaned_up: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl HarnessAdapter for CancelObservingAdapter {
+        async fn execute(
+            &self,
+            _req: HarnessRequest,
+            _log_tx: mpsc::Sender<RawLogChunk>,
+            cancel: CancellationToken,
+        ) -> ContractResult<HarnessOutcome> {
+            cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            self.cleaned_up.store(true, Ordering::SeqCst);
+            Err(ContractError::Cancelled)
+        }
+    }
+
+    #[tokio::test]
+    async fn panicking_probe_releases_probing_guard_for_subsequent_tries() -> TestResult {
+        let (data, ws) = (TempDir::new()?, TempDir::new()?);
+        let db = DaemonDb::connect(data.path()).await?;
+        db.ensure_workspace_registered(ws.path()).await?;
+        let workspaces = Arc::new(WorkspaceStores::with_data_dir(data.path().to_path_buf()));
+        let store = workspaces.open(ws.path()).await?;
+        let probe = Arc::new(PanicOnceProbe {
+            calls: AtomicUsize::new(0),
+        });
+        let scheduler = LimitHoldScheduler::new(
+            db,
+            Arc::clone(&workspaces),
+            Arc::clone(&probe) as Arc<dyn LimitProbe>,
+        );
+        let harness = HarnessId::new("Hermes");
+        let agent = AgentId::new("agt_1");
+
+        scheduler
+            .record_hit(
+                &store,
+                &agent,
+                &harness,
+                LimitWhy::Quota,
+                now_utc_ms(),
+                None,
+            )
+            .await;
+        scheduler.try_now(&harness).await;
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert!(!scheduler.lock().probing.contains(&harness));
+
+        scheduler.try_now(&harness).await;
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+        assert!(scheduler.list().await.is_empty());
+        scheduler.shutdown();
+        workspaces.close_all().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_aborts_active_probe_tasks_and_clears_probing_state() -> TestResult {
+        let (data, ws) = (TempDir::new()?, TempDir::new()?);
+        let db = DaemonDb::connect(data.path()).await?;
+        db.ensure_workspace_registered(ws.path()).await?;
+        let workspaces = Arc::new(WorkspaceStores::with_data_dir(data.path().to_path_buf()));
+        let store = workspaces.open(ws.path()).await?;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let probe = Arc::new(BlockingProbe {
+            entered: Arc::clone(&entered),
+        });
+        let scheduler = LimitHoldScheduler::new(db, Arc::clone(&workspaces), probe);
+        let harness = HarnessId::new("Hermes");
+        let agent = AgentId::new("agt_2");
+
+        scheduler
+            .record_hit(
+                &store,
+                &agent,
+                &harness,
+                LimitWhy::Quota,
+                now_utc_ms(),
+                None,
+            )
+            .await;
+        let waiting_enter = entered.notified();
+        tokio::pin!(waiting_enter);
+        waiting_enter.as_mut().enable();
+        let probe_handle = scheduler.spawn_probe(&harness);
+        tokio::time::timeout(Duration::from_secs(2), waiting_enter).await?;
+
+        scheduler.shutdown();
+        let join = tokio::time::timeout(Duration::from_secs(2), probe_handle).await?;
+        assert!(
+            join.is_err(),
+            "active probe task should be aborted on shutdown"
+        );
+        assert!(!scheduler.lock().probing.contains(&harness));
+        assert!(scheduler.lock().active_probes.is_empty());
+        workspaces.close_all().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adapter_probe_timeout_cancels_token_and_awaits_clean_teardown() {
+        let cleaned_up = Arc::new(AtomicBool::new(false));
+        let adapter = CancelObservingAdapter {
+            cleaned_up: Arc::clone(&cleaned_up),
+        };
+        let req = HarnessRequest {
+            run_id: RunId::new("probe_timeout_test"),
+            node_id: NodeId::new("Hermes"),
+            iteration: 1,
+            harness_id: Some(HarnessId::new("Hermes")),
+            command_line: HarnessCommandLine {
+                program: "stub".to_owned(),
+                args: Vec::new(),
+                stdin: None,
+                env: EnvChanges::default(),
+                scratch_files: Vec::new(),
+            },
+            output_globs: Vec::new(),
+            workdir: PathBuf::from("."),
+            scratch_dir: PathBuf::from("."),
+            log_file: PathBuf::from("probe.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let (log_tx, _) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let res = run_adapter_probe_with_timeout(
+            &adapter,
+            req,
+            log_tx,
+            &cancel,
+            Duration::from_millis(20),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(cancel.is_cancelled());
+        assert!(
+            cleaned_up.load(Ordering::SeqCst),
+            "adapter teardown must complete after cancel before dropping future"
+        );
     }
 }

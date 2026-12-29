@@ -287,6 +287,8 @@ pub struct RunningDaemon {
     preview_reaper_stop: CancellationToken,
     /// The watch over "Needs you" ([`attention_watch::spawn`]); it stops with the server.
     attention_task: JoinHandle<()>,
+    /// Wakes parked sessions when a plan-limit hold clears; stopped on `shutdown_token`.
+    limit_cleared_task: JoinHandle<()>,
     /// Starts the child sessions of flow steps; the run manager holds it only weakly.
     _subflows: Arc<subflow_driver::SubFlowDriver>,
     db_lock: StateDbLock,
@@ -352,6 +354,11 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
+        // Block new runs, session drivers, and loose CLIs first so nothing new starts while
+        // the server and background subsystems wind down.
+        let _stop_launches = self.state.emergency_stop.block_launches();
+        self.shutdown_token.cancel();
+
         // The pass over older stores ends after the workspace it is upgrading.
         self.store_upgrade_stop.cancel();
         if let Err(err) = self.store_upgrade_boot.await {
@@ -377,15 +384,30 @@ impl RunningDaemon {
         }
         self.preview_reaper_stop.cancel();
         let _ = self.preview_reaper_task.await;
+        if let Err(err) = self.limit_cleared_task.await {
+            tracing::warn!(error = %err, "limit-cleared wake task panicked or was aborted");
+        }
+
+        // Prevent new session drivers or timers before cancelling in-flight work.
+        self.state.session_drivers.begin_shutdown();
         self.state.previews.stop_all().await;
         // A plugin's running batch ends `app_stopped` before its run is cut.
         plugin_run_batches::shutdown(&self.state.plugin_host).await;
+        // Cancel loose CLIs (Builder turns, limit probes, code test-runs) cleanly before
+        // aborting any lingering limit-hold probe tasks.
+        let loose_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let _ = self
+            .state
+            .emergency_stop
+            .loose_clis()
+            .stop_all(loose_deadline)
+            .await;
+        self.state.limit_holds.shutdown();
         self.state.run_manager.cancel_all_active().await;
+        self.state.session_drivers.shutdown().await;
         // The chat replies in flight are cut and awaited, notes stored, before the stores close.
         self.state.run_manager.coordinator_runs().shutdown().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
-        self.state.limit_holds.shutdown();
-        self.shutdown_token.cancel();
 
         match self.server_handle.await {
             Ok(Ok(())) => {}
@@ -735,7 +757,7 @@ async fn start_daemon_inner(
     let session_drivers = session_driver::SessionDrivers::with_platform(Arc::new(hub));
     let (mut cleared, drivers) = (limit_holds.cleared(), session_drivers.clone());
     let stop = shutdown_token.clone();
-    tokio::spawn(async move {
+    let limit_cleared_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 changed = cleared.changed() => match changed {
@@ -940,6 +962,7 @@ async fn start_daemon_inner(
         preview_reaper_task,
         preview_reaper_stop,
         attention_task,
+        limit_cleared_task,
         _subflows: subflows,
         db_lock,
     })

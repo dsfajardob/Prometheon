@@ -40,7 +40,81 @@ use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command, task::JoinHan
 
 const MAX_STREAM: usize = 1024 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_GIT_STDOUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_GIT_STDERR_BYTES: usize = 1024 * 1024;
 const RUNTIME_ENV: [&str; 5] = ["PATH", "HOME", "TMPDIR", "USERPROFILE", "SYSTEMROOT"];
+
+/// Aborts a spawned helper task if the owning future is dropped/cancelled early.
+struct AbortOnDrop<T>(Option<JoinHandle<T>>);
+
+impl<T> AbortOnDrop<T> {
+    const fn new(handle: JoinHandle<T>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn take(&mut self) -> Option<JoinHandle<T>> {
+        self.0.take()
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Incremental UTF-8 decoder holding trailing incomplete multi-byte sequences (1..=3 bytes)
+/// across pipe chunk boundaries so valid multi-byte characters never turn into `U+FFFD`.
+#[derive(Default)]
+struct Utf8ChunkDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8ChunkDecoder {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        if bytes.is_empty() {
+            return String::new();
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    break;
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0
+                        && let Ok(prefix) = std::str::from_utf8(&self.pending[..valid_up_to])
+                    {
+                        out.push_str(prefix);
+                    }
+                    if let Some(bad_len) = err.error_len() {
+                        out.push('\u{FFFD}');
+                        self.pending.drain(..valid_up_to + bad_len);
+                    } else {
+                        self.pending.drain(..valid_up_to);
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let tail = std::mem::take(&mut self.pending);
+        String::from_utf8_lossy(&tail).into_owned()
+    }
+}
 const GIT_ENV: [&str; 6] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -583,15 +657,15 @@ impl CodeExecutor {
         let mut guard = ProcessTreeGuard::attach(&child)
             .map_err(|e| ContractError::Harness(format!("guard: {e}")))?;
         let stdin_task = child.stdin.take().map(|mut p| {
-            tokio::spawn(async move {
+            AbortOnDrop::new(tokio::spawn(async move {
                 let _ = p.write_all(&stdin_bytes).await;
                 let _ = p.shutdown().await;
-            })
+            }))
         });
         let out_t = child
             .stdout
             .take()
-            .map(|r| tokio::spawn(drain_stream(r, None)));
+            .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r, None))));
         let live = (
             req.run_id.clone(),
             req.node.id.clone(),
@@ -600,7 +674,7 @@ impl CodeExecutor {
         let err_t = child
             .stderr
             .take()
-            .map(|r| tokio::spawn(drain_stream(r, Some(live))));
+            .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r, Some(live)))));
 
         let (code, timed_out, cancelled, wait_err) = tokio::select! {
             biased;
@@ -611,20 +685,18 @@ impl CodeExecutor {
                 Err(_) => (None, true, false, None),
             },
         };
-        if let Some(t) = stdin_task {
+        if let Some(mut guard_task) = stdin_task
+            && let Some(t) = guard_task.take()
+        {
             t.abort();
             let _ = t.await;
         }
         if timed_out || cancelled || wait_err.is_some() {
             terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
         }
-        let ((out_b, oc), (err_b, ec)) = tokio::join!(drain_reader(out_t), drain_reader(err_t));
+        let ((out_b, _oc), (err_b, _ec)) = tokio::join!(drain_reader(out_t), drain_reader(err_t));
         if !timed_out && !cancelled && wait_err.is_none() {
-            if oc || ec {
-                terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
-            } else {
-                guard.disarm();
-            }
+            terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
         }
         Ok((
             code,
@@ -737,20 +809,24 @@ fn build_cmd(
 async fn emit_stderr_chunk(
     out: &mut Vec<u8>,
     chunk: &[u8],
+    decoder: &mut Utf8ChunkDecoder,
     live: Option<&(RunId, NodeId, Arc<dyn RunEventSink>)>,
 ) {
     if let Some(k) = chunk.get(..chunk.len().min(MAX_STREAM.saturating_sub(out.len()))) {
         out.extend_from_slice(k);
     }
     if let Some((run_id, node_id, sink)) = live {
-        sink.emit(RunEvent::NodeLogChunk {
-            run_id: run_id.clone(),
-            node_id: node_id.clone(),
-            stream: LogStream::Stderr,
-            text: String::from_utf8_lossy(chunk).into_owned(),
-            timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
-        })
-        .await;
+        let text = decoder.push(chunk);
+        if !text.is_empty() {
+            sink.emit(RunEvent::NodeLogChunk {
+                run_id: run_id.clone(),
+                node_id: node_id.clone(),
+                stream: LogStream::Stderr,
+                text,
+                timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
+            })
+            .await;
+        }
     }
 }
 
@@ -760,6 +836,7 @@ async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
 ) -> Vec<u8> {
     let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
     let mut mask = live.is_some().then(flow_engine::MaskedStream::default);
+    let mut decoder = Utf8ChunkDecoder::default();
     while let Ok(n) = reader.read(&mut buf).await {
         let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
             break;
@@ -767,7 +844,7 @@ async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
         if let Some(m) = &mut mask {
             let chunk = m.push(slice);
             if !chunk.is_empty() {
-                emit_stderr_chunk(&mut out, &chunk, live.as_ref()).await;
+                emit_stderr_chunk(&mut out, &chunk, &mut decoder, live.as_ref()).await;
             }
         } else if let Some(k) = slice.get(..slice.len().min(MAX_STREAM.saturating_sub(out.len()))) {
             out.extend_from_slice(k);
@@ -776,21 +853,53 @@ async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
     if let Some(mut m) = mask {
         let tail = m.finish();
         if !tail.is_empty() {
-            emit_stderr_chunk(&mut out, &tail, live.as_ref()).await;
+            emit_stderr_chunk(&mut out, &tail, &mut decoder, live.as_ref()).await;
+        }
+    }
+    let tail_text = decoder.finish();
+    if !tail_text.is_empty()
+        && let Some((run_id, node_id, sink)) = live.as_ref()
+    {
+        sink.emit(RunEvent::NodeLogChunk {
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            stream: LogStream::Stderr,
+            text: tail_text,
+            timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
+        })
+        .await;
+    }
+    out
+}
+
+async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    let (mut out, mut buf) = (Vec::new(), [0_u8; 8192]);
+    while let Ok(n) = reader.read(&mut buf).await {
+        let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
+            break;
+        };
+        if let Some(k) = slice.get(..slice.len().min(cap.saturating_sub(out.len()))) {
+            out.extend_from_slice(k);
         }
     }
     out
 }
 
-async fn drain_reader(task: Option<JoinHandle<Vec<u8>>>) -> (Vec<u8>, bool) {
+async fn drain_reader(task: Option<AbortOnDrop<Vec<u8>>>) -> (Vec<u8>, bool) {
     let Some(mut task) = task else {
         return (Vec::new(), false);
     };
-    if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, &mut task).await {
+    let Some(handle) = task.0.as_mut() else {
+        return (Vec::new(), false);
+    };
+    if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, handle).await {
+        task.0 = None;
         (res.unwrap_or_default(), false)
     } else {
-        task.abort();
-        let _ = task.await;
+        if let Some(handle) = task.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
         (Vec::new(), true)
     }
 }
@@ -834,11 +943,23 @@ async fn git_env<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
     args: I,
     envs: &[(&str, Option<&OsStr>)],
 ) -> ContractResult<Vec<u8>> {
+    git_env_with_timeout(cwd, args, envs, GIT_CMD_TIMEOUT).await
+}
+
+async fn git_env_with_timeout<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+    timeout: Duration,
+) -> ContractResult<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0");
     for key in GIT_ENV {
         cmd.env_remove(key);
@@ -849,18 +970,49 @@ async fn git_env<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
             None => cmd.env_remove(key),
         };
     }
-    let out = cmd
-        .output()
-        .await
+    configure_process_group(&mut cmd);
+    let mut child = cmd
+        .spawn()
         .map_err(|e| ContractError::Git(format!("spawn git: {e}")))?;
-    if !out.status.success() {
+    let mut guard = ProcessTreeGuard::attach(&child)
+        .map_err(|e| ContractError::Git(format!("attach git process guard: {e}")))?;
+    let out_task = child
+        .stdout
+        .take()
+        .map(|r| AbortOnDrop::new(tokio::spawn(drain_bounded(r, MAX_GIT_STDOUT_BYTES))));
+    let err_task = child
+        .stderr
+        .take()
+        .map(|r| AbortOnDrop::new(tokio::spawn(drain_bounded(r, MAX_GIT_STDERR_BYTES))));
+
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => {
+            terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
+            return Err(ContractError::Git(format!("wait git: {err}")));
+        }
+        Err(_) => {
+            terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
+            return Err(ContractError::Git(format!(
+                "git timed out after {}s",
+                timeout.as_secs()
+            )));
+        }
+    };
+    let ((stdout, oc), (stderr, ec)) = tokio::join!(drain_reader(out_task), drain_reader(err_task));
+    if oc || ec {
+        terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
+    } else {
+        guard.disarm();
+    }
+    if !status.success() {
         return Err(ContractError::Git(format!(
             "git failed ({:?}): {}",
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            status.code(),
+            String::from_utf8_lossy(&stderr).trim()
         )));
     }
-    Ok(out.stdout)
+    Ok(stdout)
 }
 
 async fn discard_git(worktree: &Path) -> ContractResult<()> {
@@ -1131,6 +1283,79 @@ mod tests {
             }
         }
         assert_eq!(joined, sealed);
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_chunk_decoder_reassembles_split_multibyte_chars_and_marks_invalid_bytes() {
+        let mut decoder = Utf8ChunkDecoder::default();
+        let sample = "héllo ─ 世界 🚀";
+        let mut out = String::new();
+        for &byte in sample.as_bytes() {
+            out.push_str(&decoder.push(&[byte]));
+        }
+        out.push_str(&decoder.finish());
+        assert_eq!(out, sample);
+
+        // Invalid byte emits U+FFFD without corrupting valid trailing multi-byte sequence.
+        let mut mixed = String::new();
+        mixed.push_str(&decoder.push(&[0xFF, 0xF0, 0x9F]));
+        mixed.push_str(&decoder.push(&[0x9A, 0x80]));
+        mixed.push_str(&decoder.finish());
+        assert_eq!(mixed, "\u{FFFD}🚀");
+
+        // Incomplete sequence at EOF flushes U+FFFD on finish.
+        assert_eq!(decoder.push(&[0xE2, 0x82]), "");
+        assert_eq!(decoder.finish(), "\u{FFFD}");
+    }
+
+    #[tokio::test]
+    async fn drain_stream_preserves_multibyte_utf8_split_across_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut writer, reader) = tokio::io::duplex(16);
+        let sink = Arc::new(VecSink::default());
+        let live = Some((
+            RunId::from("run_utf8"),
+            NodeId::from("code_utf8"),
+            Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        ));
+        let task = tokio::spawn(drain_stream(reader, live));
+        let text = "héllo ─ 世界 🚀\n";
+        for &byte in text.as_bytes() {
+            writer.write_all(&[byte]).await?;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        drop(writer);
+        let sealed = String::from_utf8(task.await?)?;
+        assert_eq!(sealed, text);
+
+        let mut streamed = String::new();
+        for ev in sink.0.lock().await.iter() {
+            if let RunEvent::NodeLogChunk { text, .. } = ev {
+                streamed.push_str(text);
+            }
+        }
+        assert_eq!(streamed, text);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn git_env_with_timeout_kills_stalled_git_invocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let err = git_env_with_timeout(
+            tmp.path(),
+            ["-c", "alias.hang=!sleep 30", "hang"],
+            &[],
+            Duration::from_millis(120),
+        )
+        .await
+        .err()
+        .ok_or("expected git timeout error")?;
+        assert!(
+            err.to_string().contains("timed out"),
+            "unexpected error: {err}"
+        );
         Ok(())
     }
 }

@@ -91,6 +91,40 @@ struct BufferedLogEntry {
     timestamp_unix_ms: u64,
 }
 
+/// Maximum byte size of a single coalesced `NodeLogChunk` frame written to SQLite and broadcast.
+pub const MAX_COALESCED_CHUNK_BYTES: usize = 64 * 1024;
+
+fn floor_char_boundary(s: &str, mut index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    while index > 0 && !s.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn split_utf8_chunks(text: &str, max_bytes: usize) -> Vec<String> {
+    if text.len() <= max_bytes || max_bytes == 0 {
+        return vec![text.to_owned()];
+    }
+    let mut out = Vec::with_capacity(text.len() / max_bytes + 1);
+    let mut rest = text;
+    while rest.len() > max_bytes {
+        let mut split = floor_char_boundary(rest, max_bytes);
+        if split == 0 {
+            split = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        let (head, tail) = rest.split_at(split);
+        out.push(head.to_owned());
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_owned());
+    }
+    out
+}
+
 /// Pure coalescing accumulator merging rapid `NodeLogChunk` events per `(node_id, stream)`.
 #[derive(Default)]
 pub struct LogCoalesceBuffer {
@@ -121,7 +155,8 @@ impl LogCoalesceBuffer {
         }
     }
 
-    /// Drains all buffered entries into coalesced [`RunEvent::NodeLogChunk`] frames in FIFO order.
+    /// Drains all buffered entries into coalesced [`RunEvent::NodeLogChunk`] frames in FIFO order,
+    /// splitting entries larger than [`MAX_COALESCED_CHUNK_BYTES`] on UTF-8 character boundaries.
     pub fn drain_events(&mut self, run_id: &RunId) -> Vec<RunEvent> {
         if self.order.is_empty() {
             return Vec::new();
@@ -131,13 +166,26 @@ impl LogCoalesceBuffer {
         let mut drained = Vec::with_capacity(keys.len());
         for key in keys {
             if let Some(entry) = self.entries.remove(&key) {
-                drained.push(RunEvent::NodeLogChunk {
-                    run_id: run_id.clone(),
-                    node_id: key.0,
-                    stream: key.1.to_stream(),
-                    text: entry.text,
-                    timestamp_unix_ms: entry.timestamp_unix_ms,
-                });
+                let stream = key.1.to_stream();
+                if entry.text.len() <= MAX_COALESCED_CHUNK_BYTES {
+                    drained.push(RunEvent::NodeLogChunk {
+                        run_id: run_id.clone(),
+                        node_id: key.0,
+                        stream,
+                        text: entry.text,
+                        timestamp_unix_ms: entry.timestamp_unix_ms,
+                    });
+                } else {
+                    for chunk in split_utf8_chunks(&entry.text, MAX_COALESCED_CHUNK_BYTES) {
+                        drained.push(RunEvent::NodeLogChunk {
+                            run_id: run_id.clone(),
+                            node_id: key.0.clone(),
+                            stream,
+                            text: chunk,
+                            timestamp_unix_ms: entry.timestamp_unix_ms,
+                        });
+                    }
+                }
             }
         }
         drained
@@ -157,7 +205,10 @@ struct EventPublisher {
     event_store: Arc<WorkspaceEventStore>,
     cancel: CancellationToken,
     record_failure: OnceLock<String>,
-    buffer: Mutex<LogCoalesceBuffer>,
+    /// Serializes SQLite durable appends so drained logs and state events stay in order without
+    /// blocking log producers (`buffer_log`). Lock order: `flush_lock` -> `buffer`.
+    flush_lock: Mutex<()>,
+    buffer: std::sync::Mutex<LogCoalesceBuffer>,
 }
 
 impl EventPublisher {
@@ -173,7 +224,8 @@ impl EventPublisher {
             event_store,
             cancel,
             record_failure: OnceLock::new(),
-            buffer: Mutex::new(LogCoalesceBuffer::default()),
+            flush_lock: Mutex::new(()),
+            buffer: std::sync::Mutex::new(LogCoalesceBuffer::default()),
         }
     }
 
@@ -181,20 +233,13 @@ impl EventPublisher {
         self.record_failure.get().map(String::as_str)
     }
 
-    async fn buffer_log(
-        &self,
-        node_id: NodeId,
-        stream: LogStream,
-        text: &str,
-        timestamp_unix_ms: u64,
-    ) {
-        let mut guard = self.buffer.lock().await;
-        guard.push(node_id, stream, text, timestamp_unix_ms);
+    fn buffer_log(&self, node_id: NodeId, stream: LogStream, text: &str, timestamp_unix_ms: u64) {
+        crate::lock::lock_mutex(&self.buffer).push(node_id, stream, text, timestamp_unix_ms);
     }
 
     async fn flush_logs(&self) {
-        let mut guard = self.buffer.lock().await;
-        let frames = guard.drain_events(&self.run_id);
+        let _flushing = self.flush_lock.lock().await;
+        let frames = crate::lock::lock_mutex(&self.buffer).drain_events(&self.run_id);
         if frames.is_empty() {
             return;
         }
@@ -202,8 +247,8 @@ impl EventPublisher {
     }
 
     async fn flush_and_publish(&self, event: RunEvent) {
-        let mut guard = self.buffer.lock().await;
-        let mut to_send = guard.drain_events(&self.run_id);
+        let _flushing = self.flush_lock.lock().await;
+        let mut to_send = crate::lock::lock_mutex(&self.buffer).drain_events(&self.run_id);
         to_send.push(event);
         self.append_events(to_send).await;
     }
@@ -641,8 +686,7 @@ impl RunEventSink for DaemonEventSink {
         } = event
         {
             self.publisher
-                .buffer_log(node_id, stream, &text, timestamp_unix_ms)
-                .await;
+                .buffer_log(node_id, stream, &text, timestamp_unix_ms);
             return;
         }
 
@@ -914,6 +958,67 @@ mod tests {
             "expected failure reason in runs.error, got: {error:?}"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn coalesce_buffer_splits_oversized_utf8_chunks_at_64kib_boundaries() {
+        let mut buf = LogCoalesceBuffer::default();
+        let run_id = RunId::from("run-big-chunk");
+        let node_id = NodeId::from("node_utf8");
+        // 3-byte UTF-8 sequence repeated past 2x MAX_COALESCED_CHUNK_BYTES.
+        let payload = "é─🚀".repeat(20_000);
+        assert!(payload.len() > MAX_COALESCED_CHUNK_BYTES * 2);
+
+        buf.push(node_id.clone(), LogStream::Stdout, &payload, 555);
+        let frames = buf.drain_events(&run_id);
+        assert!(frames.len() >= 3);
+
+        let mut reassembled = String::new();
+        for frame in frames {
+            let RunEvent::NodeLogChunk {
+                node_id: got_node,
+                stream,
+                text,
+                timestamp_unix_ms,
+                ..
+            } = frame
+            else {
+                panic!("expected NodeLogChunk");
+            };
+            assert_eq!(got_node, node_id);
+            assert_eq!(stream, LogStream::Stdout);
+            assert_eq!(timestamp_unix_ms, 555);
+            assert!(text.len() <= MAX_COALESCED_CHUNK_BYTES);
+            reassembled.push_str(&text);
+        }
+        assert_eq!(reassembled, payload);
+    }
+
+    #[tokio::test]
+    async fn buffer_log_does_not_block_while_flush_holds_flush_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let publisher = EventPublisher::new(
+            RunId::from("run-nonblocking-buffer"),
+            None,
+            Arc::clone(ws_db.event_store()),
+            CancellationToken::new(),
+        );
+
+        // Simulate an in-flight flush holding `flush_lock` during a slow SQLite write.
+        let _inflight_flush = publisher.flush_lock.lock().await;
+        publisher.buffer_log(NodeId::from("n1"), LogStream::Stdout, "concurrent-log", 42);
+        assert!(!crate::lock::lock_mutex(&publisher.buffer).is_empty());
+        drop(_inflight_flush);
+
+        publisher.flush_logs().await;
+        let stored = ws_db
+            .event_store()
+            .replay(&flow_contracts::EventFilter::default(), 0, 10)
+            .await?;
+        assert_eq!(stored.len(), 1);
         Ok(())
     }
 }

@@ -369,6 +369,7 @@ async fn main() -> ExitCode {
     tracing::info!(url = %daemon.origin(), "Prometheon flow-daemon ready");
     // Taken before the browser opens, so a `stop` from then on is never refused.
     let stop = daemon.stop_requested();
+    let sigterm = install_terminate_signal();
     let opened = serves_ui && cli::open_browser(platform.as_ref(), &daemon.origin(), cli.no_open);
     if !opened {
         println!("Prometheon is running at {}", daemon.origin());
@@ -379,10 +380,44 @@ async fn main() -> ExitCode {
             Ok(()) => tracing::info!("received Ctrl-C signal, shutting down flow-daemon"),
             Err(err) => tracing::error!(error = %err, "failed to listen for Ctrl-C signal"),
         },
+        () = wait_terminate_signal(sigterm) => {
+            tracing::info!("received SIGTERM signal, shutting down flow-daemon");
+        }
         () = stop => tracing::info!("asked to stop, shutting down flow-daemon"),
     }
 
     daemon.shutdown().await;
     tracing::info!("flow-daemon shutdown complete");
     ExitCode::SUCCESS
+}
+
+#[cfg(unix)]
+fn install_terminate_signal() -> Option<tokio::signal::unix::Signal> {
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(signal) => Some(signal),
+        Err(err) => {
+            tracing::error!(error = %err, "failed to listen for SIGTERM signal");
+            None
+        }
+    }
+}
+
+#[cfg(not(unix))]
+const fn install_terminate_signal() -> Option<()> {
+    None
+}
+
+#[cfg(unix)]
+async fn wait_terminate_signal(signal: Option<tokio::signal::unix::Signal>) {
+    match signal {
+        Some(mut sig) => {
+            sig.recv().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_terminate_signal(_signal: Option<()>) {
+    std::future::pending().await;
 }

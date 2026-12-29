@@ -431,8 +431,16 @@ async fn apply_client_cmd(
             {
                 return false;
             }
-            let (snap, fresh_rx) = sub.event_store.follow_invocation(&inv_id);
-            sub.ephemeral_rx = fresh_rx;
+            // Keep the active broadcast receiver whenever another invocation is already followed
+            // so in-flight deltas for already-followed invocations are never dropped across a
+            // newly issued `Follow`.
+            let snap = if followed.iter().any(|id| id != &inv_id) {
+                sub.event_store.snapshot_invocation(&inv_id)
+            } else {
+                let (snap, fresh_rx) = sub.event_store.follow_invocation(&inv_id);
+                sub.ephemeral_rx = fresh_rx;
+                snap
+            };
             followed.insert(inv_id);
             for ev in snap
                 .into_iter()
@@ -662,6 +670,7 @@ struct GlobalHub {
 
 impl GlobalHub {
     async fn sync(&mut self, initial: bool, ws_tx: &mut (impl Sink<Message> + Unpin)) -> bool {
+        while self.tasks.try_join_next().is_some() {}
         for store in collect_open_stores(&self.db, &self.workspaces, initial).await {
             let root = store.paths().workspace_root.clone();
             if let Some(cur) = self.attached.get(&root)
@@ -849,6 +858,7 @@ async fn drive_global_stream<Tx, Rx, E>(
                     return;
                 }
             }
+            Some(_) = hub.tasks.join_next(), if !hub.tasks.is_empty() => {}
             _ = tick.tick() => resync = true,
         }
         if resync && !hub.sync(false, &mut ws_tx).await {
@@ -1608,6 +1618,100 @@ mod tests {
             serde_json::from_str::<StoredEvent>(txt.as_str())?.seq,
             written.seq
         );
+        // Superseded store task exited; subsequent sync reaps completed JoinSet entries so
+        // `hub.tasks.len()` stays bounded by active stores rather than growing per upgrade.
+        tokio::task::yield_now().await;
+        assert!(hub.sync(false, &mut sink).await);
+        assert!(
+            hub.tasks.len() <= 1,
+            "expected finished store tasks to be reaped, got {}",
+            hub.tasks.len()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn following_second_invocation_preserves_buffered_deltas_for_first()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws)?;
+        let workspaces = Arc::new(crate::workspace_stores::WorkspaceStores::new());
+        let store = workspaces.open(&ws).await?;
+        let sid = SessionId::new("ses_multi_follow");
+        let mut sub = SingleStoreSub::new(
+            &store,
+            SingleStoreMode::Session(sid.clone()),
+            WsCursorQuery {
+                since_seq: 0,
+                tail: true,
+                attention: false,
+            },
+        );
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let mut sink = ChannelSink(out_tx);
+        let mut followed = HashSet::new();
+
+        // Follow inv_a first.
+        let follow_a = serde_json::to_string(&WsClientCommand::Follow("inv_a".to_owned()))?;
+        assert!(apply_client_cmd(&mut sink, &mut sub, &mut followed, &follow_a).await);
+
+        // Emit catchup text for inv_b AND a live delta for inv_a while following inv_b.
+        let ev_store = store.db().event_store();
+        ev_store.publish_ephemeral(EphemeralEvent {
+            session_id: Some(sid.clone()),
+            ..EphemeralEvent::new(
+                now_utc_ms(),
+                "inv_b".to_owned(),
+                EphemeralPayload::TextDelta {
+                    text: "B-initial".to_owned(),
+                },
+            )
+        });
+        ev_store.publish_ephemeral(EphemeralEvent {
+            session_id: Some(sid.clone()),
+            ..EphemeralEvent::new(
+                now_utc_ms(),
+                "inv_a".to_owned(),
+                EphemeralPayload::TextDelta {
+                    text: "A-during-follow".to_owned(),
+                },
+            )
+        });
+
+        let follow_b = serde_json::to_string(&WsClientCommand::Follow("inv_b".to_owned()))?;
+        assert!(apply_client_cmd(&mut sink, &mut sub, &mut followed, &follow_b).await);
+
+        // Emit another delta on inv_a immediately after Follow(inv_b) and confirm it arrives on
+        // the preserved receiver without loss.
+        ev_store.publish_ephemeral(EphemeralEvent {
+            session_id: Some(sid),
+            ..EphemeralEvent::new(
+                now_utc_ms(),
+                "inv_a".to_owned(),
+                EphemeralPayload::TextDelta {
+                    text: "A-after-follow".to_owned(),
+                },
+            )
+        });
+        assert!(
+            drain_ephemeral(&mut sink, &mut sub.ephemeral_rx, |e| {
+                sub.mode.matches_ephemeral(e, &followed)
+            })
+            .await
+        );
+
+        let mut received = Vec::new();
+        while let Ok(Message::Text(txt)) = out_rx.try_recv() {
+            let ev: EphemeralEvent = serde_json::from_str(txt.as_str())?;
+            received.push((ev.invocation_id, ev.payload));
+        }
+        assert!(received.iter().any(|(id, p)| id == "inv_a"
+            && matches!(p, EphemeralPayload::TextDelta { text } if text == "A-during-follow")));
+        assert!(received.iter().any(|(id, p)| id == "inv_b"
+            && matches!(p, EphemeralPayload::TextSoFar { text } if text == "B-initial")));
+        assert!(received.iter().any(|(id, p)| id == "inv_a"
+            && matches!(p, EphemeralPayload::TextDelta { text } if text == "A-after-follow")));
         Ok(())
     }
 }

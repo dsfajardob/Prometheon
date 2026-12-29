@@ -1,6 +1,6 @@
 //! Ephemeral CLI orchestrator runner for Builder turns (HC2, HC8).
 
-use std::{collections::*, path::PathBuf, sync::Arc};
+use std::{collections::*, path::PathBuf, sync::Arc, time::Duration};
 
 use flow_contracts::{traits::ToolAccess, *};
 use flow_engine::mask_secrets;
@@ -36,6 +36,13 @@ impl BuilderStreamHub {
             .or_insert_with(|| broadcast::channel(256).0)
             .subscribe()
     }
+    /// Removes the broadcast channel for `cid` when no subscribers remain.
+    pub async fn prune_if_idle(&self, cid: &BuilderChatId) {
+        let mut g = self.0.write().await;
+        if g.get(cid).is_some_and(|tx| tx.receiver_count() == 0) {
+            g.remove(cid);
+        }
+    }
 }
 
 struct TicketGuard(BuilderTokenStore, String, bool);
@@ -51,10 +58,126 @@ impl Drop for TicketGuard {
         }
     }
 }
-struct ScratchGuard(PathBuf);
+struct ScratchGuard {
+    path: Option<PathBuf>,
+}
+impl ScratchGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+    async fn cleanup(mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = tokio::fs::remove_dir_all(path).await;
+        }
+    }
+}
 impl Drop for ScratchGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(path) = self.path.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                drop(handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(path);
+                }));
+            } else {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
+    }
+}
+
+/// Hard per-line memory bound for Builder NDJSON stream framing (4 MiB).
+const MAX_BUILDER_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Cadence for flushing coalesced Builder `NodeLogChunk` stdout text deltas to SQLite.
+const BUILDER_LOG_COALESCE_INTERVAL: Duration = Duration::from_millis(75);
+/// Byte threshold triggering an immediate SQLite flush of buffered Builder stdout deltas.
+const BUILDER_LOG_COALESCE_BYTES: usize = 4 * 1024;
+
+/// O(N) bounded line scanner that never rescans buffered prefixes and caps memory per line at
+/// [`MAX_BUILDER_LINE_BYTES`].
+#[derive(Default)]
+struct BoundedLineBuf {
+    buf: Vec<u8>,
+    discarding: bool,
+}
+
+impl BoundedLineBuf {
+    fn push(&mut self, mut chunk: &[u8], lines: &mut Vec<String>) {
+        while !chunk.is_empty() {
+            if self.discarding {
+                if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
+                    self.discarding = false;
+                    chunk = &chunk[nl + 1..];
+                } else {
+                    return;
+                }
+                continue;
+            }
+            let remaining_cap = MAX_BUILDER_LINE_BYTES.saturating_sub(self.buf.len());
+            if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
+                if nl <= remaining_cap {
+                    if self.buf.is_empty() {
+                        lines.push(String::from_utf8_lossy(&chunk[..nl]).into_owned());
+                    } else {
+                        self.buf.extend_from_slice(&chunk[..nl]);
+                        lines.push(String::from_utf8_lossy(&self.buf).into_owned());
+                        self.buf.clear();
+                    }
+                } else {
+                    self.buf.extend_from_slice(&chunk[..remaining_cap]);
+                    lines.push(String::from_utf8_lossy(&self.buf).into_owned());
+                    self.buf.clear();
+                }
+                chunk = &chunk[nl + 1..];
+            } else if chunk.len() > remaining_cap {
+                self.buf.extend_from_slice(&chunk[..remaining_cap]);
+                lines.push(String::from_utf8_lossy(&self.buf).into_owned());
+                self.buf.clear();
+                self.discarding = true;
+                return;
+            } else {
+                self.buf.extend_from_slice(chunk);
+                return;
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        self.discarding = false;
+        if self.buf.is_empty() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&self.buf).into_owned();
+        self.buf.clear();
+        Some(line)
+    }
+}
+
+#[derive(Default)]
+struct BuilderLogCoalescer {
+    stdout_buf: String,
+}
+
+impl BuilderLogCoalescer {
+    fn is_empty(&self) -> bool {
+        self.stdout_buf.is_empty()
+    }
+
+    async fn push_stdout(&mut self, es: &WorkspaceEventStore, rid: &RunId, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.stdout_buf.push_str(text);
+        if self.stdout_buf.len() >= BUILDER_LOG_COALESCE_BYTES {
+            self.flush(es, rid).await;
+        }
+    }
+
+    async fn flush(&mut self, es: &WorkspaceEventStore, rid: &RunId) {
+        if self.stdout_buf.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.stdout_buf);
+        emit_log(es, rid, LogStream::Stdout, text).await;
     }
 }
 
@@ -166,6 +289,7 @@ async fn fold_line(
     b: &dyn CliHarnessBackend,
     acc: &mut Acc,
     sink: &StreamSink<'_>,
+    coalescer: &mut BuilderLogCoalescer,
 ) {
     let (st, es, cid, rid) = (sink.st, sink.es, sink.cid, sink.rid);
     for ev in b.parse_stream_line(line.strip_suffix('\r').unwrap_or(line), src) {
@@ -177,17 +301,18 @@ async fn fold_line(
                 acc.text.push_str(&text);
                 st.publish(cid, &json!({ "type": "text_delta", "delta": text }))
                     .await;
-                emit_log(es, rid, LogStream::Stdout, text).await;
+                coalescer.push_stdout(es, rid, &text).await;
             }
             HarnessStreamEvent::TextDelta { text } => {
                 acc.text.push_str(&text);
                 st.publish(cid, &json!({ "type": "text_delta", "delta": text }))
                     .await;
-                emit_log(es, rid, LogStream::Stdout, text).await;
+                coalescer.push_stdout(es, rid, &text).await;
             }
             HarnessStreamEvent::ToolResult {
                 name, ok, summary, ..
             } => {
+                coalescer.flush(es, rid).await;
                 let item = BuilderToolCallSummary {
                     tool_name: name,
                     summary,
@@ -205,6 +330,7 @@ async fn fold_line(
                 acc.tools.push(item);
             }
             HarnessStreamEvent::Usage { usage, scope, .. } => {
+                coalescer.flush(es, rid).await;
                 let tot = match (acc.tok.as_ref(), scope) {
                     (Some(p), UsageScope::Delta) => p.saturating_add(&usage),
                     _ => usage,
@@ -259,44 +385,49 @@ async fn consume(
     cid: BuilderChatId,
     rid: RunId,
 ) -> Acc {
-    let (mut acc, mut ob, mut eb) = (Acc::default(), Vec::<u8>::new(), Vec::<u8>::new());
-    while let Some(c) = rx.recv().await {
-        let (buf, src) = if c.stream == LogStream::Stdout {
-            (&mut ob, StreamSource::Stdout)
-        } else {
-            (&mut eb, StreamSource::Stderr)
-        };
-        buf.extend_from_slice(&c.bytes);
-        while let Some(pos) = buf.iter().position(|&x| x == b'\n') {
-            let line: Vec<u8> = buf.drain(..=pos).collect();
-            let s = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line));
-            let sink = StreamSink {
-                st: &st,
-                es: &es,
-                cid: &cid,
-                rid: &rid,
-            };
-            fold_line(&s, src, b.as_ref(), &mut acc, &sink).await;
+    let mut acc = Acc::default();
+    let (mut ob, mut eb) = (BoundedLineBuf::default(), BoundedLineBuf::default());
+    let mut coalescer = BuilderLogCoalescer::default();
+    let mut lines = Vec::new();
+    let mut flush_tick = tokio::time::interval(BUILDER_LOG_COALESCE_INTERVAL);
+    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let sink = StreamSink {
+        st: &st,
+        es: &es,
+        cid: &cid,
+        rid: &rid,
+    };
+    loop {
+        tokio::select! {
+            chunk = rx.recv() => {
+                let Some(c) = chunk else {
+                    break;
+                };
+                let (buf, src) = if c.stream == LogStream::Stdout {
+                    (&mut ob, StreamSource::Stdout)
+                } else {
+                    (&mut eb, StreamSource::Stderr)
+                };
+                lines.clear();
+                buf.push(&c.bytes, &mut lines);
+                for line in &lines {
+                    fold_line(line, src, b.as_ref(), &mut acc, &sink, &mut coalescer).await;
+                }
+            }
+            _ = flush_tick.tick(), if !coalescer.is_empty() => {
+                coalescer.flush(&es, &rid).await;
+            }
         }
     }
-    for (buf, src) in [(ob, StreamSource::Stdout), (eb, StreamSource::Stderr)] {
-        if !buf.is_empty() {
-            let sink = StreamSink {
-                st: &st,
-                es: &es,
-                cid: &cid,
-                rid: &rid,
-            };
-            fold_line(
-                &String::from_utf8_lossy(&buf),
-                src,
-                b.as_ref(),
-                &mut acc,
-                &sink,
-            )
-            .await;
+    for (buf, src) in [
+        (&mut ob, StreamSource::Stdout),
+        (&mut eb, StreamSource::Stderr),
+    ] {
+        if let Some(line) = buf.finish() {
+            fold_line(&line, src, b.as_ref(), &mut acc, &sink, &mut coalescer).await;
         }
     }
+    coalescer.flush(&es, &rid).await;
     acc
 }
 
@@ -356,7 +487,7 @@ pub(crate) async fn run_builder_turn(
             .await
             .map_err(|e| Spec002ApiError::internal(format!("Scratch mkdir: {e}")))?;
     }
-    let _scratch = ScratchGuard(root.clone());
+    let scratch = ScratchGuard::new(root.clone());
     let tok = st
         .builder_tokens
         .issue_ticket(
@@ -490,52 +621,57 @@ pub(crate) async fn run_builder_turn(
     let mut acc = task.await.unwrap_or_default();
     tg.2 = true;
     let mut tools = st.builder_tokens.revoke_ticket_with_summaries(&tg.1).await;
-    drop(_scratch);
-    if stoppable.token().is_cancelled() {
-        let msg = "The emergency stop ended this Builder turn.";
-        st.builder_streams
-            .publish(&chat.id, &json!({ "type": "error", "message": msg }))
-            .await;
-        return Err(Spec002ApiError::conflict(msg, Vec::new()));
+    scratch.cleanup().await;
+    let result = async {
+        if stoppable.token().is_cancelled() {
+            let msg = "The emergency stop ended this Builder turn.";
+            st.builder_streams
+                .publish(&chat.id, &json!({ "type": "error", "message": msg }))
+                .await;
+            return Err(Spec002ApiError::conflict(msg, Vec::new()));
+        }
+        let out = exec_res
+            .map_err(|e| Spec002ApiError::internal(format!("Builder harness failed: {e}")))?;
+        if out.exit_code != 0 {
+            let raw_msg = acc
+                .err
+                .unwrap_or_else(|| format!("Builder CLI exited with status {}", out.exit_code));
+            let msg = mask_secrets(&raw_msg).into_owned();
+            st.builder_streams
+                .publish(&chat.id, &json!({ "type": "error", "message": msg }))
+                .await;
+            return Err(Spec002ApiError::unprocessable(msg, Vec::new()));
+        }
+        let raw_content = if !acc.text.trim().is_empty() {
+            acc.text
+        } else if !acc.res.trim().is_empty() {
+            st.builder_streams
+                .publish(&chat.id, &json!({ "type": "text_delta", "delta": acc.res }))
+                .await;
+            acc.res
+        } else {
+            out.stdout_text
+        };
+        let content = mask_secrets(&raw_content).into_owned();
+        tools.append(&mut acc.tools);
+        for t in &mut tools {
+            t.tool_name = mask_secrets(&t.tool_name).into_owned();
+            t.summary = mask_secrets(&t.summary).into_owned();
+        }
+        let tokens = acc.tok.or_else(|| {
+            (out.token_usage.input_tokens > 0 || out.token_usage.output_tokens > 0)
+                .then_some(out.token_usage)
+        });
+        Ok(TurnOut {
+            content,
+            tools,
+            tokens,
+            conv_id: acc.conv,
+        })
     }
-    let out =
-        exec_res.map_err(|e| Spec002ApiError::internal(format!("Builder harness failed: {e}")))?;
-    if out.exit_code != 0 {
-        let raw_msg = acc
-            .err
-            .unwrap_or_else(|| format!("Builder CLI exited with status {}", out.exit_code));
-        let msg = mask_secrets(&raw_msg).into_owned();
-        st.builder_streams
-            .publish(&chat.id, &json!({ "type": "error", "message": msg }))
-            .await;
-        return Err(Spec002ApiError::unprocessable(msg, Vec::new()));
-    }
-    let raw_content = if !acc.text.trim().is_empty() {
-        acc.text
-    } else if !acc.res.trim().is_empty() {
-        st.builder_streams
-            .publish(&chat.id, &json!({ "type": "text_delta", "delta": acc.res }))
-            .await;
-        acc.res
-    } else {
-        out.stdout_text
-    };
-    let content = mask_secrets(&raw_content).into_owned();
-    tools.append(&mut acc.tools);
-    for t in &mut tools {
-        t.tool_name = mask_secrets(&t.tool_name).into_owned();
-        t.summary = mask_secrets(&t.summary).into_owned();
-    }
-    let tokens = acc.tok.or_else(|| {
-        (out.token_usage.input_tokens > 0 || out.token_usage.output_tokens > 0)
-            .then_some(out.token_usage)
-    });
-    Ok(TurnOut {
-        content,
-        tools,
-        tokens,
-        conv_id: acc.conv,
-    })
+    .await;
+    st.builder_streams.prune_if_idle(&chat.id).await;
+    result
 }
 
 fn select_conversation_mode(
@@ -658,15 +794,175 @@ mod tests {
             cid: &cid,
             rid: &rid,
         };
+        let mut coalescer = BuilderLogCoalescer::default();
         fold_line(
             "conv-99",
             StreamSource::Stdout,
             &StubResumeBackend { resume: true },
             &mut acc,
             &sink,
+            &mut coalescer,
         )
         .await;
         assert_eq!(acc.conv.as_deref(), Some("conv-99"));
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_line_buf_caps_memory_and_recovers_after_oversized_line() {
+        let mut scanner = BoundedLineBuf::default();
+        let mut lines = Vec::new();
+        let chunk = vec![b'a'; 64 * 1024];
+        // Stream 5 MiB without a newline in 64 KiB chunks.
+        for _ in 0..80 {
+            scanner.push(&chunk, &mut lines);
+            assert!(scanner.buf.len() <= MAX_BUILDER_LINE_BYTES);
+        }
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].len(), MAX_BUILDER_LINE_BYTES);
+        assert!(scanner.discarding);
+
+        // Terminating newline ends discard mode; following normal line parses intact.
+        scanner.push(b"ignored-tail\nnext-line\n", &mut lines);
+        assert!(!scanner.discarding);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1], "next-line");
+        assert!(scanner.finish().is_none());
+    }
+
+    #[tokio::test]
+    async fn consume_coalesces_rapid_text_deltas_for_sqlite_while_streaming_live()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct DeltaBackend;
+        impl CliHarnessBackend for DeltaBackend {
+            fn harness_id(&self) -> HarnessId {
+                HarnessId::new("ClaudeCode")
+            }
+            fn class_name(&self) -> &'static str {
+                "DeltaBackend"
+            }
+            fn display_name(&self) -> &'static str {
+                "Delta"
+            }
+            fn binary_name(&self) -> &'static str {
+                "delta"
+            }
+            fn capabilities(&self) -> Vec<String> {
+                vec!["mcp".into()]
+            }
+            fn harness_capabilities(&self) -> HarnessCapabilities {
+                HarnessCapabilities {
+                    mcp: true,
+                    ..HarnessCapabilities::default()
+                }
+            }
+            fn build_agent_invocation_args(
+                &self,
+                _model: &str,
+                _effort: Option<EffortId>,
+                _system_prompt: &str,
+                rendered_main_prompt: &str,
+                _capabilities: &[String],
+            ) -> Vec<String> {
+                vec![rendered_main_prompt.to_owned()]
+            }
+            fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+                HarnessCommandLine {
+                    program: "delta".into(),
+                    args: vec![invocation.prompt.clone()],
+                    stdin: None,
+                    env: EnvChanges::default(),
+                    scratch_files: Vec::new(),
+                }
+            }
+            fn parse_stream_line(
+                &self,
+                line: &str,
+                _source: StreamSource,
+            ) -> Vec<HarnessStreamEvent> {
+                vec![HarnessStreamEvent::TextDelta {
+                    text: line.to_owned(),
+                }]
+            }
+        }
+
+        let dir = tempfile::TempDir::new()?;
+        let db = crate::WorkspaceDb::connect(&dir.path().join("store.db")).await?;
+        let hub = BuilderStreamHub::default();
+        let cid = BuilderChatId::generate();
+        let rid = RunId::new("run_coalesce_builder");
+        let mut live_rx = hub.subscribe(&cid).await;
+        let live_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let live_seen_task = Arc::clone(&live_seen);
+        let live_counter = tokio::spawn(async move {
+            loop {
+                match live_rx.recv().await {
+                    Ok(frame) if frame.contains("\"text_delta\"") => {
+                        live_seen_task.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        let (tx, rx) = mpsc::channel(64);
+        let consumer = tokio::spawn(consume(
+            rx,
+            Arc::new(DeltaBackend),
+            hub.clone(),
+            Arc::clone(db.event_store()),
+            cid.clone(),
+            rid.clone(),
+        ));
+        let mut expected = String::new();
+        for i in 0..500_u32 {
+            let token = format!("t{i} ");
+            expected.push_str(&token);
+            tx.send(RawLogChunk {
+                node_id: NodeId::from("builder_orchestrator"),
+                stream: LogStream::Stdout,
+                bytes: format!("{token}\n").into_bytes(),
+                timestamp_unix_ms: u64::from(i),
+            })
+            .await?;
+        }
+        drop(tx);
+        let acc = consumer.await?;
+        assert_eq!(acc.text, expected);
+
+        // Live hub streamed frames immediately; channel stays alive while subscribed and prunes
+        // once all subscribers drop.
+        for _ in 0..50 {
+            if live_seen.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(live_seen.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        hub.prune_if_idle(&cid).await;
+        assert!(hub.0.read().await.contains_key(&cid));
+        live_counter.abort();
+        let _ = live_counter.await;
+        hub.prune_if_idle(&cid).await;
+        assert!(!hub.0.read().await.contains_key(&cid));
+
+        let stored = db
+            .event_store()
+            .replay(&EventFilter::default(), 0, 1_000)
+            .await?;
+        assert!(
+            stored.len() <= 20,
+            "expected <=20 coalesced SQLite log rows for 500 rapid deltas, got {}",
+            stored.len()
+        );
+        let mut persisted = String::new();
+        for ev in stored {
+            if let EventPayload::Run(RunEvent::NodeLogChunk { text, .. }) = ev.payload {
+                persisted.push_str(&text);
+            }
+        }
+        assert_eq!(persisted, expected);
         Ok(())
     }
 }

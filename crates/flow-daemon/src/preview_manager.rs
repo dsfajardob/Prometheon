@@ -1,8 +1,9 @@
 //! Preview process lifecycle manager, direct static opener, and OS browser opener (FTR-PREVIEW).
 
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
-use std::{collections::BTreeMap, ffi::OsStr, net::TcpListener, process::Stdio, time::Duration};
+use std::{ffi::OsStr, net::TcpListener, process::Stdio, time::Duration};
 
 use flow_contracts::PlatformServices;
 
@@ -29,6 +30,8 @@ use tokio::sync::{Mutex, oneshot, watch};
 use tokio::{io::AsyncReadExt, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 pub const MAX_PREVIEW_LOG_BYTES: usize = 256 * 1024;
+/// Maximum number of stopped/failed preview entries retained in memory for log inspection.
+pub const MAX_RETAINED_STOPPED_PREVIEWS: usize = 64;
 
 /// Opens local preview URLs in the browser or local files/folders via the OS default app.
 pub trait PreviewOpener: Send + Sync {
@@ -136,7 +139,7 @@ impl PreviewOpener for RecordingPreviewOpener {
 
 struct PreviewEntry {
     instance: PreviewInstance,
-    logs: Arc<StdMutex<Vec<u8>>>,
+    logs: Arc<StdMutex<VecDeque<u8>>>,
     static_target: Option<(PathBuf, Option<String>)>,
     stop_tx: Option<oneshot::Sender<()>>,
     done_rx: Option<watch::Receiver<bool>>,
@@ -158,6 +161,20 @@ impl PreviewManager {
     pub fn opened_paths(&self) -> Vec<PathBuf> {
         self.opener.recorded_paths()
     }
+    async fn open_url_blocking(&self, url: String) -> Result<(), Spec002ApiError> {
+        let opener = Arc::clone(&self.opener);
+        tokio::task::spawn_blocking(move || opener.open_url(&url))
+            .await
+            .map_err(|err| io_err(format!("preview opener task failed: {err}")))?
+            .map_err(io_err)
+    }
+    async fn open_path_blocking(&self, path: PathBuf) -> Result<(), Spec002ApiError> {
+        let opener = Arc::clone(&self.opener);
+        tokio::task::spawn_blocking(move || opener.open_path(&path))
+            .await
+            .map_err(|err| io_err(format!("preview opener task failed: {err}")))?
+            .map_err(io_err)
+    }
     pub async fn list(
         &self,
         q: (Option<&SessionId>, Option<&CardId>, Option<&str>),
@@ -177,7 +194,7 @@ impl PreviewManager {
     pub async fn get_logs(&self, id: &str) -> Option<PreviewLogResponse> {
         let m = self.entries.lock().await;
         let e = m.get(id)?;
-        let logs = String::from_utf8_lossy(&lock(&e.logs)).into_owned();
+        let logs = render_log_ring(&lock(&e.logs));
         Some(PreviewLogResponse {
             preview: e.instance.clone(),
             logs,
@@ -216,21 +233,26 @@ impl PreviewManager {
                 exit_code: None,
                 error: None,
             },
-            logs: Arc::new(StdMutex::new(Vec::new())),
+            logs: Arc::new(StdMutex::new(VecDeque::new())),
             static_target: None,
             stop_tx: None,
             done_rx: None,
         };
         match dec {
             PreviewStartDecision::StaticFiles { relative_path } => {
+                // Static previews do not occupy active command caps; drop lock before filesystem
+                // canonicalization and OS opener subprocesses.
+                drop(map);
                 let canon = resolve_static(&dir, relative_path.as_deref()).await?;
                 if open_now {
-                    self.opener.open_path(&canon).map_err(io_err)?;
+                    self.open_path_blocking(canon.clone()).await?;
                 }
                 entry.instance.url = format!("file://{}", canon.display());
                 entry.static_target = Some((dir, relative_path));
                 let inst = entry.instance.clone();
-                map.insert(id, entry);
+                let mut map = self.entries.lock().await;
+                map.insert(id.clone(), entry);
+                prune_stopped_entries(&mut map, Some(&id));
                 Ok((inst, false))
             }
             PreviewStartDecision::Command {
@@ -283,15 +305,19 @@ impl PreviewManager {
                     {
                         reader.abort();
                     }
-                    if let Some(e) = entries.lock().await.get_mut(&wid) {
-                        let (code, i) = (st.and_then(|s| s.code()), &mut e.instance);
-                        (i.exit_code, e.stop_tx) = (code, None);
-                        i.status = if stopped || code == Some(0) {
-                            PreviewStatus::Stopped
-                        } else {
-                            i.error.get_or_insert_with(|| format!("exited ({code:?})"));
-                            PreviewStatus::Failed
-                        };
+                    {
+                        let mut guard_entries = entries.lock().await;
+                        if let Some(e) = guard_entries.get_mut(&wid) {
+                            let (code, i) = (st.and_then(|s| s.code()), &mut e.instance);
+                            (i.exit_code, e.stop_tx) = (code, None);
+                            i.status = if stopped || code == Some(0) {
+                                PreviewStatus::Stopped
+                            } else {
+                                i.error.get_or_insert_with(|| format!("exited ({code:?})"));
+                                PreviewStatus::Failed
+                            };
+                        }
+                        prune_stopped_entries(&mut guard_entries, Some(&wid));
                     }
                     let _ = done_tx.send(true);
                 });
@@ -301,41 +327,55 @@ impl PreviewManager {
                 (entry.stop_tx, entry.done_rx) = (Some(tx), Some(rx));
                 let inst = entry.instance.clone();
                 map.insert(id.clone(), entry);
+                prune_stopped_entries(&mut map, Some(&id));
                 drop(map);
-                if open_now && let Err(e) = self.opener.open_url(&url) {
+                if open_now && let Err(e) = self.open_url_blocking(url).await {
                     let _ = self.stop(&id).await;
-                    return Err(io_err(e));
+                    return Err(e);
                 }
                 Ok((inst, warn))
             }
         }
     }
     pub async fn open(&self, id: &str) -> Result<PreviewInstance, Spec002ApiError> {
-        let static_t = {
-            let mut m = self.entries.lock().await;
-            let e = m.get_mut(id).ok_or_else(|| nf("Preview", &id))?;
+        enum OpenTarget {
+            Command(String),
+            Static(Option<(PathBuf, Option<String>)>),
+        }
+        let target = {
+            let m = self.entries.lock().await;
+            let e = m.get(id).ok_or_else(|| nf("Preview", &id))?;
             match e.instance.mode {
                 PreviewMode::Command => {
                     if !is_preview_active(e.instance.status) {
                         let (c, msg) = (StatusCode::CONFLICT, format!("Preview '{id}' inactive"));
                         return Err(field_err(c, "status", "preview_not_active", msg));
                     }
-                    self.opener.open_url(&e.instance.url).map_err(io_err)?;
-                    e.instance.last_active_utc_ms = now_utc_ms();
-                    return Ok(e.instance.clone());
+                    OpenTarget::Command(e.instance.url.clone())
                 }
-                PreviewMode::StaticFiles => e.static_target.clone(),
+                PreviewMode::StaticFiles => OpenTarget::Static(e.static_target.clone()),
             }
         };
-        let bad = || map_preview_refusal(PreviewRefusal::InvalidPreviewPath);
-        let (d, r) = static_t.ok_or_else(bad)?;
-        let c = resolve_static(&d, r.as_deref()).await?;
-        self.opener.open_path(&c).map_err(io_err)?;
-        let mut m = self.entries.lock().await;
-        let e = m.get_mut(id).ok_or_else(|| nf("Preview", &id))?;
-        (e.instance.last_active_utc_ms, e.instance.url) =
-            (now_utc_ms(), format!("file://{}", c.display()));
-        Ok(e.instance.clone())
+        match target {
+            OpenTarget::Command(url) => {
+                self.open_url_blocking(url).await?;
+                let mut m = self.entries.lock().await;
+                let e = m.get_mut(id).ok_or_else(|| nf("Preview", &id))?;
+                e.instance.last_active_utc_ms = now_utc_ms();
+                Ok(e.instance.clone())
+            }
+            OpenTarget::Static(static_t) => {
+                let bad = || map_preview_refusal(PreviewRefusal::InvalidPreviewPath);
+                let (d, r) = static_t.ok_or_else(bad)?;
+                let c = resolve_static(&d, r.as_deref()).await?;
+                self.open_path_blocking(c.clone()).await?;
+                let mut m = self.entries.lock().await;
+                let e = m.get_mut(id).ok_or_else(|| nf("Preview", &id))?;
+                (e.instance.last_active_utc_ms, e.instance.url) =
+                    (now_utc_ms(), format!("file://{}", c.display()));
+                Ok(e.instance.clone())
+            }
+        }
     }
     pub async fn stop(&self, id: &str) -> Result<PreviewInstance, Spec002ApiError> {
         let (tx, rx) = {
@@ -398,7 +438,31 @@ pub(crate) async fn preview_env(
     Ok(audit.passed)
 }
 
-async fn read_logs(stdout: Option<ChildStdout>, logs: Arc<StdMutex<Vec<u8>>>) {
+fn prune_stopped_entries(entries: &mut BTreeMap<String, PreviewEntry>, keep_id: Option<&str>) {
+    let mut stopped: Vec<(i64, String)> = entries
+        .iter()
+        .filter(|(id, entry)| {
+            !is_preview_active(entry.instance.status) && keep_id != Some(id.as_str())
+        })
+        .map(|(id, entry)| (entry.instance.last_active_utc_ms, id.clone()))
+        .collect();
+    let keep_stopped = usize::from(keep_id.is_some_and(|id| {
+        entries
+            .get(id)
+            .is_some_and(|e| !is_preview_active(e.instance.status))
+    }));
+    let max_others = MAX_RETAINED_STOPPED_PREVIEWS.saturating_sub(keep_stopped);
+    if stopped.len() <= max_others {
+        return;
+    }
+    stopped.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let remove_count = stopped.len() - max_others;
+    for (_, id) in stopped.into_iter().take(remove_count) {
+        entries.remove(&id);
+    }
+}
+
+async fn read_logs(stdout: Option<ChildStdout>, logs: Arc<StdMutex<VecDeque<u8>>>) {
     let (mut buf, Some(mut r)) = ([0_u8; 4096], stdout) else {
         return;
     };
@@ -409,11 +473,30 @@ async fn read_logs(stdout: Option<ChildStdout>, logs: Arc<StdMutex<Vec<u8>>>) {
         append_logs(&mut lock(&logs), s);
     }
 }
-fn append_logs(buf: &mut Vec<u8>, chunk: &[u8]) {
-    buf.extend_from_slice(chunk);
-    if let Some(over) = buf.len().checked_sub(MAX_PREVIEW_LOG_BYTES) {
+fn append_logs(buf: &mut VecDeque<u8>, chunk: &[u8]) {
+    if chunk.len() >= MAX_PREVIEW_LOG_BYTES {
+        buf.clear();
+        let start = chunk.len() - MAX_PREVIEW_LOG_BYTES;
+        buf.extend(&chunk[start..]);
+        return;
+    }
+    let total = buf.len().saturating_add(chunk.len());
+    if let Some(over) = total.checked_sub(MAX_PREVIEW_LOG_BYTES) {
         buf.drain(..over);
     }
+    buf.extend(chunk);
+}
+fn render_log_ring(buf: &VecDeque<u8>) -> String {
+    let mut bytes = Vec::with_capacity(buf.len());
+    let (a, b) = buf.as_slices();
+    bytes.extend_from_slice(a);
+    bytes.extend_from_slice(b);
+    // Drop leading UTF-8 continuation bytes left over when the ring wrapped mid-codepoint.
+    let start = bytes
+        .iter()
+        .position(|&byte| (byte & 0xC0) != 0x80)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 async fn resolve_static(dir: &Path, rel: Option<&str>) -> Result<PathBuf, Spec002ApiError> {
     use Component as C;
@@ -504,12 +587,101 @@ mod tests {
 
     #[test]
     fn bounded_log_buffer_keeps_tail_within_256kib() {
-        let mut buf = Vec::new();
+        let mut buf = VecDeque::new();
         append_logs(&mut buf, &vec![b'a'; MAX_PREVIEW_LOG_BYTES]);
         append_logs(&mut buf, b"tail-marker");
-        let text = String::from_utf8_lossy(&buf);
+        let text = render_log_ring(&buf);
         assert_eq!(text.len(), MAX_PREVIEW_LOG_BYTES);
         assert!(text.ends_with("tail-marker"));
+    }
+
+    #[test]
+    fn log_ring_skips_leading_utf8_continuation_bytes_after_truncation() {
+        let mut buf = VecDeque::new();
+        // Place a 4-byte emoji so ring truncation slices across its continuation bytes.
+        append_logs(&mut buf, &vec![b'x'; MAX_PREVIEW_LOG_BYTES - 2]);
+        append_logs(&mut buf, "🚀ok".as_bytes());
+        append_logs(&mut buf, b"!");
+        let text = render_log_ring(&buf);
+        assert!(!text.contains('\u{FFFD}'), "got replacement char: {text:?}");
+        assert!(text.ends_with("🚀ok!"));
+
+        // Explicit leading continuation bytes (`9F 9A 80` from 🚀) are trimmed cleanly.
+        let mut mid = VecDeque::from(vec![0x9F, 0x9A, 0x80, b'o', b'k']);
+        assert_eq!(render_log_ring(&mid), "ok");
+        mid.clear();
+        assert_eq!(render_log_ring(&mid), "");
+    }
+
+    #[tokio::test]
+    async fn slow_opener_does_not_block_concurrent_list_and_stopped_entries_are_capped()
+    -> TestResult {
+        struct SlowOpener(Arc<std::sync::Barrier>);
+        impl PreviewOpener for SlowOpener {
+            fn open_url(&self, _url: &str) -> ContractResult<()> {
+                self.0.wait();
+                Ok(())
+            }
+            fn open_path(&self, _path: &Path) -> ContractResult<()> {
+                self.0.wait();
+                Ok(())
+            }
+        }
+
+        let tmp = TempDir::new()?;
+        let site = tmp.path().join("site");
+        tokio::fs::create_dir_all(&site).await?;
+        tokio::fs::write(site.join("index.html"), "<h1>ok</h1>").await?;
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let manager = Arc::new(PreviewManager::new(Arc::new(SlowOpener(Arc::clone(
+            &barrier,
+        )))));
+        let f = folder(&site, None, Some("index.html"));
+        let start_mgr = Arc::clone(&manager);
+        let start_site = site.clone();
+        let start_f = f.clone();
+        let start_task = tokio::spawn(async move {
+            start_mgr
+                .start(
+                    &start_f,
+                    &req(true),
+                    start_site,
+                    "folder:slow".to_owned(),
+                    &[],
+                )
+                .await
+        });
+
+        // Wait briefly so `open_path` blocks on the barrier, then confirm `list()` completes
+        // immediately without blocking behind the OS opener.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let listed =
+            tokio::time::timeout(Duration::from_millis(500), manager.list((None, None, None)))
+                .await?;
+        assert!(listed.is_empty());
+
+        barrier.wait();
+        start_task.await?.map_err(|e| e.0.detail)?;
+
+        // Verify stopped previews cap at `MAX_RETAINED_STOPPED_PREVIEWS`.
+        let fast = PreviewManager::new(Arc::new(RecordingPreviewOpener::default()));
+        for i in 0..(MAX_RETAINED_STOPPED_PREVIEWS + 12) {
+            fast.start(
+                &f,
+                &req(false),
+                site.clone(),
+                format!("folder:cap-{i}"),
+                &[],
+            )
+            .await
+            .map_err(|e| e.0.detail)?;
+        }
+        assert_eq!(
+            fast.list((None, None, None)).await.len(),
+            MAX_RETAINED_STOPPED_PREVIEWS
+        );
+        Ok(())
     }
 
     #[tokio::test]

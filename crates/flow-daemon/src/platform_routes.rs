@@ -126,13 +126,34 @@ impl PlatformHub {
     }
 
     fn change(&self, edit: impl FnOnce(&mut HubState)) {
-        let mut s = self.lock();
-        edit(&mut s);
-        if !s.keep_awake || s.holders.is_empty() {
-            s.guard = None;
-        } else if s.guard.is_none() {
+        let (released, need_guard) = {
+            let mut s = self.lock();
+            edit(&mut s);
+            if !s.keep_awake || s.holders.is_empty() {
+                (s.guard.take(), false)
+            } else {
+                (None, s.guard.is_none())
+            }
+        };
+        if let Some(old_guard) = released {
+            drop_keep_awake_guard(old_guard);
+        }
+        if need_guard {
             match self.services.keep_awake() {
-                Ok(guard) => s.guard = Some(guard),
+                Ok(new_guard) => {
+                    let surplus = {
+                        let mut s = self.lock();
+                        if s.keep_awake && !s.holders.is_empty() && s.guard.is_none() {
+                            s.guard = Some(new_guard);
+                            None
+                        } else {
+                            Some(new_guard)
+                        }
+                    };
+                    if let Some(extra) = surplus {
+                        drop_keep_awake_guard(extra);
+                    }
+                }
                 Err(err) => tracing::warn!(error = %err, "the computer cannot be kept awake"),
             }
         }
@@ -180,6 +201,10 @@ impl PlatformHub {
         }
         let hub = Arc::clone(self);
         drop(tokio::task::spawn_blocking(move || {
+            let mut guard = IconSyncGuard {
+                hub: Arc::clone(&hub),
+                completed: false,
+            };
             loop {
                 let next = {
                     let mut queue = crate::lock::lock_mutex(&hub.icon_sync);
@@ -187,6 +212,7 @@ impl PlatformHub {
                         icon
                     } else {
                         queue.running = false;
+                        guard.completed = true;
                         drop(queue);
                         hub.icon_sync_idle.notify_waiters();
                         return;
@@ -414,4 +440,151 @@ fn is_loopback_url(url: &str) -> bool {
         && authority.port_u16().is_some_and(|port| port > 0)
         && (host.eq_ignore_ascii_case("localhost")
             || ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+}
+
+/// Releases a keep-awake guard off the async executor thread (dropping OS inhibitors like
+/// `caffeinate` or `systemd-inhibit` reaps a child process synchronously).
+fn drop_keep_awake_guard(guard: Box<dyn KeepAwakeGuard>) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        drop(handle.spawn_blocking(move || drop(guard)));
+    } else {
+        drop(guard);
+    }
+}
+
+/// Ensures [`PlatformHub::icon_sync`] resets `running` and wakes [`PlatformHub::wait_app_icon_sync_idle`]
+/// even if `PlatformServices::set_app_icon` panics inside the blocking worker.
+struct IconSyncGuard {
+    hub: Arc<PlatformHub>,
+    completed: bool,
+}
+
+impl Drop for IconSyncGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let dropped_pending = {
+            let mut queue = crate::lock::lock_mutex(&self.hub.icon_sync);
+            queue.running = false;
+            let count = queue.pending.len();
+            queue.pending.clear();
+            count
+        };
+        tracing::error!(
+            dropped_pending,
+            "OS application icon sync worker panicked; cleared queue"
+        );
+        self.hub.icon_sync_idle.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    use flow_contracts::{ContractResult, ProcessTree};
+
+    use super::*;
+
+    struct PanickingIconServices {
+        calls: AtomicUsize,
+        guard_dropped_outside_lock: Arc<AtomicBool>,
+        hub_lock_probe: Mutex<Option<Arc<PlatformHub>>>,
+    }
+
+    struct ProbeGuard {
+        dropped_outside_lock: Arc<AtomicBool>,
+        hub: Option<Arc<PlatformHub>>,
+    }
+
+    impl KeepAwakeGuard for ProbeGuard {}
+
+    impl Drop for ProbeGuard {
+        fn drop(&mut self) {
+            if let Some(hub) = &self.hub {
+                // `try_lock` succeeds only when `PlatformHub::inner` is NOT held during drop.
+                if hub.inner.try_lock().is_ok() {
+                    self.dropped_outside_lock.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    impl PlatformServices for PanickingIconServices {
+        fn isolate(&self, _command: &mut std::process::Command) {}
+        fn adopt(&self, _pid: u32) -> ContractResult<Box<dyn ProcessTree>> {
+            Err(flow_contracts::ContractError::Other("unused".into()))
+        }
+        fn notify(&self, _title: &str, _body: &str) -> ContractResult<()> {
+            Ok(())
+        }
+        fn keep_awake(&self) -> ContractResult<Box<dyn KeepAwakeGuard>> {
+            let hub = crate::lock::lock_mutex(&self.hub_lock_probe).clone();
+            Ok(Box::new(ProbeGuard {
+                dropped_outside_lock: Arc::clone(&self.guard_dropped_outside_lock),
+                hub,
+            }))
+        }
+        fn open_path(&self, _path: &Path) -> ContractResult<()> {
+            Ok(())
+        }
+        fn open_url(&self, _url: &str) -> ContractResult<()> {
+            Ok(())
+        }
+        fn set_app_icon(&self, _icon: Option<&Path>) -> ContractResult<()> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            assert!(n != 0, "simulated icon sync panic");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn panicking_icon_sync_does_not_wedge_wait_idle_and_keep_awake_drops_off_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dropped_outside_lock = Arc::new(AtomicBool::new(false));
+        let services = Arc::new(PanickingIconServices {
+            calls: AtomicUsize::new(0),
+            guard_dropped_outside_lock: Arc::clone(&dropped_outside_lock),
+            hub_lock_probe: Mutex::new(None),
+        });
+        let hub = Arc::new(PlatformHub::new(
+            Arc::clone(&services) as Arc<dyn PlatformServices>,
+            Arc::default(),
+        ));
+        *crate::lock::lock_mutex(&services.hub_lock_probe) = Some(Arc::clone(&hub));
+
+        // Trigger a panicking icon update and ensure `wait_app_icon_sync_idle` resolves quickly,
+        // then a subsequent icon update executes normally.
+        hub.sync_app_icon(Some(PathBuf::from("a.png")));
+        tokio::time::timeout(Duration::from_secs(2), hub.wait_app_icon_sync_idle()).await?;
+        hub.sync_app_icon(Some(PathBuf::from("b.png")));
+        tokio::time::timeout(Duration::from_secs(2), hub.wait_app_icon_sync_idle()).await?;
+        assert_eq!(services.calls.load(Ordering::SeqCst), 2);
+
+        // Verify keep-awake guard drops without holding `PlatformHub::inner`.
+        hub.apply_settings(&AppSettings {
+            keep_awake_while_running: Some(true),
+            ..AppSettings::default()
+        });
+        let sid = SessionId::new("ses_awake");
+        hub.hold_for(&sid, true);
+        assert!(hub.held());
+        hub.hold_for(&sid, false);
+        assert!(!hub.held());
+        for _ in 0..40 {
+            if dropped_outside_lock.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            dropped_outside_lock.load(Ordering::SeqCst),
+            "keep-awake guard must drop without holding hub mutex"
+        );
+        Ok(())
+    }
 }

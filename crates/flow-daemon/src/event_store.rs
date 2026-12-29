@@ -31,6 +31,10 @@ use tokio::sync::{Mutex, MutexGuard, broadcast};
 const EVENT_BROADCAST_CAPACITY: usize = 10_000;
 const EPHEMERAL_BROADCAST_CAPACITY: usize = 4_096;
 const MAX_EPHEMERAL_STREAM_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum byte length of a single catch-up ephemeral text/reasoning frame sent on WS follow.
+pub const MAX_CATCHUP_FRAME_BYTES: usize = 512 * 1024;
+/// Threshold above which final raw-log secret masking runs on `spawn_blocking`.
+const BLOCKING_MASK_THRESHOLD_BYTES: usize = 64 * 1024;
 
 /// Maximum unread durable event lag before a subscriber or replay cursor is cut off (`1013`).
 pub const MAX_SUBSCRIBER_LAG_EVENTS: u64 = 10_000;
@@ -226,21 +230,75 @@ pub struct InvocationDeltaSnapshot {
     pub inside: Option<InsideChangedEvent>,
 }
 
+fn floor_char_boundary(s: &str, mut index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    while index > 0 && !s.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn split_utf8_chunks(text: &str, max_bytes: usize) -> Vec<String> {
+    if text.len() <= max_bytes || max_bytes == 0 {
+        return vec![text.to_owned()];
+    }
+    let mut out = Vec::with_capacity(text.len() / max_bytes + 1);
+    let mut rest = text;
+    while rest.len() > max_bytes {
+        let mut split = floor_char_boundary(rest, max_bytes);
+        if split == 0 {
+            split = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        let (head, tail) = rest.split_at(split);
+        out.push(head.to_owned());
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_owned());
+    }
+    out
+}
+
 impl InvocationDeltaSnapshot {
     #[must_use]
     pub fn catchup_events(&self, ts_utc_ms: i64) -> Vec<EphemeralEvent> {
-        // Marked as the whole text so far: a client replaces what it holds, never adds to it.
-        let r = (!self.joined_reasoning.is_empty()).then(|| EphemeralPayload::ReasoningSoFar {
-            text: self.joined_reasoning.clone(),
-        });
-        let t = (!self.joined_text.is_empty()).then(|| EphemeralPayload::TextSoFar {
-            text: self.joined_text.clone(),
-        });
-        let p = self.progress.clone().map(EphemeralPayload::Progress);
-        let i = self.inside.clone().map(EphemeralPayload::InsideChanged);
-        [r, t, i, p]
+        let mut payloads = Vec::new();
+        // First chunk is marked as the whole text so far (replaces client state); subsequent
+        // chunks (only when >512 KiB) stream as deltas so every WebSocket frame stays bounded.
+        if !self.joined_reasoning.is_empty() {
+            for (idx, chunk) in split_utf8_chunks(&self.joined_reasoning, MAX_CATCHUP_FRAME_BYTES)
+                .into_iter()
+                .enumerate()
+            {
+                payloads.push(if idx == 0 {
+                    EphemeralPayload::ReasoningSoFar { text: chunk }
+                } else {
+                    EphemeralPayload::ReasoningDelta { text: chunk }
+                });
+            }
+        }
+        if !self.joined_text.is_empty() {
+            for (idx, chunk) in split_utf8_chunks(&self.joined_text, MAX_CATCHUP_FRAME_BYTES)
+                .into_iter()
+                .enumerate()
+            {
+                payloads.push(if idx == 0 {
+                    EphemeralPayload::TextSoFar { text: chunk }
+                } else {
+                    EphemeralPayload::TextDelta { text: chunk }
+                });
+            }
+        }
+        if let Some(inside) = &self.inside {
+            payloads.push(EphemeralPayload::InsideChanged(inside.clone()));
+        }
+        if let Some(progress) = &self.progress {
+            payloads.push(EphemeralPayload::Progress(progress.clone()));
+        }
+        payloads
             .into_iter()
-            .flatten()
             .map(|payload| EphemeralEvent {
                 seq: 0,
                 ts_utc_ms,
@@ -332,6 +390,47 @@ fn into_nonempty_utf8(bytes: Vec<u8>) -> Option<String> {
         String::from_utf8(bytes)
             .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned())
     })
+}
+
+fn snapshot_from_stream(
+    invocation_id: &str,
+    e: &ActiveInvocationStream,
+) -> InvocationDeltaSnapshot {
+    InvocationDeltaSnapshot {
+        invocation_id: invocation_id.to_owned(),
+        template: e.template.clone(),
+        joined_text: e.joined_text.clone(),
+        joined_reasoning: e.joined_reasoning.clone(),
+        // The frame is as old as the time since it was made: a late follow reads the time now.
+        progress: e.progress.as_ref().map(|(frame, made)| {
+            let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
+            InvocationProgressEvent {
+                elapsed_ms: frame.elapsed_ms.saturating_add(since),
+                ..frame.clone()
+            }
+        }),
+        inside: e.inside.clone(),
+    }
+}
+
+async fn mask_log_bytes_offload(raw_log_bytes: Vec<u8>) -> Vec<u8> {
+    let mask_sync = |bytes: Vec<u8>| match std::str::from_utf8(&bytes) {
+        Ok(raw) => match flow_engine::mask_secrets(raw) {
+            Cow::Borrowed(_) => bytes,
+            Cow::Owned(masked) => masked.into_bytes(),
+        },
+        Err(_) => bytes,
+    };
+    if raw_log_bytes.len() > BLOCKING_MASK_THRESHOLD_BYTES {
+        tokio::task::spawn_blocking(move || mask_sync(raw_log_bytes))
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "blocking log secret masking task failed");
+                Vec::new()
+            })
+    } else {
+        mask_sync(raw_log_bytes)
+    }
 }
 
 /// SQLite-backed [`EventStore`] over a single workspace's `store.db` pool.
@@ -430,6 +529,24 @@ impl WorkspaceEventStore {
                 }
             }
         }
+        // Stateless secret masking runs before locking `active_streams` so concurrent streams do
+        // not contend on regex scans.
+        match &mut event.payload {
+            EphemeralPayload::Log { line, .. }
+            | EphemeralPayload::TextSoFar { text: line }
+            | EphemeralPayload::ReasoningSoFar { text: line } => {
+                mask_in_place(line);
+            }
+            EphemeralPayload::Progress(progress) => {
+                mask_progress(progress);
+            }
+            EphemeralPayload::InsideChanged(inside) => {
+                mask_inside(inside);
+            }
+            EphemeralPayload::TextDelta { .. }
+            | EphemeralPayload::ReasoningDelta { .. }
+            | EphemeralPayload::ReplayDone => {}
+        }
         let mut guard = crate::lock::lock_mutex(&self.active_streams);
         let key = event.invocation_id.clone();
         let e = if open {
@@ -478,7 +595,6 @@ impl WorkspaceEventStore {
                 *text = out;
             }
             EphemeralPayload::Log { stream: _, line } => {
-                mask_in_place(line);
                 if e.raw_log_bytes.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
                     e.raw_log_bytes.extend_from_slice(line.as_bytes());
                     if !line.ends_with('\n') {
@@ -487,20 +603,27 @@ impl WorkspaceEventStore {
                 }
             }
             EphemeralPayload::Progress(progress) => {
-                mask_progress(progress);
                 e.progress = Some((progress.clone(), std::time::Instant::now()));
             }
-            EphemeralPayload::TextSoFar { text } | EphemeralPayload::ReasoningSoFar { text } => {
-                mask_in_place(text);
-            }
             EphemeralPayload::InsideChanged(inside) => {
-                mask_inside(inside);
                 e.inside = Some(inside.clone());
             }
-            EphemeralPayload::ReplayDone => {}
+            EphemeralPayload::TextSoFar { .. }
+            | EphemeralPayload::ReasoningSoFar { .. }
+            | EphemeralPayload::ReplayDone => {}
         }
         let _ = self.ephemeral_tx.send(event);
         true
+    }
+
+    /// Snapshots an active invocation's catch-up buffer without replacing an existing ephemeral
+    /// broadcast receiver.
+    #[must_use]
+    pub fn snapshot_invocation(&self, invocation_id: &str) -> Option<InvocationDeltaSnapshot> {
+        let guard = crate::lock::lock_mutex(&self.active_streams);
+        guard
+            .get(invocation_id)
+            .map(|e| snapshot_from_stream(invocation_id, e))
     }
 
     #[must_use]
@@ -513,21 +636,9 @@ impl WorkspaceEventStore {
     ) {
         let guard = crate::lock::lock_mutex(&self.active_streams);
         let rx = self.ephemeral_tx.subscribe();
-        let snap = guard.get(invocation_id).map(|e| InvocationDeltaSnapshot {
-            invocation_id: invocation_id.to_owned(),
-            template: e.template.clone(),
-            joined_text: e.joined_text.clone(),
-            joined_reasoning: e.joined_reasoning.clone(),
-            // The frame is as old as the time since it was made: a late follow reads the time now.
-            progress: e.progress.as_ref().map(|(frame, made)| {
-                let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
-                InvocationProgressEvent {
-                    elapsed_ms: frame.elapsed_ms.saturating_add(since),
-                    ..frame.clone()
-                }
-            }),
-            inside: e.inside.clone(),
-        });
+        let snap = guard
+            .get(invocation_id)
+            .map(|e| snapshot_from_stream(invocation_id, e));
         (snap, rx)
     }
 
@@ -536,7 +647,7 @@ impl WorkspaceEventStore {
         invocation_id: &str,
         assets: Option<(&dyn AssetStore, &NodeId)>,
     ) -> ContractResult<Option<CompletedInvocationStream>> {
-        self.forget_running(invocation_id);
+        crate::lock::lock_mutex(&self.running).remove(invocation_id);
         let s = {
             let mut guard = crate::lock::lock_mutex(&self.active_streams);
             let Some(mut s) = guard.remove(invocation_id) else {
@@ -570,13 +681,7 @@ impl WorkspaceEventStore {
         let mut log_blob = None;
         if let Some((store, producer)) = assets.filter(|_| !s.raw_log_bytes.is_empty()) {
             let (name, mime) = (format!("{invocation_id}.log"), "text/plain; charset=utf-8");
-            let log_bytes: Cow<'_, [u8]> = match std::str::from_utf8(&s.raw_log_bytes) {
-                Ok(raw) => match flow_engine::mask_secrets(raw) {
-                    Cow::Borrowed(_) => Cow::Borrowed(&s.raw_log_bytes),
-                    Cow::Owned(masked) => Cow::Owned(masked.into_bytes()),
-                },
-                Err(_) => Cow::Borrowed(&s.raw_log_bytes),
-            };
+            let log_bytes = mask_log_bytes_offload(s.raw_log_bytes).await;
             log_blob = Some(
                 store
                     .put_bytes(&log_bytes, &name, AssetKind::Log, mime, producer)
@@ -978,10 +1083,12 @@ impl WorkspaceEventStore {
         }
     }
 
-    /// Takes the invocation out of the running list. For an end that never reaches
-    /// [`Self::finish_invocation_stream`] (a panic, an early return): the list names no run that ended.
+    /// Takes the invocation out of the running list and evicts any active ephemeral stream
+    /// buffer. For an end that never reaches [`Self::finish_invocation_stream`] (a panic or early
+    /// return): neither `running` nor `active_streams` retains stale entries.
     pub fn forget_running(&self, invocation_id: &str) {
         crate::lock::lock_mutex(&self.running).remove(invocation_id);
+        crate::lock::lock_mutex(&self.active_streams).remove(invocation_id);
     }
 
     /// The invocations of `session` that run now, the oldest first: started in this store and
@@ -1746,5 +1853,90 @@ mod tests {
                 .is_empty()
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn forget_running_evicts_both_running_and_active_streams()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = ws_db.event_store();
+        let inv = "inv_panic_leak";
+        store.publish_ephemeral(EphemeralEvent::new(
+            now_utc_ms(),
+            inv.to_owned(),
+            EphemeralPayload::TextDelta {
+                text: "partial output".to_owned(),
+            },
+        ));
+        assert!(store.snapshot_invocation(inv).is_some());
+
+        store.forget_running(inv);
+        assert!(store.snapshot_invocation(inv).is_none());
+        assert!(!store.publish_ephemeral_if_open(EphemeralEvent::new(
+            now_utc_ms(),
+            inv.to_owned(),
+            EphemeralPayload::TextDelta {
+                text: "late".to_owned(),
+            },
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn catchup_events_splits_large_utf8_buffers_into_bounded_frames_losslessly() {
+        let big_reasoning = "思─".repeat(160_000);
+        let big_text = "hé🚀".repeat(170_000);
+        assert!(big_reasoning.len() > MAX_CATCHUP_FRAME_BYTES);
+        assert!(big_text.len() > MAX_CATCHUP_FRAME_BYTES);
+
+        let snap = InvocationDeltaSnapshot {
+            invocation_id: "inv_big".to_owned(),
+            template: EphemeralEvent::new(0, "inv_big".to_owned(), EphemeralPayload::ReplayDone),
+            joined_text: big_text.clone(),
+            joined_reasoning: big_reasoning.clone(),
+            progress: None,
+            inside: None,
+        };
+        let frames = snap.catchup_events(1_234);
+        let (mut got_reasoning, mut got_text) = (String::new(), String::new());
+        let (mut saw_r_so_far, mut saw_r_delta, mut saw_t_so_far, mut saw_t_delta) =
+            (false, false, false, false);
+
+        for frame in frames {
+            match frame.payload {
+                EphemeralPayload::ReasoningSoFar { text } => {
+                    assert!(!saw_r_so_far);
+                    assert!(text.len() <= MAX_CATCHUP_FRAME_BYTES);
+                    saw_r_so_far = true;
+                    got_reasoning.push_str(&text);
+                }
+                EphemeralPayload::ReasoningDelta { text } => {
+                    assert!(saw_r_so_far);
+                    assert!(text.len() <= MAX_CATCHUP_FRAME_BYTES);
+                    saw_r_delta = true;
+                    got_reasoning.push_str(&text);
+                }
+                EphemeralPayload::TextSoFar { text } => {
+                    assert!(!saw_t_so_far);
+                    assert!(text.len() <= MAX_CATCHUP_FRAME_BYTES);
+                    saw_t_so_far = true;
+                    got_text.push_str(&text);
+                }
+                EphemeralPayload::TextDelta { text } => {
+                    assert!(saw_t_so_far);
+                    assert!(text.len() <= MAX_CATCHUP_FRAME_BYTES);
+                    saw_t_delta = true;
+                    got_text.push_str(&text);
+                }
+                EphemeralPayload::Log { .. }
+                | EphemeralPayload::Progress(_)
+                | EphemeralPayload::InsideChanged(_)
+                | EphemeralPayload::ReplayDone => {}
+            }
+        }
+        assert!(saw_r_so_far && saw_r_delta && saw_t_so_far && saw_t_delta);
+        assert_eq!(got_reasoning, big_reasoning);
+        assert_eq!(got_text, big_text);
     }
 }

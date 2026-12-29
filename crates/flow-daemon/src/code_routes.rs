@@ -39,7 +39,7 @@ use crate::{
     },
     definitions::ensure_no_secret,
     env_policy::{EnvFor, process_env, workspace_process_env},
-    error::DaemonError,
+    error::{DaemonError, Spec002ApiError},
     flow_configs::{persist_flow_file_first, validate_flow_for_write, validate_safe_flow_id},
     routes::AppState,
 };
@@ -47,7 +47,38 @@ use crate::{
 const MAX_STREAM: usize = 1024 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const DEFAULT_CODE_TIMEOUT_SECS: u32 = 300;
+const MAX_CODE_TIMEOUT_SECS: u32 = 600;
 const RUNTIME_ENV: [&str; 5] = ["PATH", "HOME", "TMPDIR", "USERPROFILE", "SYSTEMROOT"];
+
+/// Aborts a spawned helper task if the owning future is dropped/cancelled early.
+struct AbortOnDrop<T>(Option<JoinHandle<T>>);
+
+impl<T> AbortOnDrop<T> {
+    const fn new(handle: JoinHandle<T>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn take(&mut self) -> Option<JoinHandle<T>> {
+        self.0.take()
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+fn clamp_code_timeout_secs(timeout_secs: u32) -> Result<u32, DaemonError> {
+    if timeout_secs == 0 {
+        return Err(DaemonError::Unprocessable(
+            "timeout_secs must be > 0".to_owned(),
+        ));
+    }
+    Ok(timeout_secs.clamp(1, MAX_CODE_TIMEOUT_SECS))
+}
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct PartialTestRunRequest {
@@ -94,7 +125,7 @@ struct ResolvedTestRun {
     step_id: Option<StepId>,
 }
 
-struct EphemeralTempDir(PathBuf);
+struct EphemeralTempDir(Option<PathBuf>);
 
 impl EphemeralTempDir {
     async fn create() -> std::io::Result<Self> {
@@ -102,17 +133,31 @@ impl EphemeralTempDir {
         tokio::fs::create_dir_all(&base).await?;
         let dir = base.join(format!("prometheon-code-test-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir(&dir).await?;
-        Ok(Self(dir))
+        Ok(Self(Some(dir)))
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        self.0.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    async fn cleanup(mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
     }
 }
 
 impl Drop for EphemeralTempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(dir) = self.0.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                drop(handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(dir);
+                }));
+            } else {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
     }
 }
 
@@ -171,15 +216,21 @@ async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8>
     out
 }
 
-async fn drain_reader(task: Option<JoinHandle<Vec<u8>>>) -> (Vec<u8>, bool) {
+async fn drain_reader(task: Option<AbortOnDrop<Vec<u8>>>) -> (Vec<u8>, bool) {
     let Some(mut task) = task else {
         return (Vec::new(), false);
     };
-    if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, &mut task).await {
+    let Some(handle) = task.0.as_mut() else {
+        return (Vec::new(), false);
+    };
+    if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, handle).await {
+        task.0 = None;
         (res.unwrap_or_default(), false)
     } else {
-        task.abort();
-        let _ = task.await;
+        if let Some(handle) = task.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
         (Vec::new(), true)
     }
 }
@@ -231,7 +282,7 @@ async fn test_run_code_node(
     State(state): State<AppState>,
     AxumPath((id, raw_node_id)): AxumPath<(String, String)>,
     body: Bytes,
-) -> Result<Json<CodeNodeTestRunResponse>, DaemonError> {
+) -> Result<Response, DaemonError> {
     let (flow_id, node_id) = non_empty_path_ids(id, raw_node_id)?;
     let Some(flow) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
@@ -299,11 +350,7 @@ async fn test_run_code_node(
 
     let resolved = resolve_test_run(&flow_id, &node_id, stored, flow_ws_root, override_req)?;
     ensure_no_secret(&(&resolved.script, &resolved.inputs, &resolved.data_fields))?;
-    if resolved.timeout_secs == 0 {
-        return Err(DaemonError::Unprocessable(
-            "timeout_secs must be > 0".to_owned(),
-        ));
-    }
+    let effective_timeout_secs = clamp_code_timeout_secs(resolved.timeout_secs)?;
     if let Some(bad) = resolved
         .env_names
         .iter()
@@ -313,6 +360,14 @@ async fn test_run_code_node(
             "invalid env var '{bad}'"
         )));
     }
+    let Some(loose_cli) = state.emergency_stop.loose_clis().start() else {
+        return Ok(Spec002ApiError::conflict(
+            "An emergency stop is under way; nothing new starts",
+            Vec::new(),
+        )
+        .into_response());
+    };
+    let cancel_token = loose_cli.token();
 
     // As in a run: its basics and what it declares, through the run environment filter, under
     // the rules of the workspace it names (else the default rules).
@@ -383,42 +438,68 @@ async fn test_run_code_node(
         .map_err(|e| DaemonError::Internal(format!("attach process guard: {e}")))?;
 
     let stdin_task = child.stdin.take().map(|mut pipe| {
-        tokio::spawn(async move {
+        AbortOnDrop::new(tokio::spawn(async move {
             let _ = pipe.write_all(&stdin_bytes).await;
             let _ = pipe.shutdown().await;
-        })
+        }))
     });
-    let out_task = child.stdout.take().map(|r| tokio::spawn(drain_stream(r)));
-    let err_task = child.stderr.take().map(|r| tokio::spawn(drain_stream(r)));
+    let out_task = child
+        .stdout
+        .take()
+        .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r))));
+    let err_task = child
+        .stderr
+        .take()
+        .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r))));
 
-    let timeout = Duration::from_secs(u64::from(resolved.timeout_secs));
-    let (exit_code, timed_out, wait_err) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => (status.code(), false, None),
-        Ok(Err(err)) => (None, false, Some(err)),
-        Err(_) => (None, true, None),
+    let timeout = Duration::from_secs(u64::from(effective_timeout_secs));
+    let (exit_code, timed_out, cancelled, wait_err) = tokio::select! {
+        biased;
+        () = cancel_token.cancelled() => (None, false, true, None),
+        res = tokio::time::timeout(timeout, child.wait()) => match res {
+            Ok(Ok(status)) => (status.code(), false, false, None),
+            Ok(Err(err)) => (None, false, false, Some(err)),
+            Err(_) => (None, true, false, None),
+        },
     };
-    if let Some(t) = stdin_task {
+    if let Some(mut guard_task) = stdin_task
+        && let Some(t) = guard_task.take()
+    {
         t.abort();
         let _ = t.await;
     }
-    if timed_out || wait_err.is_some() {
+    if timed_out || cancelled || wait_err.is_some() {
         terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
     }
-    let ((out_bytes, oc), (err_bytes, ec)) =
+    let ((out_bytes, _oc), (err_bytes, _ec)) =
         tokio::join!(drain_reader(out_task), drain_reader(err_task));
-    if !timed_out && wait_err.is_none() {
-        if oc || ec {
-            terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
-        } else {
-            guard.disarm();
-        }
+    // Always terminate the process group even after a clean direct-child exit so detached
+    // background descendants (including those with redirected stdio) cannot outlive the request.
+    if !timed_out && !cancelled && wait_err.is_none() {
+        terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
     }
+    drop(loose_cli);
+    tmp_dir.cleanup().await;
 
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let stdout = String::from_utf8_lossy(&out_bytes).into_owned();
     let stderr = String::from_utf8_lossy(&err_bytes).into_owned();
 
-    let response = if timed_out {
+    let response = if cancelled {
+        CodeNodeTestRunResponse {
+            ok: false,
+            exit_code: None,
+            timed_out: false,
+            duration_ms,
+            parsed_output: None,
+            brief: None,
+            stdout,
+            stderr,
+            error: Some(format!(
+                "code node '{node_id}' was stopped by an emergency stop"
+            )),
+        }
+    } else if timed_out {
         CodeNodeTestRunResponse {
             ok: false,
             exit_code: None,
@@ -429,8 +510,7 @@ async fn test_run_code_node(
             stdout,
             stderr,
             error: Some(format!(
-                "code node '{node_id}' timed out after {}s",
-                resolved.timeout_secs
+                "code node '{node_id}' timed out after {effective_timeout_secs}s"
             )),
         }
     } else if let Some(err) = wait_err {
@@ -491,7 +571,7 @@ async fn test_run_code_node(
         }
     };
 
-    Ok(Json(response))
+    Ok(Json(response).into_response())
 }
 
 fn resolve_test_run(
@@ -652,5 +732,31 @@ mod tests {
                 .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
+    }
+
+    #[test]
+    fn clamp_code_timeout_rejects_zero_and_caps_at_600_seconds() {
+        assert!(matches!(
+            clamp_code_timeout_secs(0),
+            Err(DaemonError::Unprocessable(_))
+        ));
+        assert_eq!(clamp_code_timeout_secs(1).ok(), Some(1));
+        assert_eq!(clamp_code_timeout_secs(300).ok(), Some(300));
+        assert_eq!(clamp_code_timeout_secs(600).ok(), Some(600));
+        assert_eq!(
+            clamp_code_timeout_secs(u32::MAX).ok(),
+            Some(MAX_CODE_TIMEOUT_SECS)
+        );
+    }
+
+    #[tokio::test]
+    async fn abort_on_drop_aborts_background_task_on_cancellation() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        let handle = task.abort_handle();
+        let guard = AbortOnDrop::new(task);
+        assert!(!handle.is_finished());
+        drop(guard);
+        tokio::task::yield_now().await;
+        assert!(handle.is_finished());
     }
 }
