@@ -180,10 +180,47 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, Option<SystemTime>)> {
 }
 
 #[test]
-fn bundled_themes_definition_names_kiln_ink_bitfire_with_kiln_default() -> TestResult {
+fn bundled_themes_definition_names_five_themes_with_kiln_default() -> TestResult {
     let doc: Value = serde_json::from_str(&fs::read_to_string(BUNDLED_THEMES_FILE)?)?;
-    assert_eq!(doc["bundled"], json!(["kiln", "ink", "bitfire"]));
+    assert_eq!(
+        doc["bundled"],
+        json!(["kiln", "bored", "ink", "faceplate", "bitfire"])
+    );
     assert_eq!(doc["default"], json!("kiln"));
+    Ok(())
+}
+
+#[test]
+fn theme_check_lists_failing_advisory_pairs_beneath_header() -> TestResult {
+    let tmp = TempDir::new()?;
+    let untouched_data = tmp.path().join("must-not-exist");
+    let pack_dir = tmp.path().join("advisory-pack");
+    minimal_pack(
+        &pack_dir,
+        "advisory-pack",
+        json!({
+            "tokens": {
+                "dark": {
+                    "color": {
+                        "term-background": "oklch(0.18 0.01 260)",
+                        "term-ansi-4": "oklch(0.24 0.03 260)"
+                    }
+                }
+            }
+        }),
+        None,
+    )?;
+    let arg = pack_dir.to_string_lossy().into_owned();
+    let (code, stdout, stderr) = run_cli(&["theme", "check", &arg], &untouched_data)?;
+    assert_eq!(code, Some(0), "stdout:{stdout}\nstderr:{stderr}");
+    assert!(
+        stdout.contains("Advisories (non-blocking):"),
+        "expected advisory header in:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  - dark term-ansi-4 on term-background = ") && stdout.contains(":1 < "),
+        "expected detailed advisory pair line in:\n{stdout}"
+    );
     Ok(())
 }
 

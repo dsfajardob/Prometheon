@@ -345,10 +345,14 @@ fn release_bundle_script_validates_ids_duplicates_symlinks_and_copies() -> TestR
     fs::create_dir_all(&packs_dir)?;
 
     let kiln_pack = packs_dir.join("kiln.prometheon-theme-pack.json");
+    let bored_pack = packs_dir.join("bored.prometheon-theme-pack.json");
     let ink_pack = packs_dir.join("ink.prometheon-theme-pack.json");
+    let faceplate_pack = packs_dir.join("faceplate.prometheon-theme-pack.json");
     let unlisted_pack = packs_dir.join("galley.prometheon-theme-pack.json");
     pack_folder(&make_valid_folder(&src_root, "kiln")?, &kiln_pack)?;
+    pack_folder(&make_valid_folder(&src_root, "bored")?, &bored_pack)?;
     pack_folder(&make_valid_folder(&src_root, "ink")?, &ink_pack)?;
+    pack_folder(&make_valid_folder(&src_root, "faceplate")?, &faceplate_pack)?;
     pack_folder(&make_valid_folder(&src_root, "galley")?, &unlisted_pack)?;
 
     let run_script = |args: &[&str]| -> TestResult<(Option<i32>, String, String)> {
@@ -418,7 +422,9 @@ fn release_bundle_script_validates_ids_duplicates_symlinks_and_copies() -> TestR
         "--out",
         &out_dir.to_string_lossy(),
         &kiln_pack.to_string_lossy(),
+        &bored_pack.to_string_lossy(),
         &ink_pack.to_string_lossy(),
+        &faceplate_pack.to_string_lossy(),
     ])?;
     assert_eq!(code, Some(0), "stdout:{stdout}\nstderr:{stderr}");
     assert_eq!(
@@ -426,8 +432,16 @@ fn release_bundle_script_validates_ids_duplicates_symlinks_and_copies() -> TestR
         fs::read(&kiln_pack)?
     );
     assert_eq!(
+        fs::read(out_dir.join("bored.prometheon-theme-pack.json"))?,
+        fs::read(&bored_pack)?
+    );
+    assert_eq!(
         fs::read(out_dir.join("ink.prometheon-theme-pack.json"))?,
         fs::read(&ink_pack)?
+    );
+    assert_eq!(
+        fs::read(out_dir.join("faceplate.prometheon-theme-pack.json"))?,
+        fs::read(&faceplate_pack)?
     );
     Ok(())
 }

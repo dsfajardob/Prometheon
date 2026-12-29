@@ -494,10 +494,21 @@ pub fn theme_check(
         ));
     }
     if !report.advisories.is_empty() {
+        const MAX_ADVISORY_LINES: usize = 30;
         lines.push(format!(
             "Advisories (non-blocking): {} pair(s) under floor.",
             report.advisories.len()
         ));
+        for pair in report.advisories.iter().take(MAX_ADVISORY_LINES) {
+            lines.push(format!(
+                "  - {} {} on {} = {}:1 < {}:1",
+                wire_name(&pair.mode),
+                pair.color,
+                pair.surface,
+                pair.ratio,
+                pair.floor
+            ));
+        }
     }
     if report.aliased > 0 {
         let list: Vec<_> = report
