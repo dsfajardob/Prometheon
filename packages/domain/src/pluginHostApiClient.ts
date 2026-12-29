@@ -548,16 +548,33 @@ export function createPluginHostApiClient(baseUrl: string): PluginHostApiClient 
       let closed = false;
       const url = `${wsUrl(batchPath(pluginId, batchId))}/ws?project_id=${encodeURIComponent(projectId)}`;
       const socket = new WebSocket(url);
-      socket.addEventListener('message', (event: MessageEvent) => {
+      const controller = new AbortController();
+      const listenerOptions = { signal: controller.signal };
+      let detached = false;
+      const detach = (): void => {
+        if (detached) return;
+        detached = true;
+        controller.abort();
+        if (typeof socket.removeEventListener === 'function') {
+          socket.removeEventListener('message', onMessage);
+          socket.removeEventListener('close', onClose);
+        }
+      };
+      const onMessage = (event: MessageEvent): void => {
         if (closed || typeof event.data !== 'string') return;
         try {
           onEvent(parsePluginRunBatchEvent(JSON.parse(event.data)));
         } catch {
           // Ignore malformed frames so one bad frame never breaks the live view.
         }
-      });
+      };
+      const onClose = (): void => { detach(); };
+      socket.addEventListener('message', onMessage, listenerOptions);
+      socket.addEventListener('close', onClose, listenerOptions);
       return (): void => {
+        if (closed) return;
         closed = true;
+        detach();
         if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close();
       };
     },

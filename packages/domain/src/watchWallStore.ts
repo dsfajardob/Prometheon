@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type { EphemeralPayload, InsideChangedEvent, LiveToolCall, TokenUsage, WatchActiveInvocation } from '@prometheon/contracts';
 import type { EventStreamClient } from './eventStreamClient';
-import { appendLiveText } from './liveProgress';
+import { appendLiveText, mergeLiveToolCalls } from './liveProgress';
 import type { Spec003ApiClient } from './spec003ApiClient';
 
 /** The Watch wall shows this many live tiles; every other agent at work goes to the list below. */
@@ -110,6 +110,37 @@ const EMPTY = { agents: [], tiles: [], overflow: [], tails: {}, live: {}, inside
 /** How many ended invocations the wall remembers, so a read already on its way cannot bring one back. */
 const ENDED_KEPT = 500;
 
+type ProgressPayload = Extract<EphemeralPayload, { readonly type: 'progress' }>;
+type FrameHandle =
+  | { readonly kind: 'raf'; readonly id: number }
+  | { readonly kind: 'timeout'; readonly id: ReturnType<typeof setTimeout> };
+
+function scheduleFrame(cb: () => void): FrameHandle {
+  if (typeof requestAnimationFrame === 'function') {
+    return { kind: 'raf', id: requestAnimationFrame(cb) };
+  }
+  return { kind: 'timeout', id: setTimeout(cb, 16) };
+}
+
+function cancelFrame(handle: FrameHandle): void {
+  if (handle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(handle.id);
+    return;
+  }
+  if (handle.kind === 'timeout') {
+    clearTimeout(handle.id);
+  }
+}
+
+function mergeProgressPayloads(prev: ProgressPayload, next: ProgressPayload): ProgressPayload {
+  if (next.elapsed_ms < prev.elapsed_ms) return prev;
+  const mergedToolCalls = mergeLiveToolCalls(prev.recent_tool_calls ?? [], next.recent_tool_calls ?? []);
+  return {
+    ...next,
+    recent_tool_calls: [...mergedToolCalls],
+  };
+}
+
 export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> {
   return create<WatchWallState>((set, get) => {
     const follows = new Map<string, () => void>();
@@ -118,13 +149,101 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
     // Invocations that ended since the wall started: an answer read before the end still names them.
     const ended = new Set<string>();
     let request: () => void = (): void => {};
+    let cancelReads: () => void = (): void => {};
+
+    // High-frequency `progress` and `text_delta` frames are coalesced to one Zustand `set()` per
+    // animation frame, and flushed synchronously before non-delta state changes (`text_so_far`,
+    // `inside_changed`, `invocation_finished`, wall re-placement) or canceled cleanly in `stopAll`.
+    const pendingProgress = new Map<string, ProgressPayload>();
+    const pendingText = new Map<string, string[]>();
+    let flushHandle: FrameHandle | null = null;
+
+    const cancelFlush = (): void => {
+      if (flushHandle !== null) {
+        cancelFrame(flushHandle);
+        flushHandle = null;
+      }
+    };
+
+    const clearPending = (): void => {
+      cancelFlush();
+      pendingProgress.clear();
+      pendingText.clear();
+    };
+
+    const flushEphemerals = (): void => {
+      cancelFlush();
+      if (pendingProgress.size === 0 && pendingText.size === 0) return;
+      const progressBatch = new Map(pendingProgress);
+      const textBatch = new Map(pendingText);
+      pendingProgress.clear();
+      pendingText.clear();
+      set((st) => {
+        let nextAgents = st.agents;
+        let agentsChanged = false;
+        let nextLive: Record<string, WatchLive> | null = null;
+        let nextTails: Record<string, readonly string[]> | null = null;
+
+        if (progressBatch.size > 0) {
+          const mapped = st.agents.map((entry) => {
+            const payload = progressBatch.get(entry.running.invocation_id);
+            if (payload === undefined) return entry;
+            agentsChanged = true;
+            return withProgress(entry, payload);
+          });
+          if (agentsChanged) nextAgents = mapped;
+          for (const [id, payload] of progressBatch) {
+            if (!follows.has(id)) continue;
+            nextLive ??= { ...st.live };
+            nextLive[id] = withFrame(nextLive[id] ?? NO_LIVE, payload);
+          }
+        }
+
+        for (const [id, chunks] of textBatch) {
+          if (!follows.has(id) || chunks.length === 0) continue;
+          const combined = chunks.length === 1 ? (chunks[0] ?? '') : chunks.join('');
+          nextLive ??= { ...st.live };
+          nextTails ??= { ...st.tails };
+          const updated = withFrame(nextLive[id] ?? NO_LIVE, { type: 'text_delta', text: combined });
+          nextLive[id] = updated;
+          nextTails[id] = tailOf(updated.text);
+        }
+
+        if (!agentsChanged && nextLive === null && nextTails === null) return st;
+        return {
+          ...(agentsChanged ? { agents: nextAgents, ...splitWall(nextAgents) } : {}),
+          ...(nextLive !== null ? { live: nextLive } : {}),
+          ...(nextTails !== null ? { tails: nextTails } : {}),
+        };
+      });
+    };
+
+    const scheduleFlush = (): void => {
+      if (flushHandle !== null) return;
+      const mine = generation;
+      flushHandle = scheduleFrame((): void => {
+        flushHandle = null;
+        if (mine !== generation) return;
+        flushEphemerals();
+      });
+    };
 
     const place = (agents: readonly WatchActiveInvocation[], stream: WatchWallStream): void => {
+      for (const id of ended) {
+        pendingProgress.delete(id);
+        pendingText.delete(id);
+      }
+      flushEphemerals();
       const ordered = orderWatch(agents.filter((a) => !ended.has(a.running.invocation_id)));
       const { tiles, overflow } = splitWall(ordered);
       const wanted = new Set(tiles.map((t) => t.running.invocation_id));
       for (const [id, stop] of follows) {
-        if (!wanted.has(id)) { stop(); follows.delete(id); }
+        if (!wanted.has(id)) {
+          stop();
+          follows.delete(id);
+          pendingProgress.delete(id);
+          pendingText.delete(id);
+        }
       }
       for (const id of wanted) {
         if (follows.has(id)) continue;
@@ -135,16 +254,23 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
             if (payload.type === 'progress') {
               const held = get().agents.find((a) => a.running.invocation_id === id);
               if (held !== undefined && cardMoved(held, payload)) request();
-              set((st) => {
-                const next = st.agents.map((a) => (a.running.invocation_id === id ? withProgress(a, payload) : a));
-                return { agents: next, ...splitWall(next), live: { ...st.live, [id]: withFrame(st.live[id] ?? NO_LIVE, payload) } };
-              });
-            } else if (payload.type === 'text_delta' || payload.type === 'text_so_far') {
+              const prev = pendingProgress.get(id);
+              pendingProgress.set(id, prev === undefined ? payload : mergeProgressPayloads(prev, payload));
+              scheduleFlush();
+            } else if (payload.type === 'text_delta') {
+              const bucket = pendingText.get(id);
+              if (bucket === undefined) pendingText.set(id, [payload.text]);
+              else bucket.push(payload.text);
+              scheduleFlush();
+            } else if (payload.type === 'text_so_far') {
+              pendingText.delete(id);
+              flushEphemerals();
               set((st) => {
                 const live = withFrame(st.live[id] ?? NO_LIVE, payload);
                 return { live: { ...st.live, [id]: live }, tails: { ...st.tails, [id]: tailOf(live.text) } };
               });
             } else if (payload.type === 'inside_changed') {
+              flushEphemerals();
               const seen: InsideChangedEvent = { active_subagents: payload.active_subagents, working: payload.working ?? [] };
               set((st) => ({ inside: { ...st.inside, [id]: seen } }));
             }
@@ -158,6 +284,9 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
 
     const stopAll = (): void => {
       generation += 1;
+      clearPending();
+      cancelReads();
+      cancelReads = (): void => {};
       stopGlobal?.();
       stopGlobal = null;
       for (const stop of follows.values()) stop();
@@ -168,7 +297,7 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
     };
 
     /** Reads coalesced: one at a time, at most one more waiting, at least {@link WATCH_REREAD_GAP_MS} apart. */
-    const reads = (reader: WatchWallReader, stream: WatchWallStream, mine: number): (() => void) => {
+    const reads = (reader: WatchWallReader, stream: WatchWallStream, mine: number): { readonly ask: () => void; readonly cancel: () => void } => {
       let inFlight = false, waiting = false, lastAt = Number.NEGATIVE_INFINITY;
       let timer: ReturnType<typeof setTimeout> | null = null;
       const read = (): void => {
@@ -198,7 +327,14 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
         if (wait <= 0) { read(); return; }
         timer = setTimeout(() => { timer = null; ask(); }, wait);
       };
-      return ask;
+      const cancel = (): void => {
+        waiting = false;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      return { ask, cancel };
     };
 
     return {
@@ -206,7 +342,9 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
       start: (reader, stream) => {
         stopAll();
         const mine = generation;
-        request = reads(reader, stream, mine);
+        const controller = reads(reader, stream, mine);
+        request = controller.ask;
+        cancelReads = controller.cancel;
         // The first `connected` is skipped only when the socket was up or still opening when the
         // wall mounted: a wall mounted while it was down reads again once it is up.
         let connectedOnce = false, wasDown = false;

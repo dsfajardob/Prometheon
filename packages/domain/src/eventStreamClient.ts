@@ -1,5 +1,5 @@
 import type {
-  CardId, EphemeralEvent, EphemeralPayload, LogStream, NodeId,
+  CardId, EphemeralEvent, EphemeralPayload, LiveToolCall, LogStream, NodeId,
   PlansChangedFrame, RunId, SessionId, SubRunLive, TelemetryReportingState, TurnId, WsClientCommand,
 } from '@prometheon/contracts';
 import { parseAttentionChangedFrame } from './attentionApiClient';
@@ -24,7 +24,12 @@ export interface EventWebSocketLike {
   readonly readyState: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
-  addEventListener(type: string, listener: (event: unknown) => void): void;
+  addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: { readonly signal?: AbortSignal },
+  ): void;
+  removeEventListener?: ((type: string, listener: (event: unknown) => void) => void) | undefined;
 }
 
 export interface DurableEventFrame {
@@ -84,6 +89,11 @@ export interface CreateEventStreamClientOptions {
   readonly reconnectMaxDelayMs?: number | undefined;
   readonly laggedReconnectDelayMs?: number | undefined;
   readonly maxReconnectAttempts?: number | undefined;
+  /**
+   * When true, high-frequency ephemeral frames (`text_delta`, `reasoning_delta`, `progress`) are
+   * coalesced to one delivery per animation frame and flushed synchronously before non-delta events.
+   */
+  readonly coalesceEphemerals?: boolean | undefined;
 }
 
 export interface EventStreamClient {
@@ -262,6 +272,86 @@ interface SharedSocket {
   readonly dispose: () => void;
 }
 
+const MAX_COALESCED_TOOL_CALLS = 200;
+
+type FrameHandle =
+  | { readonly kind: 'raf'; readonly id: number }
+  | { readonly kind: 'timeout'; readonly id: ReturnType<typeof setTimeout> };
+
+function scheduleStreamFrame(cb: () => void): FrameHandle {
+  if (typeof requestAnimationFrame === 'function') {
+    return { kind: 'raf', id: requestAnimationFrame(cb) };
+  }
+  return { kind: 'timeout', id: setTimeout(cb, 16) };
+}
+
+function cancelStreamFrame(handle: FrameHandle): void {
+  if (handle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(handle.id);
+    return;
+  }
+  if (handle.kind === 'timeout') {
+    clearTimeout(handle.id);
+  }
+}
+
+function mergeCoalescedToolCalls(
+  kept: readonly LiveToolCall[],
+  incoming: readonly LiveToolCall[],
+): LiveToolCall[] {
+  if (incoming.length === 0) return [...kept];
+  const first = incoming[0];
+  const last = kept[kept.length - 1];
+  let monotonic = first !== undefined && (last === undefined || first.seq > last.seq);
+  if (monotonic) {
+    for (let i = 1; i < incoming.length; i += 1) {
+      const prev = incoming[i - 1];
+      const curr = incoming[i];
+      if (prev === undefined || curr === undefined || curr.seq <= prev.seq) {
+        monotonic = false;
+        break;
+      }
+    }
+  }
+  if (monotonic) {
+    if (incoming.length >= MAX_COALESCED_TOOL_CALLS) {
+      return incoming.slice(incoming.length - MAX_COALESCED_TOOL_CALLS);
+    }
+    const total = kept.length + incoming.length;
+    return total <= MAX_COALESCED_TOOL_CALLS
+      ? [...kept, ...incoming]
+      : [...kept.slice(total - MAX_COALESCED_TOOL_CALLS), ...incoming];
+  }
+  const bySeq = new Map<number, LiveToolCall>(kept.map((c) => [c.seq, c]));
+  for (const c of incoming) bySeq.set(c.seq, c);
+  const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  return merged.length > MAX_COALESCED_TOOL_CALLS
+    ? merged.slice(merged.length - MAX_COALESCED_TOOL_CALLS)
+    : merged;
+}
+
+function bindEventSocketListeners(
+  socket: EventWebSocketLike,
+  entries: ReadonlyArray<readonly [string, (event: unknown) => void]>,
+): () => void {
+  const controller = new AbortController();
+  const listenerOptions = { signal: controller.signal };
+  for (const [type, handler] of entries) {
+    socket.addEventListener(type, handler, listenerOptions);
+  }
+  let detached = false;
+  return (): void => {
+    if (detached) return;
+    detached = true;
+    controller.abort();
+    if (typeof socket.removeEventListener === 'function') {
+      for (const [type, handler] of entries) {
+        socket.removeEventListener(type, handler);
+      }
+    }
+  };
+}
+
 export function createEventStreamClient(options: CreateEventStreamClientOptions): EventStreamClient {
   const wsBase = toWebSocketBaseUrl(normalizeBaseUrl(options.baseUrl));
   const factory = options.webSocketFactory ?? ((url: string): EventWebSocketLike => new WebSocket(url));
@@ -269,6 +359,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
   const maxDelayMs = options.reconnectMaxDelayMs ?? 5_000;
   const laggedDelayMs = options.laggedReconnectDelayMs ?? 100;
   const maxAttempts = options.maxReconnectAttempts ?? 12;
+  const coalesceEphemerals = options.coalesceEphemerals === true;
 
   const createSharedSocket = (
     basePath: string,
@@ -280,11 +371,99 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     const follows = new Map<string, number>();
     const lastSeqBySession = new Map<string, number>();
     let socket: EventWebSocketLike | null = null;
+    let detachSocketListeners: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let state: WebSocketConnectionState = 'connecting';
     let lastSeq = 0, attempts = 0, started = false, disposed = false, tailNextOpen = false;
     // The current socket said its replay is over; a listener that joins later is told at once.
     let replayDone: EphemeralEvent | null = null;
+
+    type PendingEphemeralEntry =
+      | { readonly kind: 'text_delta'; event: EphemeralEvent; readonly chunks: string[] }
+      | { readonly kind: 'reasoning_delta'; event: EphemeralEvent; readonly chunks: string[] }
+      | { readonly kind: 'progress'; event: EphemeralEvent };
+    const pendingEphemerals = new Map<string, PendingEphemeralEntry>();
+    let ephemeralFlushHandle: FrameHandle | null = null;
+
+    const cancelPendingEphemerals = (): void => {
+      if (ephemeralFlushHandle !== null) {
+        cancelStreamFrame(ephemeralFlushHandle);
+        ephemeralFlushHandle = null;
+      }
+      pendingEphemerals.clear();
+    };
+
+    const deliverEphemeral = (event: EphemeralEvent): void => {
+      for (const l of [...listeners]) l.onEphemeral?.(event);
+    };
+
+    const flushPendingEphemerals = (): void => {
+      if (ephemeralFlushHandle !== null) {
+        cancelStreamFrame(ephemeralFlushHandle);
+        ephemeralFlushHandle = null;
+      }
+      if (pendingEphemerals.size === 0) return;
+      const queued = [...pendingEphemerals.values()];
+      pendingEphemerals.clear();
+      for (const entry of queued) {
+        if (disposed) return;
+        if (entry.kind === 'progress') {
+          deliverEphemeral(entry.event);
+        } else {
+          const text = entry.chunks.length === 1 ? (entry.chunks[0] ?? '') : entry.chunks.join('');
+          deliverEphemeral({
+            ...entry.event,
+            payload: entry.kind === 'text_delta'
+              ? { type: 'text_delta', text }
+              : { type: 'reasoning_delta', text },
+          });
+        }
+      }
+    };
+
+    const enqueueCoalescedEphemeral = (event: EphemeralEvent): boolean => {
+      if (!coalesceEphemerals) return false;
+      const { payload } = event;
+      if (payload.type === 'text_delta' || payload.type === 'reasoning_delta') {
+        const key = `${payload.type}\0${event.invocation_id}`;
+        const existing = pendingEphemerals.get(key);
+        if (existing !== undefined && existing.kind === payload.type) {
+          existing.event = event;
+          existing.chunks.push(payload.text);
+        } else {
+          pendingEphemerals.set(key, { kind: payload.type, event, chunks: [payload.text] });
+        }
+      } else if (payload.type === 'progress') {
+        const key = `progress\0${event.invocation_id}`;
+        const existing = pendingEphemerals.get(key);
+        if (existing !== undefined && existing.kind === 'progress' && existing.event.payload.type === 'progress') {
+          const prevPayload = existing.event.payload;
+          if (payload.elapsed_ms >= prevPayload.elapsed_ms) {
+            existing.event = {
+              ...event,
+              payload: {
+                ...payload,
+                recent_tool_calls: mergeCoalescedToolCalls(
+                  prevPayload.recent_tool_calls ?? [],
+                  payload.recent_tool_calls ?? [],
+                ),
+              },
+            };
+          }
+        } else {
+          pendingEphemerals.set(key, { kind: 'progress', event });
+        }
+      } else {
+        return false;
+      }
+      if (ephemeralFlushHandle === null) {
+        ephemeralFlushHandle = scheduleStreamFrame((): void => {
+          ephemeralFlushHandle = null;
+          if (!disposed) flushPendingEphemerals();
+        });
+      }
+      return true;
+    };
 
     const reconnectCursor = (): number => {
       if (!isGlobal || lastSeqBySession.size === 0) return lastSeq;
@@ -306,6 +485,8 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     };
     const open = (): void => {
       if (disposed) return;
+      detachSocketListeners?.();
+      detachSocketListeners = null;
       setState('connecting');
       replayDone = null;
       const since = reconnectCursor();
@@ -315,7 +496,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
       const query = [isGlobal ? 'attention=1' : '', cursor].filter((part) => part !== '').join('&');
       const current = factory(query === '' ? basePath : `${basePath}?${query}`);
       socket = current;
-      current.addEventListener('open', (): void => {
+      const onOpen = (): void => {
         if (disposed || socket !== current) return;
         attempts = 0;
         tailNextOpen = false;
@@ -324,17 +505,20 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         for (const [id, count] of follows) {
           if (count > 0 && current.readyState === WS_OPEN) current.send(serializeWsClientCommand({ follow: id } satisfies WsClientCommand));
         }
-      });
-      current.addEventListener('message', (event: unknown): void => {
+      };
+      const onMessage = (event: unknown): void => {
         if (disposed || socket !== current || !isRecord(event) || typeof event['data'] !== 'string') return;
         try {
           const frame = parseEventStreamFrame(JSON.parse(event['data']));
           if (frame === null) return;
           if (frame.kind === 'ephemeral') {
+            if (enqueueCoalescedEphemeral(frame.event)) return;
+            flushPendingEphemerals();
             if (frame.event.payload.type === 'replay_done') replayDone = frame.event;
-            for (const l of [...listeners]) l.onEphemeral?.(frame.event);
+            deliverEphemeral(frame.event);
             return;
           }
+          flushPendingEphemerals();
           if (frame.kind === 'attention') { for (const l of [...listeners]) l.onAttention?.(frame.frame); return; }
           if (frame.kind === 'plans') { for (const l of [...listeners]) l.onPlansChanged?.(); return; }
           if (isGlobal) {
@@ -348,21 +532,30 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
           lastSeq = frame.frame.seq;
           for (const l of [...listeners]) l.onEvent?.(frame.frame);
         } catch (err: unknown) {
+          flushPendingEphemerals();
           setState('error');
           const error = err instanceof Error ? err : new Error('Failed to parse WebSocket frame');
           for (const l of [...listeners]) l.onError?.(error);
         }
-      });
-      current.addEventListener('error', (): void => {
+      };
+      const onError = (): void => {
         if (disposed || socket !== current) return;
+        flushPendingEphemerals();
         setState('error');
         const error = new Error('WebSocket connection error');
         for (const l of [...listeners]) l.onError?.(error);
-      });
-      current.addEventListener('close', (event: unknown): void => {
+      };
+      const onClose = (event: unknown): void => {
         if (socket !== current) return;
         socket = null;
-        if (disposed) { setState('disconnected'); return; }
+        detachSocketListeners?.();
+        detachSocketListeners = null;
+        if (disposed) {
+          cancelPendingEphemerals();
+          setState('disconnected');
+          return;
+        }
+        flushPendingEphemerals();
         const code = isRecord(event) && typeof event['code'] === 'number' && Number.isFinite(event['code']) ? event['code'] : null;
         if (stopOnNormalClose && code === WS_NORMAL_CLOSE) { setState('disconnected'); return; }
         if (code === WS_CLOSE_CODE_LAGGED) {
@@ -382,12 +575,21 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         attempts += 1;
         setState('disconnected');
         schedule(delay);
-      });
+      };
+      detachSocketListeners = bindEventSocketListeners(current, [
+        ['open', onOpen],
+        ['message', onMessage],
+        ['error', onError],
+        ['close', onClose],
+      ]);
     };
     const dispose = (): void => {
       if (disposed) return;
       disposed = true;
+      cancelPendingEphemerals();
       if (timer !== null) { clearTimeout(timer); timer = null; }
+      detachSocketListeners?.();
+      detachSocketListeners = null;
       const active = socket;
       socket = null;
       if (active !== null && (active.readyState === WS_CONNECTING || active.readyState === WS_OPEN)) active.close(WS_NORMAL_CLOSE);

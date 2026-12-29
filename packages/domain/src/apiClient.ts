@@ -118,6 +118,8 @@ export { parseFallbackEntry, parseGateKind, parsePluginOverrides } from './wireP
 
 export interface RunEventHandlers {
   readonly onEvent: (event: RunEvent, seq?: number) => void;
+  /** Optional batched delivery for animation-frame-coalesced `NodeLogChunk` frames. */
+  readonly onEventBatch?: ((events: readonly SequencedRunEventFrame[]) => void) | undefined;
   readonly onStateChange?: (state: WebSocketConnectionState) => void;
 }
 
@@ -2332,7 +2334,10 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
   const recordFlowEtag = (id: FlowId, rev: number | null): void => { if (rev !== null) flowRevisions.set(id, rev); };
   let sharedEventStreamClient: EventStreamClient | null = null;
   const getEventStreamClient = (): EventStreamClient =>
-    (sharedEventStreamClient ??= createEventStreamClient({ baseUrl: normalizedBase }));
+    (sharedEventStreamClient ??= createEventStreamClient({
+      baseUrl: normalizedBase,
+      coalesceEphemerals: true,
+    }));
 
   const assetUrl = (hash: Blake3Hash): string =>
     `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
@@ -2469,10 +2474,53 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
       let sawTerminal = false;
       let lastSeq = 0;
       let activeSocket: WebSocket | null = null;
+      let detachSocketListeners: (() => void) | null = null;
       let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
       let reconnectAttempts = 0;
       let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
       let lastNotifiedState: WebSocketConnectionState | null = null;
+      let pendingLogFrames: SequencedRunEventFrame[] = [];
+      let logFlushHandle:
+        | { readonly kind: 'raf'; readonly id: number }
+        | { readonly kind: 'timeout'; readonly id: ReturnType<typeof setTimeout> }
+        | null = null;
+
+      const cancelLogFlush = (): void => {
+        if (logFlushHandle === null) return;
+        if (logFlushHandle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(logFlushHandle.id);
+        } else if (logFlushHandle.kind === 'timeout') {
+          clearTimeout(logFlushHandle.id);
+        }
+        logFlushHandle = null;
+      };
+
+      const flushPendingLogs = (): void => {
+        cancelLogFlush();
+        if (pendingLogFrames.length === 0) return;
+        const batch = pendingLogFrames;
+        pendingLogFrames = [];
+        if (closedByCaller) return;
+        if (handlers.onEventBatch !== undefined) {
+          handlers.onEventBatch(batch);
+          return;
+        }
+        for (const item of batch) {
+          if (closedByCaller) return;
+          handlers.onEvent(item.event, item.seq);
+        }
+      };
+
+      const scheduleLogFlush = (): void => {
+        if (logFlushHandle !== null) return;
+        const run = (): void => {
+          logFlushHandle = null;
+          flushPendingLogs();
+        };
+        logFlushHandle = typeof requestAnimationFrame === 'function'
+          ? { kind: 'raf', id: requestAnimationFrame(run) }
+          : { kind: 'timeout', id: setTimeout(run, 16) };
+      };
 
       const notifyState = (next: WebSocketConnectionState): void => {
         if (lastNotifiedState === next) {
@@ -2491,57 +2539,71 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
         if (closedByCaller) {
           return;
         }
+        detachSocketListeners?.();
+        detachSocketListeners = null;
         notifyState('connecting');
         const socket = new WebSocket(buildWsUrl());
         activeSocket = socket;
+        const listenerAbort = new AbortController();
+        const listenerOptions = { signal: listenerAbort.signal };
 
-        socket.addEventListener('open', (): void => {
+        const onOpen = (): void => {
           if (closedByCaller || activeSocket !== socket) {
             return;
           }
           notifyState('connected');
-        });
+        };
 
-        socket.addEventListener(
-          'message',
-          (messageEvent: MessageEvent): void => {
-            if (closedByCaller || activeSocket !== socket) {
+        const onMessage = (messageEvent: MessageEvent): void => {
+          if (closedByCaller || activeSocket !== socket) {
+            return;
+          }
+          const rawData: unknown = messageEvent.data;
+          if (typeof rawData !== 'string') {
+            return;
+          }
+          try {
+            const parsed: unknown = JSON.parse(rawData);
+            const frame = parseRunStreamFrame(parsed);
+            if (frame === null || frame.seq <= lastSeq) {
               return;
             }
-            const rawData: unknown = messageEvent.data;
-            if (typeof rawData !== 'string') {
+            lastSeq = frame.seq;
+            reconnectAttempts = 0;
+            reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+            if ('NodeLogChunk' in frame.event) {
+              pendingLogFrames.push(frame);
+              scheduleLogFlush();
               return;
             }
-            try {
-              const parsed: unknown = JSON.parse(rawData);
-              const frame = parseRunStreamFrame(parsed);
-              if (frame === null || frame.seq <= lastSeq) {
-                return;
-              }
-              lastSeq = frame.seq;
-              reconnectAttempts = 0;
-              reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
-              if (isTerminalRunEvent(frame.event)) {
-                sawTerminal = true;
-              }
-              handlers.onEvent(frame.event, frame.seq);
-            } catch {
-              notifyState('error');
+            flushPendingLogs();
+            if (isTerminalRunEvent(frame.event)) {
+              sawTerminal = true;
             }
-          },
-        );
-
-        socket.addEventListener('error', (): void => {
-          if (!closedByCaller && activeSocket === socket) {
+            handlers.onEvent(frame.event, frame.seq);
+          } catch {
+            flushPendingLogs();
             notifyState('error');
           }
-        });
+        };
 
-        socket.addEventListener('close', (closeEvent: CloseEvent): void => {
+        const onError = (): void => {
+          if (!closedByCaller && activeSocket === socket) {
+            flushPendingLogs();
+            notifyState('error');
+          }
+        };
+
+        const onClose = (closeEvent: CloseEvent): void => {
           if (activeSocket !== socket) {
             return;
           }
           activeSocket = null;
+          detachSocketListeners?.();
+          detachSocketListeners = null;
+          if (!closedByCaller) {
+            flushPendingLogs();
+          }
           if (
             closedByCaller ||
             sawTerminal ||
@@ -2564,7 +2626,24 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
             reconnectTimer = null;
             openSocket();
           }, delay);
-        });
+        };
+
+        socket.addEventListener('open', onOpen, listenerOptions);
+        socket.addEventListener('message', onMessage, listenerOptions);
+        socket.addEventListener('error', onError, listenerOptions);
+        socket.addEventListener('close', onClose, listenerOptions);
+        let detached = false;
+        detachSocketListeners = (): void => {
+          if (detached) return;
+          detached = true;
+          listenerAbort.abort();
+          if (typeof socket.removeEventListener === 'function') {
+            socket.removeEventListener('open', onOpen);
+            socket.removeEventListener('message', onMessage);
+            socket.removeEventListener('error', onError);
+            socket.removeEventListener('close', onClose);
+          }
+        };
       };
 
       openSocket();
@@ -2574,10 +2653,14 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
           return;
         }
         closedByCaller = true;
+        cancelLogFlush();
+        pendingLogFrames = [];
         if (reconnectTimer !== null) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
+        detachSocketListeners?.();
+        detachSocketListeners = null;
         const socket = activeSocket;
         activeSocket = null;
         if (

@@ -115,6 +115,7 @@ describe('watch wall store (WALL-01, WALL fix round)', () => {
     live?.onEphemeral?.(ephemeral('inv_01', { type: 'text_delta', text: 'stale' }));
     live?.onEphemeral?.(ephemeral('inv_01', { type: 'text_so_far', text: 'Reading the ' }));
     live?.onEphemeral?.(ephemeral('inv_01', { type: 'text_delta', text: 'spec\nWriting' }));
+    await vi.advanceTimersByTimeAsync(16);
     expect(store.getState().tails['inv_01']).toEqual(['Reading the spec', 'Writing']);
     expect(store.getState().live['inv_01']?.text).toBe('Reading the spec\nWriting');
 
@@ -123,6 +124,7 @@ describe('watch wall store (WALL-01, WALL fix round)', () => {
       tightest_limit_ratio: 0.8, tightest_limit: 'time', recent_tool_calls: [], active_card_id: 'card_2',
       reported_tokens: { input_tokens: 10, output_tokens: 5 },
     }));
+    await vi.advanceTimersByTimeAsync(16);
     const tile = store.getState().tiles[0];
     expect([tile?.state, tile?.last_action, tile?.elapsed_ms, tile?.tightest_limit_ratio]).toEqual([{ kind: 'writing' }, 'Edited a file', 9_000, 0.8]);
     expect(store.getState().live['inv_01']?.tokens).toEqual({ input_tokens: 10, output_tokens: 5 });

@@ -873,6 +873,37 @@ export function parseSessionEventFrame(value: unknown): SessionEventFrame {
   };
 }
 
+function bindBuilderSocketListeners(
+  socket: BuilderWebSocketLike,
+  entries: ReadonlyArray<readonly [string, (event: unknown) => void]>,
+): () => void {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const isEventTarget = typeof EventTarget !== 'undefined' && socket instanceof EventTarget;
+  for (const [type, handler] of entries) {
+    if (isEventTarget) {
+      socket.addEventListener(type, handler, { signal });
+    } else {
+      const add: unknown = Reflect.get(socket, 'addEventListener');
+      if (typeof add === 'function') Reflect.apply(add, socket, [type, handler, { signal }]);
+    }
+  }
+  let detached = false;
+  return (): void => {
+    if (detached) return;
+    detached = true;
+    controller.abort();
+    if (isEventTarget) {
+      for (const [type, handler] of entries) socket.removeEventListener(type, handler);
+      return;
+    }
+    const remove: unknown = Reflect.get(socket, 'removeEventListener');
+    if (typeof remove === 'function') {
+      for (const [type, handler] of entries) Reflect.apply(remove, socket, [type, handler]);
+    }
+  };
+}
+
 function connectSessionEventStream(
   wsBase: string,
   factory: (url: string) => BuilderWebSocketLike,
@@ -883,18 +914,21 @@ function connectSessionEventStream(
   let lastSeq = 0;
   let attempts = 0;
   let socket: BuilderWebSocketLike | null = null;
+  let detachListeners: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const open = (): void => {
+    detachListeners?.();
+    detachListeners = null;
     handlers.onStateChange?.('connecting');
     const since = lastSeq > 0 ? `?since_seq=${String(lastSeq)}` : '';
     const current = factory(`${wsBase}/api/sessions/${encodeURIComponent(sessionId)}/ws${since}`);
     socket = current;
-    current.addEventListener('open', (): void => {
+    const onOpen = (): void => {
       if (closed || socket !== current) return;
       attempts = 0;
       handlers.onStateChange?.('connected');
-    });
-    current.addEventListener('message', (event: unknown): void => {
+    };
+    const onMessage = (event: unknown): void => {
       if (closed || socket !== current || !isRecord(event) || typeof event['data'] !== 'string') return;
       try {
         const frame = parseSessionEventFrame(JSON.parse(event['data']));
@@ -904,10 +938,13 @@ function connectSessionEventStream(
       } catch {
         handlers.onStateChange?.('error');
       }
-    });
-    current.addEventListener('close', (): void => {
-      if (closed || socket !== current) return;
+    };
+    const onClose = (): void => {
+      if (socket !== current) return;
       socket = null;
+      detachListeners?.();
+      detachListeners = null;
+      if (closed) return;
       // Past its attempts it says it cannot reach the daemon and keeps trying at its longest delay.
       const spent = attempts >= MAX_RECONNECT_ATTEMPTS;
       handlers.onStateChange?.(spent ? 'error' : 'disconnected');
@@ -917,13 +954,23 @@ function connectSessionEventStream(
         timer = null;
         open();
       }, delay);
-    });
+    };
+    detachListeners = bindBuilderSocketListeners(current, [
+      ['open', onOpen],
+      ['message', onMessage],
+      ['close', onClose],
+    ]);
   };
   open();
   return (): void => {
     if (closed) return;
     closed = true;
-    if (timer !== null) clearTimeout(timer);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    detachListeners?.();
+    detachListeners = null;
     if (socket !== null && (socket.readyState === 0 || socket.readyState === 1)) socket.close();
     socket = null;
     handlers.onStateChange?.('disconnected');

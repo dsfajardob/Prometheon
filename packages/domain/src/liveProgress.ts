@@ -152,6 +152,30 @@ export function mergeLiveToolCalls(
   window: readonly LiveToolCall[],
 ): readonly LiveToolCall[] {
   if (window.length === 0) return kept;
+  const firstIncoming = window[0];
+  const lastKept = kept[kept.length - 1];
+  let strictlyMonotonic =
+    firstIncoming !== undefined && (lastKept === undefined || firstIncoming.seq > lastKept.seq);
+  if (strictlyMonotonic) {
+    for (let i = 1; i < window.length; i += 1) {
+      const prev = window[i - 1];
+      const curr = window[i];
+      if (prev === undefined || curr === undefined || curr.seq <= prev.seq) {
+        strictlyMonotonic = false;
+        break;
+      }
+    }
+  }
+  if (strictlyMonotonic) {
+    if (window.length >= MAX_LIVE_TOOL_CALLS) {
+      return window.slice(window.length - MAX_LIVE_TOOL_CALLS);
+    }
+    const total = kept.length + window.length;
+    if (total <= MAX_LIVE_TOOL_CALLS) {
+      return [...kept, ...window];
+    }
+    return [...kept.slice(total - MAX_LIVE_TOOL_CALLS), ...window];
+  }
   const bySeq = new Map<number, LiveToolCall>(kept.map((call) => [call.seq, call]));
   for (const call of window) bySeq.set(call.seq, call);
   const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq);

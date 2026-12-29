@@ -552,10 +552,7 @@ describe('Phase 3 characterization — builderStore streaming, error recovery & 
 
     // Error propagation: 422 on default_cli sets defaultCliRefusal (not generic error), clears isStreaming,
     // preserves existing chats/messages, and recovers on subsequent success.
-    // Note (Phase 8 finding, D-005): `builderStore.selectChat` and `sendChatMessage` currently lack a
-    // monotonic request-id / activeChatId guard after `await`, so reversed-order `getChat` responses can
-    // overwrite a newly selected chat's `messages`/`activeDraft`; `streamingText`/`streamingToolSummaries`
-    // are also unbounded (PERF-009). Do not bake those defects in as permanent specs.
+    // Phase 8 hardened `builderStore` with monotonic selection/load/send guards and bounded streaming buffers.
     let attempt = 0;
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -673,27 +670,27 @@ describe('Phase 3 characterization — watchWallStore isolation, coalescing, rec
       payload: { type: 'text_delta', text: 'wrong-tile' },
     };
     invocationListeners.get('inv_01')?.onEphemeral?.(wrongEvent);
+    await vi.advanceTimersByTimeAsync(16);
     expect(store.getState().live['inv_01']).toBeUndefined();
     expect(store.getState().live['inv_02']).toBeUndefined();
 
-    // Legitimate frame updates only inv_01 without mutating inv_02.
+    // Legitimate frame updates only inv_01 without mutating inv_02 (coalesced on rAF).
     invocationListeners.get('inv_01')?.onEphemeral?.({
       seq: 0,
       ts_utc_ms: 2,
       invocation_id: 'inv_01',
       payload: { type: 'text_delta', text: 'line-a' },
     });
+    await vi.advanceTimersByTimeAsync(16);
     expect(store.getState().tails['inv_01']).toEqual(['line-a']);
     expect(store.getState().tails['inv_02']).toBeUndefined();
 
-    // Note (Phase 8 finding, D-005): `watchWallStore` `reads()` does not clearTimeout its pending
-    // throttle timer inside `stopAll()` (the callback is guarded by `mine !== generation`, so no
-    // fetch runs, but the timer remains queued until WATCH_REREAD_GAP_MS elapses).
-    // Calling stop2 tears down all global & per-invocation subscriptions and resets state.
+    // Calling stop2 tears down all global & per-invocation subscriptions, cancels pending timers, and resets state.
     stop2();
     expect(globalListeners).toHaveLength(0);
     expect(invocationListeners.size).toBe(0);
     expect(store.getState().tiles).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
     expect(WATCH_WALL_MAX_TILES).toBe(12);
   });
 });

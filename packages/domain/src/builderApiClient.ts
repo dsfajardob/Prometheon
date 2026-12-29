@@ -235,26 +235,70 @@ async function requestVoid(fetchImpl: typeof fetch | undefined, url: string, ini
 
 const JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json' };
 
+function bindBuilderSocketListeners(
+  socket: BuilderWebSocketLike,
+  entries: ReadonlyArray<readonly [string, (event: unknown) => void]>,
+): () => void {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const isEventTarget = typeof EventTarget !== 'undefined' && socket instanceof EventTarget;
+  for (const [type, handler] of entries) {
+    if (isEventTarget) {
+      socket.addEventListener(type, handler, { signal });
+    } else {
+      const add: unknown = Reflect.get(socket, 'addEventListener');
+      if (typeof add === 'function') Reflect.apply(add, socket, [type, handler, { signal }]);
+    }
+  }
+  let detached = false;
+  return (): void => {
+    if (detached) return;
+    detached = true;
+    controller.abort();
+    if (isEventTarget) {
+      for (const [type, handler] of entries) socket.removeEventListener(type, handler);
+      return;
+    }
+    const remove: unknown = Reflect.get(socket, 'removeEventListener');
+    if (typeof remove === 'function') {
+      for (const [type, handler] of entries) Reflect.apply(remove, socket, [type, handler]);
+    }
+  };
+}
+
 export function subscribeChatStream(chatId: BuilderChatId, onFrame: (frame: BuilderStreamFrame) => void, options?: SubscribeBuilderStreamOptions): () => void {
   const wsBase = toWebSocketBaseUrl(normalizeBaseUrl(options?.baseUrl ?? ''));
   const url = withQuery(`${wsBase}/api/builder/chats/${encodeURIComponent(chatId)}/ws`, { project_id: options?.projectId });
   const factory = options?.webSocketFactory ?? ((wsUrl: string): BuilderWebSocketLike => new WebSocket(wsUrl));
   let closed = false;
+  let detachListeners: (() => void) | null = null;
   options?.onStateChange?.('connecting');
   const socket = factory(url);
-  socket.addEventListener('open', (): void => { if (!closed) options?.onStateChange?.('connected'); });
-  socket.addEventListener('message', (event: unknown): void => {
+  const onOpen = (): void => { if (!closed) options?.onStateChange?.('connected'); };
+  const onMessage = (event: unknown): void => {
     if (closed || !isRecord(event) || typeof event['data'] !== 'string') return;
     try { onFrame(parseBuilderStreamFrame(JSON.parse(event['data']))); } catch (err: unknown) {
       options?.onStateChange?.('error');
       options?.onError?.(err instanceof Error ? err : new Error('Invalid builder stream frame'));
     }
-  });
-  socket.addEventListener('error', (): void => { if (!closed) { options?.onStateChange?.('error'); options?.onError?.(new Error('Builder stream connection error')); } });
-  socket.addEventListener('close', (): void => { if (!closed) options?.onStateChange?.('disconnected'); });
+  };
+  const onError = (): void => { if (!closed) { options?.onStateChange?.('error'); options?.onError?.(new Error('Builder stream connection error')); } };
+  const onClose = (): void => {
+    detachListeners?.();
+    detachListeners = null;
+    if (!closed) options?.onStateChange?.('disconnected');
+  };
+  detachListeners = bindBuilderSocketListeners(socket, [
+    ['open', onOpen],
+    ['message', onMessage],
+    ['error', onError],
+    ['close', onClose],
+  ]);
   return (): void => {
     if (closed) return;
     closed = true;
+    detachListeners?.();
+    detachListeners = null;
     if (socket.readyState === 0 || socket.readyState === 1) socket.close();
     options?.onStateChange?.('disconnected');
   };

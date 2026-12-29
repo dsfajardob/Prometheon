@@ -68,6 +68,12 @@ export interface RunTelemetryStoreState {
   readonly beginRun: (runId: RunId) => void;
   readonly setWsState: (wsState: WebSocketConnectionState) => void;
   readonly applyRunEvent: (event: RunEvent, seq?: number) => void;
+  /** Folds a batch of ordered run events in a single store update (coalescing log chunks per node). */
+  readonly applyRunEvents: (events: ReadonlyArray<{ readonly event: RunEvent; readonly seq?: number | undefined }>) => void;
+  /** Coalesces high-frequency `NodeLogChunk` events on animation frames and flushes synchronously on non-log state events. */
+  readonly enqueueRunEvent: (event: RunEvent, seq?: number) => void;
+  /** Synchronously commits any pending `enqueueRunEvent` log chunks and cancels the scheduled frame. */
+  readonly flushPendingRunEvents: () => void;
   readonly hydrateRunDetails: (details: RunDetailsResponse) => void;
   readonly reset: () => void;
   /** CLIs held on a limit, as `GET /api/limits` last answered. Not cleared by `reset`: holds outlive runs. */
@@ -236,10 +242,144 @@ function appendBoundedLog(
   entry: LogLineEntry,
   maxLines: number,
 ): readonly LogLineEntry[] {
-  if (existing.length < maxLines) {
-    return [...existing, entry];
+  const next = existing.length < maxLines
+    ? existing.slice()
+    : existing.slice(existing.length - maxLines + 1);
+  next.push(entry);
+  return next;
+}
+
+function appendBoundedLogs(
+  existing: readonly LogLineEntry[],
+  entries: readonly LogLineEntry[],
+  maxLines: number,
+): readonly LogLineEntry[] {
+  if (entries.length === 0) return existing;
+  if (entries.length >= maxLines) {
+    return entries.slice(entries.length - maxLines);
   }
-  return [...existing.slice(existing.length - maxLines + 1), entry];
+  const drop = existing.length + entries.length - maxLines;
+  const next = drop > 0 ? existing.slice(drop) : existing.slice();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (entry !== undefined) next.push(entry);
+  }
+  return next;
+}
+
+type RunFrameHandle =
+  | { readonly kind: 'raf'; readonly id: number }
+  | { readonly kind: 'timeout'; readonly id: ReturnType<typeof setTimeout> };
+
+function scheduleRunFrame(cb: () => void): RunFrameHandle {
+  if (typeof requestAnimationFrame === 'function') {
+    return { kind: 'raf', id: requestAnimationFrame(cb) };
+  }
+  return { kind: 'timeout', id: setTimeout(cb, 16) };
+}
+
+function cancelRunFrame(handle: RunFrameHandle): void {
+  if (handle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(handle.id);
+    return;
+  }
+  if (handle.kind === 'timeout') {
+    clearTimeout(handle.id);
+  }
+}
+
+function computeRunEventBatchPatch(
+  initial: RunTelemetryData,
+  batch: ReadonlyArray<{ readonly event: RunEvent; readonly seq?: number | undefined }>,
+): Partial<RunTelemetryData> | null {
+  if (batch.length === 0) return null;
+  let current: RunTelemetryData = initial;
+  let changed = false;
+  let stagedLogsByNode: Map<string, LogLineEntry[]> | null = null;
+
+  const commitStagedLogs = (): void => {
+    if (stagedLogsByNode === null || stagedLogsByNode.size === 0) return;
+    const nextLogsByNodeId: Record<string, readonly LogLineEntry[]> = { ...current.logsByNodeId };
+    for (const [nodeId, entries] of stagedLogsByNode) {
+      nextLogsByNodeId[nodeId] = appendBoundedLogs(
+        current.logsByNodeId[nodeId] ?? EMPTY_LOGS,
+        entries,
+        MAX_LOG_LINES_PER_NODE,
+      );
+    }
+    stagedLogsByNode = null;
+    current = { ...current, logsByNodeId: nextLogsByNodeId };
+  };
+
+  for (const item of batch) {
+    const { event, seq } = item;
+    if (
+      seq !== undefined &&
+      Number.isInteger(seq) &&
+      seq > 0 &&
+      seq <= current.lastSeq
+    ) {
+      continue;
+    }
+
+    if ('NodeLogChunk' in event) {
+      const payload = event.NodeLogChunk;
+      if (current.activeRunId !== null && current.activeRunId !== payload.run_id) {
+        continue;
+      }
+      changed = true;
+      stagedLogsByNode ??= new Map<string, LogLineEntry[]>();
+      const bucket = stagedLogsByNode.get(payload.node_id);
+      const entry: LogLineEntry = {
+        stream: payload.stream,
+        text: payload.text,
+        timestampUnixMs: payload.timestamp_unix_ms,
+      };
+      if (bucket === undefined) stagedLogsByNode.set(payload.node_id, [entry]);
+      else bucket.push(entry);
+
+      const quietNode = current.nodesById[payload.node_id];
+      const nextActiveRunId = current.activeRunId ?? payload.run_id;
+      const nextSeq = seq !== undefined && Number.isInteger(seq) && seq > current.lastSeq ? seq : current.lastSeq;
+      if (
+        quietNode?.guardWarning?.reason === 'silence' ||
+        nextActiveRunId !== current.activeRunId ||
+        nextSeq !== current.lastSeq
+      ) {
+        current = {
+          ...current,
+          activeRunId: nextActiveRunId,
+          lastSeq: nextSeq,
+          ...(quietNode?.guardWarning?.reason === 'silence'
+            ? { nodesById: { ...current.nodesById, [payload.node_id]: { ...quietNode, guardWarning: null } } }
+            : {}),
+        };
+      }
+      continue;
+    }
+
+    commitStagedLogs();
+    const patch = computeRunEventPatch(current, event);
+    if (patch === null) continue;
+    changed = true;
+    const nextSeq = seq !== undefined && Number.isInteger(seq) && seq > current.lastSeq ? seq : current.lastSeq;
+    current = { ...current, ...patch, lastSeq: nextSeq };
+  }
+
+  commitStagedLogs();
+  if (!changed) return null;
+  return {
+    activeRunId: current.activeRunId,
+    runStatus: current.runStatus,
+    runError: current.runError,
+    lastSeq: current.lastSeq,
+    totalTokens: current.totalTokens,
+    nodesById: current.nodesById,
+    runningNodeIdsKey: current.runningNodeIdsKey,
+    runningNodeCount: current.runningNodeCount,
+    logsByNodeId: current.logsByNodeId,
+    rolledBackRefByNodeId: current.rolledBackRefByNodeId,
+  };
 }
 
 export function formatBreakReason(reason: BreakReason): string {
@@ -560,6 +700,38 @@ export const useRunTelemetryStore: UseBoundStore<
   }
   api.setState = setState;
 
+  let pendingRunEvents: Array<{ readonly event: RunEvent; readonly seq?: number | undefined }> = [];
+  let pendingRunFrame: RunFrameHandle | null = null;
+
+  const cancelPendingRunEvents = (): void => {
+    if (pendingRunFrame !== null) {
+      cancelRunFrame(pendingRunFrame);
+      pendingRunFrame = null;
+    }
+    pendingRunEvents = [];
+  };
+
+  const applyRunEventsBatch = (
+    events: ReadonlyArray<{ readonly event: RunEvent; readonly seq?: number | undefined }>,
+  ): void => {
+    if (events.length === 0) return;
+    set((state) => {
+      const patch = computeRunEventBatchPatch(state, events);
+      return patch === null ? state : patch;
+    });
+  };
+
+  const flushPendingRunEvents = (): void => {
+    if (pendingRunFrame !== null) {
+      cancelRunFrame(pendingRunFrame);
+      pendingRunFrame = null;
+    }
+    if (pendingRunEvents.length === 0) return;
+    const batch = pendingRunEvents;
+    pendingRunEvents = [];
+    applyRunEventsBatch(batch);
+  };
+
   return {
     ...createInitialData(),
     limitHolds: [],
@@ -579,6 +751,7 @@ export const useRunTelemetryStore: UseBoundStore<
     },
 
     beginRun(runId: RunId): void {
+      cancelPendingRunEvents();
       set({
         activeRunId: runId,
         runStatus: 'Queued',
@@ -598,6 +771,9 @@ export const useRunTelemetryStore: UseBoundStore<
     },
 
     applyRunEvent(event: RunEvent, seq?: number): void {
+      if (pendingRunEvents.length > 0) {
+        flushPendingRunEvents();
+      }
       set((state) => {
         if (
           seq !== undefined &&
@@ -618,7 +794,51 @@ export const useRunTelemetryStore: UseBoundStore<
       });
     },
 
+    applyRunEvents(
+      events: ReadonlyArray<{ readonly event: RunEvent; readonly seq?: number | undefined }>,
+    ): void {
+      if (pendingRunEvents.length > 0) {
+        flushPendingRunEvents();
+      }
+      applyRunEventsBatch(events);
+    },
+
+    enqueueRunEvent(event: RunEvent, seq?: number): void {
+      const item = seq !== undefined ? { event, seq } : { event };
+      if ('NodeLogChunk' in event) {
+        pendingRunEvents.push(item);
+        if (pendingRunFrame === null) {
+          pendingRunFrame = scheduleRunFrame((): void => {
+            pendingRunFrame = null;
+            flushPendingRunEvents();
+          });
+        }
+        return;
+      }
+      if (pendingRunFrame !== null) {
+        cancelRunFrame(pendingRunFrame);
+        pendingRunFrame = null;
+      }
+      if (pendingRunEvents.length > 0) {
+        const batch = pendingRunEvents;
+        pendingRunEvents = [];
+        batch.push(item);
+        applyRunEventsBatch(batch);
+        return;
+      }
+      applyRunEventsBatch([item]);
+    },
+
+    flushPendingRunEvents,
+
     hydrateRunDetails(details: RunDetailsResponse): void {
+      if (pendingRunEvents.length > 0) {
+        if (_get().activeRunId === details.summary.run_id) {
+          flushPendingRunEvents();
+        } else {
+          cancelPendingRunEvents();
+        }
+      }
       set((state) => {
         const nextNodesById: Record<string, NodeRuntimeState> = {};
         for (const snapshot of details.nodes) {
@@ -657,6 +877,7 @@ export const useRunTelemetryStore: UseBoundStore<
     },
 
     reset(): void {
+      cancelPendingRunEvents();
       set(createInitialData());
     },
   };

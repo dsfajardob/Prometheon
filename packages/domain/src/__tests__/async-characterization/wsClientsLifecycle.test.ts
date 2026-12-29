@@ -528,6 +528,7 @@ describe('Phase 3 characterization — run, session, builder & plugin-batch WebS
         },
       }),
     );
+    vi.advanceTimersByTime(16);
     expect(received.map((r) => r.seq)).toEqual([1, 2]);
 
     // Unexpected close 1006 triggers exponential backoff reconnect with ?since_seq=2.

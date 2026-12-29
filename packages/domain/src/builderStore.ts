@@ -65,12 +65,34 @@ export interface BuilderStoreState extends BuilderStoreData {
   readonly resetBuilderStore: () => void;
 }
 
+/** Maximum in-flight streaming preview characters retained before tail-trimming (persisted messages are never truncated). */
+export const MAX_BUILDER_STREAM_CHARS: number = 256 * 1024;
+/** Maximum in-flight streaming tool call summaries retained per active assistant turn. */
+export const MAX_BUILDER_TOOL_SUMMARIES: number = 200;
+
 const STREAM_RESET: Pick<BuilderStoreData, 'streamingText' | 'streamingToolSummaries' | 'streamingTokens' | 'isStreaming'> = {
   streamingText: '',
   streamingToolSummaries: [],
   streamingTokens: null,
   isStreaming: false,
 };
+
+function appendBoundedStreamText(prev: string, delta: string): string {
+  const combined = prev + delta;
+  if (combined.length <= MAX_BUILDER_STREAM_CHARS) return combined;
+  return `…${combined.slice(combined.length - MAX_BUILDER_STREAM_CHARS + 1)}`;
+}
+
+function appendBoundedToolSummary(
+  prev: readonly BuilderToolCallSummary[],
+  summary: BuilderToolCallSummary,
+): readonly BuilderToolCallSummary[] {
+  const next = prev.length < MAX_BUILDER_TOOL_SUMMARIES
+    ? prev.slice()
+    : prev.slice(prev.length - MAX_BUILDER_TOOL_SUMMARIES + 1);
+  next.push(summary);
+  return next;
+}
 
 function createInitialBuilderData(): BuilderStoreData {
   return {
@@ -110,9 +132,9 @@ function upsertChat(chats: readonly BuilderChat[], chat: BuilderChat): readonly 
 export function reduceBuilderStreamFrame(state: BuilderStoreData, frame: BuilderStreamFrame): BuilderStoreData {
   switch (frame.type) {
     case 'text_delta':
-      return { ...state, isStreaming: true, streamingText: `${state.streamingText}${frame.delta}` };
+      return { ...state, isStreaming: true, streamingText: appendBoundedStreamText(state.streamingText, frame.delta) };
     case 'tool_summary':
-      return { ...state, isStreaming: true, streamingToolSummaries: [...state.streamingToolSummaries, frame.summary] };
+      return { ...state, isStreaming: true, streamingToolSummaries: appendBoundedToolSummary(state.streamingToolSummaries, frame.summary) };
     case 'token_usage':
       return { ...state, isStreaming: true, streamingTokens: frame.token_usage };
     case 'draft_updated':
@@ -133,11 +155,21 @@ export function reduceBuilderStreamFrame(state: BuilderStoreData, frame: Builder
 
 export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>> {
   return create<BuilderStoreState>((set, get) => {
-    const runTask = async <T>(work: () => Promise<T>, fallback: T, patchStart: Partial<BuilderStoreData> = { loading: true, error: null }): Promise<T> => {
+    let loadChatsSeq = 0;
+    let chatSelectionSeq = 0;
+    let sendSeq = 0;
+
+    const runTask = async <T>(
+      work: () => Promise<T>,
+      fallback: T,
+      patchStart: Partial<BuilderStoreData> = { loading: true, error: null },
+      isCurrent: () => boolean = (): boolean => true,
+    ): Promise<T> => {
       set(patchStart);
       try {
         return await work();
       } catch (err: unknown) {
+        if (!isCurrent()) return fallback;
         // A Builder turn refused for the disclaimer opens it; the person sends again after.
         if (useDisclaimerStore.getState().promptIfRequired(err)) set({ loading: false, isStreaming: false });
         else set({ loading: false, isStreaming: false, ...failurePatch(err) });
@@ -150,28 +182,41 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
 
       loadChats: (client, projectId, includeArchived) => {
         const resolvedArchived = includeArchived ?? get().includeArchived;
+        const ticket = (loadChatsSeq += 1);
+        const isCurrent = (): boolean => ticket === loadChatsSeq;
         return runTask(async () => {
           const chats = await client.listChats({ ...(projectId !== undefined ? { projectId } : {}), includeArchived: resolvedArchived });
+          if (!isCurrent()) return;
           set({ chats, loading: false });
-        }, undefined, { loading: true, error: null, includeArchived: resolvedArchived });
+        }, undefined, { loading: true, error: null, includeArchived: resolvedArchived }, isCurrent);
       },
 
-      startChat: (client, req) => runTask(async () => {
-        const res = await client.createChat(req);
-        set({ chats: upsertChat(get().chats, res.chat), activeChatId: res.chat.id, messages: [], activeDraft: res.draft, savePreview: null, ...STREAM_RESET, loading: false });
-        return res.chat;
-      }, null),
+      startChat: (client, req) => {
+        const ticket = (chatSelectionSeq += 1);
+        const isCurrent = (): boolean => ticket === chatSelectionSeq;
+        return runTask(async () => {
+          const res = await client.createChat(req);
+          if (!isCurrent()) return null;
+          set({ chats: upsertChat(get().chats, res.chat), activeChatId: res.chat.id, messages: [], activeDraft: res.draft, savePreview: null, ...STREAM_RESET, loading: false });
+          return res.chat;
+        }, null, { loading: true, error: null }, isCurrent);
+      },
 
-      selectChat: (client, chatId, projectId) => runTask(async () => {
-        const detail = await client.getChat(chatId, projectId);
-        const exists = get().chats.some((c) => c.id === detail.chat.id);
-        set({
-          chats: exists ? get().chats.map((c) => (c.id === detail.chat.id ? detail.chat : c)) : [detail.chat, ...get().chats],
-          messages: detail.messages,
-          activeDraft: detail.draft,
-          loading: false,
-        });
-      }, undefined, { loading: true, error: null, activeChatId: chatId, savePreview: null, ...STREAM_RESET }),
+      selectChat: (client, chatId, projectId) => {
+        const ticket = (chatSelectionSeq += 1);
+        const isCurrent = (): boolean => ticket === chatSelectionSeq && get().activeChatId === chatId;
+        return runTask(async () => {
+          const detail = await client.getChat(chatId, projectId);
+          if (!isCurrent()) return;
+          const exists = get().chats.some((c) => c.id === detail.chat.id);
+          set({
+            chats: exists ? get().chats.map((c) => (c.id === detail.chat.id ? detail.chat : c)) : [detail.chat, ...get().chats],
+            messages: detail.messages,
+            activeDraft: detail.draft,
+            loading: false,
+          });
+        }, undefined, { loading: true, error: null, activeChatId: chatId, savePreview: null, ...STREAM_RESET }, isCurrent);
+      },
 
       renameChat: (client, chatId, title, projectId) => runTask(async () => {
         const updated = await client.updateChat(chatId, { title, ...(projectId !== undefined ? { project_id: projectId } : {}) });
@@ -183,6 +228,7 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
         const updated = await client.updateChat(chatId, { archived, ...(projectId !== undefined ? { project_id: projectId } : {}) });
         const hideArchived = archived && !get().includeArchived;
         const clearingActive = hideArchived && get().activeChatId === chatId;
+        if (clearingActive) chatSelectionSeq += 1;
         set({
           chats: hideArchived ? get().chats.filter((c) => c.id !== chatId) : get().chats.map((c) => (c.id === chatId ? updated : c)),
           ...(clearingActive ? { activeChatId: null, messages: [], activeDraft: null, savePreview: null } : {}),
@@ -193,6 +239,7 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
       deleteChat: (client, chatId, projectId) => runTask(async () => {
         await client.deleteChat(chatId, projectId);
         const clearingActive = get().activeChatId === chatId;
+        if (clearingActive) chatSelectionSeq += 1;
         set({
           chats: get().chats.filter((c) => c.id !== chatId),
           ...(clearingActive ? { activeChatId: null, messages: [], activeDraft: null, savePreview: null, ...STREAM_RESET } : {}),
@@ -209,16 +256,29 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
         }, null, { error: null, defaultCliRefusal: null });
       },
 
-      sendChatMessage: (client, chatId, content, options) => runTask(async () => {
-        const res = await client.sendMessage(chatId, {
-          content,
-          ...(options?.projectId !== undefined ? { project_id: options.projectId } : {}),
-          ...(options?.orchestratorAgentId !== undefined ? { orchestrator_agent_id: options.orchestratorAgentId } : {}),
-        });
-        const merged = upsertMessage(upsertMessage(get().messages, res.user_message), res.assistant_message);
-        set({ messages: merged, activeDraft: res.draft, savePreview: null, ...STREAM_RESET });
-        return res.assistant_message;
-      }, null, { isStreaming: true, error: null, defaultCliRefusal: null, streamingText: '', streamingToolSummaries: [], streamingTokens: null }),
+      sendChatMessage: (client, chatId, content, options) => {
+        const selectionAtStart = chatSelectionSeq;
+        const ticket = (sendSeq += 1);
+        const sameChatContext = (): boolean =>
+          selectionAtStart === chatSelectionSeq && (get().activeChatId === null || get().activeChatId === chatId);
+        const isCurrentSend = (): boolean => sameChatContext() && ticket === sendSeq;
+        return runTask(async () => {
+          const res = await client.sendMessage(chatId, {
+            content,
+            ...(options?.projectId !== undefined ? { project_id: options.projectId } : {}),
+            ...(options?.orchestratorAgentId !== undefined ? { orchestrator_agent_id: options.orchestratorAgentId } : {}),
+          });
+          if (!sameChatContext()) return null;
+          const merged = upsertMessage(upsertMessage(get().messages, res.user_message), res.assistant_message);
+          set({
+            messages: merged,
+            activeDraft: res.draft,
+            savePreview: null,
+            ...(ticket === sendSeq ? STREAM_RESET : {}),
+          });
+          return res.assistant_message;
+        }, null, { isStreaming: true, error: null, defaultCliRefusal: null, streamingText: '', streamingToolSummaries: [], streamingTokens: null }, isCurrentSend);
+      },
 
       applyStreamFrame: (frame): void => { set((state) => reduceBuilderStreamFrame(state, frame)); },
 
@@ -257,7 +317,12 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
         return true;
       }, false),
 
-      resetBuilderStore: (): void => { set(createInitialBuilderData()); },
+      resetBuilderStore: (): void => {
+        loadChatsSeq += 1;
+        chatSelectionSeq += 1;
+        sendSeq += 1;
+        set(createInitialBuilderData());
+      },
     };
   });
 }
