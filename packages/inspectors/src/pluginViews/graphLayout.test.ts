@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PluginGraphEdge, PluginGraphNode } from '@prometheon/contracts';
-import { computeGraphLayout } from './graphLayout';
+import { computeEdgePath, computeGraphLayout } from './graphLayout';
 
 function node(id: string, extra: Partial<PluginGraphNode> = {}): PluginGraphNode {
   return { id, label: id.toUpperCase(), ...extra };
@@ -107,5 +107,40 @@ describe('computeGraphLayout', () => {
     expect(res.edges[0]?.curveOffset).not.toBe(0);
     expect(res.edges[1]?.curveOffset).not.toBe(0);
     expect(res.edges[2]?.isSelfLoop).toBe(true);
+  });
+
+  it('bends reciprocal edges onto opposite sides of the chord with tangent-aligned perimeter endpoints', () => {
+    const res = computeGraphLayout(
+      [node('left'), node('right')],
+      [{ from: 'left', to: 'right', kind: 'cycle' }, { from: 'right', to: 'left', kind: 'cycle' }],
+      { focus: null, layout: 'layered' },
+    );
+    const left = res.nodeById.get('left');
+    const right = res.nodeById.get('right');
+    const forward = res.edges[0];
+    const reverse = res.edges[1];
+    expect(left).toBeDefined();
+    expect(right).toBeDefined();
+    expect(forward).toBeDefined();
+    expect(reverse).toBeDefined();
+    if (left === undefined || right === undefined || forward === undefined || reverse === undefined) return;
+
+    const fwdPath = computeEdgePath(forward, left, right);
+    const revPath = computeEdgePath(reverse, right, left);
+    expect(fwdPath.d).toContain(' Q ');
+    expect(revPath.d).toContain(' Q ');
+
+    // Control points lie on opposite sides of the left->right segment.
+    const nx = -(right.y - left.y);
+    const ny = right.x - left.x;
+    const midX = (left.x + right.x) / 2;
+    const midY = (left.y + right.y) / 2;
+    const sideFwd = (fwdPath.ctrlX - midX) * nx + (fwdPath.ctrlY - midY) * ny;
+    const sideRev = (revPath.ctrlX - midX) * nx + (revPath.ctrlY - midY) * ny;
+    expect(sideFwd * sideRev).toBeLessThan(0);
+
+    // Arrival endpoint sits on target perimeter clearance (radius + 7) along the ctrl->target tangent.
+    const endDist = Math.hypot(right.x - fwdPath.endX, right.y - fwdPath.endY);
+    expect(Math.abs(endDist - (right.radius + 7))).toBeLessThan(0.6);
   });
 });

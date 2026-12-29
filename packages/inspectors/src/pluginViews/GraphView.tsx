@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react';
-import type { PluginGraphEdge, PluginGraphNode, PluginTone, PluginViewData } from '@prometheon/contracts';
+import type { KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react';
+import type {
+  PluginGraphEdge, PluginGraphEdgeConfidence, PluginGraphNode, PluginTone, PluginViewData,
+} from '@prometheon/contracts';
 import {
-  Badge, Button, Icon, Input, ToggleGroup, ToggleGroupItem, cn, formatNumber, part, useI18n,
+  Badge, Button, Icon, Input, ToggleGroup, ToggleGroupItem, cn, formatNumber, isEditableElementFocused, part, useI18n,
 } from '@prometheon/ui';
-import { computeGraphLayout } from './graphLayout';
-import type { PositionedGraphEdge, PositionedGraphNode } from './graphLayout';
+import { computeEdgePath, computeGraphLayout } from './graphLayout';
 import { InlineSlot, ToneDot, usePluginViewActions } from './viewParts';
 
 type GraphData = Extract<PluginViewData, { kind: 'graph' }>;
 type GraphDisplayMode = 'graph' | 'list';
 
 const MAX_DRAWN_ITEMS = 500;
+const MINIMAP_MIN_NODES = 18;
 const VIEWPORT_WIDTH = 760;
 const VIEWPORT_HEIGHT = 420;
 const FIT_PADDING = 36;
@@ -40,6 +42,8 @@ const TONE_COLOR_TOKEN: Readonly<Record<PluginTone, string>> = {
   danger: 'var(--status-error)',
 };
 
+const CONFIDENCE_ORDER: readonly PluginGraphEdgeConfidence[] = ['extracted', 'inferred', 'ambiguous'];
+
 type EdgeMarkerKey = 'default' | 'active' | 'danger' | 'accent' | 'info' | 'success';
 
 const EDGE_MARKERS: readonly { readonly key: EdgeMarkerKey; readonly fill: string }[] = [
@@ -59,7 +63,7 @@ interface ResolvedEdgeVisual {
   readonly baseOpacity: number;
 }
 
-function resolveEdgeVisual(edge: PluginGraphEdge): ResolvedEdgeVisual {
+function resolveEdgeVisual(edge: Pick<PluginGraphEdge, 'kind' | 'emphasis' | 'confidence' | 'weight'>): ResolvedEdgeVisual {
   const kind = edge.kind?.trim().toLowerCase() ?? '';
   const emphasized = edge.emphasis === true;
 
@@ -148,59 +152,6 @@ function computeFitTransform(
     tx: round1(viewportWidth / 2 - cx * scale),
     ty: round1(viewportHeight / 2 - cy * scale),
     scale,
-  };
-}
-
-function edgeGeometry(
-  edge: PositionedGraphEdge,
-  source: PositionedGraphNode,
-  target: PositionedGraphNode,
-): { readonly d: string; readonly labelX: number; readonly labelY: number } {
-  if (edge.isSelfLoop) {
-    const r = source.radius;
-    const x1 = round1(source.x + r * 0.65);
-    const y1 = round1(source.y - r * 0.75);
-    const x2 = round1(source.x + r * 0.95);
-    const y2 = round1(source.y + r * 0.35);
-    const loopSpan = r + 26;
-    const cx1 = round1(source.x + loopSpan);
-    const cy1 = round1(source.y - loopSpan);
-    const cx2 = round1(source.x + loopSpan + 12);
-    const cy2 = round1(source.y + loopSpan * 0.4);
-    return {
-      d: `M ${String(x1)} ${String(y1)} C ${String(cx1)} ${String(cy1)}, ${String(cx2)} ${String(cy2)}, ${String(x2)} ${String(y2)}`,
-      labelX: round1(source.x + loopSpan + 4),
-      labelY: round1(source.y - loopSpan * 0.35),
-    };
-  }
-
-  const dx = target.x - source.x;
-  const dy = target.y - source.y;
-  const dist = Math.hypot(dx, dy) || 1;
-  const ux = dx / dist;
-  const uy = dy / dist;
-  const nx = -uy;
-  const ny = ux;
-
-  const startX = round1(source.x + ux * (source.radius + 2));
-  const startY = round1(source.y + uy * (source.radius + 2));
-  const endX = round1(target.x - ux * (target.radius + 7));
-  const endY = round1(target.y - uy * (target.radius + 7));
-
-  if (Math.abs(edge.curveOffset) < 0.5) {
-    return {
-      d: `M ${String(startX)} ${String(startY)} L ${String(endX)} ${String(endY)}`,
-      labelX: round1((startX + endX) / 2),
-      labelY: round1((startY + endY) / 2 - 5),
-    };
-  }
-
-  const midX = (startX + endX) / 2 + nx * edge.curveOffset;
-  const midY = (startY + endY) / 2 + ny * edge.curveOffset;
-  return {
-    d: `M ${String(startX)} ${String(startY)} Q ${String(round1(midX))} ${String(round1(midY))}, ${String(endX)} ${String(endY)}`,
-    labelX: round1(0.25 * startX + 0.5 * midX + 0.25 * endX),
-    labelY: round1(0.25 * startY + 0.5 * midY + 0.25 * endY - 4),
   };
 }
 
@@ -313,9 +264,10 @@ function GraphListPanel(props: GraphListPanelProps): ReactElement {
 
 /**
  * Interactive, theme-tokenized SVG graph renderer for `kind: "graph"` plugin views (D-094).
- * Supports deterministic `'auto'`, `'radial'`, `'layered'`, and `'clustered'` layouts, zoom/pan,
- * node search, group legend filters, hover neighborhood highlighting + tooltip, directed styled
- * edges, click-to-open actions, and an accessible `Graph | List` mode toggle.
+ * Supports deterministic `'auto'`, `'radial'`, `'layered'`, and `'clustered'` layouts, curved
+ * bidirectional edges with tangent-aligned arrowheads, zoom/pan, node search, group & edge
+ * filter chips, focus centering + double-halo, interactive minimap (`>= 18` nodes), hover
+ * neighborhood highlighting + tooltip, click-to-open actions, and an accessible `Graph | List` toggle.
  */
 export function GraphView(props: { readonly data: GraphData; readonly place: string }): ReactElement {
   const { data, place } = props;
@@ -326,6 +278,8 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
   const [mode, setMode] = useState<GraphDisplayMode>('graph');
   const [search, setSearch] = useState('');
   const [activeGroups, setActiveGroups] = useState<readonly number[]>([]);
+  const [hiddenEdgeKinds, setHiddenEdgeKinds] = useState<readonly string[]>([]);
+  const [hiddenConfidences, setHiddenConfidences] = useState<readonly PluginGraphEdgeConfidence[]>([]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [userTransform, setUserTransform] = useState<(ViewportTransform & { readonly key: string }) | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -366,10 +320,64 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
     return cappedNodes.filter((n) => n.group != null && validActiveGroups.has(n.group));
   }, [cappedNodes, validActiveGroups]);
 
-  const visibleEdges = useMemo(() => {
+  const nodeFilteredEdges = useMemo(() => {
     const ids = new Set(visibleNodes.map((n) => n.id));
     return data.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
   }, [data.edges, visibleNodes]);
+
+  const edgeKinds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const edge of nodeFilteredEdges) {
+      const k = edge.kind?.trim();
+      if (k !== undefined && k !== '') {
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([kind, count]) => ({ kind, count }));
+  }, [nodeFilteredEdges]);
+
+  const edgeConfidences = useMemo(() => {
+    const counts = new Map<PluginGraphEdgeConfidence, number>();
+    for (const edge of nodeFilteredEdges) {
+      if (edge.confidence != null) {
+        counts.set(edge.confidence, (counts.get(edge.confidence) ?? 0) + 1);
+      }
+    }
+    return CONFIDENCE_ORDER.flatMap((confidence) => {
+      const count = counts.get(confidence);
+      return count !== undefined ? [{ confidence, count }] : [];
+    });
+  }, [nodeFilteredEdges]);
+
+  const validHiddenKinds = useMemo(() => {
+    const known = new Set(edgeKinds.map((e) => e.kind));
+    return new Set(hiddenEdgeKinds.filter((k) => known.has(k)));
+  }, [edgeKinds, hiddenEdgeKinds]);
+
+  const validHiddenConfidences = useMemo(() => {
+    const known = new Set(edgeConfidences.map((e) => e.confidence));
+    return new Set(hiddenConfidences.filter((c) => known.has(c)));
+  }, [edgeConfidences, hiddenConfidences]);
+
+  const visibleEdgeIndices = useMemo(() => {
+    const allowed = new Set<number>();
+    for (let i = 0; i < nodeFilteredEdges.length; i += 1) {
+      const edge = nodeFilteredEdges[i];
+      if (edge === undefined) continue;
+      const k = edge.kind?.trim();
+      if (k !== undefined && k !== '' && validHiddenKinds.has(k)) continue;
+      if (edge.confidence != null && validHiddenConfidences.has(edge.confidence)) continue;
+      allowed.add(i);
+    }
+    return allowed;
+  }, [nodeFilteredEdges, validHiddenConfidences, validHiddenKinds]);
+
+  const visibleEdges = useMemo(
+    () => nodeFilteredEdges.filter((_, i) => visibleEdgeIndices.has(i)),
+    [nodeFilteredEdges, visibleEdgeIndices],
+  );
 
   const needle = search.trim().toLowerCase();
   const matchedIds = useMemo(() => {
@@ -381,13 +389,20 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
     return set;
   }, [needle, visibleNodes]);
 
+  // Compute node positions from node-filtered topology so toggling edge-kind or confidence
+  // chips never causes nodes to jump or resets the user's pan/zoom viewport.
   const layout = useMemo(
     () =>
-      computeGraphLayout(visibleNodes, visibleEdges, {
+      computeGraphLayout(visibleNodes, nodeFilteredEdges, {
         focus: data.focus ?? null,
         layout: data.layout ?? 'auto',
       }),
-    [data.focus, data.layout, visibleEdges, visibleNodes],
+    [data.focus, data.layout, nodeFilteredEdges, visibleNodes],
+  );
+
+  const renderedEdges = useMemo(
+    () => layout.edges.filter((pe) => visibleEdgeIndices.has(pe.index)),
+    [layout.edges, visibleEdgeIndices],
   );
 
   const nodeSignature = useMemo(
@@ -410,12 +425,12 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
   const adjacency = useMemo(() => {
     const neighbors = new Map<string, Set<string>>();
     for (const n of layout.nodes) neighbors.set(n.node.id, new Set([n.node.id]));
-    for (const e of layout.edges) {
+    for (const e of renderedEdges) {
       neighbors.get(e.fromId)?.add(e.toId);
       neighbors.get(e.toId)?.add(e.fromId);
     }
     return neighbors;
-  }, [layout.edges, layout.nodes]);
+  }, [layout.nodes, renderedEdges]);
 
   const applyZoom = useCallback(
     (factor: number, pivotX = VIEWPORT_WIDTH / 2, pivotY = VIEWPORT_HEIGHT / 2): void => {
@@ -442,8 +457,33 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
     setUserTransform(null);
     setSearch('');
     setActiveGroups([]);
+    setHiddenEdgeKinds([]);
+    setHiddenConfidences([]);
     setHoveredId(null);
   }, []);
+
+  const focusNode = data.focus != null ? (layout.nodeById.get(data.focus) ?? null) : null;
+
+  const centerOnPoint = useCallback(
+    (wx: number, wy: number, minScale?: number): void => {
+      setUserTransform((prev) => {
+        const cur = prev !== null && prev.key === layoutKey ? prev : fitTransform;
+        const nextScale = minScale !== undefined ? Math.max(cur.scale, minScale) : cur.scale;
+        return {
+          key: layoutKey,
+          scale: nextScale,
+          tx: round1(VIEWPORT_WIDTH / 2 - wx * nextScale),
+          ty: round1(VIEWPORT_HEIGHT / 2 - wy * nextScale),
+        };
+      });
+    },
+    [fitTransform, layoutKey],
+  );
+
+  const centerOnFocus = useCallback((): void => {
+    if (focusNode === null) return;
+    centerOnPoint(focusNode.x, focusNode.y, 1);
+  }, [centerOnPoint, focusNode]);
 
   // Non-passive wheel listener so wheel zooming does not scroll the page.
   useEffect(() => {
@@ -512,7 +552,8 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
   };
 
   const handleCanvasKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isEditableElementFocused(event.target)) return;
     if (event.key === '+' || event.key === '=') {
       event.preventDefault();
       applyZoom(ZOOM_STEP);
@@ -531,10 +572,24 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
     );
   };
 
+  const toggleEdgeKind = (kind: string): void => {
+    setHiddenEdgeKinds((prev) =>
+      prev.includes(kind) ? prev.filter((k) => k !== kind) : [...prev, kind],
+    );
+  };
+
+  const toggleEdgeConfidence = (confidence: PluginGraphEdgeConfidence): void => {
+    setHiddenConfidences((prev) =>
+      prev.includes(confidence) ? prev.filter((c) => c !== confidence) : [...prev, confidence],
+    );
+  };
+
   const activeHover = hoveredId !== null ? (layout.nodeById.get(hoveredId) ?? null) : null;
   const hoverNeighbors = activeHover !== null ? (adjacency.get(activeHover.node.id) ?? null) : null;
-  const showAllEdgeLabels = layout.edges.length <= 24;
+  const showAllEdgeLabels = renderedEdges.length <= 24;
   const showInlineMetrics = layout.nodes.length <= 20;
+  const showMinimap = layout.nodes.length >= MINIMAP_MIN_NODES;
+  const showEdgeFilters = edgeKinds.length >= 2 || edgeConfidences.length >= 2;
   const nodePlaces = visibleNodes.map((n) => `${place}/node:${n.id}`);
   const summaryText = data.summary ?? t('pluginView.graph.edgesCount', {
     nodes: formatNumber(visibleNodes.length, locale),
@@ -545,6 +600,28 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
   const triggerNodeOpen = (node: PluginGraphNode): void => {
     if (node.open == null || ctx === null || ctx.busy) return;
     void ctx.run(node.open, `${place}/node:${node.id}`);
+  };
+
+  const miniPad = 24;
+  const miniMinX = round1(layout.bounds.minX - miniPad);
+  const miniMinY = round1(layout.bounds.minY - miniPad);
+  const miniW = round1(Math.max(1, layout.bounds.width + miniPad * 2));
+  const miniH = round1(Math.max(1, layout.bounds.height + miniPad * 2));
+  const viewWorldX = round1(-transform.tx / transform.scale);
+  const viewWorldY = round1(-transform.ty / transform.scale);
+  const viewWorldW = round1(VIEWPORT_WIDTH / transform.scale);
+  const viewWorldH = round1(VIEWPORT_HEIGHT / transform.scale);
+
+  const handleMinimapClick = (event: ReactMouseEvent<SVGSVGElement>): void => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const scale = Math.min(rect.width / miniW, rect.height / miniH);
+    if (scale <= 0) return;
+    const offsetX = (rect.width - miniW * scale) / 2;
+    const offsetY = (rect.height - miniH * scale) / 2;
+    const wx = miniMinX + (event.clientX - rect.left - offsetX) / scale;
+    const wy = miniMinY + (event.clientY - rect.top - offsetY) / scale;
+    centerOnPoint(wx, wy);
   };
 
   return (
@@ -592,6 +669,16 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
               >
                 <Icon name="zoom-in" className="size-3.5" aria-hidden="true" />
               </Button>
+              {focusNode !== null ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  testId="plugin-graph-center-focus"
+                  onClick={centerOnFocus}
+                >
+                  {t('pluginView.graph.centerFocus')}
+                </Button>
+              ) : null}
               <Button
                 variant="ghost"
                 size="xs"
@@ -631,63 +718,173 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
         </div>
       </div>
 
-      {groups.length >= 2 ? (
-        <div
-          role="group"
-          aria-label={t('pluginView.graph.groups')}
-          className="flex flex-wrap items-center gap-1.5"
-          data-testid="plugin-graph-group-filters"
-        >
-          <button
-            type="button"
-            {...part('chip', { state: { pressed: validActiveGroups.size === 0 } })}
-            aria-pressed={validActiveGroups.size === 0}
-            data-testid="plugin-graph-group-all"
-            onClick={(): void => { setActiveGroups([]); }}
-            className={cn(
-              'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
-              validActiveGroups.size === 0
-                ? 'bg-secondary text-secondary-foreground'
-                : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-            )}
-          >
-            {t('pluginView.graph.allGroups')}
-            <span className="text-muted-foreground tabular-nums">{formatNumber(cappedNodes.length, locale)}</span>
-          </button>
-          {groups.map((g) => {
-            const pressed = validActiveGroups.has(g.group);
-            const dotColor = groupColor(g.group);
-            const label = g.label ?? t('pluginView.graph.group', { n: formatNumber(g.group, locale) });
-            return (
+      {groups.length >= 2 || showEdgeFilters ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          {groups.length >= 2 ? (
+            <div
+              role="group"
+              aria-label={t('pluginView.graph.groups')}
+              className="flex flex-wrap items-center gap-1.5"
+              data-testid="plugin-graph-group-filters"
+            >
               <button
-                key={g.group}
                 type="button"
-                {...part('chip', { state: { pressed } })}
-                aria-pressed={pressed}
-                data-testid={`plugin-graph-group-${String(g.group)}`}
-                onClick={(): void => { toggleGroup(g.group); }}
+                {...part('chip', { state: { pressed: validActiveGroups.size === 0 } })}
+                aria-pressed={validActiveGroups.size === 0}
+                data-testid="plugin-graph-group-all"
+                onClick={(): void => { setActiveGroups([]); }}
                 className={cn(
                   'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
-                  pressed
+                  validActiveGroups.size === 0
                     ? 'bg-secondary text-secondary-foreground'
                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                 )}
               >
-                <span aria-hidden="true" className="inline-block size-2 shrink-0 rounded-full" style={{ backgroundColor: dotColor }} />
-                <span className="max-w-36 truncate">{label}</span>
-                <span className="text-muted-foreground tabular-nums">{formatNumber(g.count, locale)}</span>
+                {t('pluginView.graph.allGroups')}
+                <span className="text-muted-foreground tabular-nums">{formatNumber(cappedNodes.length, locale)}</span>
               </button>
-            );
-          })}
+              {groups.map((g) => {
+                const pressed = validActiveGroups.has(g.group);
+                const dotColor = groupColor(g.group);
+                const label = g.label ?? t('pluginView.graph.group', { n: formatNumber(g.group, locale) });
+                return (
+                  <button
+                    key={g.group}
+                    type="button"
+                    {...part('chip', { state: { pressed } })}
+                    aria-pressed={pressed}
+                    data-testid={`plugin-graph-group-${String(g.group)}`}
+                    onClick={(): void => { toggleGroup(g.group); }}
+                    className={cn(
+                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                      pressed
+                        ? 'bg-secondary text-secondary-foreground'
+                        : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                    )}
+                  >
+                    <span aria-hidden="true" className="inline-block size-2 shrink-0 rounded-full" style={{ backgroundColor: dotColor }} />
+                    <span className="max-w-36 truncate">{label}</span>
+                    <span className="text-muted-foreground tabular-nums">{formatNumber(g.count, locale)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {edgeKinds.length >= 2 ? (
+            <div
+              role="group"
+              aria-label={t('pluginView.graph.edgeKinds')}
+              className="flex flex-wrap items-center gap-1.5"
+              data-testid="plugin-graph-edge-kind-filters"
+            >
+              {edgeKinds.map(({ kind, count }) => {
+                const visible = !validHiddenKinds.has(kind);
+                const visual = resolveEdgeVisual({ kind, emphasis: null, confidence: null, weight: null });
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    {...part('chip', { state: { pressed: visible } })}
+                    aria-pressed={visible}
+                    data-testid={`plugin-graph-edge-kind-${kind}`}
+                    onClick={(): void => { toggleEdgeKind(kind); }}
+                    className={cn(
+                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                      visible
+                        ? 'bg-secondary text-secondary-foreground'
+                        : 'text-muted-foreground opacity-55 hover:opacity-100',
+                    )}
+                  >
+                    <svg aria-hidden="true" width="14" height="6" viewBox="0 0 14 6" className="shrink-0">
+                      <line
+                        x1="0"
+                        y1="3"
+                        x2="14"
+                        y2="3"
+                        stroke={visual.stroke}
+                        strokeWidth={1.75}
+                        strokeDasharray={visual.dashArray}
+                      />
+                    </svg>
+                    <span>{kind}</span>
+                    <span className="text-muted-foreground tabular-nums">{formatNumber(count, locale)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {edgeConfidences.length >= 2 ? (
+            <div
+              role="group"
+              aria-label={t('pluginView.graph.edgeConfidence')}
+              className="flex flex-wrap items-center gap-1.5"
+              data-testid="plugin-graph-edge-confidence-filters"
+            >
+              {edgeConfidences.map(({ confidence, count }) => {
+                const visible = !validHiddenConfidences.has(confidence);
+                const visual = resolveEdgeVisual({ kind: null, emphasis: null, confidence, weight: null });
+                return (
+                  <button
+                    key={confidence}
+                    type="button"
+                    {...part('chip', { state: { pressed: visible } })}
+                    aria-pressed={visible}
+                    data-testid={`plugin-graph-edge-confidence-${confidence}`}
+                    onClick={(): void => { toggleEdgeConfidence(confidence); }}
+                    className={cn(
+                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                      visible
+                        ? 'bg-secondary text-secondary-foreground'
+                        : 'text-muted-foreground opacity-55 hover:opacity-100',
+                    )}
+                  >
+                    <svg aria-hidden="true" width="14" height="6" viewBox="0 0 14 6" className="shrink-0">
+                      <line
+                        x1="0"
+                        y1="3"
+                        x2="14"
+                        y2="3"
+                        stroke={visual.stroke}
+                        strokeWidth={1.75}
+                        strokeDasharray={visual.dashArray}
+                        opacity={visual.baseOpacity}
+                      />
+                    </svg>
+                    <span>{confidence}</span>
+                    <span className="text-muted-foreground tabular-nums">{formatNumber(count, locale)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {validHiddenKinds.size > 0 || validHiddenConfidences.size > 0 ? (
+            <button
+              type="button"
+              {...part('chip')}
+              data-testid="plugin-graph-edges-all"
+              onClick={(): void => {
+                setHiddenEdgeKinds([]);
+                setHiddenConfidences([]);
+              }}
+              className="inline-flex min-h-6 items-center gap-1 rounded-pill px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+            >
+              {t('pluginView.graph.allEdges')}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
       {mode === 'graph' ? (
         <div
           {...part('graph-canvas')}
+          tabIndex={0}
+          data-testid="plugin-graph-canvas"
           data-layout={layout.resolvedLayout}
           onKeyDown={handleCanvasKeyDown}
-          className="relative h-96 min-h-72 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none"
+          className="relative h-96 min-h-72 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
         >
           <svg
             ref={svgRef}
@@ -760,12 +957,12 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 );
               })}
 
-              {layout.edges.map((pe) => {
+              {renderedEdges.map((pe) => {
                 const source = layout.nodeById.get(pe.fromId);
                 const target = layout.nodeById.get(pe.toId);
                 if (source === undefined || target === undefined) return null;
                 const visual = resolveEdgeVisual(pe.edge);
-                const geom = edgeGeometry(pe, source, target);
+                const geom = computeEdgePath(pe, source, target);
                 const touchesHover =
                   activeHover !== null &&
                   (pe.fromId === activeHover.node.id || pe.toId === activeHover.node.id);
@@ -781,7 +978,14 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 const showLabel = pe.edge.label != null && (touchesHover || pe.edge.emphasis === true || showAllEdgeLabels);
 
                 return (
-                  <g key={pe.index} className="transition-opacity duration-150" opacity={opacity}>
+                  <g
+                    key={pe.index}
+                    data-testid={`plugin-graph-edge-${String(pe.index)}`}
+                    data-edge-kind={pe.edge.kind ?? ''}
+                    data-edge-confidence={pe.edge.confidence ?? ''}
+                    className="transition-opacity duration-150"
+                    opacity={opacity}
+                  >
                     <path
                       d={geom.d}
                       fill="none"
@@ -852,7 +1056,25 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                       clickable ? 'cursor-pointer' : 'cursor-default',
                     )}
                   >
-                    {isHub || isHovered || (matchedIds !== null && isSearchMatch) ? (
+                    {isFocus ? (
+                      <g data-testid="plugin-graph-focus-halo">
+                        <circle
+                          r={pn.radius + 9}
+                          fill="none"
+                          stroke="var(--primary)"
+                          strokeWidth={1.25}
+                          strokeDasharray="3 3"
+                          strokeOpacity={0.55}
+                        />
+                        <circle
+                          r={pn.radius + 4}
+                          fill="none"
+                          stroke="var(--primary)"
+                          strokeWidth={1.75}
+                          strokeOpacity={0.85}
+                        />
+                      </g>
+                    ) : isHub || isHovered || (matchedIds !== null && isSearchMatch) ? (
                       <circle
                         r={pn.radius + 5}
                         fill="none"
@@ -926,6 +1148,71 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
               {activeHover.node.open != null ? (
                 <p className="text-2xs text-primary">{t('pluginView.graph.openHint')}</p>
               ) : null}
+            </div>
+          ) : null}
+
+          {showMinimap ? (
+            <div
+              {...part('minimap')}
+              data-testid="plugin-graph-minimap"
+              className="absolute right-3 bottom-3 z-10 h-24 w-36 overflow-hidden rounded-md border border-border bg-popover/90 shadow-pop"
+            >
+              <svg
+                role="button"
+                tabIndex={0}
+                aria-label={t('pluginView.graph.minimap')}
+                data-testid="plugin-graph-minimap-svg"
+                viewBox={`${String(miniMinX)} ${String(miniMinY)} ${String(miniW)} ${String(miniH)}`}
+                onClick={handleMinimapClick}
+                onKeyDown={(e): void => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fitView();
+                  }
+                }}
+                className="h-full w-full cursor-pointer focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {layout.clusters.map((cluster) => (
+                  <rect
+                    key={cluster.group}
+                    x={cluster.x}
+                    y={cluster.y}
+                    width={cluster.width}
+                    height={cluster.height}
+                    rx={12}
+                    fill={groupColor(cluster.group)}
+                    fillOpacity={0.14}
+                  />
+                ))}
+                {layout.nodes.map((pn) => {
+                  const isFocus = data.focus != null && pn.node.id === data.focus;
+                  const fill = isFocus
+                    ? 'var(--primary)'
+                    : pn.node.group != null
+                      ? groupColor(pn.node.group)
+                      : 'var(--minimap-node)';
+                  return (
+                    <circle
+                      key={pn.node.id}
+                      cx={pn.x}
+                      cy={pn.y}
+                      r={Math.max(6, round1(miniW * 0.014))}
+                      fill={fill}
+                    />
+                  );
+                })}
+                <rect
+                  data-testid="plugin-graph-minimap-viewport"
+                  x={viewWorldX}
+                  y={viewWorldY}
+                  width={viewWorldW}
+                  height={viewWorldH}
+                  fill="var(--minimap-mask)"
+                  fillOpacity={0.16}
+                  stroke="var(--primary)"
+                  strokeWidth={Math.max(2, round1(miniW * 0.012))}
+                />
+              </svg>
             </div>
           ) : null}
         </div>

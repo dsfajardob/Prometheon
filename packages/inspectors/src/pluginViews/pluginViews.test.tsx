@@ -740,4 +740,109 @@ describe('declared plugin views (1440x900)', () => {
     );
     await waitFor(() => { expect(loadData.mock.calls.length).toBeGreaterThan(readsBeforeTick); });
   });
+
+  it('GraphView renders dynamic edge-kind/confidence filters, focus double-halo & Center focus, keyboard zoom guards, and minimap (>=18 nodes)', async () => {
+    const manyNodes = Array.from({ length: 18 }, (_, i) => ({
+      id: `n${String(i)}`,
+      label: `Node ${String(i)}`,
+      group: i % 3,
+      group_label: `Cluster ${String(i % 3)}`,
+      weight: i === 0 ? 1 : 0.2,
+    }));
+    const view: PluginViewData = {
+      kind: 'graph',
+      focus: 'n0',
+      layout: 'radial',
+      nodes: manyNodes,
+      edges: [
+        { from: 'n0', to: 'n1', kind: 'imports', confidence: 'extracted' },
+        { from: 'n1', to: 'n0', kind: 'cycle', confidence: 'extracted' },
+        { from: 'n0', to: 'n2', kind: 'bridge', confidence: 'ambiguous' },
+      ],
+    };
+    draw(view);
+    expect(await screen.findByTestId('plugin-graph-svg')).toBeTruthy();
+
+    // Focus node double-halo and Center focus button present.
+    expect(screen.getByTestId('plugin-graph-focus-halo')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-center-focus')).toBeTruthy();
+
+    // Minimap renders for >= 18 nodes and clicking it recenters pan without error.
+    const minimap = screen.getByTestId('plugin-graph-minimap');
+    expect(minimap).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-minimap-viewport')).toBeTruthy();
+    const miniSvg = screen.getByTestId('plugin-graph-minimap-svg');
+    vi.spyOn(miniSvg, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 144, bottom: 96, width: 144, height: 96, toJSON: () => ({}),
+    });
+    const zoomGroupBefore = screen.getByTestId('plugin-graph-svg').querySelector('g[transform]')?.getAttribute('transform');
+    fireEvent.click(miniSvg, { clientX: 120, clientY: 80 });
+    const zoomGroupAfterMini = screen.getByTestId('plugin-graph-svg').querySelector('g[transform]')?.getAttribute('transform');
+    expect(zoomGroupAfterMini).not.toBe(zoomGroupBefore);
+
+    // Center focus recenters transform; keyboard zoom works on canvas, ignores modifier keys and editable inputs.
+    fireEvent.click(screen.getByTestId('plugin-graph-center-focus'));
+    const zoomAfterCenter = screen.getByTestId('plugin-graph-zoom-pct').textContent;
+    const canvas = screen.getByTestId('plugin-graph-canvas');
+    fireEvent.keyDown(canvas, { key: '+', metaKey: true });
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).toBe(zoomAfterCenter);
+    fireEvent.keyDown(canvas, { key: '+' });
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).not.toBe(zoomAfterCenter);
+    const zoomBeforeTyping = screen.getByTestId('plugin-graph-zoom-pct').textContent;
+    const searchInput = screen.getByTestId('plugin-graph-search');
+    fireEvent.keyDown(searchInput, { key: '+' });
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).toBe(zoomBeforeTyping);
+
+    // Dynamic edge-kind and edge-confidence filters hide/show matching edges; All edges restores without wiping zoom, and Reset restores all.
+    expect(screen.getByTestId('plugin-graph-edge-kind-filters')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-edge-confidence-filters')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-graph-edges-all')).toBeNull();
+    expect(screen.getByTestId('plugin-graph-edge-2')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('plugin-graph-edge-confidence-ambiguous'));
+    expect(screen.queryByTestId('plugin-graph-edge-2')).toBeNull();
+    fireEvent.click(screen.getByTestId('plugin-graph-edge-kind-cycle'));
+    expect(screen.queryByTestId('plugin-graph-edge-1')).toBeNull();
+    expect(screen.getByTestId('plugin-graph-edge-0')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('plugin-graph-edges-all'));
+    expect(screen.getByTestId('plugin-graph-edge-1')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-edge-2')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).toBe(zoomBeforeTyping);
+
+    fireEvent.click(screen.getByTestId('plugin-graph-edge-kind-cycle'));
+    expect(screen.queryByTestId('plugin-graph-edge-1')).toBeNull();
+    fireEvent.click(screen.getByTestId('plugin-graph-zoom-reset'));
+    expect(screen.getByTestId('plugin-graph-edge-1')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-edge-2')).toBeTruthy();
+  });
+
+  it('ChartView draws scatter hover crosshair & value pills, sparkline color-mix area, and handles single-point & all-zero ranges cleanly', async () => {
+    draw({
+      kind: 'chart', chart_type: 'scatter', title: 'Zero & Crosshair', x_label: 'Cost', y_label: 'Score',
+      series: [{ id: 'z', label: 'Flat', points: [{ id: 'p0', label: 'Zero', x: 0, y: 0 }] }],
+    });
+    expect(await screen.findByTestId('plugin-chart-svg')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-chart-crosshair')).toBeNull();
+    fireEvent.mouseEnter(screen.getByTestId('plugin-chart-point-z-p0'));
+    expect(screen.getByTestId('plugin-chart-crosshair')).toBeTruthy();
+    expect(screen.getByTestId('plugin-chart-tooltip-values').textContent).toContain('Cost: 0');
+    expect(screen.getByTestId('plugin-chart-tooltip-values').textContent).toContain('Score: 0');
+    expect(screen.getByTestId('plugin-chart-svg').innerHTML).not.toContain('NaN');
+    cleanup();
+
+    // Multi-point sparkline uses semantic color-mix area fill; single-point sparkline renders without NaN.
+    draw({
+      kind: 'chart', chart_type: 'sparkline', title: 'Trend',
+      series: [{ id: 'tr', label: 'Pass rate', tone: 'success', points: [{ id: 'r1', label: 'R1', x: 1, y: 0.5 }, { id: 'r2', label: 'R2', x: 2, y: 0.9 }] }],
+    });
+    const area = await screen.findByTestId('plugin-chart-sparkline-area-tr');
+    expect(area.getAttribute('fill')).toBe('color-mix(in oklab, var(--status-success) 16%, transparent)');
+    cleanup();
+
+    draw({
+      kind: 'chart', chart_type: 'sparkline', title: 'Single Point',
+      series: [{ id: 'one', label: 'Single', points: [{ id: 'r1', label: 'Only', x: 0, y: 0 }] }],
+    });
+    expect(await screen.findByTestId('plugin-chart-point-one-r1')).toBeTruthy();
+    expect(screen.getByTestId('plugin-chart-svg').innerHTML).not.toContain('NaN');
+  });
 });

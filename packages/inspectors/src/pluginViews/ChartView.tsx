@@ -42,6 +42,11 @@ function pointColor(point: PluginChartPoint, series: PluginChartSeries, index: n
   return seriesColor(series, index);
 }
 
+/** Semantic OKLCH area fill derived strictly from CSS custom properties (no hardcoded colors). */
+export function sparklineAreaFill(colorToken: string): string {
+  return `color-mix(in oklab, ${colorToken} 16%, transparent)`;
+}
+
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
@@ -124,8 +129,8 @@ interface HoveredItem {
 
 /**
  * Pure SVG, theme-tokenized chart renderer for `kind: "chart"` plugin views (D-094).
- * Supports `scatter` (with optional stepped frontier polyline & linear/log X scale),
- * `grouped_bar`, `stacked_bar`, and `sparkline`.
+ * Supports `scatter` (with stepped frontier polyline, linear/log X scale & hover crosshairs),
+ * `grouped_bar`, `stacked_bar`, and `sparkline` (with semantic `color-mix` area fill).
  */
 export function ChartView(props: { readonly data: ChartData; readonly place: string }): ReactElement {
   const { data, place } = props;
@@ -169,6 +174,8 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
       </p>
     );
   }
+
+  const activeHovered = hovered !== null && !validHidden.includes(hovered.series.id) ? hovered : null;
 
   const toggleSeries = (id: string): void => {
     const known = new Set(data.series.map((s) => s.id));
@@ -224,6 +231,10 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
           return round1(4.5 + Math.max(0, Math.min(1, norm)) * 7.5);
         };
         const showPointLabels = allPoints.length <= 14;
+        const hoverX = activeHovered !== null ? mapX(activeHovered.point.x) : null;
+        const hoverY = activeHovered !== null ? mapY(activeHovered.point.y) : null;
+        const clampedXPillX = hoverX !== null ? round1(Math.max(pad.left, Math.min(pad.left + plotW - 48, hoverX - 24))) : 0;
+        const clampedYPillX = round1(Math.max(2, pad.left - 46));
 
         return (
           <>
@@ -231,7 +242,16 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
               const y = mapY(tick);
               return (
                 <g key={`y-${String(i)}`}>
-                  <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
+                  <line
+                    x1={pad.left}
+                    y1={y}
+                    x2={pad.left + plotW}
+                    y2={y}
+                    stroke="var(--border)"
+                    strokeDasharray="3 3"
+                    strokeOpacity={0.75}
+                    strokeWidth={1}
+                  />
                   <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
                     {formatTick(tick, locale)}
                   </text>
@@ -242,13 +262,85 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
               const x = mapX(tick);
               return (
                 <g key={`x-${String(i)}`}>
-                  <line x1={x} y1={pad.top} x2={x} y2={pad.top + plotH} stroke="var(--border)" strokeOpacity={0.6} strokeWidth={1} />
+                  <line
+                    x1={x}
+                    y1={pad.top}
+                    x2={x}
+                    y2={pad.top + plotH}
+                    stroke="var(--border)"
+                    strokeDasharray="3 3"
+                    strokeOpacity={0.55}
+                    strokeWidth={1}
+                  />
                   <text x={x} y={pad.top + plotH + 15} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
                     {formatTick(tick, locale)}
                   </text>
                 </g>
               );
             })}
+
+            {activeHovered !== null && hoverX !== null && hoverY !== null ? (
+              <g data-testid="plugin-chart-crosshair" className="pointer-events-none">
+                <line
+                  x1={hoverX}
+                  y1={pad.top}
+                  x2={hoverX}
+                  y2={pad.top + plotH}
+                  stroke="var(--primary)"
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                  strokeOpacity={0.55}
+                />
+                <line
+                  x1={pad.left}
+                  y1={hoverY}
+                  x2={pad.left + plotW}
+                  y2={hoverY}
+                  stroke="var(--primary)"
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                  strokeOpacity={0.55}
+                />
+                <rect
+                  x={clampedXPillX}
+                  y={round1(pad.top + plotH + 3)}
+                  width={48}
+                  height={16}
+                  rx={4}
+                  fill="var(--popover)"
+                  stroke="var(--border)"
+                />
+                <text
+                  x={round1(clampedXPillX + 24)}
+                  y={round1(pad.top + plotH + 14)}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fontWeight={600}
+                  fill="var(--popover-foreground)"
+                >
+                  {formatTick(activeHovered.point.x, locale)}
+                </text>
+                <rect
+                  x={clampedYPillX}
+                  y={round1(hoverY - 8)}
+                  width={42}
+                  height={16}
+                  rx={4}
+                  fill="var(--popover)"
+                  stroke="var(--border)"
+                />
+                <text
+                  x={round1(clampedYPillX + 21)}
+                  y={round1(hoverY + 3)}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fontWeight={600}
+                  fill="var(--popover-foreground)"
+                >
+                  {formatTick(activeHovered.point.y, locale)}
+                </text>
+              </g>
+            ) : null}
 
             {visibleSeries.map(({ series, index }) => {
               if (!series.frontier || series.points.length < 2) return null;
@@ -264,7 +356,6 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                 } else {
                   const prev = ordered[i - 1];
                   const prevY = prev !== undefined ? mapY(prev.y) : py;
-                  // Orthogonal stepped Pareto frontier path.
                   segments.push(`L ${String(px)} ${String(prevY)} L ${String(px)} ${String(py)}`);
                 }
               }
@@ -288,7 +379,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                 const cy = mapY(pt.y);
                 const r = radiusOf(pt);
                 const color = pointColor(pt, series, index);
-                const isHovered = hovered?.point === pt && hovered.series.id === series.id;
+                const isHovered = activeHovered?.point === pt && activeHovered.series.id === series.id;
                 const clickable = pt.open != null && ctx !== null && !ctx.busy;
                 return (
                   <g
@@ -385,7 +476,16 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
               const y = mapY(tick);
               return (
                 <g key={`y-${String(i)}`}>
-                  <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
+                  <line
+                    x1={pad.left}
+                    y1={y}
+                    x2={pad.left + plotW}
+                    y2={y}
+                    stroke="var(--border)"
+                    strokeDasharray="3 3"
+                    strokeOpacity={0.75}
+                    strokeWidth={1}
+                  />
                   <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
                     {formatTick(tick, locale)}
                   </text>
@@ -432,7 +532,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                     const bx = round1(stacked ? startX : startX + visIdx * (barW + 3));
                     const by = round1(Math.min(topY, botY));
                     const bh = round1(Math.max(2, Math.abs(botY - topY)));
-                    const isHovered = hovered?.point === pt && hovered.series.id === series.id;
+                    const isHovered = activeHovered?.point === pt && activeHovered.series.id === series.id;
                     const clickable = pt.open != null && ctx !== null && !ctx.busy;
                     return (
                       <g
@@ -488,7 +588,9 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
         const allPoints = visibleSeries.flatMap(({ series }) => series.points);
         const xDomain = computeLinearDomain(allPoints.map((p) => p.x), false);
         const yDomain = computeLinearDomain(allPoints.map((p) => p.y), false);
+        const singleX = allPoints.length <= 1;
         const mapX = (x: number): number => {
+          if (singleX) return round1(pad.left + plotW / 2);
           const tNorm = (x - xDomain.min) / Math.max(1e-9, xDomain.max - xDomain.min);
           return round1(pad.left + tNorm * plotW);
         };
@@ -505,7 +607,16 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
               const y = mapY(tick);
               return (
                 <g key={`sy-${String(i)}`}>
-                  <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
+                  <line
+                    x1={pad.left}
+                    y1={y}
+                    x2={pad.left + plotW}
+                    y2={y}
+                    stroke="var(--border)"
+                    strokeDasharray="3 3"
+                    strokeOpacity={0.75}
+                    strokeWidth={1}
+                  />
                   <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
                     {formatTick(tick, locale)}
                   </text>
@@ -516,7 +627,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
               const ordered = series.points.map((point, idx) => ({ point, idx })).sort((a, b) => a.point.x - b.point.x);
               const color = seriesColor(series, index);
               const lineCoords = ordered.map(({ point }) => `${String(mapX(point.x))} ${String(mapY(point.y))}`);
-              const lineD = lineCoords.length > 0 ? `M ${lineCoords.join(' L ')}` : '';
+              const lineD = lineCoords.length >= 2 ? `M ${lineCoords.join(' L ')}` : '';
               const first = ordered[0];
               const last = ordered[ordered.length - 1];
               const areaD = first !== undefined && last !== undefined && lineCoords.length >= 2
@@ -524,15 +635,32 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                 : '';
               return (
                 <g key={series.id}>
-                  {areaD !== '' ? <path d={areaD} fill={color} fillOpacity={0.12} /> : null}
+                  {areaD !== '' ? (
+                    <path
+                      data-testid={`plugin-chart-sparkline-area-${series.id}`}
+                      d={areaD}
+                      fill={sparklineAreaFill(color)}
+                    />
+                  ) : null}
                   {lineD !== '' ? (
                     <path d={lineD} fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+                  ) : first !== undefined ? (
+                    <line
+                      x1={pad.left}
+                      y1={mapY(first.point.y)}
+                      x2={pad.left + plotW}
+                      y2={mapY(first.point.y)}
+                      stroke={color}
+                      strokeOpacity={0.35}
+                      strokeDasharray="4 3"
+                      strokeWidth={1.5}
+                    />
                   ) : null}
                   {ordered.map(({ point: pt, idx: ptIdx }, pos) => {
                     const cx = mapX(pt.x);
                     const cy = mapY(pt.y);
                     const isLast = pos === ordered.length - 1;
-                    const isHovered = hovered?.point === pt && hovered.series.id === series.id;
+                    const isHovered = activeHovered?.point === pt && activeHovered.series.id === series.id;
                     const clickable = pt.open != null && ctx !== null && !ctx.busy;
                     return (
                       <g
@@ -658,31 +786,38 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
           ) : null}
         </svg>
 
-        {hovered !== null ? (
+        {activeHovered !== null ? (
           <div
             {...part('tooltip')}
             data-testid="plugin-chart-tooltip"
-            className="pointer-events-none absolute top-3 right-3 z-10 max-w-64 space-y-1 rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-pop"
+            className="pointer-events-none absolute top-3 right-3 z-10 max-w-64 space-y-1.5 rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-pop"
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <span aria-hidden="true" className="inline-block size-2 shrink-0 rounded-full" style={{ backgroundColor: hovered.color }} />
-              <span className="font-medium break-words text-popover-foreground">{hovered.point.label}</span>
-              {hovered.point.badge != null ? (
-                <Badge tone={hovered.point.tone ?? hovered.series.tone ?? 'neutral'}>{hovered.point.badge}</Badge>
+              <span aria-hidden="true" className="inline-block size-2 shrink-0 rounded-full" style={{ backgroundColor: activeHovered.color }} />
+              <span className="font-medium break-words text-popover-foreground">{activeHovered.point.label}</span>
+              {activeHovered.point.badge != null ? (
+                <Badge tone={activeHovered.point.tone ?? activeHovered.series.tone ?? 'neutral'}>{activeHovered.point.badge}</Badge>
               ) : null}
             </div>
-            <p className="text-2xs text-muted-foreground">{hovered.series.label}</p>
-            <p className="font-mono text-2xs text-foreground tabular-nums">
-              {data.x_label != null ? `${data.x_label}: ` : 'x: '}
-              {formatTick(hovered.point.x, locale)}
-              {' · '}
-              {data.y_label != null ? `${data.y_label}: ` : 'y: '}
-              {formatTick(hovered.point.y, locale)}
-            </p>
-            {hovered.point.detail != null ? (
-              <p className="break-words text-2xs text-muted-foreground">{hovered.point.detail}</p>
+            <p className="text-2xs text-muted-foreground">{activeHovered.series.label}</p>
+            <div className="flex flex-wrap items-center gap-1" data-testid="plugin-chart-tooltip-values">
+              {data.chart_type === 'grouped_bar' || data.chart_type === 'stacked_bar' ? (
+                activeHovered.point.group != null ? (
+                  <Badge tone="neutral">{activeHovered.point.group}</Badge>
+                ) : null
+              ) : (
+                <Badge tone="neutral" className="font-mono tabular-nums">
+                  {`${data.x_label ?? 'x'}: ${formatTick(activeHovered.point.x, locale)}`}
+                </Badge>
+              )}
+              <Badge tone="neutral" className="font-mono tabular-nums">
+                {`${data.y_label ?? 'y'}: ${formatTick(activeHovered.point.y, locale)}`}
+              </Badge>
+            </div>
+            {activeHovered.point.detail != null ? (
+              <p className="break-words text-2xs text-muted-foreground">{activeHovered.point.detail}</p>
             ) : null}
-            {hovered.point.open != null ? (
+            {activeHovered.point.open != null ? (
               <p className="text-2xs text-primary">{t('pluginView.chart.openHint')}</p>
             ) : null}
           </div>

@@ -60,6 +60,18 @@ export interface GraphLayoutResult {
   readonly bounds: GraphBounds;
 }
 
+export interface GraphEdgePathGeometry {
+  readonly d: string;
+  readonly startX: number;
+  readonly startY: number;
+  readonly ctrlX: number;
+  readonly ctrlY: number;
+  readonly endX: number;
+  readonly endY: number;
+  readonly labelX: number;
+  readonly labelY: number;
+}
+
 const MIN_RADIUS = 13;
 const MAX_RADIUS = 25;
 const FOCUS_MIN_RADIUS = 20;
@@ -75,7 +87,7 @@ const CLUSTER_HULL_PAD_BOTTOM = 44;
 const CLUSTER_GAP = 56;
 const LABEL_CLEARANCE_X = 68;
 const LABEL_CLEARANCE_Y = 44;
-const PARALLEL_CURVE_STEP = 24;
+const PARALLEL_CURVE_STEP = 36;
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
@@ -747,5 +759,94 @@ export function computeGraphLayout(
     edges: positionedEdges,
     clusters: layoutOut.clusters,
     bounds,
+  };
+}
+
+/**
+ * Computes exact SVG path geometry for a positioned graph edge. Reciprocal and parallel edges
+ * bow along opposing quadratic Bézier arcs whose departure and arrival points align to the
+ * curve tangent at each node's circle perimeter.
+ */
+export function computeEdgePath(
+  edge: PositionedGraphEdge,
+  source: PositionedGraphNode,
+  target: PositionedGraphNode,
+): GraphEdgePathGeometry {
+  if (edge.isSelfLoop) {
+    const r = source.radius;
+    const startX = round1(source.x + r * 0.65);
+    const startY = round1(source.y - r * 0.75);
+    const endX = round1(source.x + r * 0.95);
+    const endY = round1(source.y + r * 0.35);
+    const loopSpan = r + 26;
+    const cx1 = round1(source.x + loopSpan);
+    const cy1 = round1(source.y - loopSpan);
+    const cx2 = round1(source.x + loopSpan + 12);
+    const cy2 = round1(source.y + loopSpan * 0.4);
+    return {
+      d: `M ${String(startX)} ${String(startY)} C ${String(cx1)} ${String(cy1)}, ${String(cx2)} ${String(cy2)}, ${String(endX)} ${String(endY)}`,
+      startX,
+      startY,
+      ctrlX: cx1,
+      ctrlY: cy1,
+      endX,
+      endY,
+      labelX: round1(source.x + loopSpan + 4),
+      labelY: round1(source.y - loopSpan * 0.35),
+    };
+  }
+
+  const dx = target.x - source.x;
+  const dy = target.y - source.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const nx = -uy;
+  const ny = ux;
+
+  if (Math.abs(edge.curveOffset) < 0.5) {
+    const startX = round1(source.x + ux * (source.radius + 2));
+    const startY = round1(source.y + uy * (source.radius + 2));
+    const endX = round1(target.x - ux * (target.radius + 7));
+    const endY = round1(target.y - uy * (target.radius + 7));
+    const ctrlX = round1((startX + endX) / 2);
+    const ctrlY = round1((startY + endY) / 2);
+    return {
+      d: `M ${String(startX)} ${String(startY)} L ${String(endX)} ${String(endY)}`,
+      startX,
+      startY,
+      ctrlX,
+      ctrlY,
+      endX,
+      endY,
+      labelX: ctrlX,
+      labelY: round1(ctrlY - 5),
+    };
+  }
+
+  const ctrlX = round1((source.x + target.x) / 2 + nx * edge.curveOffset);
+  const ctrlY = round1((source.y + target.y) / 2 + ny * edge.curveOffset);
+  const sdx = ctrlX - source.x;
+  const sdy = ctrlY - source.y;
+  const sdist = Math.hypot(sdx, sdy) || 1;
+  const startX = round1(source.x + (sdx / sdist) * (source.radius + 2));
+  const startY = round1(source.y + (sdy / sdist) * (source.radius + 2));
+
+  const tdx = target.x - ctrlX;
+  const tdy = target.y - ctrlY;
+  const tdist = Math.hypot(tdx, tdy) || 1;
+  const endX = round1(target.x - (tdx / tdist) * (target.radius + 7));
+  const endY = round1(target.y - (tdy / tdist) * (target.radius + 7));
+
+  return {
+    d: `M ${String(startX)} ${String(startY)} Q ${String(ctrlX)} ${String(ctrlY)}, ${String(endX)} ${String(endY)}`,
+    startX,
+    startY,
+    ctrlX,
+    ctrlY,
+    endX,
+    endY,
+    labelX: round1(0.25 * startX + 0.5 * ctrlX + 0.25 * endX),
+    labelY: round1(0.25 * startY + 0.5 * ctrlY + 0.25 * endY - 4),
   };
 }
