@@ -12,8 +12,10 @@
 //!   hash, never stored on disk). A GET never writes and never starts a process.
 //! - Every refusal answers the one error envelope with `theme_refusal`.
 
+mod github;
 mod media_strip;
 pub(crate) mod pack_io;
+mod refusal;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -54,11 +56,66 @@ use crate::{
     settings::read_user_settings,
 };
 
+use github::prepare_source_async;
 use pack_io::{
-    Answer, CoreThemes, MAX_FOLDER_ENTRIES, RawFile, cap_u64, cap_usize, check_and_prepare,
-    compile_checked, envelope, files_content_hash, files_notice_hash, internal,
-    prepare_source_async, raw_css_notice, read_prepared_source, refused, unreadable,
+    CheckOptions, CompatibilityMode, CoreThemes, MAX_FOLDER_ENTRIES, RawCssTextMode, RawFile,
+    check_and_prepare_with_options, compile_checked, files_content_hash, files_notice_hash,
+    raw_css_notice, read_prepared_source,
 };
+use refusal::{Answer, cap_u64, cap_usize, envelope, internal, refused, unreadable};
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PACK_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Controls whether raw CSS activation is evaluated when loading an installed theme pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawCssActivation {
+    /// Do not evaluate raw CSS activation (`raw_css_active` is always `false`).
+    Inactive,
+    /// Activate raw CSS when the pack is usable and its install record confirms the notice hash.
+    Active,
+}
+
+impl RawCssActivation {
+    const fn from_switch(enabled: bool) -> Self {
+        if enabled {
+            Self::Active
+        } else {
+            Self::Inactive
+        }
+    }
+}
+
+/// Explicit raw CSS loading options replacing paired booleans on `load_installed_pack`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RawCssMode {
+    activation: RawCssActivation,
+    text: RawCssTextMode,
+}
+
+impl RawCssMode {
+    const INACTIVE_OMIT: Self = Self {
+        activation: RawCssActivation::Inactive,
+        text: RawCssTextMode::OmitText,
+    };
+    const ACTIVE_OMIT: Self = Self {
+        activation: RawCssActivation::Active,
+        text: RawCssTextMode::OmitText,
+    };
+    const ACTIVE_INCLUDE: Self = Self {
+        activation: RawCssActivation::Active,
+        text: RawCssTextMode::IncludeText,
+    };
+
+    const fn from_switch(enabled: bool, text: RawCssTextMode) -> Self {
+        Self {
+            activation: RawCssActivation::from_switch(enabled),
+            text,
+        }
+    }
+}
 
 /// This core's version, the one a pack's `core` range is read against.
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -207,32 +264,78 @@ pub(crate) fn list_installed_packs_readonly(
         return Ok(Vec::new());
     }
     let core = CoreThemes::load_inner(None)?;
-    let raw_css_enabled = raw_css_switch_on_sync(data_dir);
+    let raw_css_mode =
+        RawCssMode::from_switch(raw_css_switch_on_sync(data_dir), RawCssTextMode::OmitText);
     Ok(installed_ids(&store, &core.contract)
         .into_iter()
-        .map(|id| load_installed_pack(data_dir, &store, &core, &id, raw_css_enabled, false).view)
+        .map(|id| load_installed_pack(data_dir, &store, &core, &id, raw_css_mode).view)
         .collect())
 }
 
-/// Whether `id` is an installed, usable theme pack under `{data_dir}/themes/`, strictly read-only.
-pub(crate) fn is_installed_pack_usable(data_dir: &Path, id: &str) -> bool {
+struct ResolvedThemePack {
+    id: ThemePackId,
+    source: SettingSource,
+    loaded: Option<LoadedInstalled>,
+}
+
+/// Loads `id` strictly read-only and returns `Some(loaded)` iff `id` is a safe, non-builtin,
+/// non-reserved installed pack that passes all theme checks cleanly.
+fn load_usable_installed_pack(data_dir: &Path, id: &str) -> Option<LoadedInstalled> {
     if !is_safe_theme_id(id) || id == BUILTIN_THEME_ID {
-        return false;
+        return None;
     }
     let store = PackStore::new(data_dir, THEME_PACKS_DIR);
     if !store.contains(id) {
-        return false;
+        return None;
     }
-    let Ok(core) = CoreThemes::load_inner(None) else {
-        return false;
-    };
+    let core = CoreThemes::load_inner(None).ok()?;
     if core.contract.is_reserved_id(id) {
-        return false;
+        return None;
     }
-    load_installed_pack(data_dir, &store, &core, id, false, false)
-        .view
-        .unusable
-        .is_none()
+    let loaded = load_installed_pack(data_dir, &store, &core, id, RawCssMode::INACTIVE_OMIT);
+    loaded.view.unusable.is_none().then_some(loaded)
+}
+
+fn resolve_effective_theme_pack_loaded(
+    data_dir: &Path,
+    user_choice: Option<&ThemePackId>,
+) -> ResolvedThemePack {
+    if let Some(chosen) = user_choice {
+        if chosen.as_str() == BUILTIN_THEME_ID {
+            return ResolvedThemePack {
+                id: ThemePackId::new(BUILTIN_THEME_ID),
+                source: SettingSource::User,
+                loaded: None,
+            };
+        }
+        if let Some(loaded) = load_usable_installed_pack(data_dir, chosen.as_str()) {
+            return ResolvedThemePack {
+                id: chosen.clone(),
+                source: SettingSource::User,
+                loaded: Some(loaded),
+            };
+        }
+        return ResolvedThemePack {
+            id: ThemePackId::new(BUILTIN_THEME_ID),
+            source: SettingSource::AppDefault,
+            loaded: None,
+        };
+    }
+    if let Some(default_id) = crate::definitions::load_bundled_default_theme_id()
+        && default_id.as_str() != BUILTIN_THEME_ID
+        && let Some(loaded) = load_usable_installed_pack(data_dir, default_id.as_str())
+    {
+        return ResolvedThemePack {
+            id: default_id,
+            source: SettingSource::AppDefault,
+            loaded: Some(loaded),
+        };
+    }
+    ResolvedThemePack {
+        id: ThemePackId::new(BUILTIN_THEME_ID),
+        source: SettingSource::AppDefault,
+        loaded: None,
+    }
 }
 
 /// Resolves the effective `appearance.theme_pack` and which layer decided it (D-101, D-108),
@@ -247,28 +350,8 @@ pub(crate) fn resolve_effective_theme_pack(
     data_dir: &Path,
     user_choice: Option<&ThemePackId>,
 ) -> (ThemePackId, SettingSource) {
-    if let Some(chosen) = user_choice {
-        if chosen.as_str() == BUILTIN_THEME_ID {
-            return (ThemePackId::new(BUILTIN_THEME_ID), SettingSource::User);
-        }
-        if is_installed_pack_usable(data_dir, chosen.as_str()) {
-            return (chosen.clone(), SettingSource::User);
-        }
-        return (
-            ThemePackId::new(BUILTIN_THEME_ID),
-            SettingSource::AppDefault,
-        );
-    }
-    if let Some(default_id) = crate::definitions::load_bundled_default_theme_id()
-        && default_id.as_str() != BUILTIN_THEME_ID
-        && is_installed_pack_usable(data_dir, default_id.as_str())
-    {
-        return (default_id, SettingSource::AppDefault);
-    }
-    (
-        ThemePackId::new(BUILTIN_THEME_ID),
-        SettingSource::AppDefault,
-    )
+    let resolved = resolve_effective_theme_pack_loaded(data_dir, user_choice);
+    (resolved.id, resolved.source)
 }
 
 /// Resolves the active OS/desktop application icon for the effective theme pack, strictly
@@ -288,21 +371,10 @@ fn resolve_active_theme_icon_with_hash(
     data_dir: &Path,
     chosen_pack: Option<&ThemePackId>,
 ) -> (ActiveThemeIcon, Option<Blake3Hash>) {
-    let (effective_id, _) = resolve_effective_theme_pack(data_dir, chosen_pack);
-    if effective_id.as_str() == BUILTIN_THEME_ID {
-        return (ActiveThemeIcon::Default, None);
-    }
-    let store = PackStore::new(data_dir, THEME_PACKS_DIR);
-    if !store.contains(effective_id.as_str()) {
-        return (ActiveThemeIcon::Default, None);
-    }
-    let Ok(core) = CoreThemes::load_inner(None) else {
+    let resolved = resolve_effective_theme_pack_loaded(data_dir, chosen_pack);
+    let (effective_id, Some(loaded)) = (resolved.id, resolved.loaded) else {
         return (ActiveThemeIcon::Default, None);
     };
-    let loaded = load_installed_pack(data_dir, &store, &core, effective_id.as_str(), false, false);
-    if loaded.view.unusable.is_some() {
-        return (ActiveThemeIcon::Default, None);
-    }
     let Some(app_icon_id) = loaded.view.manifest.app_icon.as_deref() else {
         return (ActiveThemeIcon::Default, None);
     };
@@ -520,9 +592,11 @@ fn load_installed_pack(
     store: &PackStore,
     core: &CoreThemes,
     id: &str,
-    raw_css_enabled: bool,
-    include_raw_css_text: bool,
+    raw_css_mode: RawCssMode,
 ) -> LoadedInstalled {
+    #[cfg(test)]
+    TEST_PACK_LOADS.with(|c| c.set(c.get() + 1));
+
     let pack_cap = usize::try_from(core.contract.assets.limits.pack_bytes)
         .unwrap_or(16 * 1024 * 1024)
         .saturating_add(4 * 1024);
@@ -661,7 +735,7 @@ fn load_installed_pack(
         let raw_css = checked
             .raw_css
             .as_deref()
-            .map(|css| raw_css_notice(&checked.manifest, css, include_raw_css_text));
+            .map(|css| raw_css_notice(&checked.manifest, css, raw_css_mode.text));
         let view = InstalledThemePack {
             manifest: checked.manifest,
             compatibility: checked.compatibility,
@@ -703,7 +777,7 @@ fn load_installed_pack(
     let raw_css = checked
         .raw_css
         .as_deref()
-        .map(|css| raw_css_notice(&checked.manifest, css, include_raw_css_text));
+        .map(|css| raw_css_notice(&checked.manifest, css, raw_css_mode.text));
     let raw_css_text = checked.raw_css;
     let checked_assets = checked
         .assets
@@ -717,7 +791,7 @@ fn load_installed_pack(
             if !compiled.contrast.is_empty() {
                 report.contrast.clone_from(&compiled.contrast);
             }
-            let raw_css_active = raw_css_enabled
+            let raw_css_active = raw_css_mode.activation == RawCssActivation::Active
                 && raw_css.as_ref().is_some_and(|n| {
                     record.confirmed_raw_css_notice_hash.as_ref() == Some(&n.notice_hash)
                 });
@@ -777,38 +851,23 @@ fn load_installed_pack(
     }
 }
 
-/// Checks whether the currently installed pack on disk is usable and matches `notice_hash`
-/// directly from its files on disk (never from `install.json`'s cached hash).
-fn installed_unchanged(
+/// Loads the currently installed pack when present and usable, so callers inspecting existing
+/// manifest metadata and disk hashes only load from disk once.
+fn load_existing_usable_pack(
     data_dir: &Path,
     store: &PackStore,
     core: &CoreThemes,
     id: &str,
-    notice_hash: &Blake3Hash,
-) -> bool {
-    if !store.contains(id) {
-        return false;
-    }
-    let loaded = load_installed_pack(data_dir, store, core, id, false, false);
-    loaded.view.unusable.is_none()
-        && !loaded.disk_files.is_empty()
-        && files_notice_hash(&loaded.disk_files) == *notice_hash
-}
-
-/// Returns the installed pack's validated manifest when it passes manifest & folder checks, so
-/// `replaces_version`, `replaces_author`, `new_touches` and the `replace` guard never repeat
-/// unvalidated text from a corrupt pack.
-fn installed_valid_manifest(
-    data_dir: &Path,
-    store: &PackStore,
-    core: &CoreThemes,
-    id: &str,
-) -> Option<ThemePackManifest> {
+) -> Option<LoadedInstalled> {
     if !store.contains(id) {
         return None;
     }
-    let loaded = load_installed_pack(data_dir, store, core, id, false, false);
-    (loaded.view.unusable.is_none()).then_some(loaded.view.manifest)
+    let loaded = load_installed_pack(data_dir, store, core, id, RawCssMode::INACTIVE_OMIT);
+    loaded.view.unusable.is_none().then_some(loaded)
+}
+
+fn loaded_matches_notice_hash(loaded: &LoadedInstalled, notice_hash: &Blake3Hash) -> bool {
+    !loaded.disk_files.is_empty() && files_notice_hash(&loaded.disk_files) == *notice_hash
 }
 
 // ----- HTTP helpers & route handlers -----
@@ -842,12 +901,11 @@ async fn list(State(state): State<AppState>) -> Answer<Json<ThemesListResponse>>
     let store = store(&state);
     blocking(move || {
         let core = CoreThemes::load()?;
-        let raw_css_enabled = raw_css_switch_on_sync(&data_dir);
+        let raw_css_mode =
+            RawCssMode::from_switch(raw_css_switch_on_sync(&data_dir), RawCssTextMode::OmitText);
         let installed = installed_ids(&store, &core.contract)
             .into_iter()
-            .map(|id| {
-                load_installed_pack(&data_dir, &store, &core, &id, raw_css_enabled, false).view
-            })
+            .map(|id| load_installed_pack(&data_dir, &store, &core, &id, raw_css_mode).view)
             .collect();
         Ok(Json(ThemesListResponse {
             core_version: CORE_VERSION.to_owned(),
@@ -872,18 +930,34 @@ async fn preview(State(state): State<AppState>, body: Body) -> Answer<Json<Theme
     let data_dir = state.data_dir.clone();
     let store = store(&state);
     blocking(move || {
-        let core = CoreThemes::load()?;
-        let raw_files = read_prepared_source(&prepared_source, &core.contract).map_err(refused)?;
-        let mut prepared = check_and_prepare(&core, &raw_files, true, true).map_err(refused)?;
+        let core = match CoreThemes::load() {
+            Ok(core) => core,
+            Err(resp) => {
+                prepared_source.cleanup_blocking();
+                return Err(resp);
+            }
+        };
+        let raw_res = read_prepared_source(&prepared_source, &core.contract);
+        prepared_source.cleanup_blocking();
+        let raw_files = raw_res.map_err(refused)?;
+        let mut prepared = check_and_prepare_with_options(
+            &core,
+            &raw_files,
+            CheckOptions {
+                compatibility: CompatibilityMode::AllowNewerCorePreview,
+                raw_css_text: RawCssTextMode::IncludeText,
+            },
+        )
+        .map_err(refused)?;
 
         let id = prepared.checked.manifest.id.as_str();
-        let existing = installed_valid_manifest(&data_dir, &store, &core, id);
-        let replaces_version = existing.as_ref().map(|m| m.version.clone());
+        let existing_loaded = load_existing_usable_pack(&data_dir, &store, &core, id);
+        let existing = existing_loaded.as_ref().map(|loaded| &loaded.view.manifest);
+        let replaces_version = existing.map(|m| m.version.clone());
         let replaces_author = existing
-            .as_ref()
             .filter(|m| m.author != prepared.checked.manifest.author)
             .map(|m| m.author.clone());
-        let new_touches = match &existing {
+        let new_touches = match existing {
             Some(old) => {
                 let old_set: BTreeSet<ThemePackTouch> = old.touches.iter().copied().collect();
                 prepared
@@ -896,8 +970,9 @@ async fn preview(State(state): State<AppState>, body: Body) -> Answer<Json<Theme
             }
             None => Vec::new(),
         };
-        let unchanged =
-            installed_unchanged(&data_dir, &store, &core, id, &prepared.notice.notice_hash);
+        let unchanged = existing_loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded_matches_notice_hash(loaded, &prepared.notice.notice_hash));
 
         let compiled = match &prepared.checked.compatibility {
             ExtensionCompatibility::Compatible | ExtensionCompatibility::Outdated { .. } => {
@@ -1007,9 +1082,25 @@ async fn install(
     let data_dir = state.data_dir.clone();
     let store = store(&state);
     let result = blocking(move || {
-        let core = CoreThemes::load()?;
-        let raw_files = read_prepared_source(&prepared_source, &core.contract).map_err(refused)?;
-        let prepared = check_and_prepare(&core, &raw_files, false, true).map_err(refused)?;
+        let core = match CoreThemes::load() {
+            Ok(core) => core,
+            Err(resp) => {
+                prepared_source.cleanup_blocking();
+                return Err(resp);
+            }
+        };
+        let raw_res = read_prepared_source(&prepared_source, &core.contract);
+        prepared_source.cleanup_blocking();
+        let raw_files = raw_res.map_err(refused)?;
+        let prepared = check_and_prepare_with_options(
+            &core,
+            &raw_files,
+            CheckOptions {
+                compatibility: CompatibilityMode::Strict,
+                raw_css_text: RawCssTextMode::IncludeText,
+            },
+        )
+        .map_err(refused)?;
 
         if let ExtensionCompatibility::NeedsNewerCore { core, min } =
             &prepared.checked.compatibility
@@ -1039,72 +1130,74 @@ async fn install(
 
         let id = prepared.checked.manifest.id.as_str();
         let _writes = store.writing();
-        let status =
-            if installed_unchanged(&data_dir, &store, &core, id, &prepared.notice.notice_hash) {
-                if let Some(given_raw) = request.confirmed_raw_css_notice_hash {
-                    let current =
-                        load_installed_pack(&data_dir, &store, &core, id, raw_css_enabled, false);
-                    if current.view.record.confirmed_raw_css_notice_hash.as_ref()
-                        != Some(&given_raw)
-                    {
-                        let mut record = current.view.record;
-                        record.confirmed_raw_css_notice_hash = Some(given_raw);
-                        let written: Vec<(&str, &[u8])> = current
-                            .disk_files
-                            .iter()
-                            .map(|(p, b)| (p.as_str(), b.as_slice()))
-                            .collect();
-                        store
-                            .install_tree(id, &written, &record)
-                            .map_err(internal)?;
-                    }
-                }
-                StatusCode::OK
-            } else {
-                if installed_valid_manifest(&data_dir, &store, &core, id).is_some()
-                    && !request.replace
-                {
-                    return Err(refused(ThemePackRefusal::AlreadyInstalled {
-                        id: prepared.checked.manifest.id.clone(),
-                    }));
-                }
-                let max_installed = core.contract.assets.limits.installed_themes;
-                if !store.contains(id)
-                    && u64::try_from(installed_ids(&store, &core.contract).len())
-                        .unwrap_or(u64::MAX)
-                        >= max_installed
-                {
-                    return Err(refused(ThemePackRefusal::TooManyPacks {
-                        max: cap_u64(max_installed),
-                    }));
-                }
-                let origin = if request.dev {
-                    ThemePackOrigin::Dev
-                } else {
-                    ThemePackOrigin::User
-                };
-                let record = ThemePackInstallRecord {
-                    pack: PackInstallRecord {
-                        installed_at_utc_ms: now_utc_ms(),
-                        confirmed_notice_hash: prepared.notice.notice_hash.clone(),
-                        content_hash: prepared.content_hash.clone(),
-                    },
-                    origin,
-                    confirmed_raw_css_notice_hash: request.confirmed_raw_css_notice_hash,
-                };
-                let written: Vec<(&str, &[u8])> = prepared
-                    .files
+        let existing_loaded = load_existing_usable_pack(&data_dir, &store, &core, id);
+        let status = if let Some(current) = existing_loaded
+            .as_ref()
+            .filter(|loaded| loaded_matches_notice_hash(loaded, &prepared.notice.notice_hash))
+        {
+            if let Some(given_raw) = request.confirmed_raw_css_notice_hash
+                && current.view.record.confirmed_raw_css_notice_hash.as_ref() != Some(&given_raw)
+            {
+                let mut record = current.view.record.clone();
+                record.confirmed_raw_css_notice_hash = Some(given_raw);
+                let written: Vec<(&str, &[u8])> = current
+                    .disk_files
                     .iter()
                     .map(|(p, b)| (p.as_str(), b.as_slice()))
                     .collect();
                 store
                     .install_tree(id, &written, &record)
                     .map_err(internal)?;
-                cache_evict(&data_dir, id);
-                StatusCode::CREATED
+            }
+            StatusCode::OK
+        } else {
+            if existing_loaded.is_some() && !request.replace {
+                return Err(refused(ThemePackRefusal::AlreadyInstalled {
+                    id: prepared.checked.manifest.id.clone(),
+                }));
+            }
+            let max_installed = core.contract.assets.limits.installed_themes;
+            if !store.contains(id)
+                && u64::try_from(installed_ids(&store, &core.contract).len()).unwrap_or(u64::MAX)
+                    >= max_installed
+            {
+                return Err(refused(ThemePackRefusal::TooManyPacks {
+                    max: cap_u64(max_installed),
+                }));
+            }
+            let origin = if request.dev {
+                ThemePackOrigin::Dev
+            } else {
+                ThemePackOrigin::User
             };
-        let installed =
-            load_installed_pack(&data_dir, &store, &core, id, raw_css_enabled, true).view;
+            let record = ThemePackInstallRecord {
+                pack: PackInstallRecord {
+                    installed_at_utc_ms: now_utc_ms(),
+                    confirmed_notice_hash: prepared.notice.notice_hash.clone(),
+                    content_hash: prepared.content_hash.clone(),
+                },
+                origin,
+                confirmed_raw_css_notice_hash: request.confirmed_raw_css_notice_hash,
+            };
+            let written: Vec<(&str, &[u8])> = prepared
+                .files
+                .iter()
+                .map(|(p, b)| (p.as_str(), b.as_slice()))
+                .collect();
+            store
+                .install_tree(id, &written, &record)
+                .map_err(internal)?;
+            cache_evict(&data_dir, id);
+            StatusCode::CREATED
+        };
+        let installed = load_installed_pack(
+            &data_dir,
+            &store,
+            &core,
+            id,
+            RawCssMode::from_switch(raw_css_enabled, RawCssTextMode::IncludeText),
+        )
+        .view;
         Ok((status, Json(installed)))
     })
     .await?;
@@ -1121,9 +1214,12 @@ async fn read_one(
     blocking(move || {
         let core = CoreThemes::load()?;
         require_installed_id(&store, &core.contract, &id)?;
-        let raw_css_enabled = raw_css_switch_on_sync(&data_dir);
+        let raw_css_mode = RawCssMode::from_switch(
+            raw_css_switch_on_sync(&data_dir),
+            RawCssTextMode::IncludeText,
+        );
         Ok(Json(
-            load_installed_pack(&data_dir, &store, &core, &id, raw_css_enabled, true).view,
+            load_installed_pack(&data_dir, &store, &core, &id, raw_css_mode).view,
         ))
     })
     .await
@@ -1138,8 +1234,9 @@ async fn compiled(
     blocking(move || {
         let core = CoreThemes::load()?;
         require_installed_id(&store, &core.contract, &id)?;
-        let raw_css_enabled = raw_css_switch_on_sync(&data_dir);
-        let loaded = load_installed_pack(&data_dir, &store, &core, &id, raw_css_enabled, false);
+        let raw_css_mode =
+            RawCssMode::from_switch(raw_css_switch_on_sync(&data_dir), RawCssTextMode::OmitText);
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, raw_css_mode);
         let compiled = loaded.compiled.map_err(refused)?;
         let mut pack = compiled.pack.clone();
         if loaded.raw_css_active
@@ -1210,7 +1307,7 @@ async fn set_raw_css_consent(
         let core = CoreThemes::load()?;
         let _writes = store.writing();
         require_installed_id(&store, &core.contract, &id)?;
-        let loaded = load_installed_pack(&data_dir, &store, &core, &id, true, true);
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, RawCssMode::ACTIVE_INCLUDE);
         let _ = loaded.compiled.map_err(refused)?;
         let next_hash = if request.use_raw_css {
             let expected = loaded.view.raw_css.as_ref().map(|n| &n.notice_hash);
@@ -1234,7 +1331,7 @@ async fn set_raw_css_consent(
                 .install_tree(&id, &written, &record)
                 .map_err(internal)?;
             return Ok(Json(
-                load_installed_pack(&data_dir, &store, &core, &id, true, true).view,
+                load_installed_pack(&data_dir, &store, &core, &id, RawCssMode::ACTIVE_INCLUDE).view,
             ));
         }
         Ok(Json(loaded.view))
@@ -1281,7 +1378,7 @@ async fn serve_raw_css(
         let Some(hash) = file.strip_suffix(".css") else {
             return Err(not_found());
         };
-        let loaded = load_installed_pack(&data_dir, &store, &core, &id, true, false);
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, RawCssMode::ACTIVE_OMIT);
         if !loaded.raw_css_active {
             return Err(not_found());
         }
@@ -1346,7 +1443,7 @@ async fn serve_asset(
         let Some((hash, ext)) = file.split_once('.') else {
             return Err(Spec002ApiError::not_found("Theme asset not found.").into_response());
         };
-        let loaded = load_installed_pack(&data_dir, &store, &core, &id, false, false);
+        let loaded = load_installed_pack(&data_dir, &store, &core, &id, RawCssMode::INACTIVE_OMIT);
         let compiled = loaded.compiled.map_err(refused)?;
 
         // Check packaged assets first (by BLAKE3 hash and verified media-type extension).
@@ -1481,6 +1578,139 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some(IMMUTABLE_CACHE_CONTROL)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_active_theme_icon_loads_core_and_installed_pack_exactly_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let chunk = |kind: &[u8; 4], body: &[u8]| -> Vec<u8> {
+            let mut out = u32::try_from(body.len())
+                .unwrap_or(0)
+                .to_be_bytes()
+                .to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
+            out
+        };
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]));
+        png.extend_from_slice(&chunk(b"IDAT", &[]));
+        png.extend_from_slice(&chunk(b"IEND", &[]));
+
+        let tmp = tempfile::TempDir::new()?;
+        let core = CoreThemes::load_inner(None)?;
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": "single_load_icon",
+            "name": "Single Load Icon",
+            "version": "1.0.0",
+            "author": "Prometheon",
+            "core": { "min": "0.1.0" },
+            "contract": 1,
+            "modes": ["dark"],
+            "theme": "theme.json",
+            "touches": ["tokens", "images"],
+            "assets": [
+                { "id": "dock_icon", "kind": "image", "file": "assets/app-icon.png" }
+            ],
+            "app_icon": "dock_icon"
+        });
+        let theme = serde_json::json!({
+            "tokens": { "shared": { "radius": { "md": 6 } } }
+        });
+        let raw_files = vec![
+            RawFile {
+                path: THEME_MANIFEST_FILE.to_owned(),
+                bytes: serde_json::to_vec_pretty(&manifest)?,
+                link: false,
+            },
+            RawFile {
+                path: THEME_DEFAULT_THEME_FILE.to_owned(),
+                bytes: serde_json::to_vec_pretty(&theme)?,
+                link: false,
+            },
+            RawFile {
+                path: "assets/app-icon.png".to_owned(),
+                bytes: png,
+                link: false,
+            },
+        ];
+        let prepared = check_and_prepare_with_options(
+            &core,
+            &raw_files,
+            CheckOptions {
+                compatibility: CompatibilityMode::Strict,
+                raw_css_text: RawCssTextMode::OmitText,
+            },
+        )
+        .map_err(|r| format!("check_and_prepare failed: {r:?}"))?;
+        let record = ThemePackInstallRecord {
+            pack: PackInstallRecord {
+                installed_at_utc_ms: now_utc_ms(),
+                confirmed_notice_hash: prepared.notice.notice_hash.clone(),
+                content_hash: prepared.content_hash.clone(),
+            },
+            origin: ThemePackOrigin::User,
+            confirmed_raw_css_notice_hash: None,
+        };
+        let written: Vec<(&str, &[u8])> = prepared
+            .files
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        let pack_store = PackStore::new(tmp.path(), THEME_PACKS_DIR);
+        let _writes = pack_store.writing();
+        pack_store.install_tree("single_load_icon", &written, &record)?;
+        drop(_writes);
+
+        // Reset thread-local counters right before calling `resolve_active_theme_icon_with_hash`.
+        pack_io::reset_test_core_loads();
+        TEST_PACK_LOADS.with(|c| c.set(0));
+
+        let chosen = ThemePackId::new("single_load_icon");
+        let (icon, hash) = resolve_active_theme_icon_with_hash(tmp.path(), Some(&chosen));
+
+        assert_eq!(
+            pack_io::test_core_loads(),
+            1,
+            "CoreThemes::load_inner must execute exactly once per active theme icon resolution"
+        );
+        assert_eq!(
+            TEST_PACK_LOADS.with(std::cell::Cell::get),
+            1,
+            "load_installed_pack must execute exactly once per active theme icon resolution"
+        );
+        let expected_icon_bytes = prepared
+            .files
+            .iter()
+            .find(|(p, _)| p == "assets/app-icon.png")
+            .map(|(_, b)| Blake3Hash::new(blake3::hash(b).to_hex().to_string()));
+        assert_eq!(hash, expected_icon_bytes);
+        match icon {
+            ActiveThemeIcon::Custom { theme_id, png_path } => {
+                assert_eq!(theme_id, chosen);
+                assert!(png_path.is_file());
+                assert!(png_path.ends_with("assets/app-icon.png"));
+            }
+            ActiveThemeIcon::Default => {
+                return Err(
+                    "expected ActiveThemeIcon::Custom for installed theme with app_icon".into(),
+                );
+            }
+        }
+
+        // Built-in `base` choice returns Default without loading any pack.
+        pack_io::reset_test_core_loads();
+        TEST_PACK_LOADS.with(|c| c.set(0));
+        let base_id = ThemePackId::new(BUILTIN_THEME_ID);
+        assert_eq!(
+            resolve_active_theme_icon_with_hash(tmp.path(), Some(&base_id)),
+            (ActiveThemeIcon::Default, None)
+        );
+        assert_eq!(pack_io::test_core_loads(), 0);
+        assert_eq!(TEST_PACK_LOADS.with(std::cell::Cell::get), 0);
         Ok(())
     }
 }
