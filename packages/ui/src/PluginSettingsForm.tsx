@@ -5,6 +5,7 @@ import { FieldErrorText } from './FieldErrorText';
 import { formatNumber, useI18n } from './i18n';
 import type { UseI18nResult } from './i18n';
 import { Input, Select, SelectItem } from './ShadcnInputs';
+import { Switch } from './Switch';
 
 export interface PluginSettingsFormProps {
   /** The fields of a plugin's `settings_schema` to show. */
@@ -71,13 +72,18 @@ export function PluginSettingsForm(props: PluginSettingsFormProps): ReactElement
         return (
           <div key={f.key} className="space-y-1">
             {f.field_type === 'boolean' ? (
-              <label className="flex items-center gap-2 text-xs text-foreground">
-                <input
-                  type="checkbox" role="switch" aria-checked={value === true} checked={value === true} data-testid={testId}
-                  className="size-4 accent-primary" onChange={(e): void => { onChange(f.key, e.currentTarget.checked); }}
+              <div className="flex items-center gap-2 text-xs text-foreground">
+                <Switch
+                  id={testId}
+                  checked={value === true}
+                  ariaLabel={f.label}
+                  testId={testId}
+                  onCheckedChange={(checked): void => { onChange(f.key, checked); }}
                 />
-                {f.label}
-              </label>
+                <label htmlFor={testId} className="cursor-pointer select-none">
+                  {f.label}
+                </label>
+              </div>
             ) : (
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-foreground">{f.label}</span>

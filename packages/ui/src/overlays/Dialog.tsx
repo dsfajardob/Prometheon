@@ -1,10 +1,11 @@
-import { createContext, useContext, useEffect, useId, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Button } from '../Button';
 import { cn } from '../classNames';
 import { focusablesIn, trapTab, useFocusReturn } from '../focusTrap';
 import { useI18n } from '../i18n';
-import { Protected, slotFollowsTheme } from '../theming/Protected';
+import { Protected, slotFollowsTheme, useProtectedLevel } from '../theming/Protected';
 import { part } from '../theming/part';
 import { useThemeSlot } from '../theming/runtime';
 
@@ -13,6 +14,8 @@ interface DialogContextValue {
   readonly onOpenChange: (open: boolean) => void;
   readonly titleId: string;
   readonly descriptionId: string;
+  readonly hasDescription: boolean;
+  readonly registerDescription: () => () => void;
 }
 
 const DialogContext = createContext<DialogContextValue | null>(null);
@@ -26,7 +29,27 @@ export interface DialogProps {
 export function Dialog(props: DialogProps): ReactElement | null {
   const titleId = useId();
   const descriptionId = useId();
+  const [descriptionCount, setDescriptionCount] = useState<number>(0);
   const { open, onOpenChange, children } = props;
+
+  const registerDescription = useCallback((): (() => void) => {
+    setDescriptionCount((count) => count + 1);
+    return (): void => {
+      setDescriptionCount((count) => Math.max(0, count - 1));
+    };
+  }, []);
+
+  const contextValue = useMemo(
+    (): DialogContextValue => ({
+      open,
+      onOpenChange,
+      titleId,
+      descriptionId,
+      hasDescription: descriptionCount > 0,
+      registerDescription,
+    }),
+    [descriptionCount, descriptionId, onOpenChange, open, registerDescription, titleId],
+  );
 
   useEffect(() => {
     if (!open) {
@@ -50,9 +73,7 @@ export function Dialog(props: DialogProps): ReactElement | null {
   }
 
   return (
-    <DialogContext.Provider
-      value={{ open, onOpenChange, titleId, descriptionId }}
-    >
+    <DialogContext.Provider value={contextValue}>
       {children}
     </DialogContext.Provider>
   );
@@ -87,6 +108,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
     children,
   } = props;
   const ctx = useContext(DialogContext);
+  const protectedLevel = useProtectedLevel();
   const { t } = useI18n();
   const rawPlacement = useThemeSlot('dialog.placement');
   const placement =
@@ -105,9 +127,10 @@ export function DialogContent(props: DialogContentProps): ReactElement {
   const backdrop = {
     ...part('scrim'),
     'data-placement': placement,
+    ...(role !== 'alertdialog' && protectedLevel !== null ? { 'data-protected': protectedLevel } : {}),
     className: cn(
-      'fixed inset-0 z-50 m-0 flex justify-center bg-scrim p-4 outline-none backdrop-blur-xs',
-      placement === 'top' ? 'items-start pt-16' : 'items-center',
+      'fixed inset-0 z-50 m-0 flex justify-center overflow-y-auto overscroll-contain bg-scrim p-4 outline-none backdrop-blur-xs',
+      placement === 'top' ? 'items-start pt-4 sm:pt-12 lg:pt-16' : 'items-center',
     ),
     tabIndex: -1,
     onKeyDown: keepFocusInside,
@@ -130,10 +153,16 @@ export function DialogContent(props: DialogContentProps): ReactElement {
         : ctx !== null
           ? { 'aria-labelledby': ctx.titleId }
           : {})}
+      {...(ctx !== null && ctx.hasDescription
+        ? { 'aria-describedby': ctx.descriptionId }
+        : {})}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
         // `isolate`: a theme's decoration stays behind the panel's content (C8).
-        'relative isolate flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
+        'relative isolate flex w-full flex-col overflow-hidden overscroll-contain rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
+        placement === 'top'
+          ? 'max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-4rem)] lg:max-h-[calc(100dvh-5rem)]'
+          : 'max-h-[calc(100dvh-2rem)]',
         // `cn` joins without merging, so a caller's own width must replace the default, not compete with it.
         className?.includes('max-w-') === true ? null : 'max-w-lg',
         className,
@@ -165,14 +194,16 @@ export function DialogContent(props: DialogContentProps): ReactElement {
     </div>
   );
 
-  if (role === 'alertdialog') {
-    return (
+  const surface =
+    role === 'alertdialog' ? (
       <Protected level="guarded">
         <div {...backdrop}>{panel}</div>
       </Protected>
+    ) : (
+      <div {...backdrop}>{panel}</div>
     );
-  }
-  return <div {...backdrop}>{panel}</div>;
+
+  return typeof document !== 'undefined' ? createPortal(surface, document.body) : surface;
 }
 
 export interface DialogSectionProps {
@@ -211,6 +242,8 @@ export function DialogTitle(props: DialogSectionProps): ReactElement {
 
 export function DialogDescription(props: DialogSectionProps): ReactElement {
   const ctx = useContext(DialogContext);
+  const registerDescription = ctx?.registerDescription;
+  useLayoutEffect(() => registerDescription?.(), [registerDescription]);
   return (
     <p
       {...(ctx !== null ? { id: ctx.descriptionId } : {})}

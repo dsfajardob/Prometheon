@@ -11,7 +11,7 @@ import type {
   ThemeNumberSlotName, ThemePackId, ThemePackMode, ThemeSlotName, ThemeSlotValues, Value,
 } from '@prometheon/contracts';
 import { cn } from '../classNames';
-import { setThemeForcedMode, useTheme } from '../themeModeStore';
+import { setThemeForcedMode, syncThemeColorMeta, useTheme } from '../themeModeStore';
 import type { ResolvedTheme } from '../themeModeStore';
 import { BUILTIN_THEME_RUNTIME } from './builtinRuntime.generated';
 import { ResetProtectedLevel, slotFollowsTheme, useProtectedLevel } from './protectedContext';
@@ -432,6 +432,7 @@ function applyActivePackToDocument(pack: CompiledThemePack | null, resolveAsset:
   if (pack === null) {
     delete root.dataset['themePack'];
     existing?.remove();
+    syncThemeColorMeta();
     return;
   }
   root.dataset['themePack'] = pack.id;
@@ -439,6 +440,7 @@ function applyActivePackToDocument(pack: CompiledThemePack | null, resolveAsset:
   if (existing instanceof HTMLStyleElement) {
     existing.dataset['themePack'] = pack.id;
     existing.textContent = css;
+    syncThemeColorMeta();
     return;
   }
   existing?.remove();
@@ -447,6 +449,7 @@ function applyActivePackToDocument(pack: CompiledThemePack | null, resolveAsset:
   style.dataset['themePack'] = pack.id;
   style.textContent = css;
   document.head.append(style);
+  syncThemeColorMeta();
 }
 
 /** Applies or clears the active compiled theme pack on the page and notifies subscribers. */

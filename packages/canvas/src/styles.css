@@ -218,6 +218,20 @@
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar) transparent;
   }
+
+  /* Match native <select> popup menus to the active theme in light and dark modes. */
+  select option,
+  select optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
+
+  /* Prevent desktop rubber-band overscroll on pointer-fine devices. */
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
 }
 
 @layer host {

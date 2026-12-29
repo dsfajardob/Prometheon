@@ -1,7 +1,9 @@
 import type { ReactElement, ReactNode } from 'react';
+import type { ThemeSlotValues } from '@prometheon/contracts';
 import { cn } from './classNames';
 import { part } from './theming/part';
 import type { PartStateFacet } from './theming/part';
+import { useThemeSlot } from './theming/runtime';
 
 export type PageContainerWidth = 'default' | 'wide' | 'full';
 
@@ -25,21 +27,35 @@ function getWidthClass(width: PageContainerWidth): string {
   }
 }
 
+function mapThemePageWidth(slot: ThemeSlotValues['page.width']): PageContainerWidth {
+  switch (slot) {
+    case 'column':
+      return 'default';
+    case 'wide':
+      return 'wide';
+    case 'full':
+      return 'full';
+    default:
+      return slot satisfies never;
+  }
+}
+
 /**
  * Centered page column with one shared gutter so every top-level page lines up
  * on the same left edge and rhythm. `prometheon-page` is what compact density targets.
- * A page that asks for no width of its own is the column of today; the slot `page.width`
- * (column, wide, full) is meant to choose it once the theme runtime answers slots.
+ * When `width` is omitted, follows the theme's `page.width` slot (`column`, `wide`, `full`).
  */
 export function PageContainer(props: PageContainerProps): ReactElement {
-  const { width = 'default', className, testId, children } = props;
+  const themeWidth = useThemeSlot('page.width');
+  const { width, className, testId, children } = props;
+  const resolvedWidth = width ?? mapThemePageWidth(themeWidth);
   return (
     <div
       {...part('page')}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
         'prometheon-page mx-auto flex w-full flex-col gap-8 px-8 pt-8 pb-12',
-        getWidthClass(width),
+        getWidthClass(resolvedWidth),
         className,
       )}
     >
@@ -87,7 +103,7 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
         className,
       )}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[min(10rem,100%)] flex-1">
         {eyebrow !== undefined ? <div className="mb-2">{eyebrow}</div> : null}
         <div className="flex min-w-0 items-center gap-2.5">
           <Heading
@@ -108,7 +124,7 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
         ) : null}
       </div>
       {actions !== undefined ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
           {actions}
         </div>
       ) : null}

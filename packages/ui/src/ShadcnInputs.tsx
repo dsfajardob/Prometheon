@@ -20,6 +20,8 @@ export interface InputProps {
   readonly readOnly?: boolean | undefined;
   readonly required?: boolean | undefined;
   readonly autoFocus?: boolean | undefined;
+  readonly autoComplete?: string | undefined;
+  readonly spellCheck?: boolean | undefined;
   readonly min?: number | undefined;
   readonly max?: number | undefined;
   readonly step?: number | undefined;
@@ -50,6 +52,8 @@ export function Input(props: InputProps): ReactElement {
     readOnly = false,
     required = false,
     autoFocus = false,
+    autoComplete,
+    spellCheck,
     min,
     max,
     step,
@@ -71,6 +75,8 @@ export function Input(props: InputProps): ReactElement {
       readOnly={readOnly}
       required={required}
       autoFocus={autoFocus}
+      {...(autoComplete !== undefined ? { autoComplete } : {})}
+      {...(spellCheck !== undefined ? { spellCheck } : {})}
       {...(id !== undefined ? { id } : {})}
       {...(name !== undefined ? { name } : {})}
       {...(value !== undefined ? { value } : {})}
@@ -108,6 +114,7 @@ export interface TextareaProps {
   readonly disabled?: boolean | undefined;
   readonly readOnly?: boolean | undefined;
   readonly required?: boolean | undefined;
+  readonly spellCheck?: boolean | undefined;
   readonly ariaLabel?: string | undefined;
   readonly ariaInvalid?: boolean | undefined;
   readonly ariaDescribedBy?: string | undefined;
@@ -129,6 +136,7 @@ export function Textarea(props: TextareaProps): ReactElement {
     disabled = false,
     readOnly = false,
     required = false,
+    spellCheck,
     ariaLabel,
     ariaInvalid,
     ariaDescribedBy,
@@ -146,6 +154,7 @@ export function Textarea(props: TextareaProps): ReactElement {
       disabled={disabled}
       readOnly={readOnly}
       required={required}
+      {...(spellCheck !== undefined ? { spellCheck } : {})}
       {...(id !== undefined ? { id } : {})}
       {...(name !== undefined ? { name } : {})}
       {...(value !== undefined ? { value } : {})}

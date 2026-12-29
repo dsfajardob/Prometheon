@@ -1,6 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { Context, ReactElement, ReactNode, RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { Context, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { cn } from '../classNames';
+import { useFloating } from '../floating';
+import type { FloatingSide } from '../floating';
 import { part } from '../theming/part';
 
 /** Shared with `DropdownMenu.tsx`; not part of the package API. */
@@ -8,6 +10,8 @@ export interface PopoverContextValue {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
   readonly containerRef: RefObject<HTMLDivElement | null>;
+  readonly surfaceRef: RefObject<HTMLDivElement | null>;
+  readonly setSurfaceEl: (el: HTMLDivElement | null) => void;
 }
 
 export const PopoverContext: Context<PopoverContextValue | null> =
@@ -33,6 +37,10 @@ export function Popover(props: PopoverProps): ReactElement {
     useState<boolean>(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
   const containerRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const setSurfaceEl = useCallback((el: HTMLDivElement | null): void => {
+    surfaceRef.current = el;
+  }, []);
 
   const setOpen = useCallback(
     (next: boolean): void => {
@@ -49,8 +57,13 @@ export function Popover(props: PopoverProps): ReactElement {
       return undefined;
     }
     function handlePointerDown(event: globalThis.MouseEvent): void {
-      const el = containerRef.current;
-      if (el !== null && event.target instanceof Node && !el.contains(event.target)) {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      const insideContainer = containerRef.current?.contains(target) === true;
+      const insideSurface = surfaceRef.current?.contains(target) === true;
+      if (!insideContainer && !insideSurface) {
         setOpen(false);
       }
     }
@@ -58,7 +71,19 @@ export function Popover(props: PopoverProps): ReactElement {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
+        const active = document.activeElement;
+        const shouldReturnFocus =
+          (active instanceof Node &&
+            (surfaceRef.current?.contains(active) === true ||
+              containerRef.current?.contains(active) === true)) ||
+          (event.target instanceof Node &&
+            surfaceRef.current?.contains(event.target) === true);
         setOpen(false);
+        if (shouldReturnFocus) {
+          containerRef.current
+            ?.querySelector<HTMLElement>('[aria-expanded], button, [tabindex]')
+            ?.focus();
+        }
       }
     }
     window.addEventListener('mousedown', handlePointerDown);
@@ -69,8 +94,13 @@ export function Popover(props: PopoverProps): ReactElement {
     };
   }, [open, setOpen]);
 
+  const contextValue = useMemo(
+    (): PopoverContextValue => ({ open, setOpen, containerRef, surfaceRef, setSurfaceEl }),
+    [open, setOpen, setSurfaceEl],
+  );
+
   return (
-    <PopoverContext.Provider value={{ open, setOpen, containerRef }}>
+    <PopoverContext.Provider value={contextValue}>
       <div ref={containerRef} className={cn('relative inline-block', className)}>
         {children}
       </div>
@@ -141,9 +171,57 @@ export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
 
 export interface PopoverContentProps {
   readonly align?: 'start' | 'end' | undefined;
+  readonly side?: FloatingSide | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly children: ReactNode;
+}
+
+/** Callers using explicit Tailwind relative offsets (e.g. dock upward / rail sideward menus). */
+const RE_LEGACY_ANCHOR_OVERRIDE = /(?:^|\s)(?:bottom-full|left-full|right-full)!?(?=\s|$)/;
+
+interface PopoverSurfaceInternalProps extends PopoverContentProps {
+  readonly surface: 'popover' | 'menu';
+  readonly onKeyDown?: ((event: KeyboardEvent<HTMLDivElement>) => void) | undefined;
+}
+
+function FloatingPopoverSurface(
+  props: PopoverSurfaceInternalProps & { readonly ctx: PopoverContextValue },
+): ReactElement {
+  const { ctx, surface, align = 'start', side = 'below', className, testId, onKeyDown, children } =
+    props;
+  const { floatingRef, style } = useFloating<HTMLDivElement>(ctx.containerRef, true, side, {
+    gap: 6,
+    align,
+  });
+
+  const { setSurfaceEl } = ctx;
+  const setRefs = useCallback(
+    (node: HTMLDivElement | null): void => {
+      floatingRef.current = node;
+      setSurfaceEl(node);
+    },
+    [floatingRef, setSurfaceEl],
+  );
+
+  // Fixed via `useFloating` (matching Tooltip/TermHint): escapes overflow-clipped scroll containers,
+  // flips above/below and clamps inside the viewport, while keeping DOM ancestry for `within()` and `<Protected>`.
+  return (
+    <div
+      ref={setRefs}
+      style={style}
+      {...part(surface, { state: 'open' })}
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      {...(onKeyDown !== undefined ? { onKeyDown } : {})}
+      className={cn(
+        'z-50 min-w-48 overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-pop',
+        className?.includes('max-h-') === true ? null : 'max-h-[min(24rem,calc(100dvh-2rem))]',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
 }
 
 /**
@@ -151,26 +229,32 @@ export interface PopoverContentProps {
  * part `popover` or, for a menu, `menu`, open. Nothing is drawn while closed.
  */
 export function PopoverSurface(
-  props: PopoverContentProps & { readonly surface: 'popover' | 'menu' },
+  props: PopoverSurfaceInternalProps,
 ): ReactElement | null {
   const ctx = useContext(PopoverContext);
   if (ctx === null || !ctx.open) {
     return null;
   }
-  const { surface, align = 'start', className, testId, children } = props;
-  return (
-    <div
-      {...part(surface, { state: 'open' })}
-      {...(testId !== undefined ? { 'data-testid': testId } : {})}
-      className={cn(
-        'absolute top-full z-40 mt-1.5 min-w-48 rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-pop',
-        align === 'end' ? 'right-0' : 'left-0',
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
+  const { surface, align = 'start', className, testId, onKeyDown, children } = props;
+  if (className !== undefined && RE_LEGACY_ANCHOR_OVERRIDE.test(className)) {
+    return (
+      <div
+        ref={ctx.setSurfaceEl}
+        {...part(surface, { state: 'open' })}
+        {...(testId !== undefined ? { 'data-testid': testId } : {})}
+        {...(onKeyDown !== undefined ? { onKeyDown } : {})}
+        className={cn(
+          'absolute top-full z-40 mt-1.5 min-w-48 overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-pop',
+          className.includes('max-h-') ? null : 'max-h-[min(24rem,calc(100dvh-2rem))]',
+          align === 'end' ? 'right-0' : 'left-0',
+          className,
+        )}
+      >
+        {children}
+      </div>
+    );
+  }
+  return <FloatingPopoverSurface {...props} ctx={ctx} />;
 }
 
 export function PopoverContent(

@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import type { ComponentType, MouseEvent, ReactElement, ReactNode } from 'react';
+import type { ComponentType, KeyboardEvent, MouseEvent, ReactElement, ReactNode } from 'react';
 import type { FlowNode, NodeCardProps, NodeId, OutputKind, PortSpec } from '@prometheon/contracts';
 import { Badge, Icon, getLocale, part, translate, useI18n,
   joinClassNames,
@@ -288,8 +288,26 @@ export const SubFlowInnerFlowNodeView: ComponentType<NodeProps<SubFlowInnerFlowN
 ): ReactElement {
   useI18n();
   const { node, Card, onOpenFlow } = props.data;
+  const openLabel = tr('nodes.subflow.openFlow');
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      event.stopPropagation();
+      onOpenFlow();
+    }
+  };
   return (
-    <div data-testid={`subflow-inner-${node.id}`} title={tr('nodes.subflow.openFlow')} onClick={stopped(undefined)} onDoubleClick={stopped(onOpenFlow)}>
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={openLabel}
+      data-testid={`subflow-inner-${node.id}`}
+      title={openLabel}
+      onClick={stopped(undefined)}
+      onDoubleClick={stopped(onOpenFlow)}
+      onKeyDown={handleKeyDown}
+      className="cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+    >
       <Card node={node} selected={false} runtime={undefined} />
     </div>
   );

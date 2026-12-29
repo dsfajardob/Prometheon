@@ -298,7 +298,7 @@ describe('Inside tab of the run inspector (1440x900)', () => {
       openProcesses({ readCommand: vi.fn(async (): Promise<InsideCommandRead> => ({ status: 'refused', sentence })) });
       fireEvent.click(screen.getByTestId('inside-process-12-program'));
       await waitFor(() => { expect(screen.getByTestId('inside-process-12-command-sentence').textContent).toBe(sentence); });
-      expect(screen.getByTestId('inside-process-12-command').className).toContain('absolute');
+      expect(screen.getByTestId('inside-process-12-command').style.position).toBe('fixed');
       expect(screen.queryByRole('button', { name: 'Copy command' })).toBeNull();
     });
   });

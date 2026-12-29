@@ -269,6 +269,9 @@ export type {
 export { SettingRow } from './SettingRow';
 export type { SettingRowControlProps, SettingRowProps } from './SettingRow';
 
+export { Switch } from './Switch';
+export type { SwitchProps } from './Switch';
+
 export { GlossaryNavigationProvider, TermHint } from './TermHint';
 export type {
   GlossaryNavigate,

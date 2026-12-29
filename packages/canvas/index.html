@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="oklch(0.985 0 0)" />
     <title>Prometheon — Flow Orchestrator</title>
     <script>
       (function () {
@@ -65,6 +66,22 @@
         } catch (_err) {
           root.dataset.effects = safeTheme ? 'reduced' : 'full';
         }
+        var syncThemeColor = function (mode) {
+          try {
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (!meta) return;
+            var computed =
+              typeof window.getComputedStyle === 'function'
+                ? window.getComputedStyle(root).getPropertyValue('--background').trim()
+                : '';
+            meta.setAttribute(
+              'content',
+              computed || (mode === 'dark' ? 'oklch(0.18 0 0)' : 'oklch(0.985 0 0)'),
+            );
+          } catch (_themeColorErr) {
+            // Non-fatal in minimal test DOMs.
+          }
+        };
         var removePackDom = function () {
           delete root.dataset.themePack;
           var existingStyle = document.getElementById('prometheon-theme-pack-style');
@@ -158,6 +175,7 @@
             try {
               removePackDom();
               var fallbackMode = pref === 'system' ? (systemDark ? 'dark' : 'light') : pref;
+              resolved = fallbackMode;
               root.classList.toggle('dark', fallbackMode === 'dark');
               root.dataset.theme = fallbackMode;
               root.style.colorScheme = fallbackMode;
@@ -166,6 +184,7 @@
             }
           }
         }
+        syncThemeColor(resolved);
         // The language on the first paint: the kept copy of the active pack's words (its served
         // messages under their messages_hash), when the chosen tag is its language or, with none
         // chosen, when the browser asks for it (pickBrowserLanguage in @prometheon/ui). The i18n

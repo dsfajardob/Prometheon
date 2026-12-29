@@ -60,6 +60,20 @@ function effectiveResolvedTheme(preference: ThemePreference): ResolvedTheme {
   return forcedMode ?? resolveThemePreference(preference);
 }
 
+export function syncThemeColorMeta(): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return;
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta === null) {
+    return;
+  }
+  const background = window.getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
+  if (background.length > 0) {
+    meta.setAttribute('content', background);
+  }
+}
+
 export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme {
   const resolved = effectiveResolvedTheme(preference);
   if (typeof document !== 'undefined') {
@@ -68,6 +82,7 @@ export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme
     root.dataset['theme'] = resolved;
     root.dataset['themePreference'] = preference;
     root.style.colorScheme = resolved;
+    syncThemeColorMeta();
   }
   return resolved;
 }

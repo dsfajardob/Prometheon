@@ -1,10 +1,50 @@
 import { useContext } from 'react';
-import type { ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { cn } from '../classNames';
 import { part } from '../theming/part';
 import type { DialogSectionProps } from './Dialog';
 import { Popover, PopoverContext, PopoverSurface, PopoverTrigger } from './Popover';
 import type { PopoverContentProps, PopoverProps, PopoverTriggerProps } from './Popover';
+
+/** Roving ArrowDown / ArrowUp / Home / End keyboard navigation across enabled menu items. */
+function handleMenuKeyDown(event: KeyboardEvent<HTMLElement>): void {
+  if (event.defaultPrevented) {
+    return;
+  }
+  if (
+    event.key !== 'ArrowDown' &&
+    event.key !== 'ArrowUp' &&
+    event.key !== 'Home' &&
+    event.key !== 'End'
+  ) {
+    return;
+  }
+  const items = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]:not([disabled]):not([aria-disabled="true"])',
+    ),
+  );
+  if (items.length === 0) {
+    return;
+  }
+  const activeIndex =
+    document.activeElement instanceof HTMLElement
+      ? items.indexOf(document.activeElement)
+      : -1;
+  let nextIndex = 0;
+  if (event.key === 'Home') {
+    nextIndex = 0;
+  } else if (event.key === 'End') {
+    nextIndex = items.length - 1;
+  } else if (event.key === 'ArrowDown') {
+    nextIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % items.length;
+  } else {
+    nextIndex =
+      activeIndex < 0 ? items.length - 1 : (activeIndex - 1 + items.length) % items.length;
+  }
+  event.preventDefault();
+  items[nextIndex]?.focus();
+}
 
 export const DropdownMenu: (props: PopoverProps) => ReactElement = Popover;
 export const DropdownMenuTrigger: (props: PopoverTriggerProps) => ReactElement =
@@ -18,6 +58,7 @@ export function DropdownMenuContent(
     <PopoverSurface
       {...props}
       surface="menu"
+      onKeyDown={handleMenuKeyDown}
       className={cn('p-1', props.className)}
     />
   );
@@ -133,6 +174,26 @@ function ActionMenuTrigger(props: {
         event.stopPropagation();
         ctx?.setOpen(!open);
       }}
+      onKeyDown={(event): void => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          if (!open) {
+            ctx?.setOpen(true);
+          } else {
+            const surface = ctx?.surfaceRef.current;
+            if (surface !== null && surface !== undefined) {
+              const items = Array.from(
+                surface.querySelectorAll<HTMLElement>(
+                  '[role="menuitem"]:not([disabled]):not([aria-disabled="true"])',
+                ),
+              );
+              const target =
+                event.key === 'ArrowDown' ? items[0] : items[items.length - 1];
+              target?.focus();
+            }
+          }
+        }
+      }}
       className={cn(
         'inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
         open
@@ -170,6 +231,7 @@ export function ActionMenu(props: ActionMenuProps): ReactElement {
       <PopoverSurface
         surface="menu"
         align={align}
+        onKeyDown={handleMenuKeyDown}
         {...(contentTestId !== undefined ? { testId: contentTestId } : {})}
       >
         <div role="menu" className="flex flex-col gap-0.5">

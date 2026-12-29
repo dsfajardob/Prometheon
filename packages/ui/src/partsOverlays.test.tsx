@@ -182,7 +182,7 @@ describe('dialogs', () => {
     expect(partOf(scrim)).toEqual({ ...PART, part: 'scrim' });
     expect(scrim.getAttribute('data-protected')).toBe('guarded');
     expect(document.querySelectorAll('[data-protected]')).toHaveLength(1);
-    expect(scrim.parentElement).toBe(opener.parentElement); // no element of its own
+    expect(scrim.parentElement).toBe(document.body); // portaled above shell chrome, no extra wrapper element
 
     // The focus starts on Cancel, Tab goes round inside, the scrim does not close it, Escape does.
     const cancel = screen.getByTestId('cancel');

@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import type { ThemeAnnotationAnchor, ThemePartTone } from '@prometheon/contracts';
 import { cn } from './classNames';
 import { Annotation } from './effects/Annotation';
 import { SlotArt } from './effects/SlotArt';
+import { useI18n } from './i18n';
 import { part } from './theming/part';
 import type { PartStateFacet } from './theming/part';
 import { useProtectedLevel } from './theming/Protected';
@@ -411,14 +412,29 @@ export function ResizablePanel(props: ResizablePanelProps): ReactElement {
   );
 }
 
+const RESIZE_KEYBOARD_STEP_PX = 16;
+
 export interface ResizableHandleProps {
   readonly orientation?: 'horizontal' | 'vertical' | undefined;
   readonly onDelta?: ((deltaPx: number) => void) | undefined;
+  readonly ariaLabel?: string | undefined;
+  readonly valueNow?: number | undefined;
+  readonly valueMin?: number | undefined;
+  readonly valueMax?: number | undefined;
   readonly className?: string | undefined;
 }
 
 export function ResizableHandle(props: ResizableHandleProps): ReactElement {
-  const { orientation = 'vertical', onDelta, className } = props;
+  const {
+    orientation = 'vertical',
+    onDelta,
+    ariaLabel,
+    valueNow,
+    valueMin,
+    valueMax,
+    className,
+  } = props;
+  const { t } = useI18n();
   const [dragging, setDragging] = useState<boolean>(false);
   const lastPosRef = useRef<number>(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -469,17 +485,46 @@ export function ResizableHandle(props: ResizableHandleProps): ReactElement {
     [onDelta, orientation],
   );
 
+  const handleKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      if (onDelta === undefined) {
+        return;
+      }
+      const step = event.shiftKey ? RESIZE_KEYBOARD_STEP_PX * 3 : RESIZE_KEYBOARD_STEP_PX;
+      let delta = 0;
+      if (orientation === 'vertical') {
+        if (event.key === 'ArrowLeft') delta = -step;
+        else if (event.key === 'ArrowRight') delta = step;
+      } else {
+        if (event.key === 'ArrowUp') delta = -step;
+        else if (event.key === 'ArrowDown') delta = step;
+      }
+      if (delta === 0) {
+        return;
+      }
+      event.preventDefault();
+      onDelta(delta);
+    },
+    [onDelta, orientation],
+  );
+
   return (
     <div
       role="separator"
       aria-orientation={orientation}
+      aria-label={ariaLabel ?? t('ui.drawer.resize')}
+      {...(onDelta !== undefined ? { tabIndex: 0 } : {})}
+      {...(valueMin !== undefined ? { 'aria-valuemin': valueMin } : {})}
+      {...(valueMax !== undefined ? { 'aria-valuemax': valueMax } : {})}
+      {...(valueNow !== undefined ? { 'aria-valuenow': valueNow } : {})}
       {...part('resize-handle', {
         variant: orientation,
         state: dragging ? 'dragging' : undefined,
       })}
       onMouseDown={handleMouseDown}
+      onKeyDown={handleKeyDown}
       className={cn(
-        'shrink-0 bg-border transition-colors hover:bg-primary/45',
+        'shrink-0 bg-border transition-colors hover:bg-primary/45 focus-visible:bg-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
         orientation === 'vertical'
           ? 'w-1 cursor-col-resize'
           : 'h-1 cursor-row-resize',

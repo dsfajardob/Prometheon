@@ -10,6 +10,7 @@ import { Button } from './Button';
 import { ErrorBanner } from './ErrorBanner';
 import { cn } from './classNames';
 import { getLocale, translate, useI18n } from './i18n';
+import { Dialog, DialogContent } from './overlays/Dialog';
 import { part } from './theming/part';
 
 export interface FolderPickerModalProps {
@@ -208,19 +209,6 @@ function FolderPickerDialogContent(
     };
   }, [initialPath, onBrowse]);
 
-  useEffect(() => {
-    function handleWindowKeyDown(event: globalThis.KeyboardEvent): void {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    }
-    window.addEventListener('keydown', handleWindowKeyDown);
-    return (): void => {
-      window.removeEventListener('keydown', handleWindowKeyDown);
-    };
-  }, [onClose]);
-
   const normalizedFilter = filterQuery.trim().toLowerCase();
   const visibleEntries = (response?.entries ?? []).filter((entry) => {
     if (normalizedFilter.length === 0) {
@@ -330,6 +318,10 @@ function FolderPickerDialogContent(
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      event.currentTarget
+        .closest('[role="dialog"]')
+        ?.querySelector<HTMLElement>('[data-testid="folder-picker-new-folder-toggle"]')
+        ?.focus();
       setIsNewFolderOpen(false);
       setNewFolderName('');
     }
@@ -390,23 +382,34 @@ function FolderPickerDialogContent(
   }
 
   return (
-    <div
-      {...part('scrim')}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
-      onClick={(event): void => {
-        if (event.target === event.currentTarget) {
+    <Dialog
+      open={true}
+      onOpenChange={(open): void => {
+        if (!open) {
+          const active = document.activeElement;
+          if (
+            isNewFolderOpen &&
+            active instanceof HTMLElement &&
+            active.getAttribute('data-testid') ===
+              'folder-picker-new-folder-input'
+          ) {
+            active
+              .closest('[role="dialog"]')
+              ?.querySelector<HTMLElement>('[data-testid="folder-picker-new-folder-toggle"]')
+              ?.focus();
+            setIsNewFolderOpen(false);
+            setNewFolderName('');
+            return;
+          }
           onClose();
         }
       }}
     >
-      <div
-        role="dialog"
-        {...part('dialog', { state: 'open' })}
-        aria-modal="true"
-        aria-label={title}
-        data-testid="folder-picker-modal"
-        // `relative isolate`: a theme's decoration stays behind the panel's content (C8).
-        className="relative isolate flex h-[560px] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
+      <DialogContent
+        ariaLabel={title}
+        showCloseButton={false}
+        testId="folder-picker-modal"
+        className="h-[560px] max-w-3xl"
       >
         <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -828,8 +831,8 @@ function FolderPickerDialogContent(
             </Button>
           </div>
         </footer>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

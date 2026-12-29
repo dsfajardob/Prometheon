@@ -32,12 +32,32 @@ export interface DrawerShellProps {
   readonly side?: 'left' | 'right' | undefined;
 }
 
-/** The app sidebar's width (`w-60`): a remembered width never covers it. */
+/** The app sidebar's width (`w-60`): a remembered width never covers it on wide screens. */
 const SIDEBAR_PX = 240;
+/** Rail/collapsed chrome clearance when the full sidebar is collapsed or the drawer overlays the page. */
+const NARROW_CHROME_PX = 56;
+const WIDE_BREAKPOINT_PX = 768;
+const KEYBOARD_RESIZE_STEP_PX = 16;
 
 /** The widest a drawer may be: its `maxWidth`, and with a `storageKey` the room the window leaves. */
-function upperWidth(maxWidth: number, storageKey: string | undefined): number {
-  return storageKey === undefined ? maxWidth : Math.min(maxWidth, window.innerWidth - SIDEBAR_PX);
+function upperWidth(
+  maxWidth: number,
+  minWidth: number,
+  storageKey: string | undefined,
+  overlay: boolean,
+): number {
+  if (storageKey === undefined) return maxWidth;
+  const reserved = overlay || window.innerWidth < WIDE_BREAKPOINT_PX ? NARROW_CHROME_PX : SIDEBAR_PX;
+  return Math.max(minWidth, Math.min(maxWidth, window.innerWidth - reserved));
+}
+
+function persistWidth(storageKey: string | undefined, width: number): void {
+  if (storageKey === undefined) return;
+  try {
+    localStorage.setItem(storageKey, String(width));
+  } catch {
+    // Storage refused: the width lasts until the drawer closes.
+  }
 }
 
 /** The stored width, clamped; a missing or unreadable value is ignored. */
@@ -80,8 +100,10 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
   const isLeft = side === 'left';
   const [dragging, setDragging] = useState(false);
 
+  const currentUpper = upperWidth(maxWidth, minWidth, storageKey, overlay);
+
   const [widthPx, setWidthPx] = useState<number>(() =>
-    readWidth(storageKey, defaultWidth, minWidth, upperWidth(maxWidth, storageKey)),
+    readWidth(storageKey, defaultWidth, minWidth, currentUpper),
   );
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(
     null,
@@ -137,7 +159,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         startX: event.clientX,
         startWidth: widthPx,
       };
-      const upper = upperWidth(maxWidth, storageKey);
+      const upper = upperWidth(maxWidth, minWidth, storageKey, overlay);
       let latest = widthPx;
 
       setDragging(true);
@@ -162,13 +184,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         dragStateRef.current = null;
         dragCleanupRef.current = null;
         setDragging(false);
-        if (storageKey !== undefined) {
-          try {
-            localStorage.setItem(storageKey, String(latest));
-          } catch {
-            // Storage refused: the width lasts until the drawer closes.
-          }
-        }
+        persistWidth(storageKey, latest);
         window.removeEventListener('mousemove', handleMouseMove);
         window.removeEventListener('mouseup', handleMouseUp);
       }
@@ -180,7 +196,35 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       window.addEventListener('mousemove', handleMouseMove);
       window.addEventListener('mouseup', handleMouseUp);
     },
-    [isLeft, maxWidth, minWidth, resizable, storageKey, widthPx],
+    [isLeft, maxWidth, minWidth, overlay, resizable, storageKey, widthPx],
+  );
+
+  const handleResizeKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>): void => {
+      if (!resizable) {
+        return;
+      }
+      const upper = upperWidth(maxWidth, minWidth, storageKey, overlay);
+      const step = event.shiftKey ? KEYBOARD_RESIZE_STEP_PX * 3 : KEYBOARD_RESIZE_STEP_PX;
+      let next: number | null = null;
+      if (event.key === 'ArrowLeft') {
+        next = widthPx + (isLeft ? -step : step);
+      } else if (event.key === 'ArrowRight') {
+        next = widthPx + (isLeft ? step : -step);
+      } else if (event.key === 'Home') {
+        next = minWidth;
+      } else if (event.key === 'End') {
+        next = upper;
+      }
+      if (next === null) {
+        return;
+      }
+      event.preventDefault();
+      const clamped = Math.max(minWidth, Math.min(upper, Math.round(next)));
+      setWidthPx(clamped);
+      persistWidth(storageKey, clamped);
+    },
+    [isLeft, maxWidth, minWidth, overlay, resizable, storageKey, widthPx],
   );
 
   return (
@@ -203,24 +247,13 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       className={cn(
         'relative flex h-full shrink-0 flex-col outline-none border-border bg-background text-foreground shadow-pop',
         isLeft ? 'border-r' : 'border-l',
-        storageKey === undefined ? 'max-w-[45vw]' : 'max-w-[calc(100vw-15rem)]',
+        overlay
+          ? 'max-w-[calc(100vw-3.5rem)]'
+          : storageKey === undefined
+            ? 'max-w-[45vw]'
+            : 'max-w-[calc(100vw-3.5rem)] md:max-w-[calc(100vw-15rem)]',
       )}
     >
-      {resizable ? (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t('ui.drawer.resize')}
-          data-testid="drawer-resize-handle"
-          {...part('resize-handle', { variant: 'vertical', state: dragging ? 'dragging' : undefined })}
-          onMouseDown={handleResizeStart}
-          className={cn(
-            'absolute inset-y-0 w-2 cursor-col-resize transition-colors hover:bg-primary/30 active:bg-primary/50',
-            isLeft ? '-right-1' : '-left-1',
-          )}
-        />
-      ) : null}
-
       <header className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
@@ -258,7 +291,26 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
           </Button>
         </div>
       </header>
-      <div className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto p-4">
+      {resizable ? (
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label={t('ui.drawer.resize')}
+          aria-valuemin={minWidth}
+          aria-valuemax={currentUpper}
+          aria-valuenow={widthPx}
+          data-testid="drawer-resize-handle"
+          {...part('resize-handle', { variant: 'vertical', state: dragging ? 'dragging' : undefined })}
+          onMouseDown={handleResizeStart}
+          onKeyDown={handleResizeKeyDown}
+          className={cn(
+            'absolute inset-y-0 w-2 cursor-col-resize transition-colors hover:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 active:bg-primary/50',
+            isLeft ? '-right-1' : '-left-1',
+          )}
+        />
+      ) : null}
+      <div className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
         {children}
       </div>
     </aside>

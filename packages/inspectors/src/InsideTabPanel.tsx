@@ -96,7 +96,7 @@ const count = (n: number): string => formatNumber(n, getLocale());
 const indent = (level: number): string => INDENT[Math.min(level, INDENT.length) - 1] ?? '';
 const isActive = (state: SubRunState | null): boolean => state === 'starting' || state === 'working';
 const titleOf = (r: InsideSubRun): string => r.name ?? r.kind ?? tr('insideRun.untitled');
-const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const clock = (ms: number): string => new Intl.DateTimeFormat(getLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(ms));
 const present = (v: string | null): v is string => v !== null;
 
 function duration(ms: number): string {
