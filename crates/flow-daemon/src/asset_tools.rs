@@ -37,11 +37,10 @@ use flow_engine::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::io::AsyncReadExt as _;
 
 use crate::{
     asset_catalog_db::asset_place_key,
-    asset_collector::read_for_a_key,
+    asset_collector::{ReadPlainError, read_for_a_key, read_plain_bounded},
     asset_templates::load_asset_templates,
     asset_tries_db::NewAssetTry,
     definitions::atomic_write_bytes,
@@ -296,40 +295,13 @@ async fn write_target(
 /// Opens `at` once without following a link and reads it from that one handle: a regular file
 /// of at most [`ASSET_FILE_MAX_BYTES`], so what is checked is what is read.
 async fn read_plain(at: &Path, rel: &str) -> Result<Vec<u8>, String> {
-    let not_file = || format!("'{rel}' is not a file in your folder.");
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-        options.custom_flags(i32::try_from(flags.bits()).map_err(|_| not_file())?);
-    }
-    #[cfg(windows)]
-    {
-        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened itself, and is no regular file.
-        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
-    }
-    let file = tokio::fs::OpenOptions::from(options).open(at).await;
-    let file = file.map_err(|_| not_file())?;
-    let meta = file.metadata().await.map_err(|_| not_file())?;
-    if !meta.is_file() {
-        return Err(not_file());
-    }
-    let too_large = || AssetRefusal::TooLarge.to_string();
-    if meta.len() > ASSET_FILE_MAX_BYTES {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    let read = file
-        .take(ASSET_FILE_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await;
-    read.map_err(|err| format!("Could not read '{rel}': {err}"))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > ASSET_FILE_MAX_BYTES {
-        return Err(too_large());
-    }
-    Ok(bytes)
+    read_plain_bounded(at, ASSET_FILE_MAX_BYTES)
+        .await
+        .map_err(|err| match err {
+            ReadPlainError::NotRegularFile => format!("'{rel}' is not a file in your folder."),
+            ReadPlainError::TooLarge => AssetRefusal::TooLarge.to_string(),
+            ReadPlainError::Io(io_err) => format!("Could not read '{rel}': {io_err}"),
+        })
 }
 
 /// The file at `rel` in the agent's folder, inside `folder` when one is given.

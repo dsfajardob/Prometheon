@@ -186,9 +186,20 @@ async fn seen_entry(dir: &Path, path: &str) -> SeenEntry {
     }
 }
 
+/// Failure opening or reading a bounded regular file without following symbolic links.
+#[derive(Debug)]
+pub(crate) enum ReadPlainError {
+    /// The path could not be opened as a regular file (missing, symlink, directory, or non-regular).
+    NotRegularFile,
+    /// The regular file exceeded the configured byte cap.
+    TooLarge,
+    /// Reading the opened regular file handle failed.
+    Io(std::io::Error),
+}
+
 /// Opens `at` once without following a link, and keeps it only when that handle is a plain
 /// file: what is checked is what is read.
-async fn open_plain(at: &Path) -> Option<(tokio::fs::File, std::fs::Metadata)> {
+pub(crate) async fn open_plain(at: &Path) -> Option<(tokio::fs::File, std::fs::Metadata)> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -205,6 +216,27 @@ async fn open_plain(at: &Path) -> Option<(tokio::fs::File, std::fs::Metadata)> {
     let file = tokio::fs::OpenOptions::from(options).open(at).await.ok()?;
     let meta = file.metadata().await.ok()?;
     meta.is_file().then_some((file, meta))
+}
+
+/// Opens `at` once without following a link and reads all bytes from that handle up to
+/// `max_bytes`, failing with [`ReadPlainError::TooLarge`] if the file exceeds `max_bytes`.
+pub(crate) async fn read_plain_bounded(
+    at: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ReadPlainError> {
+    let (file, meta) = open_plain(at).await.ok_or(ReadPlainError::NotRegularFile)?;
+    if meta.len() > max_bytes {
+        return Err(ReadPlainError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(ReadPlainError::Io)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(ReadPlainError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 async fn read_start(file: tokio::fs::File, max_bytes: u64) -> Option<Vec<u8>> {
@@ -521,6 +553,49 @@ mod tests {
         std::fs::write(dir.path().join("p.png"), &svg)?;
         let png = found("p.png", AssetKind::Image, "image/png");
         assert!(!holds_a_key(dir.path(), &png).await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn open_and_read_plain_bounded_rejects_symlinks_dirs_and_oversized_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let plain = dir.path().join("note.txt");
+        std::fs::write(&plain, b"hello")?;
+        let subdir = dir.path().join("sub");
+        std::fs::create_dir(&subdir)?;
+
+        assert!(open_plain(&plain).await.is_some());
+        assert!(open_plain(&subdir).await.is_none());
+        assert!(open_plain(&dir.path().join("missing.txt")).await.is_none());
+
+        assert_eq!(
+            read_plain_bounded(&plain, 5).await.ok(),
+            Some(b"hello".to_vec())
+        );
+        assert!(matches!(
+            read_plain_bounded(&plain, 4).await,
+            Err(ReadPlainError::TooLarge)
+        ));
+        assert!(matches!(
+            read_plain_bounded(&subdir, 16).await,
+            Err(ReadPlainError::NotRegularFile)
+        ));
+        assert!(matches!(
+            read_plain_bounded(&dir.path().join("missing.txt"), 16).await,
+            Err(ReadPlainError::NotRegularFile)
+        ));
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.txt");
+            std::os::unix::fs::symlink(&plain, &link)?;
+            assert!(open_plain(&link).await.is_none());
+            assert!(matches!(
+                read_plain_bounded(&link, 16).await,
+                Err(ReadPlainError::NotRegularFile)
+            ));
+        }
         Ok(())
     }
 }

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
@@ -35,8 +36,9 @@ use crate::{
         build_harness_registry, collect_definition_sources, content_hash, definition_sort_key,
         ensure_flow_config_cli_ids, ensure_no_secret, json_stem,
         load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
-        profile_fallback_harness_errors, rollback_file, typed_fallback_harness_errors,
-        typed_fallback_id_errors, validate_definition_source, write_legacy_export_file,
+        profile_fallback_harness_errors, rollback_file, safe_config_stem,
+        typed_fallback_harness_errors, typed_fallback_id_errors, validate_definition_source,
+        validate_safe_config_id, write_legacy_export_file,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::detect_raw_command_nodes_in_json,
@@ -53,48 +55,29 @@ const AGENTS_SUBDIR: &str = "agents";
 
 /// Validates that `agent_id` contains only safe ASCII alphanumeric, `_`, or `-` characters.
 pub fn validate_safe_agent_id(agent_id: &AgentId) -> std::io::Result<&str> {
-    let raw = agent_id.as_str();
-    if !raw.is_empty()
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        Ok(raw)
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("Invalid agent id '{raw}' for config file path"),
-        ))
-    }
+    validate_safe_config_id(agent_id.as_str(), "agent")
 }
 
 /// Returns the deterministic path `{data_dir}/agents/{agent_id}.json`, neutralizing any unsafe
 /// characters so path traversal is impossible.
 #[must_use]
 pub fn agent_config_path(data_dir: &Path, agent_id: &AgentId) -> PathBuf {
-    let safe_stem = if let Ok(valid) = validate_safe_agent_id(agent_id) {
-        valid.to_owned()
-    } else {
-        let sanitized: String = agent_id
-            .as_str()
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        if sanitized.is_empty() {
-            "invalid_agent".to_owned()
-        } else {
-            sanitized
-        }
-    };
+    let safe_stem = safe_config_stem(agent_id.as_str(), "invalid_agent");
     data_dir
         .join(AGENTS_SUBDIR)
         .join(format!("{safe_stem}.json"))
+}
+
+fn field_unprocessable(field: &str, code: &str, message: impl Into<String>) -> Spec002ApiError {
+    let message = message.into();
+    Spec002ApiError::unprocessable(
+        message.clone(),
+        vec![FieldValidationError {
+            field: field.to_owned(),
+            code: code.to_owned(),
+            message,
+        }],
+    )
 }
 
 fn backing_kind_for_profile(profile: &AgentProfile) -> AgentBackingKind {
@@ -276,6 +259,16 @@ pub fn agent_profile_from_config_file(
     registry: &dyn HarnessRegistry,
     ts_ms: i64,
 ) -> Result<AgentProfile, String> {
+    agent_profile_from_owned_config_file(cfg.clone(), registry, ts_ms)
+}
+
+/// Owned counterpart to [`agent_profile_from_config_file`] that moves fields directly into the
+/// materialized [`AgentProfile`] without intermediate per-field cloning.
+pub(crate) fn agent_profile_from_owned_config_file(
+    cfg: AgentConfigFile,
+    registry: &dyn HarnessRegistry,
+    ts_ms: i64,
+) -> Result<AgentProfile, String> {
     if cfg.schema_version != AGENT_FILE_SCHEMA_VERSION {
         return Err(format!(
             "unsupported agent config schema_version {}; expected {AGENT_FILE_SCHEMA_VERSION}",
@@ -285,20 +278,20 @@ pub fn agent_profile_from_config_file(
 
     validate_safe_agent_id(&cfg.agent_id).map_err(|err| err.to_string())?;
 
-    let trimmed_name = cfg.name.trim();
+    let trimmed_name = cfg.name.trim().to_owned();
     if trimmed_name.is_empty() {
         return Err("agent config 'name' must not be empty".to_owned());
     }
 
-    let trimmed_role = cfg.role.trim();
+    let trimmed_role = cfg.role.trim().to_owned();
     if trimmed_role.is_empty() {
         return Err("agent config 'role' must not be empty".to_owned());
     }
-    if let Some(err) = validate_coordinator_commands(cfg).into_iter().next() {
+    if let Some(err) = validate_coordinator_commands(&cfg).into_iter().next() {
         return Err(err.message);
     }
     if cfg.runtime_kind.as_deref() == Some("custom_program") {
-        if let Some(err) = custom_program_asset_worker_error(cfg) {
+        if let Some(err) = custom_program_asset_worker_error(&cfg) {
             return Err(err.message);
         }
         let src = cfg
@@ -307,6 +300,7 @@ pub fn agent_profile_from_config_file(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "custom_program agent config missing 'source_path'".to_owned())?;
+        let source_path = PathBuf::from(src);
         if let Some(names) = &cfg.declared_env_names
             && let Some(bad) = names
                 .iter()
@@ -314,50 +308,49 @@ pub fn agent_profile_from_config_file(
         {
             return Err(format!("invalid declared_env_name '{bad}'"));
         }
-        ensure_no_secret(cfg).map_err(|err| err.message)?;
+        ensure_no_secret(&cfg).map_err(|err| err.message)?;
+        let config_file_path = Some(format!("{AGENTS_SUBDIR}/{}.json", cfg.agent_id));
+        let env_names = cfg.env_names.or_else(|| cfg.declared_env_names.clone());
+        let legacy_fields = cfg
+            .extra
+            .into_iter()
+            .filter(|(_, v)| v.is_boolean())
+            .collect();
         return Ok(AgentProfile {
-            id: cfg.agent_id.clone(),
+            id: cfg.agent_id,
             project_id: None,
-            name: trimmed_name.to_owned(),
-            role: trimmed_role.to_owned(),
+            name: trimmed_name,
+            role: trimmed_role,
             avatar_cas_hash: None,
             runtime: AgentRuntimeConfig::CustomProgram {
-                source_path: PathBuf::from(src),
-                approved_hash: cfg.approved_hash.clone(),
-                recognized_framework: cfg.recognized_framework.clone(),
+                source_path,
+                approved_hash: cfg.approved_hash,
+                recognized_framework: cfg.recognized_framework,
                 enabled: cfg.custom_program_enabled.unwrap_or(false),
-                library_item_id: cfg.library_item_id.clone(),
-                entry_rel_path: cfg.entry_rel_path.clone(),
-                declared_env_names: cfg.declared_env_names.clone(),
+                library_item_id: cfg.library_item_id,
+                entry_rel_path: cfg.entry_rel_path,
+                declared_env_names: cfg.declared_env_names,
                 declared_timeout_secs: cfg.declared_timeout_secs,
-                model_hint: cfg.model_hint.clone(),
-                declaration_hash: cfg.declaration_hash.clone(),
-                declared_inputs: cfg.declared_inputs.clone(),
-                declared_outputs: cfg.declared_outputs.clone(),
+                model_hint: cfg.model_hint,
+                declaration_hash: cfg.declaration_hash,
+                declared_inputs: cfg.declared_inputs,
+                declared_outputs: cfg.declared_outputs,
             },
-            output_contract: cfg.output_contract.clone(),
-            budgets: cfg.budgets.clone(),
+            output_contract: cfg.output_contract,
+            budgets: cfg.budgets,
             ui_meta: Some(AgentUiMetadata {
                 category: cfg.category,
-                icon_glyph: cfg.icon_glyph.clone(),
-                icon_color: cfg.icon_color.clone(),
+                icon_glyph: cfg.icon_glyph,
+                icon_color: cfg.icon_color,
                 stop_on_repeat: true,
                 backing_kind: Some(AgentBackingKind::ConfigFile),
                 harness_class: Some("CustomProgram".to_owned()),
-                config_file_path: Some(format!("{AGENTS_SUBDIR}/{}.json", cfg.agent_id)),
+                config_file_path,
                 context_mode: cfg.context_mode,
-                env_names: cfg
-                    .env_names
-                    .clone()
-                    .or_else(|| cfg.declared_env_names.clone()),
+                env_names,
                 sort_index: cfg.sort_index,
-                plugins: cfg.plugins.clone(),
-                legacy_fields: cfg
-                    .extra
-                    .iter()
-                    .filter(|(_, v)| v.is_boolean())
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
+                plugins: cfg.plugins,
+                legacy_fields,
                 ..AgentUiMetadata::default()
             }),
             created_at_utc_ms: ts_ms,
@@ -401,7 +394,8 @@ pub fn agent_profile_from_config_file(
     let ships_models = registry
         .descriptor(&cfg.provider)
         .is_none_or(|desc| !desc.models.is_empty());
-    if cfg.model.trim().is_empty() && ships_models {
+    let trimmed_model = cfg.model.trim().to_owned();
+    if trimmed_model.is_empty() && ships_models {
         return Err("agent config 'model' must not be empty".to_owned());
     }
 
@@ -413,7 +407,7 @@ pub fn agent_profile_from_config_file(
         ));
     }
 
-    ensure_no_secret(cfg).map_err(|err| err.message)?;
+    ensure_no_secret(&cfg).map_err(|err| err.message)?;
 
     let backing_kind = cfg.backing_kind.unwrap_or(AgentBackingKind::ConfigFile);
     let config_file_path = match backing_kind {
@@ -424,53 +418,53 @@ pub fn agent_profile_from_config_file(
     let resolved_capabilities = if cfg.capabilities.is_empty() {
         backend.capabilities()
     } else {
-        cfg.capabilities.clone()
+        cfg.capabilities
     };
+    let legacy_fields = cfg
+        .extra
+        .into_iter()
+        .filter(|(_, v)| v.is_boolean())
+        .collect();
 
     Ok(AgentProfile {
-        id: cfg.agent_id.clone(),
+        id: cfg.agent_id,
         project_id: None,
-        name: trimmed_name.to_owned(),
-        role: trimmed_role.to_owned(),
+        name: trimmed_name,
+        role: trimmed_role,
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
-            provider: cfg.provider.clone(),
-            model: cfg.model.trim().to_owned(),
-            effort: cfg.effort.clone(),
-            system_prompt: cfg.system_prompt.clone(),
-            main_prompt: cfg.main_prompt.clone(),
-            tools: cfg.tools.clone(),
-            asset_worker: cfg.asset_worker.clone(),
+            provider: cfg.provider,
+            model: trimmed_model,
+            effort: cfg.effort,
+            system_prompt: cfg.system_prompt,
+            main_prompt: cfg.main_prompt,
+            tools: cfg.tools,
+            asset_worker: cfg.asset_worker,
         },
-        output_contract: cfg.output_contract.clone(),
-        budgets: cfg.budgets.clone(),
+        output_contract: cfg.output_contract,
+        budgets: cfg.budgets,
         ui_meta: Some(AgentUiMetadata {
             category: cfg.category,
             archived: false,
-            icon_glyph: cfg.icon_glyph.clone(),
-            icon_color: cfg.icon_color.clone(),
+            icon_glyph: cfg.icon_glyph,
+            icon_color: cfg.icon_color,
             stop_on_repeat: backing_kind == AgentBackingKind::ConfigFile,
-            fallback_models: cfg.fallback_models.clone(),
+            fallback_models: cfg.fallback_models,
             fallback_when_judging: cfg.fallback_when_judging,
-            fallbacks: cfg.fallbacks.clone(),
+            fallbacks: cfg.fallbacks,
             quota_windows: Vec::new(),
             backing_kind: Some(backing_kind),
             harness_class: Some(expected_harness_class.to_owned()),
             config_file_path,
             capabilities: Some(resolved_capabilities),
             context_mode: cfg.context_mode,
-            env_names: cfg.env_names.clone(),
+            env_names: cfg.env_names,
             sort_index: cfg.sort_index,
             avatar_file: None,
-            plugins: cfg.plugins.clone(),
+            plugins: cfg.plugins,
             source_plugin_id: None,
-            coordinator_commands: cfg.coordinator_commands.clone(),
-            legacy_fields: cfg
-                .extra
-                .iter()
-                .filter(|(_, v)| v.is_boolean())
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+            coordinator_commands: cfg.coordinator_commands,
+            legacy_fields,
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -558,20 +552,20 @@ pub(crate) fn agent_index_hash(data_dir: &Path, body: &str) -> String {
 }
 
 /// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config` over the stored
-/// file (see [`agent_file_body`]), returning `(path, content_hash)`.
+/// file (see [`agent_file_body`]), migrating legacy plugin switches in place and returning
+/// `(path, content_hash)`.
 pub(crate) async fn write_agent_config_struct(
     data_dir: &Path,
-    config: &AgentConfigFile,
+    config: &mut AgentConfigFile,
 ) -> Result<(PathBuf, String), DaemonError> {
-    let mut normalized = config.clone();
     let _ = crate::plugin_context::migrate_legacy_for_installed(
         data_dir,
-        &mut normalized.extra,
-        &mut normalized.plugins,
+        &mut config.extra,
+        &mut config.plugins,
     );
-    let path = agent_config_path(data_dir, &normalized.agent_id);
+    let path = agent_config_path(data_dir, &config.agent_id);
     let stored = tokio::fs::read_to_string(&path).await.ok();
-    let body = agent_file_body(&normalized, stored.as_deref())?;
+    let body = agent_file_body(config, stored.as_deref())?;
     let hash = agent_index_hash(data_dir, &body);
     atomic_write_file(&path, &body).await?;
     Ok((path, hash))
@@ -592,7 +586,7 @@ pub(crate) async fn persist_global_agent_config_file_first(
     db: &DaemonDb,
     data_dir: &Path,
     profile: &AgentProfile,
-    config: &AgentConfigFile,
+    mut config: AgentConfigFile,
     opts: PersistAgentOptions,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let PersistAgentOptions {
@@ -606,15 +600,13 @@ pub(crate) async fn persist_global_agent_config_file_first(
     // A restore writes the restored revision's own version, none included. Otherwise a config
     // without one (one built from a profile) keeps the stored file's, and only a first copy of a
     // shipped agent takes the shipped one.
-    let mut config = config.clone();
     config.definition_version = if let Some(rev) = restored_from {
         crate::definition_history::restored_agent_version(data_dir, &profile.id, rev)
     } else {
         let (id, incoming) = (profile.id.as_str(), config.definition_version);
         version_to_write(ShippedKind::Agents, id, incoming, previous.as_deref(), None)
     };
-    let config = &config;
-    let (_, hash) = write_agent_config_struct(data_dir, config)
+    let (_, hash) = write_agent_config_struct(data_dir, &mut config)
         .await
         .map_err(|err| {
             // A newer file (409) and a secret kept from the file (422) are the caller's to see;
@@ -673,7 +665,7 @@ pub(crate) async fn persist_global_agent_config_file_first(
     }
     let rev = crate::definition_history::record_version_with_origin(
         history,
-        serde_json::to_value(config),
+        serde_json::to_value(&config),
         restored_from,
         None,
         origin,
@@ -715,17 +707,8 @@ pub(crate) async fn persist_global_agent_profile_with_origin(
     registry: &dyn HarnessRegistry,
     opts: PersistAgentOptions,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
-    let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
-        let msg = err.to_string();
-        Spec002ApiError::unprocessable(
-            msg.clone(),
-            vec![FieldValidationError {
-                field: "id".to_owned(),
-                code: "invalid_agent_id".to_owned(),
-                message: msg,
-            }],
-        )
-    })?;
+    let _ = validate_safe_agent_id(&profile.id)
+        .map_err(|err| field_unprocessable("id", "invalid_agent_id", err.to_string()))?;
     ensure_no_secret(profile)?;
     let (runtime, ui_meta) = (&profile.runtime, profile.ui_meta.as_ref());
     if let Some(err) = agent_runtime_cli_id_errors(runtime, ui_meta)
@@ -739,20 +722,16 @@ pub(crate) async fn persist_global_agent_profile_with_origin(
         ));
     }
     let Some(config) = export_agent_config_file(profile, registry) else {
-        let msg = format!(
-            "Global agent '{}' uses an unsupported agent kind with no config file representation",
-            profile.id
-        );
-        return Err(Spec002ApiError::unprocessable(
-            msg.clone(),
-            vec![FieldValidationError {
-                field: "runtime.runtime_kind".to_owned(),
-                code: "unsupported_agent_kind".to_owned(),
-                message: msg,
-            }],
+        return Err(field_unprocessable(
+            "runtime.runtime_kind",
+            "unsupported_agent_kind",
+            format!(
+                "Global agent '{}' uses an unsupported agent kind with no config file representation",
+                profile.id
+            ),
         ));
     };
-    persist_global_agent_config_file_first(db, data_dir, profile, &config, opts).await
+    persist_global_agent_config_file_first(db, data_dir, profile, config, opts).await
 }
 
 /// Validates and persists a global `CustomProgram` agent to `{data_dir}/agents/{id}.json` first.
@@ -772,7 +751,7 @@ pub async fn persist_global_custom_program_file_first(
         db,
         data_dir,
         profile,
-        &cfg,
+        cfg,
         PersistAgentOptions {
             is_update,
             restored_from,
@@ -825,15 +804,18 @@ pub async fn load_agent_config_document(
             let desc = registry.descriptor(provider);
             let harness_class = backend.class_name().to_owned();
             if backing_kind_for_profile(profile) == AgentBackingKind::CliHarnessClass {
-                let commands = desc.as_ref().map_or_default(|d| d.commands.clone());
+                let commands = desc.as_ref().map_or(&[][..], |d| d.commands.as_slice());
                 let binary_name = desc
                     .as_ref()
                     .map_or(backend.binary_name(), |d| d.binary_name.as_str());
-                let capabilities = profile
+                let capabilities: Cow<'_, [String]> = match profile
                     .ui_meta
                     .as_ref()
-                    .and_then(|meta| meta.capabilities.clone())
-                    .unwrap_or_else(|| backend.capabilities());
+                    .and_then(|meta| meta.capabilities.as_deref())
+                {
+                    Some(caps) => Cow::Borrowed(caps),
+                    None => Cow::Owned(backend.capabilities()),
+                };
                 let class_binding = serde_json::json!({
                     "backing_kind": AgentBackingKind::CliHarnessClass,
                     "agent_id": profile.id,
@@ -942,7 +924,7 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
         load_agent_definition_entries_from(None),
         |_file_name, cfg: AgentConfigFile| {
             let sort_index = cfg.sort_index;
-            agent_profile_from_config_file(&cfg, registry.as_ref(), ts_ms)
+            agent_profile_from_owned_config_file(cfg, registry.as_ref(), ts_ms)
                 .map(|profile| (sort_index, profile))
         },
     )
@@ -1020,12 +1002,17 @@ pub async fn seed_preconfigured_agents_from_dir(
     let db_err = |err: ProjectsDbError| DaemonError::Database(err.to_string());
     let existing = db.list_agent_hashes().await.map_err(db_err)?;
     let shipped = load_agent_definition_entries_from(custom_definitions_root);
-    let shipped_by_stem: HashMap<String, (String, String)> = shipped
-        .iter()
-        .filter_map(|(name, body)| {
-            json_stem(name).map(|s| (s.to_owned(), (name.clone(), body.clone())))
-        })
-        .collect();
+    let shipped_by_stem: HashMap<String, (String, String)> =
+        if existing.values().any(Option::is_none) {
+            shipped
+                .iter()
+                .filter_map(|(name, body)| {
+                    json_stem(name).map(|s| (s.to_owned(), (name.clone(), body.clone())))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
     let (mut sources, can_prune) =
         collect_definition_sources(shipped, Some(&data_dir.join(AGENTS_SUBDIR)));
 
@@ -1149,7 +1136,7 @@ pub(crate) async fn index_agent_source(
                 &mut cfg.extra,
                 &mut cfg.plugins,
             );
-            agent_profile_from_config_file(&cfg, registry, ts_ms)
+            agent_profile_from_owned_config_file(cfg, registry, ts_ms)
         },
     ) else {
         return Ok(false);
@@ -1358,14 +1345,10 @@ async fn import_agent_config(
     ensure_no_secret(&raw_value)?;
 
     let mut cfg: AgentConfigFile = serde_json::from_value(raw_value).map_err(|err| {
-        let message = format!("Invalid AgentConfigFile schema: {err}");
-        Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "config".to_owned(),
-                code: "invalid_schema".to_owned(),
-                message,
-            }],
+        field_unprocessable(
+            "config",
+            "invalid_schema",
+            format!("Invalid AgentConfigFile schema: {err}"),
         )
     })?;
     let _ = crate::plugin_context::migrate_legacy_for_installed(
@@ -1383,16 +1366,7 @@ async fn import_agent_config(
     }
     let mut profile =
         agent_profile_from_config_file(&cfg, state.harness_registry.as_ref(), now_utc_ms())
-            .map_err(|message| {
-                Spec002ApiError::unprocessable(
-                    message.clone(),
-                    vec![FieldValidationError {
-                        field: "config".to_owned(),
-                        code: "invalid_agent_config".to_owned(),
-                        message,
-                    }],
-                )
-            })?;
+            .map_err(|message| field_unprocessable("config", "invalid_agent_config", message))?;
 
     let _write_guard = crate::definition_history::lock_definition_writes().await;
     let existing = state.db.get_agent(&profile.id).await?;
@@ -1417,7 +1391,7 @@ async fn import_agent_config(
         &state.db,
         &state.data_dir,
         &profile,
-        &normalized_cfg,
+        normalized_cfg,
         PersistAgentOptions {
             is_update,
             ..PersistAgentOptions::default()
@@ -1480,14 +1454,7 @@ async fn get_agent_config_file(
         .await
         .map_err(|err| {
             if err.kind() == std::io::ErrorKind::InvalidInput {
-                Spec002ApiError::unprocessable(
-                    err.to_string(),
-                    vec![FieldValidationError {
-                        field: "id".to_owned(),
-                        code: "invalid_agent_id".to_owned(),
-                        message: err.to_string(),
-                    }],
-                )
+                field_unprocessable("id", "invalid_agent_id", err.to_string())
             } else {
                 Spec002ApiError::internal(format!("Failed to load agent config file: {err}"))
             }
@@ -1537,38 +1504,18 @@ async fn run_harness_command_handler(
         let message = err.to_string();
         match err {
             RunHarnessCommandError::UnknownHarness { .. } => Spec002ApiError::not_found(message),
-            RunHarnessCommandError::UnlistedCommand { .. } => Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "command".to_owned(),
-                    code: "unlisted_command".to_owned(),
-                    message,
-                }],
-            ),
-            RunHarnessCommandError::InteractiveOnly { .. } => Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "command".to_owned(),
-                    code: "interactive_only".to_owned(),
-                    message,
-                }],
-            ),
-            RunHarnessCommandError::NeedsArguments { .. } => Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "command".to_owned(),
-                    code: "needs_arguments".to_owned(),
-                    message,
-                }],
-            ),
-            RunHarnessCommandError::NotInstalled { .. } => Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "harness_id".to_owned(),
-                    code: "harness_not_installed".to_owned(),
-                    message,
-                }],
-            ),
+            RunHarnessCommandError::UnlistedCommand { .. } => {
+                field_unprocessable("command", "unlisted_command", message)
+            }
+            RunHarnessCommandError::InteractiveOnly { .. } => {
+                field_unprocessable("command", "interactive_only", message)
+            }
+            RunHarnessCommandError::NeedsArguments { .. } => {
+                field_unprocessable("command", "needs_arguments", message)
+            }
+            RunHarnessCommandError::NotInstalled { .. } => {
+                field_unprocessable("harness_id", "harness_not_installed", message)
+            }
             RunHarnessCommandError::Execution(_) => Spec002ApiError::internal(message),
         }
     })?;

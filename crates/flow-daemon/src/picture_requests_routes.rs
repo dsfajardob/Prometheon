@@ -32,6 +32,7 @@ use flow_engine::{
 use tokio::io::AsyncReadExt;
 
 use crate::{
+    asset_collector::{open_plain, read_plain_bounded},
     delivery_routes::refused,
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
@@ -165,30 +166,6 @@ async fn watched_dir(project: &Path, folder: Option<&AssetFolder>) -> Option<Pat
     (rel.components().next().is_some() && !rel.components().any(reserved)).then_some(dir)
 }
 
-/// Opens `path` once without following a link, and keeps it only when that handle is a regular
-/// file of at most [`HANDED_IN_PICTURE_MAX_BYTES`]: what is checked is what is read.
-async fn open_plain(path: &Path) -> Option<(tokio::fs::File, std::fs::Metadata)> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-        options.custom_flags(i32::try_from(flags.bits()).ok()?);
-    }
-    #[cfg(windows)]
-    {
-        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened itself, and is no regular file.
-        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
-    }
-    let file = tokio::fs::OpenOptions::from(options)
-        .open(path)
-        .await
-        .ok()?;
-    let meta = file.metadata().await.ok()?;
-    (meta.is_file() && meta.len() <= HANDED_IN_PICTURE_MAX_BYTES).then_some((file, meta))
-}
-
 fn modified_ms(meta: &std::fs::Metadata) -> i64 {
     let since = meta
         .modified()
@@ -226,7 +203,10 @@ async fn list_watched(project: &Path, request: &PictureRequest) -> Vec<WatchedFi
         if listed.len() >= WATCHED_FILES_LISTED_MAX as usize {
             break;
         }
-        let Some((file, meta)) = open_plain(&dir.join(&name)).await else {
+        let Some((file, meta)) = open_plain(&dir.join(&name))
+            .await
+            .filter(|(_, meta)| meta.len() <= HANDED_IN_PICTURE_MAX_BYTES)
+        else {
             continue;
         };
         let mut head = Vec::new();
@@ -257,12 +237,10 @@ async fn read_watched(
     name: &str,
 ) -> Option<(Vec<u8>, ProbedFile)> {
     let dir = watched_dir(project, request.watch_folder.as_ref()).await?;
-    let (file, _) = open_plain(&dir.join(name)).await?;
-    let mut bytes = Vec::new();
-    let cap = HANDED_IN_PICTURE_MAX_BYTES + 1;
-    file.take(cap).read_to_end(&mut bytes).await.ok()?;
-    let within = u64::try_from(bytes.len()).is_ok_and(|n| n <= HANDED_IN_PICTURE_MAX_BYTES);
-    let probed = hand_in_type(&bytes).filter(|_| within)?;
+    let bytes = read_plain_bounded(&dir.join(name), HANDED_IN_PICTURE_MAX_BYTES)
+        .await
+        .ok()?;
+    let probed = hand_in_type(&bytes)?;
     Some((bytes, probed))
 }
 

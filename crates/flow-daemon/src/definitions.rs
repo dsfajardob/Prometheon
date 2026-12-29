@@ -32,6 +32,51 @@ pub fn definition_sort_key(sort_index: Option<u32>, id: &str) -> (bool, u32, &st
     }
 }
 
+fn is_safe_config_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Validates that `raw` contains only safe ASCII alphanumeric, `_`, or `-` characters,
+/// preventing directory traversal in config file paths.
+pub(crate) fn validate_safe_config_id<'a>(raw: &'a str, kind: &str) -> std::io::Result<&'a str> {
+    if is_safe_config_id(raw) {
+        Ok(raw)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Invalid {kind} id '{raw}' for config file path"),
+        ))
+    }
+}
+
+/// Returns `raw` unchanged when safe for a config file stem, or neutralizes unsafe characters
+/// to `_` (falling back to `empty_fallback` when `raw` is empty).
+#[must_use]
+pub(crate) fn safe_config_stem(raw: &str, empty_fallback: &str) -> String {
+    if is_safe_config_id(raw) {
+        raw.to_owned()
+    } else {
+        let sanitized: String = raw
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if sanitized.is_empty() {
+            empty_fallback.to_owned()
+        } else {
+            sanitized
+        }
+    }
+}
+
 /// Resolves the external `definitions/` root directory dynamically:
 /// 1. `FLOW_DEFINITIONS_DIR` env var if set and an existing directory;
 /// 2. `{CARGO_MANIFEST_DIR}/../../definitions` if an existing directory;
@@ -1774,5 +1819,36 @@ mod tests {
             .collect();
         assert!(leftover_tmps.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn validate_safe_config_id_and_stem_preserve_charset_errors_and_sanitization() {
+        for valid in ["agt_starter_backend", "tpl-software_01", "A9-_z"] {
+            assert_eq!(
+                validate_safe_config_id(valid, "agent").ok(),
+                Some(valid),
+                "{valid} should be accepted"
+            );
+            assert_eq!(safe_config_stem(valid, "invalid_agent"), valid);
+        }
+
+        for (bad, expected_stem) in [
+            ("", "invalid_flow"),
+            ("../escape", "___escape"),
+            ("foo/bar", "foo_bar"),
+            ("a\\b", "a_b"),
+            ("with space", "with_space"),
+            ("dots.here", "dots_here"),
+            ("bad\0nul", "bad_nul"),
+            ("café", "caf_"),
+        ] {
+            let err = validate_safe_config_id(bad, "flow");
+            assert!(
+                matches!(&err, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput
+                    && e.to_string() == format!("Invalid flow id '{bad}' for config file path")),
+                "unexpected result for '{bad}': {err:?}"
+            );
+            assert_eq!(safe_config_stem(bad, "invalid_flow"), expected_stem);
+        }
     }
 }
