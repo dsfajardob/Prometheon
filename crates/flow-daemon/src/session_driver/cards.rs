@@ -39,8 +39,8 @@ use crate::{
     session_estimates,
     sessions_db::{apply_turn_status_transition, make_turn_activity_item, next_card_code},
     sessions_routes::{
-        apply_card_drafts, card_refused, card_routing, load_probed_project_folders, locked_code,
-        update_session_card_once,
+        CardDraftsApply, apply_card_drafts, card_refused, card_routing,
+        load_probed_project_folders, locked_code, update_session_card_once,
     },
     trial_runs::step_value,
 };
@@ -895,8 +895,18 @@ impl Driver {
                     return Ok(false);
                 }
                 let before = s.cards.clone();
-                let (state, drafts) = (Some(&self.state), drafts.clone());
-                let put = apply_card_drafts(s, idx, drafts, "Agent", &folders, now, issued, state);
+                let put = apply_card_drafts(
+                    s,
+                    idx,
+                    drafts.clone(),
+                    &CardDraftsApply {
+                        author_name: "Agent",
+                        linked_folders: &folders,
+                        now,
+                        issued,
+                        run: Some(&self.state),
+                    },
+                );
                 refused = put.err().map(|e| e.0.detail);
                 if refused.is_none() {
                     match crate::appetite_planning::fit_plan(s, &estimator, attempt) {
