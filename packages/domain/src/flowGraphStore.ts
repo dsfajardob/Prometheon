@@ -17,6 +17,7 @@ import {
 import type {
   AfterCadence,
   AgentId,
+  AgentNotRunnableReason,
   AgentProfile,
   NodeReplacementMessage,
   EdgeInteraction,
@@ -70,6 +71,7 @@ import { evaluateNodeReplacements } from './nodeReplacement';
 import { createBlankTurnAwareFlow } from './flowTemplatesLibrary';
 import {
   formatValidationError,
+  validateFlowAll,
   validateFlowFindings,
   validateFlowGraph,
   validateProposedEdge,
@@ -171,6 +173,153 @@ function normalizeDefaultPins(pins: readonly FlowDefaultPinDef[]): FlowDefaultPi
   }));
 }
 
+function sameDefaultPinSource(
+  a: FlowDefaultPinDef['source'],
+  b: FlowDefaultPinDef['source'],
+): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'kpi':
+      return b.kind === 'kpi' && a.kpi_name === b.kpi_name;
+    case 'step_output':
+      return (
+        b.kind === 'step_output' &&
+        a.step_id === b.step_id &&
+        a.field_path === b.field_path
+      );
+    case 'node_output':
+      return (
+        b.kind === 'node_output' &&
+        a.node_id === b.node_id &&
+        a.field_path === b.field_path
+      );
+    default:
+      return a satisfies never;
+  }
+}
+
+function sameDefaultPins(
+  a: readonly FlowDefaultPinDef[] | null | undefined,
+  b: readonly FlowDefaultPinDef[] | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a == null || b == null || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left === undefined ||
+      right === undefined ||
+      left.name !== right.name ||
+      left.label !== right.label ||
+      left.value_kind !== right.value_kind ||
+      left.unit !== right.unit ||
+      !sameDefaultPinSource(left.source, right.source)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameStepInputs(
+  a: readonly StepInputDef[] | null | undefined,
+  b: readonly StepInputDef[] | null | undefined,
+): boolean {
+  const left = a ?? null;
+  const right = b ?? null;
+  if (left === right) return true;
+  if (left === null || right === null || left.length !== right.length) {
+    return false;
+  }
+  for (let i = 0; i < left.length; i += 1) {
+    const l = left[i];
+    const r = right[i];
+    if (
+      l === undefined ||
+      r === undefined ||
+      l.mode !== r.mode ||
+      l.source !== r.source
+    ) {
+      return false;
+    }
+    if (l.mode === 'selected_fields') {
+      if (r.mode !== 'selected_fields' || l.fields.length !== r.fields.length) {
+        return false;
+      }
+      for (let j = 0; j < l.fields.length; j += 1) {
+        if (l.fields[j] !== r.fields[j]) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function agentNotRunnableReasonKey(reason: AgentNotRunnableReason): string {
+  if (reason === 'CustomProgram') {
+    return 'CustomProgram';
+  }
+  if ('HarnessNotInstalled' in reason) {
+    return `HarnessNotInstalled\0${reason.HarnessNotInstalled.harness_id}`;
+  }
+  if ('UnknownHarness' in reason) {
+    return `UnknownHarness\0${reason.UnknownHarness.harness_id}`;
+  }
+  return reason satisfies never;
+}
+
+function validationErrorKey(error: ValidationError): string {
+  if ('DuplicateNodeId' in error) {
+    return `DuplicateNodeId\0${error.DuplicateNodeId.node_id}`;
+  }
+  if ('DuplicateEdgeId' in error) {
+    return `DuplicateEdgeId\0${error.DuplicateEdgeId.edge_id}`;
+  }
+  if ('MissingNode' in error) {
+    return `MissingNode\0${error.MissingNode.edge_id}\0${error.MissingNode.node_id}`;
+  }
+  if ('MissingPort' in error) {
+    const p = error.MissingPort;
+    return `MissingPort\0${p.edge_id}\0${p.node_id}\0${p.port_id}\0${p.direction}`;
+  }
+  if ('IncompatiblePortTypes' in error) {
+    const p = error.IncompatiblePortTypes;
+    return `IncompatiblePortTypes\0${p.edge_id}\0${p.source_type}\0${p.target_type}`;
+  }
+  if ('InvalidLoopBackTarget' in error) {
+    const p = error.InvalidLoopBackTarget;
+    return `InvalidLoopBackTarget\0${p.edge_id}\0${p.target_node}\0${p.target_port}`;
+  }
+  if ('InvalidEndConnection' in error) {
+    const p = error.InvalidEndConnection;
+    return `InvalidEndConnection\0${p.edge_id}\0${p.node_id}`;
+  }
+  if ('UnguardedCycle' in error) {
+    return `UnguardedCycle\0${error.UnguardedCycle.nodes.join('\0')}`;
+  }
+  if ('AgentNotChosen' in error) {
+    return `AgentNotChosen\0${error.AgentNotChosen.node_id}`;
+  }
+  if ('UnknownAgent' in error) {
+    return `UnknownAgent\0${error.UnknownAgent.node_id}\0${error.UnknownAgent.agent_id}`;
+  }
+  if ('AgentNotRunnable' in error) {
+    const p = error.AgentNotRunnable;
+    return `AgentNotRunnable\0${p.node_id}\0${p.agent_id}\0${agentNotRunnableReasonKey(p.reason)}`;
+  }
+  if ('RawCommandNode' in error) {
+    return `RawCommandNode\0${error.RawCommandNode.node_id}`;
+  }
+  if ('InvalidOutputGlob' in error) {
+    const p = error.InvalidOutputGlob;
+    return `InvalidOutputGlob\0${p.node_id}\0${p.pattern}`;
+  }
+  if ('InvalidStopsYolo' in error) {
+    return `InvalidStopsYolo\0${error.InvalidStopsYolo.node_id}`;
+  }
+  return error satisfies never;
+}
+
 /** The flow's meta with the patch applied; `null` when the patch changes nothing. */
 function applySessionDefaults(uiMeta: FlowGraphUiMeta | null, patch: FlowSessionDefaultsPatch): FlowGraphUiMeta | null {
   const { default_pins: pins, default_responder_agent_id: responder, question_policy: policy, max_questions_per_asking: cap } = patch;
@@ -189,8 +338,12 @@ function applySessionDefaults(uiMeta: FlowGraphUiMeta | null, patch: FlowSession
     if (cap !== null) next.max_questions_per_asking = cap; else delete next.max_questions_per_asking;
   }
   // Defaults the flow already has change nothing: no undo step, not dirty.
-  const keys = ['default_pins', 'default_responder_agent_id', 'question_policy', 'max_questions_per_asking'] as const;
-  return keys.every((key) => JSON.stringify(uiMeta?.[key]) === JSON.stringify(next[key])) ? null : next;
+  const unchanged =
+    sameDefaultPins(uiMeta?.default_pins, next.default_pins) &&
+    uiMeta?.default_responder_agent_id === next.default_responder_agent_id &&
+    uiMeta?.question_policy === next.question_policy &&
+    uiMeta?.max_questions_per_asking === next.max_questions_per_asking;
+  return unchanged ? null : next;
 }
 
 /** The step with its own `question_policy` set, or its key removed for `null`; unchanged for `undefined`. */
@@ -768,20 +921,30 @@ function resolveSortedValidTurnIds(
   return uniqueValid;
 }
 
-function generateEdgeId(
-  existingEdges: readonly FlowEdge[],
+function generateEdgeIdWithSet(
+  existingIds: Set<string>,
   params: ConnectEdgeParams,
 ): string {
   const base = `edge:${params.sourceNode}.${params.sourcePort}->${params.targetNode}.${params.targetPort}:${params.kind}`;
-  const existingIds = new Set<string>(existingEdges.map((edge) => edge.id));
   if (!existingIds.has(base)) {
+    existingIds.add(base);
     return base;
   }
   let suffix = 2;
   while (existingIds.has(`${base}#${String(suffix)}`)) {
     suffix += 1;
   }
-  return `${base}#${String(suffix)}`;
+  const resolved = `${base}#${String(suffix)}`;
+  existingIds.add(resolved);
+  return resolved;
+}
+
+function generateEdgeId(
+  existingEdges: readonly FlowEdge[],
+  params: ConnectEdgeParams,
+): string {
+  const existingIds = new Set<string>(existingEdges.map((edge) => edge.id));
+  return generateEdgeIdWithSet(existingIds, params);
 }
 
 function restoreHistorySnapshot(
@@ -792,7 +955,7 @@ function restoreHistorySnapshot(
   return {
     flowId: target.id, name: target.name, description: target.description,
     flowUiMeta: cloneFlowUiMeta(target.ui_meta), nodes: [...target.nodes], edges: [...target.edges],
-    selectedNodeId: null, validationErrors: validateFlowGraph(target),
+    selectedNodeId: null,
     lastConnectionError: null, isDirty: true, undoStack, redoStack,
   };
 }
@@ -816,7 +979,6 @@ function commitNodeGraphMutation(
   return {
     nodes: [...nextGraph.nodes],
     ...(selectedNodeId !== undefined ? { selectedNodeId } : {}),
-    validationErrors: validateFlowGraph(nextGraph),
     isDirty: true,
     undoStack: [...state.undoStack.slice(-14), snapshot],
     redoStack: [],
@@ -831,6 +993,33 @@ function stripNodeFromLoopMembers(node: FlowNode, memberId: NodeId): FlowNode {
   return {
     ...node,
     ui_meta: { ...node.ui_meta, loop_member_ids: members.filter((id) => id !== memberId) },
+  };
+}
+
+function stripNodesFromLoopMembers(
+  node: FlowNode,
+  memberIds: ReadonlySet<NodeId>,
+): FlowNode {
+  const members = node.ui_meta?.loop_member_ids;
+  if (!('LoopController' in node.kind) || members === undefined || members === null) {
+    return node;
+  }
+  let hasMember = false;
+  for (const id of members) {
+    if (memberIds.has(id)) {
+      hasMember = true;
+      break;
+    }
+  }
+  if (!hasMember) {
+    return node;
+  }
+  return {
+    ...node,
+    ui_meta: {
+      ...node.ui_meta,
+      loop_member_ids: members.filter((id) => !memberIds.has(id)),
+    },
   };
 }
 
@@ -921,7 +1110,8 @@ function diagnosticsPatch(
     validationFindings: [...found.errors, ...found.warnings],
   };
 }
-const initialDiagnostics = diagnosticsPatch(validateFlowFindings(initialFlow));
+const initialValidation = validateFlowAll(initialFlow);
+const initialDiagnostics = diagnosticsPatch(initialValidation.findings);
 
 function updateFlowRevisionMap(current: Readonly<Record<FlowId, number>>, flowId: FlowId, rev: number | null | undefined): Readonly<Record<FlowId, number>> {
   if (rev === undefined) return current;
@@ -975,6 +1165,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     ): void => {
       rawSet((state) => {
         const nextPatch = typeof partial === 'function' ? partial(state) : partial;
+        if (Object.is(nextPatch, state)) return state;
         const touchesGraph = 'nodes' in nextPatch || 'edges' in nextPatch || 'flowUiMeta' in nextPatch || 'flowId' in nextPatch;
         if (!touchesGraph || 'validationDiagnostics' in nextPatch) return nextPatch;
         draftValidationSeq += 1;
@@ -983,7 +1174,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           flowUiMeta: 'flowUiMeta' in nextPatch ? (nextPatch.flowUiMeta ?? null) : state.flowUiMeta,
           nodes: nextPatch.nodes ?? state.nodes, edges: nextPatch.edges ?? state.edges,
         });
-        return { ...nextPatch, ...diagnosticsPatch(validateFlowFindings(merged, state.validationContext ?? undefined)) };
+        const precomputedBaseErrors = 'validationErrors' in nextPatch ? nextPatch.validationErrors : undefined;
+        const validated = validateFlowAll(merged, state.validationContext ?? undefined, precomputedBaseErrors);
+        return { ...nextPatch, validationErrors: validated.baseErrors, ...diagnosticsPatch(validated.findings) };
       });
     };
     return {
@@ -994,7 +1187,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     nodes: [...initialFlow.nodes],
     edges: [...initialFlow.edges],
     selectedNodeId: null,
-    validationErrors: validateFlowGraph(initialFlow),
+    validationErrors: initialValidation.baseErrors,
     ...initialDiagnostics,
     isValidatingDraft: false,
     validationContext: null,
@@ -1024,16 +1217,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         nodes,
         edges,
         selectedNodeId: null,
-        validationErrors: validateFlowGraph(
-          buildFlowGraph({
-            flowId: graph.id,
-            name: graph.name,
-            description: graph.description,
-            flowUiMeta,
-            nodes,
-            edges,
-          }),
-        ),
         lastConnectionError: null,
         isDirty: false,
         revisionsByFlowId: nextRevisions,
@@ -1265,7 +1448,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           nextSegment === (existing.segment ?? null) &&
           nextCadence === (existing.after_cadence ?? null) &&
           nextWait === (existing.wait_for_me ?? null) &&
-          JSON.stringify(nextInputs) === JSON.stringify(existing.inputs ?? null) &&
+          sameStepInputs(nextInputs, existing.inputs) &&
           nextTitle === existing.title &&
           nextDescription === existing.description &&
           nextOutputName === (existing.output_name ?? null) &&
@@ -1325,7 +1508,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           ...(cleanedGraph !== candidateGraph
             ? {
                 nodes: [...cleanedGraph.nodes],
-                validationErrors: validateFlowGraph(cleanedGraph),
               }
             : {}),
           isDirty: true,
@@ -1423,7 +1605,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           nodes: [...cleanedGraph.nodes],
           edges: nextEdges,
           ...(state.selectedNodeId !== null && gone.has(state.selectedNodeId) ? { selectedNodeId: null } : {}),
-          validationErrors: validateFlowGraph(cleanedGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), buildFlowGraph(state)],
           redoStack: [],
@@ -1477,7 +1658,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         );
         return {
           nodes: [...nextGraph.nodes],
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
         };
       });
@@ -1489,7 +1669,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       if (snappedDx === 0 && snappedDy === 0) {
         return;
       }
-      set((state) => {
+      rawSet((state) => {
         const directMembers = state.nodes.filter(
           (node) => node.ui_meta?.turn_id === turnId,
         );
@@ -1749,7 +1929,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         }
         return {
           nodes: updatedGraph.nodes,
-          validationErrors: validateFlowGraph(updatedGraph),
           isDirty: true,
         };
       });
@@ -1775,30 +1954,35 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       const before = at > 0 && turnId != null && !state.nodes.some((node) => nodeInStep(node, turnId)) ? steps[at - 1] : undefined;
       const sources = before === undefined ? [] : stepLastNodes(state, before.id, isFlowNodeDisabled)
         .filter((node) => node.outputs.some((port) => port.id === CANONICAL_PORTS.HARNESS_OUT_TEXT));
-      const nextEdges = sources.reduce<FlowEdge[]>((edges, source) => {
-        const params: ConnectEdgeParams = {
-          sourceNode: source.id, sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-          targetNode: newNode.id, targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind: 'Forward',
-        };
-        const id = generateEdgeId(edges, params);
-        return [...edges, { id, source_node: source.id, source_port: params.sourcePort, target_node: newNode.id, target_port: params.targetPort, kind: 'Forward', interaction: 'OutputHandoff' }];
-      }, [...state.edges]);
+      let nextEdges: FlowEdge[] = [...state.edges];
+      if (sources.length > 0) {
+        const existingEdgeIds = new Set<string>(nextEdges.map((edge) => edge.id));
+        for (const source of sources) {
+          const params: ConnectEdgeParams = {
+            sourceNode: source.id,
+            sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+            targetNode: newNode.id,
+            targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+            kind: 'Forward',
+          };
+          const id = generateEdgeIdWithSet(existingEdgeIds, params);
+          nextEdges.push({
+            id,
+            source_node: source.id,
+            source_port: params.sourcePort,
+            target_node: newNode.id,
+            target_port: params.targetPort,
+            kind: 'Forward',
+            interaction: 'OutputHandoff',
+          });
+        }
+      }
 
       const nextNodes = [...state.nodes, newNode];
-      const nextGraph = buildFlowGraph({
-        flowId: state.flowId,
-        name: state.name,
-        description: state.description,
-        flowUiMeta: state.flowUiMeta,
-        nodes: nextNodes,
-        edges: nextEdges,
-      });
-
       set({
         nodes: nextNodes,
         ...(sources.length > 0 ? { edges: nextEdges } : {}),
         selectedNodeId: newNode.id,
-        validationErrors: validateFlowGraph(nextGraph),
         isDirty: true,
       });
       return newNode;
@@ -1899,20 +2083,10 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
       const nextNodes = [...state.nodes, newNode];
       const nextEdges = [...state.edges, newEdge];
-      const nextGraph = buildFlowGraph({
-        flowId: state.flowId,
-        name: state.name,
-        description: state.description,
-        flowUiMeta: state.flowUiMeta,
-        nodes: nextNodes,
-        edges: nextEdges,
-      });
-
       set({
         nodes: nextNodes,
         edges: nextEdges,
         selectedNodeId: newNode.id,
-        validationErrors: validateFlowGraph(nextGraph),
         lastConnectionError: null,
         isDirty: true,
       });
@@ -1933,7 +2107,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         );
         return {
           nodes: [...nextGraph.nodes],
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
         };
       });
@@ -1994,7 +2167,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         );
         return {
           nodes: [...nextGraph.nodes],
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
         };
       });
@@ -2060,17 +2232,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             ui_meta: nextUiMeta,
           };
         });
-        const nextGraph = buildFlowGraph({
-          flowId: state.flowId,
-          name: state.name,
-          description: state.description,
-          flowUiMeta: state.flowUiMeta,
-          nodes: nextNodes,
-          edges: state.edges,
-        });
         return {
           nodes: nextNodes,
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
           redoStack: [],
@@ -2107,22 +2270,20 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     },
 
     updateNodePosition(nodeId: NodeId, position: NodePosition): void {
-      set((state) => {
-        const target = state.nodes.find((node) => node.id === nodeId);
+      rawSet((state) => {
+        const idx = state.nodes.findIndex((node) => node.id === nodeId);
+        const target = idx >= 0 ? state.nodes[idx] : undefined;
         if (
           target === undefined ||
           (target.position.x === position.x && target.position.y === position.y)
         ) {
           return state;
         }
-        const nextNodes = state.nodes.map((node) =>
-          node.id === nodeId
-            ? {
-                ...node,
-                position: { x: position.x, y: position.y },
-              }
-            : node,
-        );
+        const nextNodes = state.nodes.slice();
+        nextNodes[idx] = {
+          ...target,
+          position: { x: position.x, y: position.y },
+        };
         return {
           nodes: nextNodes,
           isDirty: true,
@@ -2134,7 +2295,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       if (updates.length === 0) {
         return;
       }
-      set((state) => {
+      rawSet((state) => {
         const updatesById = new Map<NodeId, NodePosition>();
         for (const update of updates) {
           updatesById.set(update.nodeId, {
@@ -2254,7 +2415,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           edges: nextEdges,
           selectedNodeId:
             state.selectedNodeId === nodeId ? null : state.selectedNodeId,
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
           redoStack: [],
@@ -2267,9 +2427,13 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return 0;
       }
       const state = get();
+      const nodeById = new Map<NodeId, FlowNode>();
+      for (const node of state.nodes) {
+        nodeById.set(node.id, node);
+      }
       const targetIds = new Set<NodeId>();
       for (const id of nodeIds) {
-        const node = state.nodes.find((n) => n.id === id);
+        const node = nodeById.get(id);
         if (
           node !== undefined &&
           !('Start' in node.kind) &&
@@ -2304,7 +2468,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           state.selectedNodeId !== null && targetIds.has(state.selectedNodeId)
             ? null
             : state.selectedNodeId,
-        validationErrors: validateFlowGraph(nextGraph),
         isDirty: true,
         undoStack: [...state.undoStack.slice(-14), snapshot],
         redoStack: [],
@@ -2509,11 +2672,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         if (eligibleSet.has(node.id)) {
           return { ...node, ui_meta: { ...(node.ui_meta ?? {}), parent_loop_id: loopNodeId } };
         }
-        let nextNode = node;
-        for (const memberId of eligibleIds) {
-          nextNode = stripNodeFromLoopMembers(nextNode, memberId);
-        }
-        return nextNode;
+        return stripNodesFromLoopMembers(node, eligibleSet);
       });
       set(commitNodeGraphMutation(state, [...updated, loopNode], snapshot, loopNodeId));
       return loopNodeId;
@@ -2634,19 +2793,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             : node,
         );
 
-        const nextGraph = buildFlowGraph({
-          flowId: state.flowId,
-          name: state.name,
-          description: state.description,
-          flowUiMeta: state.flowUiMeta,
-          nodes: nextNodes,
-          edges: nextEdges,
-        });
-
         return {
           nodes: nextNodes,
           edges: nextEdges,
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
           redoStack: [],
@@ -2701,19 +2850,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             : node,
         );
 
-        const nextGraph = buildFlowGraph({
-          flowId: state.flowId,
-          name: state.name,
-          description: state.description,
-          flowUiMeta: state.flowUiMeta,
-          nodes: nextNodes,
-          edges: nextEdges,
-        });
-
         return {
           nodes: nextNodes,
           edges: nextEdges,
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
           redoStack: [],
@@ -2747,17 +2886,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         const nextEdges = state.edges.filter(
           (edge) => !existingDataEdgeIds.has(edge.id),
         );
-        const nextGraph = buildFlowGraph({
-          flowId: state.flowId,
-          name: state.name,
-          description: state.description,
-          flowUiMeta: state.flowUiMeta,
-          nodes: state.nodes,
-          edges: nextEdges,
-        });
         set({
           edges: nextEdges,
-          validationErrors: validateFlowGraph(nextGraph),
           lastConnectionError: null,
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
@@ -2858,17 +2988,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       }
 
       const nextEdges = [...state.edges, proposedEdge];
-      const nextGraph = buildFlowGraph({
-        flowId: state.flowId,
-        name: state.name,
-        description: state.description,
-        flowUiMeta: state.flowUiMeta,
-        nodes: state.nodes,
-        edges: nextEdges,
-      });
       set({
         edges: nextEdges,
-        validationErrors: validateFlowGraph(nextGraph),
         lastConnectionError: null,
         isDirty: true,
         undoStack: [...state.undoStack.slice(-14), currentGraph],
@@ -2911,7 +3032,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       set({
         nodes: [...nextGraph.nodes],
         edges: nextEdges,
-        validationErrors: validateFlowGraph(nextGraph),
         lastConnectionError: null,
         isDirty: true,
       });
@@ -2955,7 +3075,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
       const currentGraph = buildFlowGraph(state);
       const beforeErrorKeys = new Set<string>(
-        validateFlowGraph(currentGraph).map((err) => JSON.stringify(err)),
+        validateFlowGraph(currentGraph).map(validationErrorKey),
       );
 
       const nextEdges = state.edges.map((edge) =>
@@ -2974,7 +3094,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       const newEdgeErrors = afterErrors.filter(
         (error) =>
           isErrorInvolvingEdge(error, updatedEdge) &&
-          !beforeErrorKeys.has(JSON.stringify(error)),
+          !beforeErrorKeys.has(validationErrorKey(error)),
       );
 
       if (newEdgeErrors.length > 0) {
@@ -2986,8 +3106,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       set({
         nodes: [...cleanedGraph.nodes],
         edges: nextEdges,
-        validationErrors:
-          cleanedGraph === candidateGraph ? afterErrors : validateFlowGraph(cleanedGraph),
+        ...(cleanedGraph === candidateGraph ? { validationErrors: afterErrors } : {}),
         lastConnectionError: null,
         isDirty: true,
       });
@@ -3014,7 +3133,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return {
           nodes: [...nextGraph.nodes],
           edges: nextEdges,
-          validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
           redoStack: [],
@@ -3043,7 +3161,12 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       newNode: FlowNode,
     ): ConnectEdgeResult {
       const state = get();
-      const loopNode = state.nodes.find((node) => node.id === loopControllerId);
+      const nodeById = new Map<NodeId, FlowNode>();
+      for (const node of state.nodes) {
+        nodeById.set(node.id, node);
+      }
+
+      const loopNode = nodeById.get(loopControllerId);
       if (loopNode === undefined || !('LoopController' in loopNode.kind)) {
         const missingError: ValidationError = {
           MissingNode: {
@@ -3055,7 +3178,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return { ok: false, errors: [missingError] };
       }
 
-      if (state.nodes.some((node) => node.id === newNode.id)) {
+      if (nodeById.has(newNode.id)) {
         const duplicateError: ValidationError = {
           DuplicateNodeId: { node_id: newNode.id },
         };
@@ -3070,7 +3193,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       const memberNodes: FlowNode[] = [];
       if (loopGroup !== undefined) {
         for (const memberId of loopGroup.memberNodeIds) {
-          const member = state.nodes.find((node) => node.id === memberId);
+          const member = nodeById.get(memberId);
           if (member !== undefined) {
             memberNodes.push(member);
           }
@@ -3111,11 +3234,12 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       };
 
       const accumulatedEdges: FlowEdge[] = [...state.edges];
+      const existingEdgeIds = new Set<string>(accumulatedEdges.map((edge) => edge.id));
       const createdEdgeIds = new Set<string>();
 
       const pushEdge = (params: ConnectEdgeParams): void => {
         const edge: FlowEdge = {
-          id: generateEdgeId(accumulatedEdges, params),
+          id: generateEdgeIdWithSet(existingEdgeIds, params),
           source_node: params.sourceNode,
           source_port: params.sourcePort,
           target_node: params.targetNode,
@@ -3189,9 +3313,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           ) {
             continue;
           }
-          const upstreamNode = state.nodes.find(
-            (node) => node.id === edge.source_node,
-          );
+          const upstreamNode = nodeById.get(edge.source_node);
           if (
             upstreamNode === undefined ||
             !('Input' in upstreamNode.kind) ||
@@ -3281,7 +3403,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
       const currentGraph = buildFlowGraph(state);
       const beforeErrorKeys = new Set<string>(
-        validateFlowGraph(currentGraph).map((err) => JSON.stringify(err)),
+        validateFlowGraph(currentGraph).map(validationErrorKey),
       );
 
       const nextNodes = state.nodes.map((node) =>
@@ -3311,7 +3433,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       const introducedErrors = afterErrors.filter(
         (error) =>
           isValidationErrorForStep(error, replacementNode.id, remappedIds) &&
-          !beforeErrorKeys.has(JSON.stringify(error)),
+          !beforeErrorKeys.has(validationErrorKey(error)),
       );
       if (introducedErrors.length > 0) {
         set(validationConnectionError(introducedErrors));
@@ -3323,8 +3445,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         nodes: [...cleanedGraph.nodes],
         edges: nextEdges,
         selectedNodeId: replacementNode.id,
-        validationErrors:
-          cleanedGraph === candidateGraph ? afterErrors : validateFlowGraph(cleanedGraph),
+        ...(cleanedGraph === candidateGraph ? { validationErrors: afterErrors } : {}),
         lastConnectionError: null,
         isDirty: true,
       });

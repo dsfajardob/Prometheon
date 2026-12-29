@@ -518,6 +518,37 @@ export function parseStructuredCardsPayload(
   return { ok: true, cards: drafts };
 }
 
+const EMPTY_UNMET_DEPS: readonly string[] = Object.freeze([]);
+
+/**
+ * Builds an index mapping each card id to its unmet prerequisite card codes in a single
+ * `O(C + E_dep)` pass (exact parity with calling `getUnmetCardDependencies(card, cards)` per card).
+ */
+export function buildUnmetCardDependenciesIndex(
+  cards: readonly SessionCard[],
+): ReadonlyMap<CardId, readonly string[]> {
+  const cardByCode = new Map<string, SessionCard>();
+  for (const item of cards) {
+    cardByCode.set(item.code, item);
+  }
+  const index = new Map<CardId, readonly string[]>();
+  for (const card of cards) {
+    if (card.depends_on_codes.length === 0) {
+      index.set(card.id, EMPTY_UNMET_DEPS);
+      continue;
+    }
+    const unmet: string[] = [];
+    for (const depCode of card.depends_on_codes) {
+      const dep = cardByCode.get(depCode);
+      if (dep !== undefined && dep.column !== 'Done') {
+        unmet.push(depCode);
+      }
+    }
+    index.set(card.id, unmet.length === 0 ? EMPTY_UNMET_DEPS : unmet);
+  }
+  return index;
+}
+
 export function getUnmetCardDependencies(
   card: SessionCard,
   allCards: readonly SessionCard[],

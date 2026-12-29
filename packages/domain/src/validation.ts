@@ -1,8 +1,8 @@
 import {
-  ASSET_CANDIDATES_DEFAULT, ASSET_TRIES_DEFAULT, breakRuleFindings, breakRuleProblems, CANONICAL_PORTS, CONTEXT_ROOTS, FLOW_INPUT_SOURCE,
-  dataFieldFindings, dataFieldFindingText, flowHasCardSteps, flowInterfaceFindings, getNodeKindTag, isPortCompatible, mixedStepFindings,
-  mixedStepProblems, nodeContracts, nodeInStep, quotedName, repeatProblems, repeatProblemText, stepIdProblem, stepLastNodes, stepNameError,
-  stepNameProblem, stepNameTakenError, subflowNodeFindings, subflowNodeProblems, TALK_LINE_INTO_SUBFLOW, trimStepText,
+  ASSET_CANDIDATES_DEFAULT, ASSET_TRIES_DEFAULT, breakRuleFindings, breakRuleProblems, buildAgentOutputContract, CANONICAL_PORTS, CONTEXT_ROOTS, FLOW_INPUT_SOURCE,
+  dataFieldFindings, dataFieldFindingText, flowHasCardSteps, flowInterfaceFindings, getNodeKindTag, getOutputContractKind, isPortCompatible, mixedStepFindings,
+  mixedStepProblems, nodeInStep, quotedName, repeatProblems, repeatProblemText, stepIdProblem, stepNameError,
+  stepNameProblem, stepNameTakenError, subflowNodeFindings, subflowNodeFindingText, TALK_LINE_INTO_SUBFLOW, trimStepText, validateFlowInterface,
 } from '@prometheon/contracts';
 import type {
   AgentId, AgentProfile, BreakRuleFinding, CatalogModelEntry, DataFieldFinding, FlowEdge, FlowInterfaceFinding, MixedStepFinding, StepNameProblem, SubflowNodeFinding, FlowGraph, FlowNode, FlowTurnDef,
@@ -44,6 +44,11 @@ export interface ValidationFinding {
 export interface ValidateFlowFindings {
   readonly errors: readonly ValidationFinding[];
   readonly warnings: readonly ValidationFinding[];
+}
+
+export interface ValidateFlowAllResult {
+  readonly baseErrors: readonly ValidationError[];
+  readonly findings: ValidateFlowFindings;
 }
 
 const say = (key: ValidationWordsKey, params: Readonly<Record<string, string | number>> = {}): ValidationWords => ({ kind: 'text', key, params });
@@ -379,9 +384,9 @@ export function validateProposedEdge(
   );
 }
 
-export function formatValidationError(
+function formatValidationErrorInternal(
   error: ValidationError,
-  graph?: FlowGraph | null,
+  lookupNode: (nodeId: NodeId) => FlowNode | undefined,
 ): string {
   if ('DuplicateNodeId' in error) {
     return `Duplicate node ID "${error.DuplicateNodeId.node_id}".`;
@@ -410,7 +415,7 @@ export function formatValidationError(
   }
   if ('AgentNotChosen' in error) {
     const nodeId = error.AgentNotChosen.node_id;
-    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const matched = lookupNode(nodeId);
     const label = matched?.label.trim() || nodeId;
     return `Choose an agent for ${label}`;
   }
@@ -420,7 +425,7 @@ export function formatValidationError(
   if ('AgentNotRunnable' in error) {
     const { node_id: nodeId, agent_id: agentId, reason } =
       error.AgentNotRunnable;
-    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const matched = lookupNode(nodeId);
     const agentLabel = matched?.label.trim() || agentId;
     if (reason === 'CustomProgram') {
       return `${agentLabel} cannot run: custom-program agents cannot run in a flow yet`;
@@ -435,13 +440,13 @@ export function formatValidationError(
   }
   if ('RawCommandNode' in error) {
     const nodeId = error.RawCommandNode.node_id;
-    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const matched = lookupNode(nodeId);
     const label = matched?.label.trim() || nodeId;
     return `${label} runs a raw command; choose an agent for it`;
   }
   if ('InvalidOutputGlob' in error) {
     const { node_id: nodeId, pattern } = error.InvalidOutputGlob;
-    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const matched = lookupNode(nodeId);
     const label = matched?.label.trim() || nodeId;
     return `${label}: output pattern ${pattern} must stay inside the workspace`;
   }
@@ -451,20 +456,42 @@ export function formatValidationError(
   return error satisfies never;
 }
 
+export function formatValidationError(
+  error: ValidationError,
+  graph?: FlowGraph | null,
+): string {
+  return formatValidationErrorInternal(
+    error,
+    (nodeId) => graph?.nodes.find((n) => n.id === nodeId),
+  );
+}
+
 const MAX_LOOP_ITERS = 10;
 const CONTRACT_KIND: Readonly<Record<OutputContract['kind'], OutputKind>> = {
   any: 'Any', text: 'Text', code: 'Code', data: 'Data', verdict: 'Verdict', asset: 'Asset', cards: 'Cards',
 };
+const PLAIN_CONTRACT_BY_KIND: Readonly<Record<OutputKind, OutputContract>> = {
+  Any: buildAgentOutputContract({ outputKind: 'Any', expectedFilesText: '', checkCommand: '', acceptedMimesText: '' }),
+  Text: buildAgentOutputContract({ outputKind: 'Text', expectedFilesText: '', checkCommand: '', acceptedMimesText: '' }),
+  Code: buildAgentOutputContract({ outputKind: 'Code', expectedFilesText: '', checkCommand: '', acceptedMimesText: '' }),
+  Data: buildAgentOutputContract({ outputKind: 'Data', expectedFilesText: '', checkCommand: '', acceptedMimesText: '' }),
+  Verdict: buildAgentOutputContract({ outputKind: 'Verdict', expectedFilesText: '', checkCommand: '', acceptedMimesText: '' }),
+  Asset: buildAgentOutputContract({ outputKind: 'Asset', expectedFilesText: '', checkCommand: '', acceptedMimesText: '' }),
+  Cards: buildAgentOutputContract({ outputKind: 'Cards', expectedFilesText: '', checkCommand: '', acceptedMimesText: '' }),
+};
+const CONTEXT_ROOT_SET: ReadonlySet<string> = new Set(CONTEXT_ROOTS);
+const VERDICT_REF_RE = /\b(?:output\.)?verdict\b/i;
+const VERDICT_APPROVED_RE = /(?:\b(?:output\.)?verdict\s*==\s*['"]approved['"]|['"]approved['"]\s*==\s*(?:output\.)?verdict\b)/i;
+const VERDICT_REJECTED_RE = /(?:\b(?:output\.)?verdict\s*==\s*['"]rejected['"]|['"]rejected['"]\s*==\s*(?:output\.)?verdict\b)/i;
 const isDisabled = (n: FlowNode, disabled?: ReadonlySet<NodeId>): boolean =>
   disabled?.has(n.id) === true || n.ui_meta?.enabled === false || n.ui_meta?.override_patch?.enabled === false || ('Agent' in n.kind && n.kind.Agent.overrides?.enabled === false);
-const hasVerdict = (s: string): boolean => /\b(?:output\.)?verdict\b/i.test(s);
+const hasVerdict = (s: string): boolean => VERDICT_REF_RE.test(s);
 const isExhaustiveVerdict = (whens: readonly string[]): boolean =>
-  (['approved', 'rejected'] as const).every((v) =>
-    whens.some((r) => new RegExp(`(?:\\b(?:output\\.)?verdict\\s*==\\s*['"]${v}['"]|['"]${v}['"]\\s*==\\s*(?:output\\.)?verdict\\b)`, 'i').test(r)));
+  whens.some((r) => VERDICT_APPROVED_RE.test(r)) && whens.some((r) => VERDICT_REJECTED_RE.test(r));
 
-function mapBaseError(err: ValidationError, graph: FlowGraph): ValidationDiagnostic {
+function mapBaseError(err: ValidationError, nodeMap: ReadonlyMap<NodeId, FlowNode>): ValidationDiagnostic {
   // Said again from `err` by the canvas (`ValidationWords` of kind `base`).
-  const message = formatValidationError(err, graph);
+  const message = formatValidationErrorInternal(err, (id) => nodeMap.get(id));
   if ('DuplicateNodeId' in err) return { severity: 'error', code: 'duplicate_node_id', message, node_id: err.DuplicateNodeId.node_id };
   if ('DuplicateEdgeId' in err) return { severity: 'error', code: 'duplicate_edge_id', message, edge_id: err.DuplicateEdgeId.edge_id };
   if ('MissingNode' in err) return { severity: 'error', code: 'missing_node', message, node_id: err.MissingNode.node_id, edge_id: err.MissingNode.edge_id };
@@ -482,24 +509,285 @@ function mapBaseError(err: ValidationError, graph: FlowGraph): ValidationDiagnos
   return err satisfies never;
 }
 
-/** Twin of the engine's `later_sources`: the steps whose output `stepId` takes although they run after it. */
-function laterSources(graph: FlowGraph, stepId: StepId, disabled: (n: FlowNode) => boolean): FlowTurnDef[] {
-  const order = [...(graph.ui_meta?.turns ?? [])].sort((a, b) => a.order_index - b.order_index);
-  const rank = new Map(order.map((s, i) => [s.id, i]));
-  const own = rank.get(stepId);
-  if (own === undefined) return [];
-  const stepOf = (id: NodeId): StepId | null => graph.nodes.find((n) => n.id === id && !disabled(n))?.ui_meta?.turn_id ?? null;
-  const later = new Set<StepId>();
-  for (const e of graph.edges) {
-    if (e.kind !== 'Forward' || e.interaction === 'Conversation' || e.interaction === 'NextRound' || stepOf(e.target_node) !== stepId) continue;
-    const from = stepOf(e.source_node);
-    if (from !== null && (rank.get(from) ?? -1) > own) later.add(from);
+/** Pre-built O(N + E + S log S) indices shared across all validation passes of one flow graph. */
+interface FlowValidationIndex {
+  readonly nodeMap: ReadonlyMap<NodeId, FlowNode>;
+  readonly turnMap: ReadonlyMap<StepId, { readonly idx: number; readonly turn: FlowTurnDef }>;
+  readonly orderedTurns: readonly FlowTurnDef[];
+  readonly rankByStep: ReadonlyMap<StepId, number>;
+  readonly turnsByStepIdOrdered: ReadonlyMap<StepId, readonly FlowTurnDef[]>;
+  readonly turnsByOutputName: ReadonlyMap<string, readonly FlowTurnDef[]>;
+  readonly stepMemberNodes: ReadonlyMap<StepId, readonly FlowNode[]>;
+  readonly stepMemberNodeIds: ReadonlyMap<StepId, ReadonlySet<NodeId>>;
+  readonly outgoingForwardNonConvByNode: ReadonlyMap<NodeId, readonly FlowEdge[]>;
+  readonly outgoingWithinRoundByNode: ReadonlyMap<NodeId, readonly FlowEdge[]>;
+  readonly incomingForwardNonConvByNode: ReadonlyMap<NodeId, readonly FlowEdge[]>;
+  readonly incomingForwardNonConvByStep: ReadonlyMap<StepId, readonly FlowEdge[]>;
+  readonly inReachSourcesByStep: ReadonlyMap<StepId, ReadonlySet<NodeId>>;
+  readonly laterStepIdsByStep: ReadonlyMap<StepId, ReadonlySet<StepId>>;
+  readonly parentLoopChildren: ReadonlyMap<NodeId, readonly NodeId[]>;
+  readonly hasEnabledSubFlow: boolean;
+  readonly contracts: ReadonlyMap<NodeId, OutputContract>;
+  readonly getStepLastNodes: (stepId: StepId) => readonly FlowNode[];
+  readonly getLoopMembers: (loopNode: FlowNode) => readonly NodeId[];
+}
+
+function pushMapArray<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const bucket = map.get(key);
+  if (bucket !== undefined) bucket.push(value);
+  else map.set(key, [value]);
+}
+
+function addMapSet<K, V>(map: Map<K, Set<V>>, key: K, value: V): void {
+  const bucket = map.get(key);
+  if (bucket !== undefined) bucket.add(value);
+  else map.set(key, new Set([value]));
+}
+
+function isReturningNode(node: FlowNode): boolean {
+  return 'Agent' in node.kind || 'Code' in node.kind || 'Harness' in node.kind || 'SubFlow' in node.kind;
+}
+
+function buildFlowValidationIndex(
+  graph: FlowGraph,
+  turns: readonly FlowTurnDef[],
+  turnMap: ReadonlyMap<StepId, { readonly idx: number; readonly turn: FlowTurnDef }>,
+  agentMap: ReadonlyMap<AgentId, AgentProfile>,
+  off: (n: FlowNode) => boolean,
+): FlowValidationIndex {
+  const nodeMap = new Map<NodeId, FlowNode>();
+  const stepMemberNodes = new Map<StepId, FlowNode[]>();
+  const stepMemberNodeIds = new Map<StepId, Set<NodeId>>();
+  const stepsByNodeId = new Map<NodeId, Set<StepId>>();
+  const firstEnabledStepByNodeId = new Map<NodeId, StepId | null>();
+  const parentLoopChildren = new Map<NodeId, NodeId[]>();
+  const contracts = new Map<NodeId, OutputContract>();
+  let hasEnabledSubFlow = false;
+
+  for (const n of graph.nodes) {
+    if (!nodeMap.has(n.id)) nodeMap.set(n.id, n);
+    const disabled = off(n);
+    if (!disabled && !firstEnabledStepByNodeId.has(n.id)) {
+      firstEnabledStepByNodeId.set(n.id, n.ui_meta?.turn_id ?? null);
+    }
+
+    const parentLoop = n.ui_meta?.parent_loop_id;
+    if (parentLoop != null) pushMapArray(parentLoopChildren, parentLoop, n.id);
+
+    const primaryStep = n.ui_meta?.turn_id ?? null;
+    const tasks = n.ui_meta?.turn_tasks;
+    if (primaryStep !== null) {
+      pushMapArray(stepMemberNodes, primaryStep, n);
+      addMapSet(stepMemberNodeIds, primaryStep, n.id);
+      addMapSet(stepsByNodeId, n.id, primaryStep);
+    }
+    if (tasks !== undefined && tasks !== null && tasks.length > 0) {
+      let seenTaskSteps: Set<StepId> | null = null;
+      for (const task of tasks) {
+        if (task.turn_id === primaryStep) continue;
+        if (seenTaskSteps === null) seenTaskSteps = new Set<StepId>();
+        if (seenTaskSteps.has(task.turn_id)) continue;
+        seenTaskSteps.add(task.turn_id);
+        pushMapArray(stepMemberNodes, task.turn_id, n);
+        addMapSet(stepMemberNodeIds, task.turn_id, n.id);
+        addMapSet(stepsByNodeId, n.id, task.turn_id);
+      }
+    }
+
+    if (!disabled) {
+      if ('Code' in n.kind) {
+        const { output_kind: kind, data_fields: fields } = n.kind.Code;
+        contracts.set(n.id, kind === 'Data' && fields != null ? { kind: 'data', fields } : PLAIN_CONTRACT_BY_KIND[kind]);
+      } else if ('Agent' in n.kind) {
+        const { agent_id: agentId, required_output: asked } = n.kind.Agent;
+        const own: OutputContract = (agentId != null ? agentMap.get(agentId)?.output_contract : undefined) ?? { kind: 'any' };
+        const composed = asked != null && asked !== 'Any' && asked !== getOutputContractKind(own) ? PLAIN_CONTRACT_BY_KIND[asked] : own;
+        const stepKind = primaryStep !== null ? turnMap.get(primaryStep)?.turn.output_kind : undefined;
+        contracts.set(n.id, composed.kind === 'any' && stepKind != null ? PLAIN_CONTRACT_BY_KIND[stepKind] : composed);
+      } else if ('SubFlow' in n.kind) {
+        hasEnabledSubFlow = true;
+        contracts.set(n.id, { kind: 'data', json_schema: null });
+      }
+    }
   }
-  return order.filter((s) => later.has(s.id));
+
+  const orderedTurns = [...turns].sort((a, b) => a.order_index - b.order_index);
+  const rankByStep = new Map<StepId, number>();
+  const turnsByStepIdOrdered = new Map<StepId, FlowTurnDef[]>();
+  const turnsByOutputName = new Map<string, FlowTurnDef[]>();
+  orderedTurns.forEach((step, idx) => {
+    rankByStep.set(step.id, idx);
+    pushMapArray(turnsByStepIdOrdered, step.id, step);
+  });
+  for (const step of turns) {
+    if (step.output_name != null && step.output_name.length > 0) {
+      pushMapArray(turnsByOutputName, step.output_name, step);
+    }
+  }
+
+  const outgoingForwardNonConvByNode = new Map<NodeId, FlowEdge[]>();
+  const outgoingWithinRoundByNode = new Map<NodeId, FlowEdge[]>();
+  const incomingForwardNonConvByNode = new Map<NodeId, FlowEdge[]>();
+  const incomingForwardNonConvByStep = new Map<StepId, FlowEdge[]>();
+  const inReachSourcesByStep = new Map<StepId, Set<NodeId>>();
+  const laterStepIdsByStep = new Map<StepId, Set<StepId>>();
+
+  for (const e of graph.edges) {
+    if (e.kind !== 'Forward' || e.interaction === 'Conversation') continue;
+    pushMapArray(outgoingForwardNonConvByNode, e.source_node, e);
+    pushMapArray(incomingForwardNonConvByNode, e.target_node, e);
+
+    const targetSteps = stepsByNodeId.get(e.target_node);
+    if (targetSteps !== undefined) {
+      for (const sid of targetSteps) {
+        pushMapArray(incomingForwardNonConvByStep, sid, e);
+        if (e.interaction === 'NextRound' || stepMemberNodeIds.get(sid)?.has(e.source_node) !== true) {
+          addMapSet(inReachSourcesByStep, sid, e.source_node);
+        }
+      }
+    }
+
+    if (e.interaction !== 'NextRound') {
+      pushMapArray(outgoingWithinRoundByNode, e.source_node, e);
+      const toStep = firstEnabledStepByNodeId.get(e.target_node) ?? null;
+      const fromStep = firstEnabledStepByNodeId.get(e.source_node) ?? null;
+      if (toStep !== null && fromStep !== null) {
+        const ownRank = rankByStep.get(toStep);
+        const fromRank = rankByStep.get(fromStep);
+        if (ownRank !== undefined && fromRank !== undefined && fromRank > ownRank) {
+          addMapSet(laterStepIdsByStep, toStep, fromStep);
+        }
+      }
+    }
+  }
+
+  // Exact O(M_s + E_s) twin of `stepLastNodes` using 2-witness reverse reachability across non-returning intermediaries.
+  const stepLastNodesCache = new Map<StepId, readonly FlowNode[]>();
+  const getStepLastNodes = (stepId: StepId): readonly FlowNode[] => {
+    const cached = stepLastNodesCache.get(stepId);
+    if (cached !== undefined) return cached;
+    const rawMembers = stepMemberNodes.get(stepId);
+    if (rawMembers === undefined || rawMembers.length === 0) {
+      stepLastNodesCache.set(stepId, []);
+      return [];
+    }
+    const members: FlowNode[] = [];
+    const memberIds = new Set<NodeId>();
+    const returns = new Set<NodeId>();
+    for (const n of rawMembers) {
+      if (off(n)) continue;
+      members.push(n);
+      memberIds.add(n.id);
+      if (isReturningNode(n)) returns.add(n.id);
+    }
+    if (returns.size === 0) {
+      stepLastNodesCache.set(stepId, []);
+      return [];
+    }
+
+    // Build reverse intra-step edges whose source is a non-returning intermediary (Router/LoopController/etc.).
+    const revIntoNonReturn = new Map<NodeId, NodeId[]>();
+    for (const u of memberIds) {
+      if (returns.has(u)) continue;
+      for (const edge of outgoingWithinRoundByNode.get(u) ?? []) {
+        const v = edge.target_node;
+        if (v !== u && memberIds.has(v)) {
+          pushMapArray(revIntoNonReturn, v, u);
+        }
+      }
+    }
+
+    // Each non-returning intermediary stores up to 2 distinct returning nodes it can reach.
+    const witnesses = new Map<NodeId, NodeId[]>();
+    const queueNode: NodeId[] = [];
+    const queueWitness: NodeId[] = [];
+    for (const r of returns) {
+      for (const pred of revIntoNonReturn.get(r) ?? []) {
+        queueNode.push(pred);
+        queueWitness.push(r);
+      }
+    }
+    for (let head = 0; head < queueNode.length; head += 1) {
+      const cur = queueNode[head];
+      const w = queueWitness[head];
+      if (cur === undefined || w === undefined) continue;
+      let list = witnesses.get(cur);
+      if (list !== undefined) {
+        if (list.length >= 2 || list[0] === w) continue;
+        list.push(w);
+      } else {
+        list = [w];
+        witnesses.set(cur, list);
+      }
+      for (const pred of revIntoNonReturn.get(cur) ?? []) {
+        queueNode.push(pred);
+        queueWitness.push(w);
+      }
+    }
+
+    const leadsOn = (start: NodeId): boolean => {
+      for (const edge of outgoingWithinRoundByNode.get(start) ?? []) {
+        const next = edge.target_node;
+        if (next === start || !memberIds.has(next)) continue;
+        if (returns.has(next)) return true;
+        const reached = witnesses.get(next);
+        if (reached !== undefined && (reached.length >= 2 || reached[0] !== start)) return true;
+      }
+      return false;
+    };
+
+    const last = members.filter((n) => returns.has(n.id) && !leadsOn(n.id));
+    stepLastNodesCache.set(stepId, last);
+    return last;
+  };
+
+  const loopMembersCache = new Map<NodeId, readonly NodeId[]>();
+  const getLoopMembers = (ln: FlowNode): readonly NodeId[] => {
+    const cached = loopMembersCache.get(ln.id);
+    if (cached !== undefined) return cached;
+    const seen = new Set<NodeId>();
+    const members: NodeId[] = [];
+    for (const id of ln.ui_meta?.loop_member_ids ?? []) {
+      if (id !== ln.id && !seen.has(id)) {
+        seen.add(id);
+        members.push(id);
+      }
+    }
+    for (const id of parentLoopChildren.get(ln.id) ?? []) {
+      if (id !== ln.id && !seen.has(id)) {
+        seen.add(id);
+        members.push(id);
+      }
+    }
+    loopMembersCache.set(ln.id, members);
+    return members;
+  };
+
+  return {
+    nodeMap,
+    turnMap,
+    orderedTurns,
+    rankByStep,
+    turnsByStepIdOrdered,
+    turnsByOutputName,
+    stepMemberNodes,
+    stepMemberNodeIds,
+    outgoingForwardNonConvByNode,
+    outgoingWithinRoundByNode,
+    incomingForwardNonConvByNode,
+    incomingForwardNonConvByStep,
+    inReachSourcesByStep,
+    laterStepIdsByStep,
+    parentLoopChildren,
+    hasEnabledSubFlow,
+    contracts,
+    getStepLastNodes,
+    getLoopMembers,
+  };
 }
 
 /** Twin of the engine's `custom_turns::step_problems`: the same codes and sentences, in its order. */
-function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): ValidationFinding[] {
+function stepProblems(graph: FlowGraph, idx: FlowValidationIndex): ValidationFinding[] {
   const found: ValidationFinding[] = [];
   const names = new Set<string>();
   for (const step of graph.ui_meta?.turns ?? []) {
@@ -518,8 +806,8 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
     const idProblem = stepIdProblem(step.id);
     if (idProblem === 'no_leading_letter') report('error', 'step_id_invalid', `Step '${name}': its id '${step.id}' must start with a letter`, say('step_id_letter', { name, id: step.id }));
     if (idProblem === 'reserved') report('error', 'step_id_invalid', `Step '${name}': '${step.id}' is a reserved name, not a step id`, say('step_id_reserved', { name, id: step.id }));
-    if (stepLastNodes(graph, step.id, disabled).length === 0) report('error', 'turn_missing_active_node', `Step '${name}' has no enabled agent that returns something`, say('step_no_agent', { name }));
-    const inside = (id: NodeId): boolean => graph.nodes.some((n) => n.id === id && nodeInStep(n, step.id));
+    if (idx.getStepLastNodes(step.id).length === 0) report('error', 'turn_missing_active_node', `Step '${name}' has no enabled agent that returns something`, say('step_no_agent', { name }));
+    const inReachSources = idx.inReachSourcesByStep.get(step.id);
     const sources = new Set<string>();
     for (const input of step.inputs ?? []) {
       const { source } = input;
@@ -529,12 +817,17 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
         report('error', 'step_input_no_fields', `Step '${name}' takes some fields of '${source}': name them`, say('step_input_no_fields', { name, source }));
       }
       // A handoff to the next round brings a value in reach, also one of the step's own.
-      const inReach = source === FLOW_INPUT_SOURCE || graph.edges.some((e) =>
-        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && (!inside(e.source_node) || e.interaction === 'NextRound') && inside(e.target_node));
+      const inReach = source === FLOW_INPUT_SOURCE || inReachSources?.has(source) === true;
       if (!inReach) report('warning', 'step_input_unused', `Step '${name}' narrows '${source}', which nothing hands to it`, say('step_input_unused', { name, source }));
     }
-    for (const later of laterSources(graph, step.id, disabled)) {
-      report('error', 'step_takes_later_output', `Step '${name}' takes the output of step '${trimStepText(later.title)}', which runs after it`, say('step_takes_later', { name, later: trimStepText(later.title) }));
+    const laterSet = idx.laterStepIdsByStep.get(step.id);
+    if (laterSet !== undefined && laterSet.size > 0) {
+      const laterIds = [...laterSet].sort((a, b) => (idx.rankByStep.get(a) ?? 0) - (idx.rankByStep.get(b) ?? 0));
+      for (const laterId of laterIds) {
+        for (const later of idx.turnsByStepIdOrdered.get(laterId) ?? []) {
+          report('error', 'step_takes_later_output', `Step '${name}' takes the output of step '${trimStepText(later.title)}', which runs after it`, say('step_takes_later', { name, later: trimStepText(later.title) }));
+        }
+      }
     }
   }
   return found;
@@ -546,17 +839,22 @@ const RETURNS_WORDS: Readonly<Record<Exclude<OutputContract['kind'], 'data' | 'a
 };
 
 /** The parts of what a node that returns code changed, which a later step can take by name. */
-const CHANGE_PARTS: readonly string[] = ['summary', 'files', 'lines', 'commit'];
+const CHANGE_PARTS_SET: ReadonlySet<string> = new Set(['summary', 'files', 'lines', 'commit']);
 
 /**
  * Twin of the engine's `flow_context::context_problems`: the names a flow file holds that point at
  * a part of a node's output, checked against what each node returns (`nodeContracts`), and the
  * field lists of its code nodes and agents, with the same codes and sentences.
  */
-function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentProfile>, disabled: (n: FlowNode) => boolean): ValidationFinding[] {
+function contextProblems(
+  graph: FlowGraph,
+  agents: ReadonlyMap<AgentId, AgentProfile>,
+  disabled: (n: FlowNode) => boolean,
+  idx: FlowValidationIndex,
+): ValidationFinding[] {
   const found: ValidationFinding[] = [];
   const add = (diagnostic: ValidationDiagnostic, words: ValidationWords | null = null): void => { found.push({ diagnostic, words }); };
-  const contracts = nodeContracts(graph, agents, disabled);
+  const contracts = idx.contracts;
   for (const step of graph.ui_meta?.turns ?? []) {
     const name = quotedName(trimStepText(step.title));
     for (const input of step.inputs ?? []) {
@@ -566,7 +864,7 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
       const node = quotedName(input.source);
       if (contract.kind === 'code') {
         // What it changed is handed by the names of its parts.
-        if (input.fields.some((f) => !CHANGE_PARTS.includes(trimStepText(f)))) {
+        if (input.fields.some((f) => !CHANGE_PARTS_SET.has(trimStepText(f)))) {
           add({ severity: 'warning', code: 'step_input_not_data', message: `Step '${name}' takes some fields of '${node}', which returns code: only its summary, files, lines and commit are handed`, turn_id: step.id }, say('input_code_fields', { name, node }));
         }
       } else if (contract.kind !== 'data') {
@@ -582,16 +880,22 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
     }
   }
   // A pin is older than names: one whose every source declares fields, none of them its first segment, only warns.
+  const declaredFieldsByNode = new Map<NodeId, ReadonlySet<string> | null>();
   const declares = (id: NodeId, field: string): boolean => {
-    const contract = contracts.get(id);
-    return contract?.kind !== 'data' || contract.fields == null || contract.fields.some((f) => f.name === field);
+    let fieldSet = declaredFieldsByNode.get(id);
+    if (fieldSet === undefined) {
+      const contract = contracts.get(id);
+      fieldSet = contract?.kind === 'data' && contract.fields != null ? new Set(contract.fields.map((f) => f.name)) : null;
+      declaredFieldsByNode.set(id, fieldSet);
+    }
+    return fieldSet === null || fieldSet.has(field);
   };
   for (const pin of graph.ui_meta?.default_pins ?? []) {
     const { source } = pin;
     if (source.kind === 'kpi') continue;
     const path = source.field_path.trim();
     const segment = (path.startsWith('/') ? path.slice(1).split('/')[0] : path.split('.')[0]?.trim()) ?? '';
-    const from = source.kind === 'node_output' ? [source.node_id] : stepLastNodes(graph, source.step_id, disabled).map((n) => n.id);
+    const from = source.kind === 'node_output' ? [source.node_id] : idx.getStepLastNodes(source.step_id).map((n) => n.id);
     if (segment.length === 0 || from.length === 0 || from.some((id) => declares(id, segment))) continue;
     add({
       severity: 'warning', code: 'pin_field_unknown', message: `The pin '${quotedName(pin.name)}' reads the field '${quotedName(segment)}', which no node it reads from declares`,
@@ -611,7 +915,7 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
       const agentName = quotedName(agent.name);
       for (const field of dataFieldFindings(own.fields)) add({ severity: 'warning', code: 'agent_fields_invalid', message: `Agent '${agentName}': ${dataFieldFindingText(field)}`, node_id: n.id }, { kind: 'data_field', finding: field, owner: 'agent', label: agentName });
     }
-    if (contracts.has(n.id) && CONTEXT_ROOTS.includes(n.id)) add({ severity: 'warning', code: 'context_name_shadowed', message: `The node id '${n.id}' is also a reserved name, so nothing can read its output by name`, node_id: n.id }, say('context_name_shadowed', { id: n.id }));
+    if (contracts.has(n.id) && CONTEXT_ROOT_SET.has(n.id)) add({ severity: 'warning', code: 'context_name_shadowed', message: `The node id '${n.id}' is also a reserved name, so nothing can read its output by name`, node_id: n.id }, say('context_name_shadowed', { id: n.id }));
   }
   return found;
 }
@@ -623,8 +927,15 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
   return { valid: errors.length === 0, errors, warnings: found.warnings.map((f) => f.diagnostic) };
 }
 
-/** `validateFlowDiagnostics` with what each diagnostic says as data (`ValidationWords`), for the canvas. */
-export function validateFlowFindings(graph: FlowGraph, context: SemanticValidationContext = {}): ValidateFlowFindings {
+/**
+ * Runs both base structural validation (`validateFlowGraph`) and full semantic validation in a
+ * single pass (accepting optional precomputed `baseErrors` to avoid running Tarjan SCC twice).
+ */
+export function validateFlowAll(
+  graph: FlowGraph,
+  context: SemanticValidationContext = {},
+  precomputedBaseErrors?: readonly ValidationError[],
+): ValidateFlowAllResult {
   const errors: ValidationFinding[] = [];
   const warnings: ValidationFinding[] = [];
   const keep = (f: ValidationFinding): void => { (f.diagnostic.severity === 'error' ? errors : warnings).push(f); };
@@ -643,16 +954,20 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
   const agentMap = new Map<AgentId, AgentProfile>();
   if (context.agents instanceof Map) { for (const [id, p] of context.agents) agentMap.set(id, p); }
   else if (Array.isArray(context.agents)) { for (const p of context.agents) agentMap.set(p.id, p); }
-  const nodeMap = new Map<NodeId, FlowNode>();
-  for (const n of graph.nodes) if (!nodeMap.has(n.id)) nodeMap.set(n.id, n);
   const turns = graph.ui_meta?.turns ?? [];
   const turnMap = new Map<StepId, { readonly idx: number; readonly turn: FlowTurnDef }>();
   turns.forEach((turn, idx) => turnMap.has(turn.id) ? push('error', 'duplicate_turn_id', `Duplicate step "${turn.id}".`, { turn_id: turn.id }, say('duplicate_turn', { id: turn.id })) : turnMap.set(turn.id, { idx, turn }));
 
+  const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
+  const idx = buildFlowValidationIndex(graph, turns, turnMap, agentMap, off);
+  const { nodeMap } = idx;
+
   let starts = 0;
   for (const n of graph.nodes) if ('Start' in n.kind && ++starts > 1) push('error', 'multiple_start_nodes', `Multiple Start nodes ("${n.id}").`, { node_id: n.id }, say('multiple_start', { id: n.id }));
   if (starts === 0) push('error', 'missing_start_node', 'Flow is missing a Start node.', {}, say('missing_start'));
-  for (const baseErr of validateFlowGraph(graph)) errors.push({ diagnostic: mapBaseError(baseErr, graph), words: { kind: 'base', error: baseErr } });
+
+  const baseErrors: readonly ValidationError[] = precomputedBaseErrors ?? validateFlowGraph(graph);
+  for (const baseErr of baseErrors) errors.push({ diagnostic: mapBaseError(baseErr, nodeMap), words: { kind: 'base', error: baseErr } });
   for (const e of graph.edges) if (((t) => t !== undefined && 'Start' in t.kind)(nodeMap.get(e.target_node))) push('error', 'invalid_start_connection', `Edge "${e.id}" cannot target Start.`, { edge_id: e.id, node_id: e.target_node }, say('start_target', { edge: e.id }));
 
   for (const n of graph.nodes) {
@@ -664,13 +979,13 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
   for (const t of graph.ui_meta?.talk_lines ?? []) if (t.turn_id != null && !turnMap.has(t.turn_id)) push('error', 'unknown_turn', `Talk line "${t.id}" references unknown step "${t.turn_id}".`, { edge_id: t.id, turn_id: t.turn_id }, say('unknown_turn_talk', { talk: t.id, step: t.turn_id }));
   const reqAdj = new Map<StepId, StepId[]>(turns.map((t) => [t.id, []]));
   const selfReq = new Set<StepId>();
-  turns.forEach((turn, idx) => {
+  turns.forEach((turn, turnIdx) => {
     for (const req of turn.requires ?? []) {
       if (req === turn.id) { selfReq.add(turn.id); continue; }
       const target = turnMap.get(req);
       if (target === undefined) push('error', 'unknown_required_turn', `Step "${turn.title}" requires unknown step "${req}".`, { turn_id: turn.id }, say('unknown_required', { step: turn.title, req }));
       else {
-        if (target.turn.order_index > turn.order_index || (target.turn.order_index === turn.order_index && target.idx >= idx)) push('error', 'turn_requires_not_earlier', `Step "${turn.title}" requires later step "${target.turn.title}".`, { turn_id: turn.id }, say('requires_later', { step: turn.title, later: target.turn.title }));
+        if (target.turn.order_index > turn.order_index || (target.turn.order_index === turn.order_index && target.idx >= turnIdx)) push('error', 'turn_requires_not_earlier', `Step "${turn.title}" requires later step "${target.turn.title}".`, { turn_id: turn.id }, say('requires_later', { step: turn.title, later: target.turn.title }));
         reqAdj.get(turn.id)?.push(req);
       }
     }
@@ -686,28 +1001,43 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
     const p = n.kind.Agent.agent_id != null ? agentMap.get(n.kind.Agent.agent_id) : undefined;
     return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
   };
-  const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
   // Then where a step marked before or after the card rounds stands (twin of `mixed_flow::mixed_step_problems`).
-  for (const f of stepProblems(graph, off)) keep(f);
+  for (const f of stepProblems(graph, idx)) keep(f);
   const mixed = mixedStepFindings(turns);
   mixedStepProblems(turns).forEach((d, i) => { const finding = mixed[i]; keep({ diagnostic: d, words: finding === undefined ? null : { kind: 'mixed_step', finding } }); });
-  for (const f of contextProblems(graph, agentMap, off)) keep(f);
+  for (const f of contextProblems(graph, agentMap, off, idx)) keep(f);
   // The node problems come first, then those of the flow's interface (as `subflowNodeProblems` lists them).
-  const nodeFound = subflowNodeFindings(graph, agentMap, off);
   const iface = graph.ui_meta?.interface;
-  const ifaceFound = iface != null ? flowInterfaceFindings(iface, nodeContracts(graph, agentMap, off)) : [];
-  subflowNodeProblems(graph, agentMap, off).forEach((d, i) => {
-    const node = nodeFound[i];
-    const own = ifaceFound[i - nodeFound.length];
-    keep({ diagnostic: d, words: node !== undefined ? { kind: 'subflow_node', finding: node } : own !== undefined ? { kind: 'flow_interface', finding: own } : null });
-  });
+  if (idx.hasEnabledSubFlow) {
+    for (const node of subflowNodeFindings(graph, agentMap, off)) {
+      keep({
+        diagnostic: {
+          severity: 'error',
+          code: node.code,
+          message: subflowNodeFindingText(node),
+          node_id: node.node_id,
+          ...(node.turn_id !== null ? { turn_id: node.turn_id } : {}),
+        },
+        words: { kind: 'subflow_node', finding: node },
+      });
+    }
+  }
+  if (iface != null) {
+    const ifaceFound = flowInterfaceFindings(iface, idx.contracts);
+    validateFlowInterface(iface, idx.contracts).forEach((d, i) => {
+      const own = ifaceFound[i];
+      keep({
+        diagnostic: { severity: 'error', code: d.code, message: d.message },
+        words: own !== undefined ? { kind: 'flow_interface', finding: own } : null,
+      });
+    });
+  }
   // How the flow repeats (twin of the engine's `repeat_problems` and `break_rule_problems`).
   const repeat = graph.ui_meta?.repeat;
   if (repeat != null) {
     for (const p of repeatProblems(repeat, flowHasCardSteps(turns))) push('error', p.code, repeatProblemText(p), {}, { kind: 'repeat', problem: p });
-    const contracts = nodeContracts(graph, agentMap, off);
-    const ruleFindings = breakRuleFindings(repeat.rules ?? [], contracts);
-    breakRuleProblems(repeat.rules ?? [], contracts).forEach((d, i) => {
+    const ruleFindings = breakRuleFindings(repeat.rules ?? [], idx.contracts);
+    breakRuleProblems(repeat.rules ?? [], idx.contracts).forEach((d, i) => {
       const finding = ruleFindings[i];
       keep({ diagnostic: d, words: finding === undefined ? null : { kind: 'break_rule', finding } });
     });
@@ -715,29 +1045,66 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
   for (const turn of turns) {
     // A step with no enabled agent is one of the step problems above, declared output or not.
     if (turn.output_kind == null || turn.output_kind === 'Any') continue;
-    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind || 'SubFlow' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
-    if (active.length > 0 && !active.some((n) => { const k = nodeKindForTurn(n, turn.id); return k === 'Any' || k === turn.output_kind; })) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id }, say('incompatible_output', { step: turn.title, kind: turn.output_kind }));
+    const stepNodes = idx.stepMemberNodes.get(turn.id) ?? [];
+    let hasActive = false;
+    let hasCompatible = false;
+    for (const n of stepNodes) {
+      if (!('Agent' in n.kind || 'Harness' in n.kind || 'SubFlow' in n.kind) || off(n)) continue;
+      hasActive = true;
+      const k = nodeKindForTurn(n, turn.id);
+      if (k === 'Any' || k === turn.output_kind) {
+        hasCompatible = true;
+        break;
+      }
+    }
+    if (hasActive && !hasCompatible) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id }, say('incompatible_output', { step: turn.title, kind: turn.output_kind }));
   }
 
-  const loopMembers = (ln: FlowNode): NodeId[] => [...new Set([...(ln.ui_meta?.loop_member_ids ?? []), ...graph.nodes.filter((n) => n.ui_meta?.parent_loop_id === ln.id).map((n) => n.id)].filter((id) => id !== ln.id))];
-  const produces = (n: FlowNode, target: OutputKind, seen = new Set<NodeId>()): boolean => {
-    if (seen.has(n.id)) return false;
-    seen.add(n.id);
+  // Per-run memoized `produces` & `edgeDeliversAsset` eliminate repeated DFS walks across N nodes and E edges.
+  const producesCache = new Map<string, boolean>();
+  const produces = (n: FlowNode, target: OutputKind, seen?: Set<NodeId>): boolean => {
+    const cacheKey = `${n.id}\0${target}`;
+    const cached = producesCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const isTopLevel = seen === undefined;
+    const activeSeen = seen ?? new Set<NodeId>();
+    if (activeSeen.has(n.id)) return false;
+    activeSeen.add(n.id);
     const tk = n.ui_meta?.turn_id != null ? turnMap.get(n.ui_meta.turn_id)?.turn.output_kind : undefined;
+    let result: boolean;
     if ('Agent' in n.kind) {
       const ro = n.kind.Agent.required_output;
-      if (ro === target || (n.ui_meta?.turn_tasks?.some((t) => t.output_kind === target) ?? false)) return true;
-      if (ro != null && ro !== 'Any') return false;
-      const pk = n.kind.Agent.agent_id != null ? agentMap.get(n.kind.Agent.agent_id)?.output_contract : undefined;
-      const ok = pk !== undefined ? CONTRACT_KIND[pk.kind] : undefined;
-      return ok === target || ((ok === undefined || ok === 'Any') && tk === target);
+      if (ro === target || (n.ui_meta?.turn_tasks?.some((t) => t.output_kind === target) ?? false)) result = true;
+      else if (ro != null && ro !== 'Any') result = false;
+      else {
+        const pk = n.kind.Agent.agent_id != null ? agentMap.get(n.kind.Agent.agent_id)?.output_contract : undefined;
+        const ok = pk !== undefined ? CONTRACT_KIND[pk.kind] : undefined;
+        result = ok === target || ((ok === undefined || ok === 'Any') && tk === target);
+      }
+    } else if ('LoopController' in n.kind) {
+      result = tk === target || idx.getLoopMembers(n).some((id) => {
+        const m = nodeMap.get(id);
+        return m !== undefined && produces(m, target, activeSeen);
+      });
+    } else if ('Router' in n.kind) {
+      result = tk === target || (idx.incomingForwardNonConvByNode.get(n.id) ?? []).some((e) => {
+        const s = nodeMap.get(e.source_node);
+        return s !== undefined && produces(s, target, activeSeen);
+      });
+    } else if ('SubFlow' in n.kind) {
+      result = n.kind.SubFlow.output_kind === target || (n.kind.SubFlow.output_kind === 'Any' && tk === target);
+    } else if ('Code' in n.kind) {
+      result = n.kind.Code.output_kind === target || (n.ui_meta?.turn_tasks?.some((t) => t.output_kind === target) ?? false) || (n.kind.Code.output_kind === 'Any' && tk === target);
+    } else {
+      result = 'Harness' in n.kind && tk === target;
     }
-    if ('LoopController' in n.kind) return tk === target || loopMembers(n).some((id) => ((m) => m !== undefined && produces(m, target, seen))(nodeMap.get(id)));
-    if ('Router' in n.kind) return tk === target || graph.edges.some((e) => e.target_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation' && ((s) => s !== undefined && produces(s, target, seen))(nodeMap.get(e.source_node)));
-    if ('SubFlow' in n.kind) return n.kind.SubFlow.output_kind === target || (n.kind.SubFlow.output_kind === 'Any' && tk === target);
-    if ('Code' in n.kind) return n.kind.Code.output_kind === target || (n.ui_meta?.turn_tasks?.some((t) => t.output_kind === target) ?? false) || (n.kind.Code.output_kind === 'Any' && tk === target);
-    return 'Harness' in n.kind && tk === target;
+    activeSeen.delete(n.id);
+    if (result || isTopLevel || (!('LoopController' in n.kind) && !('Router' in n.kind))) {
+      producesCache.set(cacheKey, result);
+    }
+    return result;
   };
+
   for (const e of graph.edges) {
     const src = nodeMap.get(e.source_node);
     const dt = src?.outputs.find((p) => p.id === e.source_port)?.data_type;
@@ -745,14 +1112,34 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
     if (e.fan_out === true && !((dt === undefined || dt === 'Json' || dt === 'Any') && src !== undefined && produces(src, 'Cards'))) push('error', 'invalid_fan_out_source', `Fan-out edge "${e.id}" requires a Cards source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t }, say('fan_out', { edge: e.id }));
     if (e.when != null && hasVerdict(e.when) && !((dt === undefined || dt === 'Json' || dt === 'Text' || dt === 'Any') && src !== undefined && produces(src, 'Verdict'))) push('error', 'invalid_verdict_source', `Verdict condition on edge "${e.id}" requires a Verdict source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t }, say('verdict_edge', { edge: e.id }));
   }
+
   // A condition inside a loop needs no default: what it holds back ends the round.
-  const loops = graph.nodes.filter((n) => 'LoopController' in n.kind).map((n) => new Set(loopMembers(n)));
-  const inLoop = (e: FlowEdge): boolean => loops.some((m) => m.has(e.source_node) && m.has(e.target_node));
+  const loopsByMember = new Map<NodeId, Set<NodeId>[]>();
+  for (const n of graph.nodes) {
+    if (!('LoopController' in n.kind)) continue;
+    const memberSet = new Set<NodeId>(idx.getLoopMembers(n));
+    for (const mid of memberSet) pushMapArray(loopsByMember, mid, memberSet);
+  }
+  const inLoop = (e: FlowEdge): boolean => {
+    const candidateLoops = loopsByMember.get(e.source_node);
+    return candidateLoops !== undefined && candidateLoops.some((m) => m.has(e.target_node));
+  };
+
   for (const n of graph.nodes) {
     const t = n.ui_meta?.turn_id ?? null;
-    const fwd = graph.edges.filter((e) => e.source_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation');
-    const conds = fwd.map((e) => e.when?.trim() ?? '').filter(Boolean);
-    if (fwd.some((e) => (e.when?.trim() ?? '') !== '' && !inLoop(e)) && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t }, say('branches', { label: n.label || n.id }));
+    const fwd = idx.outgoingForwardNonConvByNode.get(n.id) ?? [];
+    const conds: string[] = [];
+    let hasNonLoopCond = false;
+    let hasDefault = false;
+    for (const e of fwd) {
+      const trimmedWhen = e.when?.trim() ?? '';
+      if (trimmedWhen !== '') {
+        conds.push(trimmedWhen);
+        if (!hasNonLoopCond && !inLoop(e)) hasNonLoopCond = true;
+      }
+      if (e.is_default === true) hasDefault = true;
+    }
+    if (hasNonLoopCond && !hasDefault && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t }, say('branches', { label: n.label || n.id }));
     if ('Router' in n.kind) {
       const routes = n.kind.Router.routes ?? [];
       const whens = routes.map((r) => r.when?.trim() ?? '').filter(Boolean);
@@ -764,7 +1151,7 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
     if (!('LoopController' in n.kind)) continue;
     if (n.kind.LoopController.policy.max_iterations > MAX_LOOP_ITERS) push('warning', 'loop_max_iterations_high', `Loop "${n.label || n.id}" max_iterations (${String(n.kind.LoopController.policy.max_iterations)}) exceeds ${String(MAX_LOOP_ITERS)}.`, { node_id: n.id, loop_id: n.id, turn_id: t }, say('loop_iters', { label: n.label || n.id, n: n.kind.LoopController.policy.max_iterations, max: MAX_LOOP_ITERS }));
     const mTurns = new Set<StepId>();
-    for (const mid of loopMembers(n)) {
+    for (const mid of idx.getLoopMembers(n)) {
       const m = nodeMap.get(mid);
       if (m === undefined) continue;
       const mt = m.ui_meta?.turn_id ?? null;
@@ -783,59 +1170,115 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
     if (isCatalogMap(src)) return src.get(id);
     return src[id];
   };
-  const edgeDeliversAsset = (e: FlowEdge, seen = new Set<NodeId>()): boolean => {
-    if (e.kind !== 'Forward' || e.interaction === 'Conversation') return false;
+
+  const edgeDeliversAssetCache = new Map<FlowEdge, boolean>();
+  const edgeDeliversAsset = (e: FlowEdge, seen?: Set<NodeId>): boolean => {
+    const cached = edgeDeliversAssetCache.get(e);
+    if (cached !== undefined) return cached;
+    if (e.kind !== 'Forward' || e.interaction === 'Conversation') {
+      edgeDeliversAssetCache.set(e, false);
+      return false;
+    }
     const src = nodeMap.get(e.source_node);
-    if (src === undefined || off(src)) return false;
+    if (src === undefined || off(src)) {
+      edgeDeliversAssetCache.set(e, false);
+      return false;
+    }
     const dst = nodeMap.get(e.target_node);
     if (
       src.outputs.some((p) => p.id === e.source_port && p.data_type === 'Asset') ||
       (dst?.inputs.some((p) => p.id === e.target_port && p.data_type === 'Asset') ?? false)
-    ) return true;
-    if (seen.has(src.id)) return false;
-    seen.add(src.id);
-    if ('Input' in src.kind) return typeof src.kind.Input.value === 'object' && 'Asset' in src.kind.Input.value;
-    if ('LoopController' in src.kind) {
+    ) {
+      edgeDeliversAssetCache.set(e, true);
+      return true;
+    }
+    const isTopLevel = seen === undefined;
+    const activeSeen = seen ?? new Set<NodeId>();
+    if (activeSeen.has(src.id)) return false;
+    activeSeen.add(src.id);
+    let result: boolean;
+    if ('Input' in src.kind) {
+      result = typeof src.kind.Input.value === 'object' && 'Asset' in src.kind.Input.value;
+    } else if ('LoopController' in src.kind) {
       if (e.source_port === CANONICAL_PORTS.LOOP_CONTINUE) {
-        return graph.edges.some((inc) => inc.target_node === src.id && edgeDeliversAsset(inc, seen));
+        result = (idx.incomingForwardNonConvByNode.get(src.id) ?? []).some((inc) => edgeDeliversAsset(inc, activeSeen));
+      } else {
+        result = produces(src, 'Asset');
       }
-      return produces(src, 'Asset');
+    } else if ('Router' in src.kind) {
+      result = produces(src, 'Asset') || (idx.incomingForwardNonConvByNode.get(src.id) ?? []).some((inc) => edgeDeliversAsset(inc, activeSeen));
+    } else {
+      result = produces(src, 'Asset');
     }
-    if ('Router' in src.kind) {
-      return produces(src, 'Asset') || graph.edges.some((inc) => inc.target_node === src.id && edgeDeliversAsset(inc, seen));
+    activeSeen.delete(src.id);
+    if (result || isTopLevel || (!('LoopController' in src.kind) && !('Router' in src.kind))) {
+      edgeDeliversAssetCache.set(e, result);
     }
-    return produces(src, 'Asset');
+    return result;
   };
+
   const inTurnActive = (m: FlowNode, sid: StepId): boolean =>
     ('Agent' in m.kind || 'Code' in m.kind || 'Harness' in m.kind) && !off(m) && nodeInStep(m, sid);
+
+  const stepProducesAssetCache = new Map<StepId, boolean>();
   const stepProducesAsset = (sid: StepId): boolean => {
+    const cached = stepProducesAssetCache.get(sid);
+    if (cached !== undefined) return cached;
     const step = turnMap.get(sid)?.turn;
-    if (step === undefined) return false;
-    if (step.output_kind === 'Asset') return true;
-    if (step.output_kind != null && step.output_kind !== 'Any') return false;
-    return graph.nodes.some((m) => inTurnActive(m, sid) && produces(m, 'Asset'));
+    let result = false;
+    if (step !== undefined) {
+      if (step.output_kind === 'Asset') result = true;
+      else if (step.output_kind == null || step.output_kind === 'Any') {
+        result = (idx.stepMemberNodes.get(sid) ?? []).some((m) => inTurnActive(m, sid) && produces(m, 'Asset'));
+      }
+    }
+    stepProducesAssetCache.set(sid, result);
+    return result;
   };
+
+  const stepReceivesAssetCache = new Map<StepId, boolean>();
   const stepReceivesAssetOutput = (sid: StepId): boolean => {
+    const cached = stepReceivesAssetCache.get(sid);
+    if (cached !== undefined) return cached;
     const step = turnMap.get(sid)?.turn;
-    if (step === undefined) return false;
-    if (step.requires?.some(stepProducesAsset) === true) return true;
-    return step.prerequisite_outputs?.some((name) =>
-      turns.some((u) => u.order_index < step.order_index && u.output_name === name && stepProducesAsset(u.id)),
-    ) === true;
+    let result = false;
+    if (step !== undefined) {
+      if (step.requires?.some(stepProducesAsset) === true) {
+        result = true;
+      } else if (step.prerequisite_outputs != null && step.prerequisite_outputs.length > 0) {
+        result = step.prerequisite_outputs.some((name) =>
+          (idx.turnsByOutputName.get(name) ?? []).some((u) => u.order_index < step.order_index && stepProducesAsset(u.id)),
+        );
+      }
+    }
+    stepReceivesAssetCache.set(sid, result);
+    return result;
   };
+
   const nodeReceivesAsset = (n: FlowNode): boolean => {
-    if (graph.edges.some((e) => e.target_node === n.id && e.source_node !== n.id && edgeDeliversAsset(e))) return true;
+    if ((idx.incomingForwardNonConvByNode.get(n.id) ?? []).some((e) => e.source_node !== n.id && edgeDeliversAsset(e))) return true;
     const refs = [...(n.ui_meta?.turn_id != null ? [n.ui_meta.turn_id] : []), ...(n.ui_meta?.turn_tasks?.map((x) => x.turn_id) ?? [])];
     return refs.some(stepReceivesAssetOutput);
   };
+
+  const stepIsAssetFedCache = new Map<StepId, boolean>();
   const stepIsAssetFed = (sid: StepId): boolean => {
-    if (stepReceivesAssetOutput(sid) || turnMap.get(sid)?.turn.output_kind === 'Asset') return true;
-    if (graph.nodes.some((m) => inTurnActive(m, sid) && produces(m, 'Asset'))) return true;
-    return graph.edges.some((e) => {
-      const dst = nodeMap.get(e.target_node);
-      return dst !== undefined && !off(dst) && nodeInStep(dst, sid) && edgeDeliversAsset(e);
-    });
+    const cached = stepIsAssetFedCache.get(sid);
+    if (cached !== undefined) return cached;
+    let result = stepReceivesAssetOutput(sid) || turnMap.get(sid)?.turn.output_kind === 'Asset';
+    if (!result) {
+      result = (idx.stepMemberNodes.get(sid) ?? []).some((m) => inTurnActive(m, sid) && produces(m, 'Asset'));
+    }
+    if (!result) {
+      result = (idx.incomingForwardNonConvByStep.get(sid) ?? []).some((e) => {
+        const dst = nodeMap.get(e.target_node);
+        return dst !== undefined && !off(dst) && nodeInStep(dst, sid) && edgeDeliversAsset(e);
+      });
+    }
+    stepIsAssetFedCache.set(sid, result);
+    return result;
   };
+
   const isSelfReviewingAssetWorker = (profile: AgentProfile): boolean => {
     if (profile.runtime.runtime_kind !== 'cli_harness' || profile.runtime.asset_worker == null) return false;
     const aw = profile.runtime.asset_worker;
@@ -849,13 +1292,13 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
   const enabledAgents: FlowNode[] = [];
   const byName = new Map<string, Array<{ readonly node: FlowNode; readonly agentId: AgentId | null }>>();
   for (const n of graph.nodes) {
-    if (!('Agent' in n.kind) || isDisabled(n, context.disabledNodes)) continue;
+    if (!('Agent' in n.kind) || off(n)) continue;
     enabledAgents.push(n);
     const aid = n.kind.Agent.agent_id?.trim() ? n.kind.Agent.agent_id : null;
     const t = n.ui_meta?.turn_id ?? null;
     const p = aid !== null ? agentMap.get(aid) : undefined;
     const key = (p?.name.trim() || n.label.trim()).toLowerCase();
-    if (key.length > 0) byName.set(key, [...(byName.get(key) ?? []), { node: n, agentId: aid }]);
+    if (key.length > 0) pushMapArray(byName, key, { node: n, agentId: aid });
     if (aid === null) push('error', 'agent_not_chosen', `Choose an agent for "${n.label || n.id}".`, { node_id: n.id, turn_id: t }, say('agent_not_chosen', { label: n.label || n.id }));
     else if (context.agents !== undefined && p === undefined) push('error', 'unknown_agent', `Agent "${aid}" does not exist.`, { node_id: n.id, turn_id: t }, say('unknown_agent', { agent: aid }));
     else if (p !== undefined) {
@@ -899,7 +1342,7 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
     let ok = true;
     for (const ep of [talk.from, talk.to]) {
       const end = nodeMap.get(ep);
-      const n = end !== undefined && !isDisabled(end, context.disabledNodes) ? end : undefined;
+      const n = end !== undefined && !off(end) ? end : undefined;
       if (n !== undefined && 'Agent' in n.kind) continue;
       ok = false;
       const at = { edge_id: talk.id, node_id: ep, turn_id: talk.turn };
@@ -911,5 +1354,10 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
   if (enabledAgents.length >= 2 && (talks.length > 0 || turns.some((t) => (t.conversation_turns ?? 0) > 0))) {
     for (const n of enabledAgents) if (!talkPeers.has(n.id) && !(n.ui_meta?.consult_agent_names?.some((s) => s.trim().length > 0) ?? false)) push('warning', 'isolated_agent_no_talk_lines', `${n.label || n.id} has no talk lines.`, { node_id: n.id, turn_id: n.ui_meta?.turn_id ?? null }, say('isolated', { label: n.label || n.id }));
   }
-  return { errors, warnings };
+  return { baseErrors, findings: { errors, warnings } };
+}
+
+/** `validateFlowDiagnostics` with what each diagnostic says as data (`ValidationWords`), for the canvas. */
+export function validateFlowFindings(graph: FlowGraph, context: SemanticValidationContext = {}): ValidateFlowFindings {
+  return validateFlowAll(graph, context).findings;
 }

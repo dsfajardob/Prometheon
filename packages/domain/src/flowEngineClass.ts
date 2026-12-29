@@ -356,6 +356,13 @@ function ceilLayoutGrid(value: number): number {
   return Math.ceil(value / LAYOUT_GRID_PX) * LAYOUT_GRID_PX;
 }
 
+interface NodeCardBox {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+
 export function hasNodeCardOverlap(graph: FlowGraph): boolean {
   const loopGroups = detectLoopExecutionGroups(graph.nodes, graph.edges);
   const nonEmptyLoopIds = new Set<NodeId>();
@@ -365,38 +372,50 @@ export function hasNodeCardOverlap(graph: FlowGraph): boolean {
     }
   }
 
-  const checkNodes = graph.nodes.filter(
-    (node) => !nonEmptyLoopIds.has(node.id),
-  );
+  const boxes: NodeCardBox[] = [];
+  for (const node of graph.nodes) {
+    if (nonEmptyLoopIds.has(node.id)) {
+      continue;
+    }
+    const dims = getNodeCardDimensions(node);
+    const x1 = node.position.x;
+    const y1 = node.position.y;
+    boxes.push({
+      x1,
+      y1,
+      x2: x1 + dims.width,
+      y2: y1 + dims.height,
+    });
+  }
 
-  for (let i = 0; i < checkNodes.length; i += 1) {
-    const a = checkNodes[i];
+  if (boxes.length < 2) {
+    return false;
+  }
+
+  // Sweep-line sorted by left edge `x1`: once `b.x1 >= a.x2 - tol`, no later box can overlap `a` on X.
+  boxes.sort((a, b) => a.x1 - b.x1);
+
+  for (let i = 0; i < boxes.length; i += 1) {
+    const a = boxes[i];
     if (a === undefined) {
       continue;
     }
-    const dimsA = getNodeCardDimensions(a);
-    const ax1 = a.position.x;
-    const ay1 = a.position.y;
-    const ax2 = ax1 + dimsA.width;
-    const ay2 = ay1 + dimsA.height;
+    const xStop = a.x2 - CARD_OVERLAP_TOLERANCE_PX;
 
-    for (let j = i + 1; j < checkNodes.length; j += 1) {
-      const b = checkNodes[j];
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const b = boxes[j];
       if (b === undefined) {
         continue;
       }
-      const dimsB = getNodeCardDimensions(b);
-      const bx1 = b.position.x;
-      const by1 = b.position.y;
-      const bx2 = bx1 + dimsB.width;
-      const by2 = by1 + dimsB.height;
-
-      const overlapX = Math.min(ax2, bx2) - Math.max(ax1, bx1);
-      const overlapY = Math.min(ay2, by2) - Math.max(ay1, by1);
-      if (
-        overlapX > CARD_OVERLAP_TOLERANCE_PX &&
-        overlapY > CARD_OVERLAP_TOLERANCE_PX
-      ) {
+      if (b.x1 >= xStop) {
+        break;
+      }
+      const overlapX = Math.min(a.x2, b.x2) - b.x1;
+      if (overlapX <= CARD_OVERLAP_TOLERANCE_PX) {
+        continue;
+      }
+      const overlapY = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+      if (overlapY > CARD_OVERLAP_TOLERANCE_PX) {
         return true;
       }
     }
@@ -1416,6 +1435,111 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
   };
 }
 
+function buildCrossTurnConsultLabelsByTurnId(
+  edges: readonly FlowEdge[],
+  nodeMap: ReadonlyMap<NodeId, FlowNode>,
+  loopParentByMemberId: ReadonlyMap<NodeId, LoopExecutionGroup>,
+): ReadonlyMap<string, readonly string[]> {
+  const byTurnId = new Map<string, string[]>();
+  const pushForTurn = (turnId: string, label: string): void => {
+    const trimmed = label.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const bucket = byTurnId.get(turnId);
+    if (bucket !== undefined) {
+      bucket.push(trimmed);
+    } else {
+      byTurnId.set(turnId, [trimmed]);
+    }
+  };
+
+  for (const edge of edges) {
+    if (edge.kind !== 'Forward' || edge.interaction !== 'Conversation') {
+      continue;
+    }
+    const sourceNode = nodeMap.get(edge.source_node);
+    const targetNode = nodeMap.get(edge.target_node);
+    if (sourceNode === undefined || targetNode === undefined) {
+      continue;
+    }
+    const sourceTurnId = resolveEffectiveNodeTurnId(
+      sourceNode,
+      loopParentByMemberId,
+      nodeMap,
+    );
+    const targetTurnId = resolveEffectiveNodeTurnId(
+      targetNode,
+      loopParentByMemberId,
+      nodeMap,
+    );
+    if (
+      sourceTurnId !== null &&
+      targetTurnId !== null &&
+      sourceTurnId !== targetTurnId
+    ) {
+      pushForTurn(sourceTurnId, resolveConsultPartnerLabel(targetNode));
+      pushForTurn(targetTurnId, resolveConsultPartnerLabel(sourceNode));
+    }
+  }
+  return byTurnId;
+}
+
+function collectTurnConsultAgentNamesFromIndex(
+  turnId: string,
+  memberNodes: readonly FlowNode[],
+  crossTurnLabelsByTurnId: ReadonlyMap<string, readonly string[]>,
+): readonly string[] {
+  const consultAgentNames: string[] = [];
+  const seen = new Set<string>();
+
+  const pushConsultName = (raw: string): void => {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      consultAgentNames.push(trimmed);
+    }
+  };
+
+  for (const node of memberNodes) {
+    const nodeConsults = node.ui_meta?.consult_agent_names ?? [];
+    for (const agentName of nodeConsults) {
+      pushConsultName(agentName);
+    }
+  }
+
+  for (const label of crossTurnLabelsByTurnId.get(turnId) ?? []) {
+    pushConsultName(label);
+  }
+
+  return consultAgentNames;
+}
+
+interface OccupiedTurnBox {
+  readonly x: number;
+  readonly y: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+const OCCUPIED_Y_BAND_PX = 256;
+
+function addOccupiedBoxToBands(
+  bands: Map<number, OccupiedTurnBox[]>,
+  box: OccupiedTurnBox,
+): void {
+  const startBand = Math.floor(box.y / OCCUPIED_Y_BAND_PX);
+  const endBand = Math.floor(box.bottom / OCCUPIED_Y_BAND_PX);
+  for (let band = startBand; band <= endBand; band += 1) {
+    const list = bands.get(band);
+    if (list !== undefined) {
+      list.push(box);
+    } else {
+      bands.set(band, [box]);
+    }
+  }
+}
+
 function computeTurnGroupContainersInternal(
   graph: FlowGraph,
 ): readonly TurnContainerLayout[] {
@@ -1428,9 +1552,38 @@ function computeTurnGroupContainersInternal(
   const loopGroupByControllerId = new Map<NodeId, LoopExecutionGroup>(
     loopGroups.map((group) => [group.loopNodeId, group] as const),
   );
-  const nodeMap = new Map<NodeId, FlowNode>(
-    graph.nodes.map((node) => [node.id, node] as const),
-  );
+  const nodeMap = new Map<NodeId, FlowNode>();
+  const nodesByTurnId = new Map<string, FlowNode[]>();
+  let initialEmptyTurnX = EMPTY_TURN_DEFAULT_X;
+
+  for (const node of graph.nodes) {
+    nodeMap.set(node.id, node);
+    const turnId = node.ui_meta?.turn_id ?? null;
+    if (turnId !== null && turnId.length > 0) {
+      const bucket = nodesByTurnId.get(turnId);
+      if (bucket !== undefined) {
+        bucket.push(node);
+      } else {
+        nodesByTurnId.set(turnId, [node]);
+      }
+    }
+    if (turnId === null || turnId.trim().length === 0) {
+      if ('Start' in node.kind) {
+        const dims = getNodeCardDimensions(node);
+        initialEmptyTurnX = Math.max(
+          initialEmptyTurnX,
+          node.position.x + dims.width + LAYOUT_ENDPOINT_GAP_X,
+        );
+      } else if ('Input' in node.kind) {
+        const dims = getNodeCardDimensions(node);
+        initialEmptyTurnX = Math.max(
+          initialEmptyTurnX,
+          node.position.x + dims.width + INTER_BLOCK_GAP_X,
+        );
+      }
+    }
+  }
+
   const loopParentByMemberId = new Map<NodeId, LoopExecutionGroup>();
   for (const group of loopGroups) {
     if (group.memberNodeIds.length === 0) {
@@ -1441,10 +1594,18 @@ function computeTurnGroupContainersInternal(
     }
   }
 
+  const crossTurnConsultLabelsByTurnId = buildCrossTurnConsultLabelsByTurnId(
+    graph.edges,
+    nodeMap,
+    loopParentByMemberId,
+  );
+
   const sortedTurns = [...turns].sort(
     (a, b) => a.order_index - b.order_index,
   );
   const slots: (TurnContainerLayout | null)[] = sortedTurns.map(() => null);
+  let firstLayout: TurnContainerLayout | null = null;
+  let hasEmptyTurn = false;
 
   for (let index = 0; index < sortedTurns.length; index += 1) {
     const turn = sortedTurns[index];
@@ -1452,10 +1613,9 @@ function computeTurnGroupContainersInternal(
       continue;
     }
 
-    const memberNodes = graph.nodes.filter(
-      (node) => node.ui_meta?.turn_id === turn.id,
-    );
-    if (memberNodes.length === 0) {
+    const memberNodes = nodesByTurnId.get(turn.id);
+    if (memberNodes === undefined || memberNodes.length === 0) {
+      hasEmptyTurn = true;
       continue;
     }
 
@@ -1518,12 +1678,10 @@ function computeTurnGroupContainersInternal(
       }
     }
 
-    const consultAgentNames = collectTurnConsultAgentNames(
+    const consultAgentNames = collectTurnConsultAgentNamesFromIndex(
       turn.id,
       memberNodes,
-      graph.edges,
-      nodeMap,
-      loopParentByMemberId,
+      crossTurnConsultLabelsByTurnId,
     );
 
     const footerHeight =
@@ -1537,7 +1695,7 @@ function computeTurnGroupContainersInternal(
       TURN_GROUP_PAD_BOTTOM +
       footerHeight;
 
-    slots[index] = {
+    const layout: TurnContainerLayout = {
       turn: { ...turn },
       tone,
       x: minX - TURN_GROUP_PAD_X,
@@ -1547,106 +1705,125 @@ function computeTurnGroupContainersInternal(
       memberNodeIds: memberNodes.map((node) => node.id),
       consultAgentNames,
     };
-  }
-
-  let initialEmptyTurnX = EMPTY_TURN_DEFAULT_X;
-  for (const node of graph.nodes) {
-    const turnId = node.ui_meta?.turn_id ?? null;
-    if (turnId !== null && turnId.trim().length > 0) {
-      continue;
-    }
-    if ('Start' in node.kind) {
-      const dims = getNodeCardDimensions(node);
-      initialEmptyTurnX = Math.max(
-        initialEmptyTurnX,
-        node.position.x + dims.width + LAYOUT_ENDPOINT_GAP_X,
-      );
-    } else if ('Input' in node.kind) {
-      const dims = getNodeCardDimensions(node);
-      initialEmptyTurnX = Math.max(
-        initialEmptyTurnX,
-        node.position.x + dims.width + INTER_BLOCK_GAP_X,
-      );
+    slots[index] = layout;
+    if (firstLayout === null) {
+      firstLayout = layout;
     }
   }
 
-  for (let index = 0; index < sortedTurns.length; index += 1) {
-    if (slots[index] !== null) {
-      continue;
-    }
-    const turn = sortedTurns[index];
-    if (turn === undefined) {
-      continue;
-    }
-
-    const firstLayout = slots.find(
-      (slot): slot is TurnContainerLayout => slot !== null,
-    );
-    const prevLayout = index > 0 ? (slots[index - 1] ?? undefined) : undefined;
-    const rowStartX = firstLayout?.x ?? initialEmptyTurnX;
-
-    let preferredX =
-      prevLayout !== undefined
-        ? prevLayout.x + prevLayout.width + EMPTY_TURN_GAP_X
-        : initialEmptyTurnX;
-    let preferredY =
-      prevLayout !== undefined ? prevLayout.y : EMPTY_TURN_DEFAULT_Y;
-
-    if (
-      prevLayout !== undefined &&
-      preferredX + EMPTY_TURN_WIDTH > MAX_PIPELINE_ROW_WIDTH
-    ) {
-      let maxSameRowBottom = prevLayout.y + prevLayout.height;
-      for (const slot of slots) {
-        if (
-          slot !== null &&
-          Math.abs(slot.y - prevLayout.y) < EMPTY_TURN_HEIGHT &&
-          slot.y + slot.height > maxSameRowBottom
-        ) {
-          maxSameRowBottom = slot.y + slot.height;
-        }
+  if (hasEmptyTurn) {
+    // Index occupied turn boxes into vertical bands so empty-turn placement inspects only
+    // vertically neighboring boxes rather than re-filtering and re-sorting all slots O(T^2 log T).
+    const occupiedBands = new Map<number, OccupiedTurnBox[]>();
+    const rowYBands = new Map<number, OccupiedTurnBox[]>();
+    const registerOccupied = (layout: TurnContainerLayout): void => {
+      const box: OccupiedTurnBox = {
+        x: layout.x,
+        y: layout.y,
+        right: layout.x + layout.width,
+        bottom: layout.y + layout.height,
+      };
+      addOccupiedBoxToBands(occupiedBands, box);
+      const yBand = Math.floor(box.y / EMPTY_TURN_HEIGHT);
+      const bucket = rowYBands.get(yBand);
+      if (bucket !== undefined) {
+        bucket.push(box);
+      } else {
+        rowYBands.set(yBand, [box]);
       }
-      preferredX = rowStartX;
-      preferredY = maxSameRowBottom + INTER_ROW_CORRIDOR_Y;
+    };
+
+    for (const slot of slots) {
+      if (slot !== null) {
+        registerOccupied(slot);
+      }
     }
 
-    const occupied = slots
-      .filter((slot): slot is TurnContainerLayout => slot !== null)
-      .map((slot) => ({
-        x: slot.x,
-        y: slot.y,
-        right: slot.x + slot.width,
-        bottom: slot.y + slot.height,
-      }))
-      .sort((a, b) => a.x - b.x);
-
-    let candidateX = preferredX;
-    for (const box of occupied) {
-      const overlapsY =
-        preferredY - EMPTY_TURN_MIN_CLEARANCE_X < box.bottom &&
-        preferredY + EMPTY_TURN_HEIGHT + EMPTY_TURN_MIN_CLEARANCE_X > box.y;
-      if (!overlapsY) {
+    for (let index = 0; index < sortedTurns.length; index += 1) {
+      if (slots[index] !== null) {
         continue;
       }
-      if (
-        candidateX - EMPTY_TURN_MIN_CLEARANCE_X < box.right &&
-        candidateX + EMPTY_TURN_WIDTH + EMPTY_TURN_MIN_CLEARANCE_X > box.x
-      ) {
-        candidateX = Math.max(candidateX, box.right + EMPTY_TURN_GAP_X);
+      const turn = sortedTurns[index];
+      if (turn === undefined) {
+        continue;
       }
-    }
 
-    const tone = getTurnContainerTone(index);
-    slots[index] = {
-      turn: { ...turn },
-      tone,
-      x: candidateX,
-      y: preferredY,
-      width: EMPTY_TURN_WIDTH,
-      height: EMPTY_TURN_HEIGHT,
-      memberNodeIds: [],
-      consultAgentNames: [],
-    };
+      const prevLayout = index > 0 ? (slots[index - 1] ?? undefined) : undefined;
+      const rowStartX = firstLayout?.x ?? initialEmptyTurnX;
+
+      let preferredX =
+        prevLayout !== undefined
+          ? prevLayout.x + prevLayout.width + EMPTY_TURN_GAP_X
+          : initialEmptyTurnX;
+      let preferredY =
+        prevLayout !== undefined ? prevLayout.y : EMPTY_TURN_DEFAULT_Y;
+
+      if (
+        prevLayout !== undefined &&
+        preferredX + EMPTY_TURN_WIDTH > MAX_PIPELINE_ROW_WIDTH
+      ) {
+        let maxSameRowBottom = prevLayout.y + prevLayout.height;
+        const centerBand = Math.floor(prevLayout.y / EMPTY_TURN_HEIGHT);
+        for (let b = centerBand - 1; b <= centerBand + 1; b += 1) {
+          for (const box of rowYBands.get(b) ?? []) {
+            if (
+              Math.abs(box.y - prevLayout.y) < EMPTY_TURN_HEIGHT &&
+              box.bottom > maxSameRowBottom
+            ) {
+              maxSameRowBottom = box.bottom;
+            }
+          }
+        }
+        preferredX = rowStartX;
+        preferredY = maxSameRowBottom + INTER_ROW_CORRIDOR_Y;
+      }
+
+      const minY = preferredY - EMPTY_TURN_MIN_CLEARANCE_X;
+      const maxY = preferredY + EMPTY_TURN_HEIGHT + EMPTY_TURN_MIN_CLEARANCE_X;
+      const startBand = Math.floor(minY / OCCUPIED_Y_BAND_PX);
+      const endBand = Math.floor(maxY / OCCUPIED_Y_BAND_PX);
+      const overlappingY: OccupiedTurnBox[] = [];
+      const seenBoxes = new Set<OccupiedTurnBox>();
+      for (let b = startBand; b <= endBand; b += 1) {
+        for (const box of occupiedBands.get(b) ?? []) {
+          if (!seenBoxes.has(box) && minY < box.bottom && maxY > box.y) {
+            seenBoxes.add(box);
+            overlappingY.push(box);
+          }
+        }
+      }
+      overlappingY.sort((a, b) => a.x - b.x);
+
+      let candidateX = preferredX;
+      for (const box of overlappingY) {
+        if (box.x >= candidateX + EMPTY_TURN_WIDTH + EMPTY_TURN_MIN_CLEARANCE_X) {
+          break;
+        }
+        if (
+          candidateX - EMPTY_TURN_MIN_CLEARANCE_X < box.right &&
+          candidateX + EMPTY_TURN_WIDTH + EMPTY_TURN_MIN_CLEARANCE_X > box.x
+        ) {
+          candidateX = Math.max(candidateX, box.right + EMPTY_TURN_GAP_X);
+        }
+      }
+
+      const tone = getTurnContainerTone(index);
+      const placed: TurnContainerLayout = {
+        turn: { ...turn },
+        tone,
+        x: candidateX,
+        y: preferredY,
+        width: EMPTY_TURN_WIDTH,
+        height: EMPTY_TURN_HEIGHT,
+        memberNodeIds: [],
+        consultAgentNames: [],
+      };
+      slots[index] = placed;
+      if (firstLayout === null) {
+        firstLayout = placed;
+      }
+      registerOccupied(placed);
+    }
   }
 
   return slots.filter((slot): slot is TurnContainerLayout => slot !== null);
