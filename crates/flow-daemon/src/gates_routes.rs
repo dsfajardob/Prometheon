@@ -204,14 +204,15 @@ async fn decide_in_store_as_inner(
         && matches!(decision, GateDecision::SendBack { .. })
         && all_feeding_cards_done(db, session, &gate).await?
     {
-        if let Some(turn_id) = gate.turn_id.clone() {
-            let text = ALL_CARDS_DONE_SEND_BACK.to_owned();
+        if let Some(turn_id) = gate.turn_id.as_ref() {
             let _ = edit_session(db, &session.id, None, |s| {
-                let Some(t) = s.turns.iter_mut().find(|t| t.id == turn_id) else {
+                let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) else {
                     return Ok(false);
                 };
-                t.activity
-                    .push(make_turn_activity_item(text.clone(), now_utc_ms()));
+                t.activity.push(make_turn_activity_item(
+                    ALL_CARDS_DONE_SEND_BACK.to_owned(),
+                    now_utc_ms(),
+                ));
                 Ok(true)
             })
             .await;
@@ -229,7 +230,7 @@ async fn decide_in_store_as_inner(
     // comments.
     if let GateDecision::SendBack { note } = &decision {
         if let Err(mut err) = ensure_no_secret(note) {
-            err.field = "decision.note".to_owned();
+            "decision.note".clone_into(&mut err.field);
             return Err(Spec002ApiError::from(err).into());
         }
         if note.trim().is_empty() {

@@ -251,14 +251,13 @@ async fn post_message(
     refuse_secret("content", &req.content)?;
     let files = decode_files(attachments)?;
     let chat_id = ChatId::new(id);
-    let session_id = match session_of_default_chat(&chat_id) {
-        Some(session_id) => session_id,
-        None => {
-            let (_, session) = find_thread(&state, &chat_id, true)
-                .await?
-                .into_write_result(format!("Chat '{chat_id}' not found"))?;
-            session.id
-        }
+    let session_id = if let Some(session_id) = session_of_default_chat(&chat_id) {
+        session_id
+    } else {
+        let (_, session) = find_thread(&state, &chat_id, true)
+            .await?
+            .into_write_result(format!("Chat '{chat_id}' not found"))?;
+        session.id
     };
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let new = NewChatMessage {

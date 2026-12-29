@@ -580,8 +580,7 @@ async fn read_invocation_detail(
     detail.prompt_parts = if stored_parts.is_empty() {
         base.prompt
             .as_ref()
-            .map(ComposedPromptBundle::to_prompt_part_records)
-            .unwrap_or_default()
+            .map_or_default(ComposedPromptBundle::to_prompt_part_records)
     } else {
         stored_parts
     };

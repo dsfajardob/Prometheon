@@ -121,7 +121,7 @@ async fn clean(
         if stop == ScrubStop::AfterFiles {
             return Ok(());
         }
-        state = "rows".to_owned();
+        "rows".clone_into(&mut state);
     }
     if state == "rows" {
         let budget = match stop {

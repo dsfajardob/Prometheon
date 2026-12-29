@@ -134,7 +134,7 @@ async fn fill_card_work(
     let card_runs = running_card_runs(checkpoints);
     if !card_runs.is_empty() {
         let runs: Vec<_> = card_runs.iter().map(|(_, run_id)| run_id.clone()).collect();
-        let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
+        let graph = session_run_graph(snap).map_or_default(|g| g.nodes);
         let work = graph.into_iter().filter(|n| works_on_cards(&n.kind));
         let flow_nodes: BTreeSet<NodeId> = work.map(|n| n.id).collect();
         let mut node_runs = db.running_nodes(&runs).await?;
@@ -291,7 +291,7 @@ async fn update_session_once(
                 message: "Session title must not be empty".to_owned(),
             });
         } else {
-            session.title = trimmed.to_owned();
+            trimmed.clone_into(&mut session.title);
         }
     }
 
@@ -343,16 +343,16 @@ async fn update_session_once(
                 // one); a session from before they were stored resolves them now, without the
                 // user's settings, as it always did (D-066).
                 let resolved = snap.and_then(|s| s.resolved_yolo.clone());
-                let yolo = match resolved.or_else(|| session.launch_yolo.clone()) {
-                    Some(resolved) => resolved,
-                    None => {
-                        let record = store.db().get_workspace_project().await?;
-                        let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
-                        let flow_id = session.flow_id.as_ref();
-                        let chosen = snap.and_then(|s| s.yolo.as_ref());
-                        let flow = snap.map(|s| &s.flow);
-                        launch_yolo(state, chosen, project.as_ref(), flow_id, flow, None).await
-                    }
+                let yolo = if let Some(resolved) = resolved.or_else(|| session.launch_yolo.clone())
+                {
+                    resolved
+                } else {
+                    let record = store.db().get_workspace_project().await?;
+                    let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
+                    let flow_id = session.flow_id.as_ref();
+                    let chosen = snap.and_then(|s| s.yolo.as_ref());
+                    let flow = snap.map(|s| &s.flow);
+                    launch_yolo(state, chosen, project.as_ref(), flow_id, flow, None).await
                 };
                 let yolo = yolo_in_force(&yolo);
                 if yolo.is_some() {
@@ -1190,7 +1190,7 @@ pub(super) async fn get_session_plan(
         )));
     };
     let snap = session.launch_snapshot.as_ref();
-    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
+    let steps = snap.map_or_default(|s| s.flow.turns.as_slice());
     let default = snap.and_then(|s| s.default_max_parallel_cards);
     let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
     Ok(Json(plan))

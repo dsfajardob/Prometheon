@@ -2,7 +2,7 @@
 
 use crate::{
     agent_configs::*,
-    custom_agents_routes::{build_custom_profile, save_custom_agent},
+    custom_agents_routes::{CustomProfileSpec, build_custom_profile, save_custom_agent},
     definition_history::lock_definition_writes,
     definitions::*,
     error::*,
@@ -267,17 +267,17 @@ async fn create_custom_agents(
     let ts = now_utc_ms();
     let mut profiles = Vec::with_capacity(specs.len());
     for (id, rel, path, code) in specs {
-        let p = build_custom_profile(
-            AgentId::generate(),
-            None,
-            path.clone(),
+        let p = build_custom_profile(CustomProfileSpec {
+            id: AgentId::generate(),
+            project_id: None,
+            source_path: path.clone(),
             code,
-            None,
-            false,
-            Some(id.clone()),
-            Some(rel.clone()),
+            approved_hash: None,
+            enabled: false,
+            library_item_id: Some(id.clone()),
+            entry_rel_path: Some(rel.clone()),
             ts,
-        )?;
+        })?;
         if !names.insert(p.name.trim().to_lowercase()) {
             return Err(ProjectsDbError::DuplicateAgentName.into());
         }

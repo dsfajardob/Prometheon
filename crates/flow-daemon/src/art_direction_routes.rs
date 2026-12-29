@@ -267,9 +267,7 @@ async fn put_art_direction(
         ));
     }
 
-    let existing_refs = existing
-        .map(|(art, _, _)| art.references)
-        .unwrap_or_default();
+    let existing_refs = existing.map_or_default(|(art, _, _)| art.references);
     let references = resolve_references(&existing_refs, &raw.references)?;
 
     let art = ArtDirection {
@@ -459,10 +457,7 @@ where
     for _ in 0..MAX_SAVE_ATTEMPTS {
         let existing = store.db().get_art_direction().await?;
         let current_rev = existing.as_ref().map_or(0, |(_, rev, _)| *rev);
-        let mut art = existing
-            .as_ref()
-            .map(|(a, _, _)| a.clone())
-            .unwrap_or_default();
+        let mut art = existing.as_ref().map_or_default(|(a, _, _)| a.clone());
         let Some(status) = edit(&mut art)? else {
             let resp = match existing {
                 Some(loaded) => build_response(store, loaded).await?,

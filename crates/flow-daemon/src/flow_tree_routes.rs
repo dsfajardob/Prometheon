@@ -59,7 +59,7 @@ pub(crate) async fn flow_used_by(
 ) -> Result<Vec<FlowConsumerRef>, DaemonError> {
     let flows = list_valid_flow_configs(&state.db, &state.data_dir).await?;
     let entry = (compute_flow_use_counts(&flows).into_iter()).find(|e| &e.flow_id == flow_id);
-    Ok(entry.map(|e| e.used_by).unwrap_or_default())
+    Ok(entry.map_or_default(|e| e.used_by))
 }
 
 /// Archives the created flow `id`, or brings it back, in its file first and then in the index.

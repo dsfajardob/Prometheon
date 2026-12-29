@@ -48,21 +48,35 @@ pub enum CheckFailure {
 /// Checks the plugin in `folder`; `Ok` is the report of a plugin that passed.
 pub async fn run_plugin_check(folder: &Path, smoke: bool) -> Result<String, CheckFailure> {
     let usage = |m: String| CheckFailure::Usage(m);
-    let dir = std::fs::canonicalize(folder)
+    let dir = tokio::fs::canonicalize(folder)
+        .await
         .map_err(|e| usage(format!("{} cannot be opened: {e}", folder.display())))?;
-    if !dir.is_dir() {
+    let is_dir = tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir());
+    if !is_dir {
         return Err(usage(format!("{} is not a folder", folder.display())));
     }
-    let temp = make_temp().map_err(|e| usage(format!("no temporary folder: {e}")))?;
+    let temp = tokio::task::spawn_blocking(make_temp)
+        .await
+        .map_err(|e| usage(format!("no temporary folder: {e}")))?
+        .map_err(|e| usage(format!("no temporary folder: {e}")))?;
     let app_data = temp.0.join("app-data");
-    std::fs::create_dir_all(&app_data).map_err(|e| usage(format!("no temporary folder: {e}")))?;
+    tokio::fs::create_dir_all(&app_data)
+        .await
+        .map_err(|e| usage(format!("no temporary folder: {e}")))?;
     let registry = build_harness_registry(None);
     let mut report = Vec::new();
     let refuse = |mut report: Vec<String>, line: String| {
         report.push(line);
         CheckFailure::Refused(printed(&report))
     };
-    let p = match check_package(&dir, &app_data, registry.as_ref()) {
+    let dir_check = dir.clone();
+    let app_data_check = app_data.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        check_package(&dir_check, &app_data_check, registry.as_ref())
+    })
+    .await
+    .map_err(|e| usage(format!("plugin check failed: {e}")))?;
+    let p = match checked {
         Ok(p) => p,
         Err(f) => {
             let line = format!("Refused: {} ({}): {}", f.field, f.code, f.message);
@@ -294,15 +308,26 @@ async fn run_smoke(src: &Path, p: &CheckedPackage, temp: &Path) -> Result<Vec<St
         ]);
     };
     let (root, workspace) = (temp.join("plugin"), temp.join("workspace"));
-    let io = |e: std::io::Error| e.to_string();
-    for (rel, path) in list_files(src).map_err(|(_, reason)| reason)? {
-        let to = root.join(&rel);
-        std::fs::create_dir_all(to.parent().unwrap_or(&root)).map_err(io)?;
-        std::fs::copy(&path, &to).map_err(io)?;
-    }
     let paths = WorkspacePaths::of(&workspace);
     let data = (paths.plugin_data_dir(&m.plugin_id)).ok_or("the plugin id is not a folder name")?;
-    std::fs::create_dir_all(&data).map_err(io)?;
+    let (src_owned, root_owned, data_owned, temp_owned) = (
+        src.to_path_buf(),
+        root.clone(),
+        data.clone(),
+        temp.to_path_buf(),
+    );
+    let before = tokio::task::spawn_blocking(move || {
+        let io = |e: std::io::Error| e.to_string();
+        for (rel, path) in list_files(&src_owned).map_err(|(_, reason)| reason)? {
+            let to = root_owned.join(&rel);
+            std::fs::create_dir_all(to.parent().unwrap_or(&root_owned)).map_err(io)?;
+            std::fs::copy(&path, &to).map_err(io)?;
+        }
+        std::fs::create_dir_all(&data_owned).map_err(io)?;
+        snapshot(&temp_owned, &data_owned)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let plugin = default_settings(p).ok_or("its settings cannot be resolved")?;
     let who = PluginCaller {
         run_id: None,
@@ -318,10 +343,12 @@ async fn run_smoke(src: &Path, p: &CheckedPackage, temp: &Path) -> Result<Vec<St
         plugin_root: root.clone(),
         env: server_env(m, &plugin, roots, who, PLUGIN_ACTION_INVOCATION_KIND),
     };
-    let before = snapshot(temp, &data)?;
     let mut lines = Vec::new();
     let calls = smoke_calls(&spec, m, &mut lines).await;
-    let after = snapshot(temp, &data)?;
+    let (temp_after, data_after) = (temp.to_path_buf(), data);
+    let after = tokio::task::spawn_blocking(move || snapshot(&temp_after, &data_after))
+        .await
+        .map_err(|e| e.to_string())??;
     let outside = (before.iter().filter(|(k, v)| after.get(*k) != Some(*v)))
         .chain(after.iter().filter(|(k, _)| !before.contains_key(*k)))
         .map(|(k, _)| k.as_str())

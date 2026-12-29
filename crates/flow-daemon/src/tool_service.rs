@@ -1775,31 +1775,35 @@ fn tool_blob_ref(
     })
 }
 
+/// Payload describing a single tool call to persist via [`WorkspaceDb::insert_tool_call`].
+pub struct ToolCallLogEntry<'a> {
+    pub tool: AgentToolName,
+    pub args_json: &'a str,
+    pub result_text: &'a str,
+    pub is_error: bool,
+    pub started_at_utc_ms: i64,
+    pub duration_ms: u64,
+}
+
 impl WorkspaceDb {
     /// Logs one tool call as the next `seq` of its invocation. A result above 64 KB keeps a
     /// UTF-8-safe prefix in the row and its full bytes in the CAS at `assets_dir`.
-    #[allow(clippy::too_many_arguments)]
     pub async fn insert_tool_call(
         &self,
         assets_dir: &Path,
         ctx: &ToolContext,
-        tool: AgentToolName,
-        args_json: &str,
-        result_text: &str,
-        is_error: bool,
-        started_at_utc_ms: i64,
-        duration_ms: u64,
+        record: ToolCallLogEntry<'_>,
     ) -> Result<(), DaemonError> {
-        let tool = tool_to_str(tool);
+        let tool = tool_to_str(record.tool);
         let row = ToolCallRow {
             call_id: None,
             seq: None,
             tool: &tool,
-            args_json,
-            result_text,
-            is_error,
-            started_at_utc_ms,
-            duration_ms,
+            args_json: record.args_json,
+            result_text: record.result_text,
+            is_error: record.is_error,
+            started_at_utc_ms: record.started_at_utc_ms,
+            duration_ms: record.duration_ms,
             consult_invocation_id: None,
         };
         self.insert_tool_call_row(assets_dir, ctx, row).await
@@ -1839,12 +1843,11 @@ impl WorkspaceDb {
         )
         .await?;
         let owned_id;
-        let id = match call_id {
-            Some(existing) => existing,
-            None => {
-                owned_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
-                owned_id.as_str()
-            }
+        let id = if let Some(existing) = call_id {
+            existing
+        } else {
+            owned_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
+            owned_id.as_str()
         };
         sqlx::query(
             "INSERT INTO tool_calls (id, invocation_id, seq, tool, args_json, result_preview,

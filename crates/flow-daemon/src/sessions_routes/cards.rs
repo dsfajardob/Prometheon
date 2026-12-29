@@ -287,12 +287,11 @@ async fn create_session_card_once(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    let code = match code {
-        Some(code) => code,
-        None => {
-            let issued = store.db().card_code_high(&session_id).await?;
-            next_card_code(&session_id, &session.cards, issued)
-        }
+    let code = if let Some(code) = code {
+        code
+    } else {
+        let issued = store.db().card_code_high(&session_id).await?;
+        next_card_code(&session_id, &session.cards, issued)
     };
 
     // Two codes that make one branch name ("K 1", "k-1" and "K-1") would share one card branch.
@@ -582,7 +581,7 @@ pub(crate) async fn update_session_card_once(
     let now = now_utc_ms();
     if let Some(card) = session.cards.get_mut(card_idx) {
         if let Some(raw_title) = req.title {
-            card.title = raw_title.trim().to_owned();
+            raw_title.trim().clone_into(&mut card.title);
         }
         if let Some(brief) = req.brief {
             card.brief = brief;
@@ -1433,7 +1432,7 @@ async fn turn_declares_cards_contract(
         let turn_agent_ids: HashSet<&str> = turn
             .agents
             .iter()
-            .filter_map(|a| a.agent_id.as_ref().map(|id| id.as_str()))
+            .filter_map(|a| a.agent_id.as_ref().map(flow_contracts::AgentId::as_str))
             .collect();
         let turn_agent_names: HashSet<String> = turn
             .agents
@@ -1558,7 +1557,7 @@ pub(crate) fn apply_card_drafts(
             if check_edit(existing, run).is_err() {
                 continue;
             }
-            existing.title = trimmed_title.clone();
+            existing.title.clone_from(&trimmed_title);
             existing.brief = draft.brief;
             existing.acceptance_criteria = cleaned_acceptance;
             existing.tags = draft.tags;

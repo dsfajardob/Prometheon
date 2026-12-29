@@ -47,7 +47,7 @@ pub struct UserConversationPair<'a> {
 }
 
 /// Reads rows that SQLite already shaped as the wire type's JSON.
-fn rows<T: serde::de::DeserializeOwned>(json: Vec<String>) -> Result<Vec<T>, DaemonError> {
+fn rows<T: serde::de::DeserializeOwned>(json: &[String]) -> Result<Vec<T>, DaemonError> {
     let parsed = json.iter().map(|j| serde_json::from_str(j));
     Ok(parsed.collect::<Result<_, _>>()?)
 }
@@ -314,7 +314,7 @@ impl WorkspaceDb {
         .bind(card_id)
         .fetch_all(self.pool())
         .await?;
-        for conversation in rows::<ConversationRecord>(found)? {
+        for conversation in rows::<ConversationRecord>(&found)? {
             let messages: Vec<String> = sqlx::query_scalar(
                 "SELECT json_object('id', id, 'conversation_id', conversation_id,
                     'thread_id', thread_id, 'sender', sender, 'recipient', recipient, 'kind', kind,
@@ -325,7 +325,7 @@ impl WorkspaceDb {
             .bind(&conversation.id)
             .fetch_all(self.pool())
             .await?;
-            out.messages.extend(rows::<AgentMessageRecord>(messages)?);
+            out.messages.extend(rows::<AgentMessageRecord>(&messages)?);
             out.conversations.push(conversation);
         }
         Ok(())

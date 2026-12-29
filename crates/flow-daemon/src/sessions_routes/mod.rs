@@ -322,12 +322,9 @@ pub(crate) async fn load_probed_project_folders(
 ) -> Result<Vec<LinkedFolder>, Spec002ApiError> {
     let folders = match store.db().get_workspace_project().await? {
         Some(record) => record.linked_folders,
-        None => project_id
-            .map(|pid| {
-                default_workspace_record(&store.paths().workspace_root, fallback_ts, pid)
-                    .linked_folders
-            })
-            .unwrap_or_default(),
+        None => project_id.map_or_default(|pid| {
+            default_workspace_record(&store.paths().workspace_root, fallback_ts, pid).linked_folders
+        }),
     };
     Ok(probe_linked_folders(folders).await)
 }

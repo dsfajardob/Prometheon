@@ -542,11 +542,7 @@ impl Trace {
                 model: a.model.clone(),
                 cli_says: a.cli_says,
                 billing_variable: a.billing_variable,
-                usage: self
-                    .usage
-                    .get(a.from..to)
-                    .map(<[_]>::to_vec)
-                    .unwrap_or_default(),
+                usage: self.usage.get(a.from..to).map_or_default(<[_]>::to_vec),
             })
             .collect()
     }
@@ -1333,12 +1329,8 @@ impl InvocationRunner {
         let installed = found.is_none_or(|d| d.is_some_and(|d| d.installed));
         FallbackHarnessFacts {
             harness_id: id.clone(),
-            capabilities: (backend.as_ref())
-                .map(|b| b.harness_capabilities())
-                .unwrap_or_default(),
-            models: (self.harnesses.descriptor(id))
-                .map(|d| d.models)
-                .unwrap_or_default(),
+            capabilities: (backend.as_ref()).map_or_default(|b| b.harness_capabilities()),
+            models: (self.harnesses.descriptor(id)).map_or_default(|d| d.models),
             installed: installed && backend.is_some(),
             login,
             held: held.iter().find(|(h, _)| h == id).map(|(_, why)| *why),
@@ -1444,9 +1436,7 @@ impl InvocationRunner {
             return;
         }
         let backend = self.harnesses.get(&req.plan.agent_snapshot.provider);
-        let caps = backend
-            .map(|b| b.harness_capabilities())
-            .unwrap_or_default();
+        let caps = backend.map_or_default(|b| b.harness_capabilities());
         if caps.session_resume || caps.resume {
             return;
         }
@@ -1491,10 +1481,12 @@ impl InvocationRunner {
             backend.harness_capabilities().sub_agents,
         );
         if let Some(message) = repair {
-            invocation.prompt = match trace.session_id.clone() {
+            invocation.prompt = match trace.session_id.as_deref() {
                 Some(conversation_id) => {
-                    invocation.resume_session_id = Some(conversation_id.clone());
-                    invocation.conversation = ConversationMode::Resume { conversation_id };
+                    invocation.resume_session_id = Some(conversation_id.to_owned());
+                    invocation.conversation = ConversationMode::Resume {
+                        conversation_id: conversation_id.to_owned(),
+                    };
                     message
                 }
                 None => format!("{}\n\n{message}", invocation.prompt),
@@ -1581,12 +1573,11 @@ impl InvocationRunner {
                 .await;
             }
         }
-        let (mut run, chat_ticket, scope) = match coordinated {
-            Some((run, ticket, scope)) => (run, Some(ticket), Some(scope)),
-            None => {
-                let run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
-                (run, None, None)
-            }
+        let (mut run, chat_ticket, scope) = if let Some((run, ticket, scope)) = coordinated {
+            (run, Some(ticket), Some(scope))
+        } else {
+            let run = plan_tool_run(b, plan.kind, &invocation, &grants, ep, &self.helper);
+            (run, None, None)
         };
         run.command_line.program = program.to_string_lossy().into_owned();
         // Only the names the run environment filter passes reach the CLI; the run's own
@@ -1768,9 +1759,8 @@ impl InvocationRunner {
     ) -> Watch {
         let app = app_settings(self.data_dir.as_deref()).await;
         let config = plan.agent_snapshot.loop_guard.unwrap_or_default();
-        let polling = (self.harnesses.descriptor(&backend.harness_id()))
-            .map(|d| d.polling_tools)
-            .unwrap_or_default();
+        let polling =
+            (self.harnesses.descriptor(&backend.harness_id())).map_or_default(|d| d.polling_tools);
         let caps = backend.harness_capabilities();
         let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
         let (live_tx, live) = mpsc::channel(LIVE_INPUT_SLOTS);
@@ -2035,8 +2025,12 @@ async fn final_check(
     };
     let expected_files: &[String] = match contract {
         C::Text { expected_files } => expected_files,
-        C::Any | C::Code { .. } | C::Data { .. } | C::Verdict | C::Asset { .. } => &[],
-        C::Cards { .. } => &[],
+        C::Any
+        | C::Code { .. }
+        | C::Data { .. }
+        | C::Verdict
+        | C::Asset { .. }
+        | C::Cards { .. } => &[],
     };
     let probe = OutputProbeRequest {
         folder: &plan.invocation.working_dir,

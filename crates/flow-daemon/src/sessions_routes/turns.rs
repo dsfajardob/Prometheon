@@ -179,7 +179,7 @@ async fn update_session_turn_once(
 
     if let Some(turn) = session.turns.get_mut(turn_idx) {
         if let Some(raw_title) = req.title {
-            turn.title = raw_title.trim().to_owned();
+            raw_title.trim().clone_into(&mut turn.title);
         }
         if let Some(round) = req.round {
             turn.round = round;
@@ -384,7 +384,7 @@ pub(super) async fn revise_checked_step(
         None => {
             let turn = session.turns.iter().find(|t| t.id == turn_id);
             let last = turn.and_then(|t| t.spec_checks.as_ref()?.last());
-            last.map(findings_note).unwrap_or_default()
+            last.map_or_default(findings_note)
         }
     };
     answer_check_as(&state, &sid, &turn_id, Some(comment), bare).await

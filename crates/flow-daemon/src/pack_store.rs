@@ -304,6 +304,14 @@ impl Folder {
     }
 }
 
+/// Size and count caps enforced while walking a pack folder tree.
+#[derive(Clone, Copy)]
+struct WalkLimits {
+    max_entries: usize,
+    max_file_bytes: usize,
+    max_total_bytes: usize,
+}
+
 impl Folder {
     /// The folder `name` inside this one.
     fn child(&self, name: &str) -> Result<Self, ReadProblem> {
@@ -381,28 +389,21 @@ impl Folder {
     ) -> Result<Vec<FolderEntry>, ReadProblem> {
         let mut out = Vec::new();
         let mut total_bytes: usize = 0;
-        self.walk_into(
-            "",
-            0,
+        let limits = WalkLimits {
             max_entries,
             max_file_bytes,
             max_total_bytes,
-            skip_root,
-            &mut total_bytes,
-            &mut out,
-        )?;
+        };
+        self.walk_into("", 0, limits, skip_root, &mut total_bytes, &mut out)?;
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn walk_into(
         &self,
         prefix: &str,
         depth: usize,
-        max_entries: usize,
-        max_file_bytes: usize,
-        max_total_bytes: usize,
+        limits: WalkLimits,
         skip_root: &dyn Fn(&str, bool) -> bool,
         total_bytes: &mut usize,
         out: &mut Vec<FolderEntry>,
@@ -420,7 +421,7 @@ impl Folder {
             };
             match kind {
                 EntryKind::Link => {
-                    if out.len() >= max_entries {
+                    if out.len() >= limits.max_entries {
                         return Err(unreadable("the folder holds too many files"));
                     }
                     out.push(FolderEntry {
@@ -434,19 +435,12 @@ impl Folder {
                         continue;
                     }
                     match self.open_child(&name) {
-                        Ok(child) => child.walk_into(
-                            &rel,
-                            depth + 1,
-                            max_entries,
-                            max_file_bytes,
-                            max_total_bytes,
-                            skip_root,
-                            total_bytes,
-                            out,
-                        )?,
+                        Ok(child) => {
+                            child.walk_into(&rel, depth + 1, limits, skip_root, total_bytes, out)?
+                        }
                         Err(ReadProblem::Link) => {
                             // Swapped for a link between list and open: record as a link.
-                            if out.len() >= max_entries {
+                            if out.len() >= limits.max_entries {
                                 return Err(unreadable("the folder holds too many files"));
                             }
                             out.push(FolderEntry {
@@ -462,17 +456,17 @@ impl Folder {
                     if depth == 0 && skip_root(&name, false) {
                         continue;
                     }
-                    if out.len() >= max_entries {
+                    if out.len() >= limits.max_entries {
                         return Err(unreadable("the folder holds too many files"));
                     }
-                    let remaining = max_total_bytes.saturating_sub(*total_bytes);
-                    let cap = max_file_bytes.min(remaining);
+                    let remaining = limits.max_total_bytes.saturating_sub(*total_bytes);
+                    let cap = limits.max_file_bytes.min(remaining);
                     match self.open_file(&name) {
                         Ok(file) => {
                             let bytes = match read_opened(file, cap) {
                                 Ok(bytes) => bytes,
                                 Err(ReadProblem::TooLarge { bytes }) => {
-                                    let reported = if cap < max_file_bytes {
+                                    let reported = if cap < limits.max_file_bytes {
                                         bytes.saturating_add(
                                             u64::try_from(*total_bytes).unwrap_or(u64::MAX),
                                         )

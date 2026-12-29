@@ -92,7 +92,11 @@ impl WorkspaceDb {
             .bind(i64::try_from(ordinal).unwrap_or(i64::MAX))
             .bind(plan.run_id.as_str())
             .bind(plan.node_id.as_str())
-            .bind(plan.session_id.as_ref().map(|s| s.as_str()))
+            .bind(
+                plan.session_id
+                    .as_ref()
+                    .map(flow_contracts::SessionId::as_str),
+            )
             .bind(plan.agent_id.as_str())
             .bind(w.model.map(mask_secrets))
             .bind(word(&part.section)?)

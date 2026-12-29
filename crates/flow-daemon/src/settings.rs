@@ -86,8 +86,7 @@ pub async fn load_live_process_watch_settings(
 ) -> Arc<RwLock<ProcessWatchSettings>> {
     let initial = read_user_settings(data_dir)
         .await
-        .map(|s| clamp_process_watch(s.process_watch_or_default()))
-        .unwrap_or_default();
+        .map_or_default(|s| clamp_process_watch(s.process_watch_or_default()));
     let key = canonical_data_dir_key(data_dir);
     let mut slots = crate::lock::lock_mutex(process_watch_slots());
     slots.retain(|_, weak| weak.strong_count() > 0);

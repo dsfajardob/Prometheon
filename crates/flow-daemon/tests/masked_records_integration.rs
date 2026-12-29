@@ -1243,12 +1243,15 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
         .insert_tool_call(
             &env.store.paths().assets,
             &tool_ctx,
-            AgentToolName::GetArtifact,
-            &json!({ "path": format!("arg/{}", secrets.tool_arg_key) }).to_string(),
-            &json!({ "detail": format!("result/{}", secrets.tool_res_key) }).to_string(),
-            false,
-            100,
-            5,
+            flow_daemon::ToolCallLogEntry {
+                tool: AgentToolName::GetArtifact,
+                args_json: &json!({ "path": format!("arg/{}", secrets.tool_arg_key) }).to_string(),
+                result_text: &json!({ "detail": format!("result/{}", secrets.tool_res_key) })
+                    .to_string(),
+                is_error: false,
+                started_at_utc_ms: 100,
+                duration_ms: 5,
+            },
         )
         .await?;
 
@@ -1937,12 +1940,14 @@ async fn cut_patch_and_save_artifact_file_stay_unchanged_and_4k_64k_cuts_mask_fi
                 grants: ToolGrantSet::default(),
                 output_contract: OutputContract::Any,
             },
-            AgentToolName::GetArtifact,
-            &straddle_64k_json,
-            &straddle_64k_json,
-            false,
-            200,
-            3,
+            flow_daemon::ToolCallLogEntry {
+                tool: AgentToolName::GetArtifact,
+                args_json: &straddle_64k_json,
+                result_text: &straddle_64k_json,
+                is_error: false,
+                started_at_utc_ms: 200,
+                duration_ms: 3,
+            },
         )
         .await?;
     let inspected = env

@@ -1130,9 +1130,7 @@ pub fn typed_fallback_harness_errors(
             Some(FallbackHarnessFacts {
                 harness_id: e.harness_id.clone(),
                 capabilities: backend.harness_capabilities(),
-                models: (registry.descriptor(&e.harness_id))
-                    .map(|d| d.models)
-                    .unwrap_or_default(),
+                models: (registry.descriptor(&e.harness_id)).map_or_default(|d| d.models),
                 installed: true,
                 login: LoginProbeStatus::Unknown,
                 held: None,

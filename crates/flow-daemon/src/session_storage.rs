@@ -380,7 +380,7 @@ impl DocumentSync {
         if !self.settings.sync_documents_to_repo {
             return None;
         }
-        let id = self.folder().map(|f| f.id.clone()).unwrap_or_default();
+        let id = self.folder().map_or_default(|f| f.id.clone());
         let out = async {
             let no_folder = || "No writable linked folder takes the documents".to_owned();
             let folder = self.folder().ok_or_else(no_folder)?;

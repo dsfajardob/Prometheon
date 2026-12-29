@@ -147,7 +147,7 @@ impl RunManager {
             } => Some((p.id, (provider, model))),
             AgentRuntimeConfig::CustomProgram { .. } => None,
         };
-        let bindings = project.map(|(_, bindings)| bindings).unwrap_or_default();
+        let bindings = project.map_or_default(|(_, bindings)| bindings);
         Ok((agents.into_iter().filter_map(cli).collect(), bindings))
     }
 

@@ -148,7 +148,11 @@ impl ConsultationService {
                 .entry(key)
                 .or_insert_with(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CONSULTS)));
             let slots = Arc::clone(slots);
-            (state.scopes.get(&ctx.invocation_id).cloned(), slots)
+            let reg = state
+                .scopes
+                .get(&ctx.invocation_id)
+                .map(|(scope, started)| (Arc::clone(scope), Arc::clone(started)));
+            (reg, slots)
         };
         let Some((scope, started)) = registered else {
             return Err("No one can be consulted in this step.".to_owned().into());
@@ -167,13 +171,20 @@ impl ConsultationService {
         });
         let claim = Claim(Arc::clone(&started), claimed.is_ok());
         let wanted = args.agent_id.as_str();
-        let target = (scope.peers.iter())
+        let target_ref = (scope.peers.iter())
             .find(|(id, p)| id.as_str() == wanted || p.snapshot.agent_id.as_str() == wanted)
-            .map_or_else(|| NodeId::new(wanted), |(id, _)| id.clone());
-        let line = scope.lines.iter().find(|l| l.peer == target);
+            .map(|(id, _)| id);
+        let fallback_target;
+        let target: &NodeId = if let Some(id) = target_ref {
+            id
+        } else {
+            fallback_target = NodeId::new(wanted);
+            &fallback_target
+        };
+        let line = scope.lines.iter().find(|l| &l.peer == target);
         let permit = check_consultation_guards(&ConsultRequest {
             chain: &scope.chain,
-            target: &target,
+            target,
             lines: &scope.lines,
             // The atomic reservation below checks the message budget, not a read.
             used_messages: &BTreeMap::new(),
@@ -184,7 +195,7 @@ impl ConsultationService {
         if !claim.1 {
             return Err(ConsultRefusal::InvocationLimit { max }.message().into());
         }
-        let (Some(line), Some(peer)) = (line, scope.peers.get(&target)) else {
+        let (Some(line), Some(peer)) = (line, scope.peers.get(target)) else {
             return Err(format!("{target} has no agent to consult.").into());
         };
         let conversation = ConversationRecord {
@@ -203,21 +214,24 @@ impl ConsultationService {
         };
         let reserved = store.db().reserve_message(&conversation).await;
         let Some(used_now) = reserved.map_err(internal)? else {
-            return Err(ConsultRefusal::LimitReached { peer: target }
-                .message()
-                .into());
+            return Err(ConsultRefusal::LimitReached {
+                peer: conversation.to_node,
+            }
+            .message()
+            .into());
         };
         let last = used_now >= line.max_messages;
-        let (store, ctx, peer) = (Arc::clone(store), ctx.clone(), peer.clone());
+        let (store, ctx) = (Arc::clone(store), ctx.clone());
         // Its own task, so the bookkeeping finishes even when the tool request is dropped.
         let task = tokio::spawn(async move {
             let _slot = slot;
-            let outcome = consult(&store, &ctx, &scope, &peer, &conversation, &args, last).await;
+            let conv_id = conversation.id.clone();
+            let outcome = consult(&store, ctx, &scope, conversation, args, last).await;
             // A question that got no answer through no fault of the peer's gives its message
             // back, and its consult with it (when `claim` drops).
             if let Err((true, _, inv_id)) = &outcome {
                 let inv_id = inv_id.clone();
-                let refunded = store.db().refund_message(&conversation.id).await;
+                let refunded = store.db().refund_message(&conv_id).await;
                 refunded.map_err(|err| ConsultError {
                     reason: internal(err),
                     invocation_id: inv_id,
@@ -255,25 +269,31 @@ impl Drop for Claim {
 /// Runs the consult invocation of `peer` for one accepted question and records its messages.
 async fn consult(
     store: &WorkspaceStore,
-    ctx: &ToolContext,
+    ctx: ToolContext,
     scope: &ConsultScope,
-    peer: &PlannedNode,
-    conversation: &ConversationRecord,
-    args: &AskAgentToolArgs,
+    conversation: ConversationRecord,
+    args: AskAgentToolArgs,
     last: bool,
 ) -> Result<(String, String, String), (bool, String, Option<String>)> {
+    let Some(peer) = scope.peers.get(&conversation.to_node) else {
+        return Err((
+            true,
+            format!("{} has no agent to consult.", conversation.to_node),
+            None,
+        ));
+    };
     let db = store.db();
     let fail = |err: crate::DaemonError| (true, internal(err), None);
     let (asker, target) = (&conversation.from_node, &conversation.to_node);
     // A follow-up resumes the thread's consult session; a new thread starts a fresh one.
     let mut thread = (format!("conv_{}", uuid::Uuid::new_v4().simple()), None);
-    if let Some(id) = &args.conversation_id
+    if let Some(id) = args.conversation_id
         && let Some(session) = db
-            .thread_session(&conversation.id, id)
+            .thread_session(&conversation.id, &id)
             .await
             .map_err(fail)?
     {
-        thread = (id.clone(), session);
+        thread = (id, session);
     }
     let (thread_id, resume) = thread;
     let message = |(sender, recipient): (&NodeId, &NodeId), kind, content: &str, inv: &str| {
@@ -305,15 +325,13 @@ async fn consult(
         consult_invocation_id: Some(invocation_id.clone()),
         preview: crate::event_store::preview_240(ask),
     };
-    crate::event_store::append_ctx(db, ctx, asked)
+    crate::event_store::append_ctx(db, &ctx, asked)
         .await
         .map_err(|e| (true, internal(e), None))?;
 
     let snapshot = &peer.snapshot;
     let backend = scope.runner.harnesses.get(&snapshot.provider);
-    let caps = (backend.as_ref())
-        .map(|backend| backend.harness_capabilities())
-        .unwrap_or_default();
+    let caps = (backend.as_ref()).map_or_default(|backend| backend.harness_capabilities());
     let fork_from = match &resume {
         Some(_) => None,
         None => db
@@ -346,6 +364,11 @@ async fn consult(
     let mut budgets = snapshot.budgets.clone();
     let cap = NonZeroU32::new(CONSULT_TIMEOUT_SECS).unwrap_or(NonZeroU32::MIN);
     budgets.timeout_secs = budgets.timeout_secs.min(cap);
+    let system_parts = peer
+        .consult_system_parts
+        .as_deref()
+        .unwrap_or(&peer.prompt.system_parts)
+        .to_vec();
     let plan = InvocationPlan {
         invocation_id: invocation_id.clone(),
         kind: InvocationKind::Consult,
@@ -361,8 +384,7 @@ async fn consult(
         agent_snapshot: snapshot.clone(),
         // The peer's system prompt plus the origin-labeled peer question (`PeerQuestion`).
         prompt: ComposedPromptBundle {
-            system_parts: (peer.consult_system_parts.clone())
-                .unwrap_or_else(|| peer.prompt.system_parts.clone()),
+            system_parts,
             main_parts: vec![flow_contracts::ComposedPromptPart {
                 origin: flow_contracts::PromptPartOrigin::PeerQuestion,
                 source: Some(asker.as_str().to_owned()),
@@ -372,7 +394,7 @@ async fn consult(
         },
         invocation: AgentInvocation {
             read_only_dirs: scope.read_only_dirs.clone(),
-            model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
+            model: (!snapshot.model.is_empty()).then(|| snapshot.model.clone()),
             effort: snapshot.effort.clone(),
             system_prompt: snapshot.system_prompt.clone(),
             prompt,
@@ -418,45 +440,57 @@ async fn consult(
     // own, so it never waits in line and records no bypass event (FTR-QUEUE, as designed).
     let result = scope.runner.run(store, request).await;
     let detail = result.error_message.unwrap_or_default();
-    let inv = Some(invocation_id.clone());
     match result.error_class {
         None => {}
-        Some(Class::Cancelled) => return Err((true, CANCELLED_MESSAGE.to_owned(), inv)),
+        Some(Class::Cancelled) => {
+            return Err((true, CANCELLED_MESSAGE.to_owned(), Some(invocation_id)));
+        }
         // The peer spent its time: the message stays spent.
         Some(Class::Timeout) => {
-            return Err((false, format!("{target} did not answer: {detail}"), inv));
+            return Err((
+                false,
+                format!("{target} did not answer: {detail}"),
+                Some(invocation_id),
+            ));
         }
-        Some(_) => return Err((true, format!("{target} could not answer: {detail}"), inv)),
+        Some(_) => {
+            return Err((
+                true,
+                format!("{target} could not answer: {detail}"),
+                Some(invocation_id),
+            ));
+        }
     }
     let text = result.final_text.unwrap_or_default();
     let answer = message((target, asker), Kind::Answer, &text, &invocation_id);
     // The answer was given: from here on the message is spent even if recording fails.
-    let keep = |err: crate::DaemonError| (false, internal(err), inv.clone());
-    let recorded = db.insert_agent_message(&answer, turn, card).await;
-    recorded.map_err(keep)?;
+    if let Err(err) = db.insert_agent_message(&answer, turn, card).await {
+        return Err((false, internal(err), Some(invocation_id)));
+    }
     let answered = SessionEvent::ConsultAnswered {
-        conversation_id: conversation.id.clone(),
+        conversation_id: conversation.id,
         thread_id: thread_id.clone(),
         from_node: target.clone(),
         to_node: asker.clone(),
         consult_invocation_id: Some(invocation_id.clone()),
         preview: crate::event_store::preview_240(&text),
     };
-    crate::event_store::append_ctx(db, ctx, answered)
-        .await
-        .map_err(|e| (false, internal(e), inv.clone()))?;
-    if let (true, Some(session_id)) = (last, &ctx.session_id) {
+    if let Err(err) = crate::event_store::append_ctx(db, &ctx, answered).await {
+        return Err((false, internal(err), Some(invocation_id)));
+    }
+    if let (true, Some(session_id)) = (last, ctx.session_id) {
         let event = SessionEvent::LimitReached {
             kind: LimitKind::Conversation,
             detail: format!(
-                "The conversation between {asker} and {target} used all its {} messages.",
-                conversation.max_messages
+                "The conversation between {} and {} used all its {} messages.",
+                conversation.from_node, conversation.to_node, conversation.max_messages
             ),
-            turn_id: ctx.turn_id.clone(),
+            turn_id: ctx.turn_id,
         };
-        let new = NewEvent::session(session_id.clone(), Some(ctx.run_id.clone()), event);
-        let stored = db.event_store().append(new).await;
-        stored.map_err(|err| (false, internal(err), inv.clone()))?;
+        let new = NewEvent::session(session_id, Some(ctx.run_id), event);
+        if let Err(err) = db.event_store().append(new).await {
+            return Err((false, internal(err), Some(invocation_id)));
+        }
     }
     Ok((text, thread_id, invocation_id))
 }

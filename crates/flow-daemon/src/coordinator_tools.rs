@@ -295,9 +295,9 @@ async fn coordinator_mcp_post(
         return status_error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", why);
     };
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
-        return rpc_err(Value::Null, -32700, "Parse error");
+        return rpc_err(&Value::Null, -32700, "Parse error");
     };
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let id = req.get("id").unwrap_or(&Value::Null);
     let method = req.get("method").and_then(Value::as_str);
     if req.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_none() {
         return rpc_err(id, -32600, "Invalid Request");
@@ -308,19 +308,19 @@ async fn coordinator_mcp_post(
     match method.unwrap_or_default() {
         "initialize" => rpc_ok(
             id,
-            json!({
+            &json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "prometheon-chat-tools", "version": env!("CARGO_PKG_VERSION") }
             }),
         ),
-        "ping" => rpc_ok(id, json!({})),
+        "ping" => rpc_ok(id, &json!({})),
         "tools/list" => {
             let tools: Vec<Value> = scope.offered().map(tool_def).collect();
-            rpc_ok(id, json!({ "tools": tools }))
+            rpc_ok(id, &json!({ "tools": tools }))
         }
         "tools/call" => {
-            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let params = req.get("params").unwrap_or(&Value::Null);
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return rpc_err(id, -32602, "Invalid params");
             };
@@ -329,7 +329,7 @@ async fn coordinator_mcp_post(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match call(&state, &ctx, &scope, name, args).await {
-                Ok(Some(answer)) => rpc_ok(id, tool_result(answer)),
+                Ok(Some(answer)) => rpc_ok(id, &tool_result(&answer)),
                 Ok(None) => rpc_err(id, -32601, format!("Unknown tool '{name}'")),
                 Err(err) => err.into_response(),
             }
@@ -368,17 +368,15 @@ async fn call(
         .begin_call(&store, ctx, AgentToolName::CoordinatorCommand, &args, "")
         .await;
     let stored_tool = coordinator_tool_name(name);
-    match run_call(state, ctx, scope, name, args).await {
-        Some((reply, body_key)) => span
-            .record(&store, ctx, &stored_tool, reply, body_key, None)
+    if let Some((reply, body_key)) = run_call(state, ctx, scope, name, args).await {
+        span.record(&store, ctx, &stored_tool, reply, body_key, None)
             .await
-            .map(Some),
-        None => {
-            let err = refused(format!("Unknown tool '{name}'"));
-            span.record(&store, ctx, &stored_tool, err, "", None)
-                .await?;
-            Ok(None)
-        }
+            .map(Some)
+    } else {
+        let err = refused(format!("Unknown tool '{name}'"));
+        span.record(&store, ctx, &stored_tool, err, "", None)
+            .await?;
+        Ok(None)
     }
 }
 
@@ -436,7 +434,7 @@ async fn run_call(
     let reply = match done {
         Ok(Done::Read(read)) => read,
         // With no chat the note's text is returned unposted: QUESTIONS-05 records it.
-        Ok(Done::Changed(note)) => match post_note(state, ctx, scope, note.clone()).await {
+        Ok(Done::Changed(note)) => match post_note(state, ctx, scope, &note).await {
             Ok(_unposted) => answer(note),
             Err(err) => {
                 let (session_id, detail) = (&scope.session_id, err.0.detail);
@@ -457,9 +455,9 @@ async fn post_note(
     state: &AppState,
     ctx: &ToolContext,
     scope: &CoordinatorScope,
-    text: String,
+    text: &str,
 ) -> Result<Option<String>, Spec002ApiError> {
-    let text = one_line(&scrub_agent_chat_text(&text));
+    let text = one_line(&scrub_agent_chat_text(text));
     let Some(chat) = &scope.chat else {
         return Ok(Some(text));
     };
@@ -678,6 +676,8 @@ async fn resolve_session_flow_config(
 }
 
 fn format_request_cards_footer(session: &Session, request: &str) -> String {
+    use std::fmt::Write as _;
+
     let mut out = String::new();
     if !session.cards.is_empty() {
         out.push_str(
@@ -685,7 +685,7 @@ fn format_request_cards_footer(session: &Session, request: &str) -> String {
         );
         for c in &session.cards {
             let title = one_line(&c.title);
-            out.push_str(&format!("- {}: {title} [{:?}]\n", c.code, c.column));
+            let _ = writeln!(out, "- {}: {title} [{:?}]", c.code, c.column);
         }
         out.push('\n');
     }
@@ -1017,7 +1017,7 @@ async fn start_cards_step(
         };
         drop(guard);
         if !state.run_manager.stopping() {
-            let _ = post_note(&state, &ctx, &scope, note).await;
+            let _ = post_note(&state, &ctx, &scope, &note).await;
         }
         drop(loose);
     });

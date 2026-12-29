@@ -41,11 +41,11 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, PlannedNode, ReworkMediaContext, SessionRunContext,
-        apply_art_direction, apply_session_context_with_media, apply_talk_roster,
-        grant_asset_tools, grant_question_asking, grant_step_app_tools, grant_talk_lines,
-        plan_answer_only_peers, plan_nodes, refresh_main_parts, resolve_planned_asset_generation,
-        resolve_planned_vision, set_system_prompts, talk_lines,
+        AgentExecutor, InvocationBridge, PlannedNode, ReworkMediaContext, SessionPromptContext,
+        SessionRunContext, apply_art_direction, apply_session_context_with_media,
+        apply_talk_roster, grant_asset_tools, grant_question_asking, grant_step_app_tools,
+        grant_talk_lines, plan_answer_only_peers, plan_nodes, refresh_main_parts,
+        resolve_planned_asset_generation, resolve_planned_vision, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     db::{WorkspaceDb, now_unix_ms},
@@ -116,21 +116,19 @@ fn prepare_run_media_context<'a>(
             .collect();
         let has_session_assets = !assets.is_empty();
         let rework = if ctx.feedback.is_some() {
-            let comments = match ctx.card.as_ref() {
-                Some(card) => db
-                    .list_review_comments(&ctx.session_id, &card.id)
+            let comments = if let Some(card) = ctx.card.as_ref() {
+                db.list_review_comments(&ctx.session_id, &card.id)
                     .await
-                    .unwrap_or_default(),
-                None => {
-                    let round = ctx.key_scope.as_ref().map_or(1, |k| k.round);
-                    let step = crate::sessions_db::CommentSubject::Step {
-                        turn_id: &ctx.turn_id,
-                        round,
-                    };
-                    db.list_review_comments(&ctx.session_id, step)
-                        .await
-                        .unwrap_or_default()
-                }
+                    .unwrap_or_default()
+            } else {
+                let round = ctx.key_scope.as_ref().map_or(1, |k| k.round);
+                let step = crate::sessions_db::CommentSubject::Step {
+                    turn_id: &ctx.turn_id,
+                    round,
+                };
+                db.list_review_comments(&ctx.session_id, step)
+                    .await
+                    .unwrap_or_default()
             };
             (!comments.is_empty() || assets.iter().any(|a| a.source_path.is_some())).then_some(
                 ReworkMediaContext {
@@ -1434,44 +1432,43 @@ impl RunManager {
             rework.asset_generation =
                 resolve_planned_asset_generation(&wiring.planned, self.harness_registry.as_ref());
         }
-        let session_bridge = match bound.session.take().zip(project) {
-            Some((ctx, project)) => {
-                let scope = match ctx.card.as_ref() {
-                    Some(card) => crate::questions_db::QuestionScope::Card(card.id.clone()),
-                    None => crate::questions_db::QuestionScope::Turn(ctx.turn_id.clone()),
-                };
-                let mut answered = BTreeMap::new();
-                for node_id in wiring.planned.keys() {
-                    let rows = db
-                        .questions_of_scope(&ctx.session_id, &scope, node_id)
-                        .await
-                        .unwrap_or_default();
-                    if rows.iter().any(|q| q.answered_by.is_some()) {
-                        answered.insert(node_id.clone(), rows);
-                    }
+        let session_bridge = if let Some((ctx, project)) = bound.session.take().zip(project) {
+            let scope = match ctx.card.as_ref() {
+                Some(card) => crate::questions_db::QuestionScope::Card(card.id.clone()),
+                None => crate::questions_db::QuestionScope::Turn(ctx.turn_id.clone()),
+            };
+            let mut answered = BTreeMap::new();
+            for node_id in wiring.planned.keys() {
+                let rows = db
+                    .questions_of_scope(&ctx.session_id, &scope, node_id)
+                    .await
+                    .unwrap_or_default();
+                if rows.iter().any(|q| q.answered_by.is_some()) {
+                    answered.insert(node_id.clone(), rows);
                 }
-                Some(apply_session_context_with_media(
-                    &mut bound.flow,
-                    &mut wiring.planned,
-                    &wiring.answer_only_peers,
-                    &ctx,
+            }
+            Some(apply_session_context_with_media(
+                &mut bound.flow,
+                &mut wiring.planned,
+                &wiring.answer_only_peers,
+                &SessionPromptContext {
+                    session: &ctx,
                     project,
-                    &wiring.talk,
-                    &pinned,
-                    &answered,
-                    media_prep.rework.as_ref(),
-                    media_prep.has_session_assets,
-                ))
-            }
-            None => {
-                apply_talk_roster(
-                    &mut bound.flow,
-                    &mut wiring.planned,
-                    &wiring.answer_only_peers,
-                    &wiring.talk,
-                );
-                None
-            }
+                    talk: &wiring.talk,
+                    pinned: &pinned,
+                    answered_questions: &answered,
+                    rework_media: media_prep.rework.as_ref(),
+                    has_session_assets: media_prep.has_session_assets,
+                },
+            ))
+        } else {
+            apply_talk_roster(
+                &mut bound.flow,
+                &mut wiring.planned,
+                &wiring.answer_only_peers,
+                &wiring.talk,
+            );
+            None
         };
         // A CLI that reads pictures is handed the attached ones as picture lines.
         let reads_images: BTreeMap<NodeId, bool> = (wiring.planned.keys())

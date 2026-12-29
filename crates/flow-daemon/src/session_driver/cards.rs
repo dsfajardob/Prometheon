@@ -583,9 +583,10 @@ impl Driver {
             Some((_, LoopOutcome::Approved { .. } | LoopOutcome::NoChecker)) | None => None,
         };
         let fields = |s: &mut Session| {
-            if let Some((_, outcome)) = &ended {
-                let card = s.cards.iter_mut().find(|c| &c.id == card_id);
-                card.into_iter().for_each(|c| loop_fields(c, outcome));
+            if let Some((_, outcome)) = &ended
+                && let Some(c) = s.cards.iter_mut().find(|c| &c.id == card_id)
+            {
+                loop_fields(c, outcome);
             }
         };
         let refused = match reason {

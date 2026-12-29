@@ -237,14 +237,12 @@ impl LiveProgress {
                 self.told_turns = args.model_turns.or(self.told_turns);
                 self.dirty = true;
             }
-            LiveInput::Report(_) => {}
             LiveInput::AskOpened if !self.fixed => {
                 if self.asks_open == 0 {
                     self.before_ask = self.state.replace(LiveWorkerState::WaitingAnswer);
                 }
                 (self.asks_open, self.dirty) = (self.asks_open.saturating_add(1), true);
             }
-            LiveInput::AskOpened => {}
             LiveInput::AskClosed { counted } => {
                 self.questions = self.questions.saturating_add(u32::from(counted));
                 self.dirty |= counted;
@@ -255,8 +253,8 @@ impl LiveProgress {
                     }
                 }
             }
-            // The inside fold's, never the live picture's: the runner hands it there.
-            LiveInput::SubAgent(_) => {}
+            // Ignored when already fixed, or handled by the inside fold rather than live progress.
+            LiveInput::Report(_) | LiveInput::AskOpened | LiveInput::SubAgent(_) => {}
         }
     }
 

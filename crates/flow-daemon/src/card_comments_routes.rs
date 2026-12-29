@@ -121,7 +121,7 @@ fn validate_body(body: &str) -> ApiResult<()> {
         ));
     }
     if let Err(mut err) = ensure_no_secret(&body) {
-        err.field = "body".to_owned();
+        "body".clone_into(&mut err.field);
         return Err(Spec002ApiError::from(err));
     }
     Ok(())
@@ -144,7 +144,7 @@ fn validate_path(path: &str) -> ApiResult<()> {
     }
     safe_path(path)?;
     if let Err(mut err) = ensure_no_secret(&path) {
-        err.field = "path".to_owned();
+        "path".clone_into(&mut err.field);
         return Err(Spec002ApiError::from(err));
     }
     Ok(())
@@ -167,7 +167,7 @@ fn validate_asset_id(asset_id: &AssetCatalogId) -> ApiResult<()> {
         ));
     }
     if let Err(mut err) = ensure_no_secret(&raw) {
-        err.field = "asset_id".to_owned();
+        "asset_id".clone_into(&mut err.field);
         return Err(Spec002ApiError::from(err));
     }
     Ok(())
@@ -182,7 +182,7 @@ fn validate_media_comment_anchor(anchor: &MediaCommentAnchor) -> ApiResult<()> {
     }
     if let Err(mut err) = ensure_no_secret(anchor) {
         if err.field.is_empty() {
-            err.field = "media_anchor".to_owned();
+            "media_anchor".clone_into(&mut err.field);
         } else if !err.field.starts_with("media_anchor") {
             err.field = format!("media_anchor.{}", err.field);
         }
@@ -204,7 +204,7 @@ pub(crate) fn check_new_comment(req: &NewReviewComment) -> ApiResult<()> {
         ));
     }
     if let Err(mut err) = ensure_no_secret(&req.commit_sha) {
-        err.field = "commit_sha".to_owned();
+        "commit_sha".clone_into(&mut err.field);
         return Err(Spec002ApiError::from(err));
     }
     if let Some(asset_id) = &req.asset_id {
@@ -270,12 +270,12 @@ async fn list_comments(
 async fn create_comment(
     State(state): State<AppState>,
     AxumPath((id, card_id)): AxumPath<(String, String)>,
-    Json(req): Json<NewReviewComment>,
+    Json(mut req): Json<NewReviewComment>,
 ) -> ApiResult<(StatusCode, Json<ReviewComment>)> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
     let (store, session, card) = find_card_for_write(&state, &session_id, &card_id).await?;
     check_new_comment(&req)?;
-    let folder_id = match req.folder_id.clone() {
+    let folder_id = match req.folder_id.take() {
         Some(fid) => {
             let folders = session_folders(&store, &session).await?;
             if !folders.iter().any(|f| f.id == fid) {

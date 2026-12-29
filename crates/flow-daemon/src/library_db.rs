@@ -166,7 +166,7 @@ impl LibraryConfigStore {
                     subpath: None,
                     git_ref: None,
                     pinned_commit: None,
-                    enabled_item_ids: prev.map(|s| s.enabled_item_ids.clone()).unwrap_or_default(),
+                    enabled_item_ids: prev.map_or_default(|s| s.enabled_item_ids.clone()),
                     added_at_utc_ms: prev.map_or(0, |s| s.added_at_utc_ms),
                 };
                 (rec, subdir)

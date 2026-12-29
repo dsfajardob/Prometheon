@@ -120,23 +120,22 @@ async fn read_inside(
     .bind(id)
     .fetch_all(db.pool())
     .await?;
-    let harness = match row {
-        Some(harness) => harness,
-        None => {
-            let started: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT json_extract(payload_json, '$.event.harness_id') FROM events
-                 WHERE invocation_id = ?1 AND kind = 'session.invocation_started'
-                 ORDER BY seq DESC LIMIT 1",
-            )
-            .bind(id)
-            .fetch_optional(db.pool())
-            .await?;
-            let nothing = sub_runs.is_empty() && processes.is_empty();
-            if started.is_none() && nothing && consult_invocation_ids.is_empty() {
-                return Ok(None);
-            }
-            started.flatten().map(HarnessId::new)
+    let harness = if let Some(harness) = row {
+        harness
+    } else {
+        let started: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT json_extract(payload_json, '$.event.harness_id') FROM events
+             WHERE invocation_id = ?1 AND kind = 'session.invocation_started'
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(db.pool())
+        .await?;
+        let nothing = sub_runs.is_empty() && processes.is_empty();
+        if started.is_none() && nothing && consult_invocation_ids.is_empty() {
+            return Ok(None);
         }
+        started.flatten().map(HarnessId::new)
     };
     // Rows of the inside also count when the count is missing (a stop between the two writes).
     let recorded = !ended

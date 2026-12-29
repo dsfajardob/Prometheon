@@ -138,7 +138,7 @@ pub(super) fn resolve_validated_spec_content(
         && !body.is_empty()
         && let Err(mut se) = ensure_no_secret(&body)
     {
-        se.field = "markdown_body".to_owned();
+        "markdown_body".clone_into(&mut se.field);
         errors.push(se);
     }
     if !errors.is_empty() {
@@ -678,7 +678,7 @@ pub(super) fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) 
             serde_json::Map::new()
         }
     };
-    let mut merged = base.map(fields).unwrap_or_default();
+    let mut merged = base.map_or_default(fields);
     merged.extend(fields(top));
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| top.clone())
 }

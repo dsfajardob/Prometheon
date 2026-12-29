@@ -835,8 +835,7 @@ fn resolve_node_plugins(
             legacy_fields: profile
                 .ui_meta
                 .as_ref()
-                .map(|m| m.legacy_fields.clone())
-                .unwrap_or_default(),
+                .map_or_default(|m| m.legacy_fields.clone()),
             ..AgentOverride::default()
         };
         let mut switch_layers = vec![(OverrideLayer::Agent, &agent_base)];
@@ -1352,13 +1351,11 @@ async fn apply_workspace_library_injection(
         .map(|n| &n.id)
         .collect();
     for id in candidates {
-        match ctx.tools.inflight.hold(&id) {
-            Some(hold) => holds.push((id, hold)),
-            None => {
-                let text =
-                    format!("Plugin {id} is being uninstalled, so this run goes without it.");
-                notes.extend(agent_nodes.iter().map(|n| ((*n).clone(), text.clone())));
-            }
+        if let Some(hold) = ctx.tools.inflight.hold(&id) {
+            holds.push((id, hold))
+        } else {
+            let text = format!("Plugin {id} is being uninstalled, so this run goes without it.");
+            notes.extend(agent_nodes.iter().map(|n| ((*n).clone(), text.clone())));
         }
     }
     let listed = if holds.is_empty() {

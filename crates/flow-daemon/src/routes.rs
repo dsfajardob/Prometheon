@@ -906,8 +906,7 @@ async fn list_flows(
     for summary in &mut summaries {
         let rev = flow_history_dir(&state.data_dir, &summary.id)
             .ok()
-            .map(|dir| current_revision(&dir))
-            .unwrap_or(0);
+            .map_or(0, |dir| current_revision(&dir));
         summary.current_version_id = if rev > 0 {
             Some(format!("v{rev}"))
         } else if flow_config_path(&state.data_dir, &summary.id).is_file() {
@@ -931,7 +930,7 @@ async fn create_flow(
     State(state): State<AppState>,
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<Response, Spec002ApiError> {
-    let mut graph = parse_create_flow_payload(raw_value)?;
+    let mut graph = parse_create_flow_payload(&raw_value)?;
     let _write_guard = lock_definition_writes().await;
 
     if state.db.get_flow(&graph.id).await?.is_some() {
@@ -991,9 +990,8 @@ async fn get_flow(
     let flow_id = FlowId::new(id);
     match state.db.get_flow(&flow_id).await? {
         Some(graph) => {
-            let rev = flow_history_dir(&state.data_dir, &flow_id)
-                .map(|dir| current_revision(&dir))
-                .unwrap_or(0);
+            let rev =
+                flow_history_dir(&state.data_dir, &flow_id).map_or(0, |dir| current_revision(&dir));
             Ok((etag_header(rev), Json(graph)))
         }
         None => Err(DaemonError::NotFound(format!("flow '{flow_id}' not found"))),
@@ -1202,7 +1200,7 @@ async fn cancel_run(
         .subflows
         .get()
         .and_then(std::sync::Weak::upgrade);
-    let inside = subflows.map(|s| s.waited_by(&run_id)).unwrap_or_default();
+    let inside = subflows.map_or_default(|s| s.waited_by(&run_id));
     let response = state.run_manager.cancel_run(&run_id).await?;
     for (store, child) in &inside {
         Box::pin(crate::sessions_routes::stop_with_parent(

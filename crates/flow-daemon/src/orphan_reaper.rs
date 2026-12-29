@@ -223,7 +223,7 @@ impl ProcessRegistrySink for WorkspaceProcessRegistry {
 }
 
 /// Summary counts returned by one orphan-reaper sweep pass.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OrphanSweepReport {
     pub terminated_orphans: usize,
     pub retired_exited: usize,

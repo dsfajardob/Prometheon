@@ -877,12 +877,14 @@ async fn oversized_payloads_offload_to_cas_with_truncated_previews_and_asset_dow
         .insert_tool_call(
             &fx.store.paths().assets,
             &tool_ctx,
-            AgentToolName::ReportKpi,
-            &large_direct_args,
-            &large_direct_result,
-            false,
-            2000,
-            15,
+            flow_daemon::ToolCallLogEntry {
+                tool: AgentToolName::ReportKpi,
+                args_json: &large_direct_args,
+                result_text: &large_direct_result,
+                is_error: false,
+                started_at_utc_ms: 2000,
+                duration_ms: 15,
+            },
         )
         .await?;
 

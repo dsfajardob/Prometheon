@@ -33,7 +33,8 @@ use serde::Deserialize;
 
 use crate::{
     agent_configs::{
-        build_harness_overviews, export_agent_config_file, persist_global_agent_profile_with_origin,
+        PersistAgentOptions, build_harness_overviews, export_agent_config_file,
+        persist_global_agent_profile_with_origin,
     },
     definition_history::{
         agent_history_dir_for, check_if_match_response, current_revision, etag_header,
@@ -469,23 +470,20 @@ async fn create_project(
         .db
         .unremove_workspace_at(root, trimmed_name, now)
         .await?;
-    let entry = match &readded {
-        Some(entry) => {
-            // Answers written while it was removed (a grant answered as it was being removed,
-            // or a project forgotten by retention) are not carried back: the user is asked again.
-            drop_grant_answers(&state, &entry.id);
-            entry.clone()
-        }
-        None => {
-            let entry = WorkspaceListEntry {
-                id: ProjectId::generate(),
-                name: trimmed_name.to_owned(),
-                root_path: root.clone(),
-                created_at_utc_ms: now,
-                updated_at_utc_ms: now,
-            };
-            state.db.create_workspace(&entry).await?
-        }
+    let entry = if let Some(entry) = &readded {
+        // Answers written while it was removed (a grant answered as it was being removed,
+        // or a project forgotten by retention) are not carried back: the user is asked again.
+        drop_grant_answers(&state, &entry.id);
+        entry.clone()
+    } else {
+        let entry = WorkspaceListEntry {
+            id: ProjectId::generate(),
+            name: trimmed_name.to_owned(),
+            root_path: root.clone(),
+            created_at_utc_ms: now,
+            updated_at_utc_ms: now,
+        };
+        state.db.create_workspace(&entry).await?
     };
     let undo = async |state: &AppState| {
         if readded.is_some() {
@@ -636,7 +634,7 @@ async fn update_project(
                 message: "Project name must not be empty".to_owned(),
             });
         } else {
-            project.name = trimmed.to_owned();
+            trimmed.clone_into(&mut project.name);
         }
     }
 
@@ -1465,7 +1463,7 @@ fn validate_spec_title(raw_title: &str, empty_msg: &str) -> Result<String, Field
         return Err(f_err(None, "title", "required", empty_msg));
     }
     if let Err(mut err) = ensure_no_secret(&trimmed) {
-        err.field = "title".to_owned();
+        "title".clone_into(&mut err.field);
         return Err(err);
     }
     Ok(trimmed.to_owned())
@@ -1485,7 +1483,7 @@ fn resolve_validated_spec_content(
         && !body.is_empty()
         && let Err(mut secret_err) = ensure_no_secret(&body)
     {
-        secret_err.field = "markdown_body".to_owned();
+        "markdown_body".clone_into(&mut secret_err.field);
         errors.push(secret_err);
     }
     if !errors.is_empty() {
@@ -2296,60 +2294,59 @@ pub(crate) async fn save_agent(
     let history = agent_history_dir_for(&state.data_dir, entry_opt, &profile.id);
     let first_change = is_update && history_is_empty(&history);
 
-    match entry_opt {
-        Some(entry) => {
-            let store = open_project_store_for_write(state, &entry.root_path).await?;
-            let saved = if is_update {
-                let before = if first_change {
-                    store.db().get_agent(&profile.id, &entry.id).await?
-                } else {
-                    None
-                };
-                let saved = store.db().update_agent(&profile).await?.ok_or_else(|| {
-                    Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id))
-                })?;
-                if let Some(before) = before {
-                    record_original(&history, agent_history_value(&before, registry)).await;
-                }
-                saved
-            } else {
-                store.db().create_agent(&profile).await?
-            };
-            let rev = record_version_with_origin(
-                history,
-                agent_history_value(&saved, registry),
-                restored_from,
-                None,
-                origin,
-            )
-            .await;
-            Ok((saved, rev))
-        }
-        None => {
-            // The global save records the original baseline only after the write succeeds.
-            let original_before = if first_change {
-                match state.db.get_agent(&profile.id).await? {
-                    Some(before) => {
-                        let original = agent_history_value(&before, registry);
-                        Some(with_global_definition_version(state, &profile.id, original).await)
-                    }
-                    None => None,
-                }
+    if let Some(entry) = entry_opt {
+        let store = open_project_store_for_write(state, &entry.root_path).await?;
+        let saved = if is_update {
+            let before = if first_change {
+                store.db().get_agent(&profile.id, &entry.id).await?
             } else {
                 None
             };
-            persist_global_agent_profile_with_origin(
-                &state.db,
-                &state.data_dir,
-                &profile,
-                state.harness_registry.as_ref(),
+            let saved = store.db().update_agent(&profile).await?.ok_or_else(|| {
+                Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id))
+            })?;
+            if let Some(before) = before {
+                record_original(&history, agent_history_value(&before, registry)).await;
+            }
+            saved
+        } else {
+            store.db().create_agent(&profile).await?
+        };
+        let rev = record_version_with_origin(
+            history,
+            agent_history_value(&saved, registry),
+            restored_from,
+            None,
+            origin,
+        )
+        .await;
+        Ok((saved, rev))
+    } else {
+        // The global save records the original baseline only after the write succeeds.
+        let original_before = if first_change {
+            match state.db.get_agent(&profile.id).await? {
+                Some(before) => {
+                    let original = agent_history_value(&before, registry);
+                    Some(with_global_definition_version(state, &profile.id, original).await)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        persist_global_agent_profile_with_origin(
+            &state.db,
+            &state.data_dir,
+            &profile,
+            state.harness_registry.as_ref(),
+            PersistAgentOptions {
                 is_update,
                 restored_from,
                 origin,
                 original_before,
-            )
-            .await
-        }
+            },
+        )
+        .await
     }
 }
 
@@ -2411,8 +2408,7 @@ async fn get_agent(
     crate::plugin_definitions::hide_inactive_agents(&state.data_dir, &mut shown).await;
     let agent = shown.pop().ok_or_else(not_found)?;
     let rev = agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &agent.id)
-        .map(|dir| current_revision(&dir))
-        .unwrap_or(0);
+        .map_or(0, |dir| current_revision(&dir));
     Ok((etag_header(rev), Json(agent)))
 }
 

@@ -848,10 +848,12 @@ async fn answer_thread(
             &store,
             &now.resolved,
             now.prompt,
-            reply,
-            now.mention.as_ref(),
-            &run_id,
-            now.cancel,
+            ReplyRunTarget {
+                reply,
+                mention: now.mention.as_ref(),
+                run_id: &run_id,
+                cancel: now.cancel,
+            },
         ))
         .await;
         // Held until the hand-over is decided: a stop that comes while the answer is stored
@@ -1033,32 +1035,43 @@ async fn post_reply(
 /// What a run answered (as the CLI wrote it), who answered and the run's invocation id.
 pub(crate) type Answered = (String, AgentAttribution, String);
 
+/// Per-call reply parameters for [`run_reply`].
+struct ReplyRunTarget<'a> {
+    reply: CoordinatorReply,
+    mention: Option<&'a MentionRun>,
+    run_id: &'a RunId,
+    cancel: CancellationToken,
+}
+
 /// One read-only CLI run of `resolved` on a prompt in the session's base workspace folder, with
 /// no edit, shell or web tools, only the reply's commands (empty for a `@mention`), cut by its
 /// token. Forks the active card's last CLI session when `mention` carries one.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal helper taking pre-resolved reply parameters"
-)]
 async fn run_reply(
     runs: &RunManager,
     store: &WorkspaceStore,
     resolved: &ResolvedCoordinator,
     mut prompt: ComposedPromptBundle,
-    reply: CoordinatorReply,
-    mention: Option<&MentionRun>,
-    run_id: &RunId,
-    cancel: CancellationToken,
+    target: ReplyRunTarget<'_>,
 ) -> Result<Answered, (String, Option<String>)> {
+    let ReplyRunTarget {
+        reply,
+        mention,
+        run_id,
+        cancel,
+    } = target;
     let registry = runs.harnesses();
     let (s, profile) = (&resolved.settings, &resolved.profile);
     let name = &profile.name;
     let not_runnable = || (format!("{name} cannot run on a CLI."), None);
     let mut snapshot = export_agent_config_file(profile, registry).ok_or_else(not_runnable)?;
     if let Some(backend) = registry.get(&s.provider) {
-        snapshot.harness_class = backend.class_name().to_owned();
+        backend.class_name().clone_into(&mut snapshot.harness_class);
     }
-    (snapshot.provider, snapshot.model) = (s.provider.clone(), s.model.clone().unwrap_or_default());
+    snapshot.provider.clone_from(&s.provider);
+    s.model
+        .as_deref()
+        .unwrap_or_default()
+        .clone_into(&mut snapshot.model);
     let cap = runs.coordinator_runs().time_cap();
     let budgets = reply_budgets(&s.budgets, cap);
     (snapshot.effort, snapshot.budgets) = (s.effort.clone(), budgets.clone());
@@ -1091,19 +1104,27 @@ async fn run_reply(
         )
     })?;
     let (conversation, resume_session_id, fork_session) =
-        match mention.and_then(|m| m.fork_cli_session.clone()) {
+        match mention.and_then(|m| m.fork_cli_session.as_deref()) {
             Some(id) => (
                 ConversationMode::Fork {
-                    conversation_id: id.clone(),
+                    conversation_id: id.to_owned(),
                 },
-                Some(id),
+                Some(id.to_owned()),
                 Some(true),
             ),
             None => (ConversationMode::Fresh, None, None),
         };
     let invocation = AgentInvocation {
-        model: s.model.clone().filter(|m| !m.is_empty()),
-        effort: s.effort.clone().filter(|e| !e.as_str().is_empty()),
+        model: s
+            .model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned),
+        effort: s
+            .effort
+            .as_ref()
+            .filter(|e| !e.as_str().is_empty())
+            .cloned(),
         system_prompt: join(&prompt.system_parts),
         prompt: join(&prompt.main_parts),
         conversation,
@@ -1164,18 +1185,20 @@ async fn run_reply(
     if let Some(class) = result.error_class {
         return Err((failed_words(class, name), Some(invocation_id)));
     }
-    let mut ran = (s.provider.clone(), s.model.clone().unwrap_or_default());
-    if result.meant_harness_id.is_some()
-        && let Some(moved) = ran_on(store, &invocation_id).await
-    {
-        ran = moved;
-    }
+    let moved = if result.meant_harness_id.is_some() {
+        ran_on(store, &invocation_id).await
+    } else {
+        None
+    };
+    let (ran_provider, ran_model) = match &moved {
+        Some((p, m)) => (p, Some(m.as_str()).filter(|m| !m.is_empty())),
+        None => (&s.provider, s.model.as_deref().filter(|m| !m.is_empty())),
+    };
     let descriptors: BTreeMap<HarnessId, HarnessDescriptor> = (runs.harnesses().descriptors())
         .into_iter()
         .map(|d| (d.harness_id.clone(), d))
         .collect();
-    let model = Some(ran.1.as_str()).filter(|m| !m.is_empty());
-    let attribution = coordinator_attribution(profile, &ran.0, model, &descriptors);
+    let attribution = coordinator_attribution(profile, ran_provider, ran_model, &descriptors);
     let text = result.final_text.unwrap_or_default();
     Ok((text, attribution, invocation_id))
 }
@@ -1266,7 +1289,18 @@ pub(crate) async fn run_read_only_text(
         chat: None,
     };
     let run_id = RunId::new(generate_prefixed_ulid("txt"));
-    let run = run_reply(runs, store, &resolved, prompt, reply, None, &run_id, cancel);
+    let run = run_reply(
+        runs,
+        store,
+        &resolved,
+        prompt,
+        ReplyRunTarget {
+            reply,
+            mention: None,
+            run_id: &run_id,
+            cancel,
+        },
+    );
     Box::pin(run).await.map_err(|(why, _)| why)
 }
 
@@ -1340,7 +1374,19 @@ pub(crate) async fn dispatch_auto_answer(
             chat: None,
         };
         let rid = RunId::new(generate_prefixed_ulid("ans"));
-        let ans = run_reply(&r2, &st, &res, prm, rep, None, &rid, tok.clone()).await;
+        let ans = run_reply(
+            &r2,
+            &st,
+            &res,
+            prm,
+            ReplyRunTarget {
+                reply: rep,
+                mention: None,
+                run_id: &rid,
+                cancel: tok.clone(),
+            },
+        )
+        .await;
         if tok.is_cancelled() || r2.stopping() {
             return;
         }

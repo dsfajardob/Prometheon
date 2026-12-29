@@ -560,7 +560,9 @@ async fn fetch(source: &PluginSourceRequest, clone_dir: &Path) -> Res<Fetched> {
             if !path.is_absolute() {
                 return Err(bad("Give an absolute folder path.".into()));
             }
-            let dir = std::fs::canonicalize(path).map_err(|e| bad(e.to_string()))?;
+            let dir = tokio::fs::canonicalize(path)
+                .await
+                .map_err(|e| bad(e.to_string()))?;
             let location = dir.to_string_lossy().into_owned();
             let inspected = inspect_blocking(dir).await?;
             (
@@ -804,18 +806,15 @@ fn installed_entry_as_read(
     match inspect(&dir) {
         Err(u) => unfit_entry(*u, Some(record)),
         Ok(p) => {
-            let drifted = match head {
-                // A Git copy must still be at the approved commit AND hold the approved files: an
-                // uncommitted edit or an added file changes the hash, not HEAD.
-                Some(head) => {
-                    head.as_ref() != Some(&record.pin)
-                        || record.content_hash.as_ref() != Some(&p.content_hash)
-                }
-                None => {
-                    let hash = p.content_hash.clone();
-                    record.content_hash.as_ref() != Some(&hash)
-                        || PluginPin::ContentHash { hash } != record.pin
-                }
+            // A Git copy must still be at the approved commit AND hold the approved files: an
+            // uncommitted edit or an added file changes the hash, not HEAD.
+            let drifted = if let Some(head) = head {
+                head.as_ref() != Some(&record.pin)
+                    || record.content_hash.as_ref() != Some(&p.content_hash)
+            } else {
+                let hash = p.content_hash.clone();
+                record.content_hash.as_ref() != Some(&hash)
+                    || PluginPin::ContentHash { hash } != record.pin
             };
             entry(p, Some(record), drifted)
         }

@@ -99,6 +99,33 @@ struct EvaluatedStep {
     ended: Option<(u32, LoopOutcome)>,
 }
 
+/// Tri-state result of taking a unit's recorded branch entry out of `Driver::branches`.
+enum UnitBranchSlot {
+    /// No entry was tracked for the unit (e.g. lost across a daemon restart).
+    Untracked,
+    /// Tracked, and the unit did not run on a Git branch.
+    None,
+    /// Tracked with an attached Git branch.
+    Attached(UnitBranch),
+}
+
+impl UnitBranchSlot {
+    fn take(branches: &mut BTreeMap<UnitKey, Option<UnitBranch>>, key: &UnitKey) -> Self {
+        match branches.remove(key) {
+            None => Self::Untracked,
+            Some(None) => Self::None,
+            Some(Some(branch)) => Self::Attached(branch),
+        }
+    }
+
+    fn as_ref(&self) -> Option<&UnitBranch> {
+        match self {
+            Self::Attached(branch) => Some(branch),
+            Self::Untracked | Self::None => None,
+        }
+    }
+}
+
 impl Driver {
     /// [`Self::start_run`], built and boxed in its own frame: the start of a run is on the
     /// driver's deepest call chain (a route's take back, requeue, reopen, `exec`, start of a run)
@@ -1289,7 +1316,7 @@ impl Driver {
         result: RunResult,
     ) -> Result<(), DaemonError> {
         self.repairing.remove(&key);
-        let branch = self.branches.remove(&key);
+        let branch = UnitBranchSlot::take(&mut self.branches, &key);
         let unit_run_id = self.run_ids.get(&key).cloned();
         if let Some(run_id) = &unit_run_id {
             self.live.remove(run_id);
@@ -1361,7 +1388,7 @@ impl Driver {
             unit_card_id: unit_card_id.as_ref(),
             contracts: &contracts,
         };
-        let unit_branch = branch.as_ref().and_then(Option::as_ref);
+        let unit_branch = branch.as_ref();
         let step_branch = unit_branch.map(|b| (b.repo.clone(), b.name.clone(), b.base.clone()));
         let card_worktree = unit_branch.and_then(|b| b.worktree.clone());
         // Only a run that committed something put work of its own on the branch.
@@ -1393,7 +1420,7 @@ impl Driver {
         &mut self,
         meta: &FinishStepMeta<'_>,
         result: RunResult,
-        branch: Option<Option<UnitBranch>>,
+        branch: UnitBranchSlot,
     ) -> Result<(RunResult, Option<flow_contracts::GitEvidence>), DaemonError> {
         let &FinishStepMeta {
             key,
@@ -1415,7 +1442,7 @@ impl Driver {
         };
         let mut git = None;
         let result = match (result, branch) {
-            (Ok(details), Some(Some(branch))) if succeeded(&details) => {
+            (Ok(details), UnitBranchSlot::Attached(branch)) if succeeded(&details) => {
                 let last = pick_step_output_snapshot(&self.graph, step, contracts, &details)
                     .map(|n| n.node_id.clone());
                 let delivery = self.runs.delivery_driver();
@@ -1469,7 +1496,7 @@ impl Driver {
                     Err(reason) => Err(reason),
                 }
             }
-            (Ok(details), None)
+            (Ok(details), UnitBranchSlot::Untracked)
                 if succeeded(&details)
                     && details
                         .result_branches
@@ -1600,13 +1627,16 @@ impl Driver {
             && (unit_card_id.is_some() || is_integration)
         {
             let repo = step_branch.map(|(r, _, _)| r.as_path());
+            let check_ctx = crate::test_results_db::CheckCtx {
+                store: &self.store,
+                session_id: &self.sid,
+                run_id: &d.summary.run_id,
+                card_id: unit_card_id,
+                turn_id: &key.turn_id,
+                node_id: &node_id,
+            };
             let fut = crate::test_results_db::run_unit_folder_checks(
-                &self.store,
-                &self.sid,
-                &d.summary.run_id,
-                unit_card_id,
-                &key.turn_id,
-                &node_id,
+                &check_ctx,
                 card_worktree,
                 repo,
                 self.runs.data_dir(),
@@ -1968,11 +1998,11 @@ impl Driver {
     /// interval, moves any pre-ask Git work onto the unit's branch and card checkout, transitions
     /// the unit to `UnitPhase::Asked` (freeing its parallel card slot without failing or blocking
     /// the card or spending its repair budget), and stages the next `Pending` checkpoint on disk.
-    pub(super) async fn finish_asking_run(
+    async fn finish_asking_run(
         &mut self,
         key: UnitKey,
         result: RunResult,
-        branch: Option<Option<UnitBranch>>,
+        branch: UnitBranchSlot,
         unit_run_id: Option<RunId>,
         asked_nodes: &[NodeId],
     ) -> Result<(), DaemonError> {
@@ -2005,12 +2035,7 @@ impl Driver {
             self.scoped((Some(run_id), None, unit_card_id.as_ref()), event)
                 .await?;
             // In each other folder too, from that folder's own refs.
-            for branch in branch
-                .as_ref()
-                .and_then(Option::as_ref)
-                .into_iter()
-                .chain(&others)
-            {
+            for branch in branch.as_ref().into_iter().chain(&others) {
                 let folder = branch.extra.then_some(branch.folder_id.as_str());
                 let snaps = asking_run_snapshots(&branch.repo, run_id, &self.graph, folder).await;
                 if !snaps.is_empty() {

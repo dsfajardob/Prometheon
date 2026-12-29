@@ -57,7 +57,7 @@ fn answer(facts: &Facts, settings: CoordinatorSettings) -> CoordinatorSettingsRe
     CoordinatorSettingsResponse {
         resolved: found.map(|r| facts.attribution(r)),
         resolved_effort: effort.filter(|e| !e.as_str().is_empty()),
-        commands: found.map(served_commands).unwrap_or_default(),
+        commands: found.map_or_default(served_commands),
         unavailable: resolved.err(),
         settings,
     }

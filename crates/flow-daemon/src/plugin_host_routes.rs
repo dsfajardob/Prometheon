@@ -637,7 +637,7 @@ fn redact(v: &mut Value) {
     match v {
         Value::String(s) => {
             if is_secret(s) {
-                *s = REDACTED.to_owned();
+                REDACTED.clone_into(s);
             }
         }
         Value::Array(items) => items.iter_mut().for_each(redact),

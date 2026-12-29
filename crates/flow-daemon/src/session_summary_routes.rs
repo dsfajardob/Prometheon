@@ -421,7 +421,11 @@ fn inside_html(inside: &[SummaryRunInside]) -> String {
         });
         subs.chain(processes)
     });
-    let items: String = lines.map(|l| format!("<li>{}</li>", esc(&l))).collect();
+    let items = lines.fold(String::new(), |mut acc, l| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "<li>{}</li>", esc(&l));
+        acc
+    });
     format!("<ul>{items}</ul>")
 }
 
@@ -490,10 +494,8 @@ fn render_html(
     let keep = |part: ShareableReportPart| !exclude.contains(&part);
     let mut body = String::new();
     let mut part = |title: &str, inner: String| {
-        body.push_str(&format!(
-            "<section><h2>{}</h2>{inner}</section>\n",
-            esc(title)
-        ));
+        use std::fmt::Write as _;
+        let _ = writeln!(body, "<section><h2>{}</h2>{inner}</section>", esc(title));
     };
     if keep(ShareableReportPart::Summary) {
         part("Summary", format!("<pre>{}</pre>", esc(&g.markdown)));
@@ -504,35 +506,35 @@ fn render_html(
         part("Sub-agents and processes", inside_html(inside));
     }
     if keep(ShareableReportPart::Documents) && !g.documents.is_empty() {
-        part(
-            "Documents",
-            g.documents
-                .iter()
-                .map(|(n, t)| {
-                    format!(
-                        "<details><summary>{}</summary><pre>{}</pre></details>",
-                        esc(n),
-                        esc(t)
-                    )
-                })
-                .collect(),
-        );
+        let docs = g.documents.iter().fold(String::new(), |mut acc, (n, t)| {
+            use std::fmt::Write as _;
+            let _ = write!(
+                acc,
+                "<details><summary>{}</summary><pre>{}</pre></details>",
+                esc(n),
+                esc(t)
+            );
+            acc
+        });
+        part("Documents", docs);
     }
     if keep(ShareableReportPart::Timeline) {
-        let rows: String = timeline
+        let rows = timeline
             .lanes
             .iter()
             .flat_map(|lane| lane.spans.iter().map(move |s| (lane, s)))
-            .map(|(lane, s)| {
-                format!(
+            .fold(String::new(), |mut acc, (lane, s)| {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    acc,
                     "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td><td>{}</td></tr>",
                     esc(&clean(&lane.name, ctx)),
                     esc(&kind_name(s.kind)),
                     esc(&clean(&s.label, ctx)),
                     (s.end_utc_ms - s.start_utc_ms) / 1000
-                )
-            })
-            .collect();
+                );
+                acc
+            });
         part(
             "Timeline",
             format!(
@@ -542,22 +544,18 @@ fn render_html(
     }
     if keep(ShareableReportPart::Replay) {
         let start = replay.frames.first().map_or(0, |f| f.at_utc_ms);
-        part(
-            "Replay",
-            format!(
-                "<ol>{}</ol>",
-                replay
-                    .frames
-                    .iter()
-                    .map(|f| format!(
-                        "<li>+{} s · round {} · {}</li>",
-                        (f.at_utc_ms - start) / 1000,
-                        f.round,
-                        esc(&clean(&f.label, ctx))
-                    ))
-                    .collect::<String>()
-            ),
-        );
+        let items = replay.frames.iter().fold(String::new(), |mut acc, f| {
+            use std::fmt::Write as _;
+            let _ = write!(
+                acc,
+                "<li>+{} s · round {} · {}</li>",
+                (f.at_utc_ms - start) / 1000,
+                f.round,
+                esc(&clean(&f.label, ctx))
+            );
+            acc
+        });
+        part("Replay", format!("<ol>{items}</ol>"));
     }
     if keep(ShareableReportPart::Screenshots) && !g.images.is_empty() {
         part("What it looks like", g.images.iter().filter_map(|(n, m, b)| image_mime(m).map(|m| format!("<figure><img alt=\"{}\" src=\"data:{m};base64,{}\"><figcaption>{}</figcaption></figure>", esc(n), base64(b), esc(n)))).collect());
@@ -575,7 +573,7 @@ async fn write_report(
     body: Option<Json<ShareableReportRequest>>,
 ) -> ApiResult<Response> {
     let sid = SessionId::new(id);
-    let exclude = body.map(|Json(b)| b.exclude).unwrap_or_default();
+    let exclude = body.map_or_default(|Json(b)| b.exclude);
     let g = gather(&state, &sid).await?;
     let (timeline, replay) = views(&state, &sid).await?;
     let (homes, envs) = (home_dirs(), env_values());

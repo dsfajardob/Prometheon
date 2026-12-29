@@ -680,7 +680,7 @@ async fn apply_spec_revision_version(
     })?;
     let current_ver = session.spec_version.unwrap_or(detail.spec.current_version);
     let pinned_obj = detail.versions.iter().find(|v| v.version == current_ver);
-    let old_docs = pinned_obj.map(version_docs_or_fallback).unwrap_or_default();
+    let old_docs = pinned_obj.map_or_default(version_docs_or_fallback);
 
     let (next_ver, rematerialize): (u32, Option<Vec<SpecDocument>>) = if req.documents.is_some()
         || req.markdown_body.is_some()
@@ -789,7 +789,7 @@ pub(super) async fn revise_session_spec(
     if let Some(ref note_text) = trimmed_note
         && let Err(mut err) = ensure_no_secret(note_text)
     {
-        err.field = "note".to_owned();
+        "note".clone_into(&mut err.field);
         return Err(err.into());
     }
     if let Some(ref target_tid) = req.target_turn_id

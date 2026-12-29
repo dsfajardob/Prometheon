@@ -210,7 +210,8 @@ pub(crate) fn summary_line(session: &Session, waiting: u32) -> String {
         None => format!("{words}."),
     };
     if waiting > 0 {
-        line.push_str(&format!(" {waiting} waiting for you."));
+        use std::fmt::Write as _;
+        let _ = write!(line, " {waiting} waiting for you.");
     }
     line
 }

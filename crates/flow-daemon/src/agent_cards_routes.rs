@@ -586,9 +586,7 @@ fn build_card_payload(
     let icon_glyph = ui_meta.and_then(|meta| meta.icon_glyph.clone());
     let icon_color = ui_meta.and_then(|meta| meta.icon_color.clone());
     let avatar_file = ui_meta.and_then(|meta| meta.avatar_file.clone());
-    let fallback_models = ui_meta
-        .map(|meta| meta.fallback_models.clone())
-        .unwrap_or_default();
+    let fallback_models = ui_meta.map_or_default(|meta| meta.fallback_models.clone());
 
     AgentPerformanceCardPayload {
         agent_id: agent.id.clone(),

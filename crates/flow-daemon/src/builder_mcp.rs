@@ -185,16 +185,16 @@ fn unauth(msg: &str) -> Response {
     )
         .into_response()
 }
-fn rpc_ok(id: Option<Value>, res: Value) -> Response {
-    Json(json!({ "jsonrpc": "2.0", "id": id.unwrap_or(Value::Null), "result": res }))
+fn rpc_ok(id: Option<&Value>, res: &Value) -> Response {
+    Json(json!({ "jsonrpc": "2.0", "id": id.unwrap_or(&Value::Null), "result": res }))
         .into_response()
 }
-fn rpc_err(id: Option<Value>, code: i64, msg: impl Into<String>) -> Response {
+fn rpc_err(id: Option<&Value>, code: i64, msg: impl Into<String>) -> Response {
     let e = json!({ "code": code, "message": msg.into() });
-    Json(json!({ "jsonrpc": "2.0", "id": id.unwrap_or(Value::Null), "error": e })).into_response()
+    Json(json!({ "jsonrpc": "2.0", "id": id.unwrap_or(&Value::Null), "error": e })).into_response()
 }
-fn tool_reply(payload: Value, is_err: bool) -> Value {
-    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+fn tool_reply(payload: &Value, is_err: bool) -> Value {
+    let text = serde_json::to_string(payload).unwrap_or_else(|_| "{}".into());
     json!({ "content": [{ "type": "text", "text": text }], "structuredContent": payload, "isError": is_err })
 }
 
@@ -208,7 +208,7 @@ async fn mcp_post(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
         return rpc_err(None, -32700, "Parse error");
     };
-    let id = req.get("id").cloned().filter(|v| !v.is_null());
+    let id = req.get("id").filter(|v| !v.is_null());
     let Some(m) = req.get("method").and_then(Value::as_str) else {
         return rpc_err(id, -32600, "Invalid Request");
     };
@@ -221,15 +221,15 @@ async fn mcp_post(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -
     match m {
         "initialize" => rpc_ok(
             id,
-            json!({
+            &json!({
                 "protocolVersion": "2024-11-05", "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "prometheon-builder-mcp", "version": env!("CARGO_PKG_VERSION") }
             }),
         ),
-        "ping" => rpc_ok(id, json!({})),
-        "tools/list" => rpc_ok(id, json!({ "tools": tool_defs() })),
+        "ping" => rpc_ok(id, &json!({})),
+        "tools/list" => rpc_ok(id, &json!({ "tools": tool_defs() })),
         "tools/call" => {
-            let p = req.get("params").cloned().unwrap_or(Value::Null);
+            let p = req.get("params").unwrap_or(&Value::Null);
             let Some(name) = p.get("name").and_then(Value::as_str) else {
                 return rpc_err(id, -32602, "Invalid params");
             };
@@ -265,7 +265,7 @@ async fn mcp_post(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -
                             &json!({ "type": "tool_summary", "summary": sum }),
                         )
                         .await;
-                    rpc_ok(id, tool_reply(v, false))
+                    rpc_ok(id, &tool_reply(&v, false))
                 }
                 Err(msg) => {
                     let sum = BuilderToolCallSummary {
@@ -282,7 +282,7 @@ async fn mcp_post(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -
                             &json!({ "type": "tool_summary", "summary": sum }),
                         )
                         .await;
-                    rpc_ok(id, tool_reply(json!({ "error": msg }), true))
+                    rpc_ok(id, &tool_reply(&json!({ "error": msg }), true))
                 }
                 Ok(None) => rpc_err(id, -32601, format!("Unknown builder MCP tool '{name}'")),
             }
@@ -394,8 +394,7 @@ fn list_library_ro(st: &AppState, ws: &Path) -> Result<Vec<LibraryScannedItem>, 
     let plug_s: HashSet<String> = std::fs::read_to_string(WorkspacePaths::of(ws).settings_file)
         .ok()
         .and_then(|r| serde_json::from_str::<ProjectSettingsFile>(&r).ok())
-        .map(|p| p.enabled_plugins.into_iter().collect())
-        .unwrap_or_default();
+        .map_or_default(|p| p.enabled_plugins.into_iter().collect());
     let mut items = Vec::new();
     for src in srcs {
         let dir = (src.kind == LibrarySourceKind::GitHub)

@@ -599,7 +599,6 @@ async fn delete_project_tile(
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn whole(value: f64) -> u64 {
     if value.is_finite() && value > 0.0 {
         value.round() as u64

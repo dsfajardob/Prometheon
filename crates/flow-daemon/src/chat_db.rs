@@ -133,17 +133,16 @@ impl WorkspaceDb {
         session_id: &SessionId,
         title: Option<&str>,
     ) -> Result<ChatThread, DaemonError> {
-        let title = match title.map(str::trim).filter(|title| !title.is_empty()) {
-            Some(title) => title.to_owned(),
-            None => {
-                let others: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM chats WHERE session_id = ?1 AND is_default = 0",
-                )
-                .bind(session_id.as_str())
-                .fetch_one(self.pool())
-                .await?;
-                format!("Chat {}", others.saturating_add(2))
-            }
+        let title = if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
+            title.to_owned()
+        } else {
+            let others: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chats WHERE session_id = ?1 AND is_default = 0",
+            )
+            .bind(session_id.as_str())
+            .fetch_one(self.pool())
+            .await?;
+            format!("Chat {}", others.saturating_add(2))
         };
         let thread = ChatThread {
             id: ChatId::generate(),
