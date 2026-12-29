@@ -67,7 +67,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::flow_portability::collect_secret_pattern_hits;
 use crate::theme_contract::{FieldSpec, ThemeContract};
-use crate::theme_values::{AssetId, Bounds, ValueError, number_from_json};
+use crate::theme_values::{AssetId, Bounds, Decimal, ValueError, number_from_json};
 
 pub use check::check_theme_pack;
 
@@ -190,12 +190,13 @@ impl At {
     }
 
     fn key(&self, key: &str, index: usize) -> Self {
+        use std::fmt::Write as _;
         let mut next = self.clone();
         next.shown.push('/');
         if is_plain(key) {
             next.shown.push_str(key);
         } else {
-            next.shown.push_str(&format!("#{index}"));
+            let _ = write!(next.shown, "#{index}");
         }
         next.segs.push(Seg::Key(key.to_owned()));
         next
@@ -207,8 +208,9 @@ impl At {
     }
 
     fn index(&self, index: usize) -> Self {
+        use std::fmt::Write as _;
         let mut next = self.clone();
-        next.shown.push_str(&format!("/{index}"));
+        let _ = write!(next.shown, "/{index}");
         next.segs.push(Seg::Index(index));
         next
     }
@@ -335,7 +337,7 @@ fn bounds(spec: &FieldSpec) -> Bounds {
 fn number_of(value: &Value) -> Option<f64> {
     number_from_json(value, Bounds::new(f64::NEG_INFINITY, f64::INFINITY))
         .ok()
-        .map(|n| n.to_f64())
+        .map(Decimal::to_f64)
 }
 
 /// A number a rule needs, refused when it is not one.

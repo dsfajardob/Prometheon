@@ -50,17 +50,16 @@ impl Walk<'_> {
                 for (k, (name, paths)) in object(&drawn, &at_d)?.iter().enumerate() {
                     let at_n = at_d.key(name, k);
                     if !c.icons.names.contains(name) {
-                        match c
+                        if let Some(canon) = c
                             .aliases
                             .icons
                             .get(name)
                             .filter(|a| c.icons.names.contains(*a))
                         {
-                            Some(canon) => self.notes.alias(&at_n, canon),
-                            None => {
-                                self.notes.unknown(&at_n);
-                                continue;
-                            }
+                            self.notes.alias(&at_n, canon);
+                        } else {
+                            self.notes.unknown(&at_n);
+                            continue;
                         }
                     }
                     let list = paths

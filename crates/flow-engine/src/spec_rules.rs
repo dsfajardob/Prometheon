@@ -551,7 +551,7 @@ fn match_flow_turn<'a>(
         let agent_ids: HashSet<&str> = turn
             .agents
             .iter()
-            .filter_map(|a| a.agent_id.as_ref().map(|id| id.as_str()))
+            .filter_map(|a| a.agent_id.as_ref().map(flow_contracts::AgentId::as_str))
             .collect();
         for node in &graph.nodes {
             if let Some(aid) = node_agent_id(&node.kind)

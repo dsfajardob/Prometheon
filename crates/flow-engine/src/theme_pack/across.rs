@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::theme_compile::ModeValues;
 use crate::theme_contract::ThemeContract;
 use crate::theme_contrast::{ContrastInput, ContrastReport, check_contrast};
-use crate::theme_values::{Bounds, Color, Length, LengthUnit, RefGroup, number_from_json};
+use crate::theme_values::{Bounds, Color, Decimal, Length, LengthUnit, RefGroup, number_from_json};
 
 use super::{AssetFacts, At, R, invalid, number_at, number_of, out_of_bounds};
 
@@ -132,7 +132,7 @@ impl Across<'_> {
                     RefGroup::Color => ColorNode::Token(token.name().to_owned()),
                     RefGroup::Custom => ColorNode::Custom(token.name().to_owned()),
                 };
-                Some((node, alpha.map(|a| a.to_f64())))
+                Some((node, alpha.map(Decimal::to_f64)))
             }
         }
     }
@@ -278,7 +278,7 @@ impl Across<'_> {
                         let any = Bounds::new(f64::NEG_INFINITY, f64::INFINITY);
                         Length::from_json(v, unit, any)
                             .map(|l| l.value.to_f64())
-                            .or_else(|_| number_from_json(v, any).map(|n| n.to_f64()))
+                            .or_else(|_| number_from_json(v, any).map(Decimal::to_f64))
                             .ok()
                     };
                     if let (Some(l), Some(g)) = (read(lv), read(gv))
@@ -360,14 +360,13 @@ impl Across<'_> {
                 let faces = value
                     .get("faces")
                     .and_then(Value::as_array)
-                    .map(|faces| {
+                    .map_or_default(|faces| {
                         faces
                             .iter()
                             .filter_map(|f| f.get("asset").and_then(Value::as_str))
                             .map(str::to_owned)
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 (path, None, faces)
             }
             None => (None, follows(self.c, role), Vec::new()),
@@ -398,17 +397,16 @@ impl Across<'_> {
                     }
                     let (path, target, faces) = self.font_target(mode, &current);
                     chain.push((current, path));
-                    match target {
-                        Some(next) => current = next,
-                        None => {
-                            let axes = faces
-                                .iter()
-                                .filter_map(|f| assets.get(f))
-                                .flat_map(|facts| facts.axes.iter().map(String::as_str))
-                                .collect();
-                            declared.insert(role.as_str(), axes);
-                            break;
-                        }
+                    if let Some(next) = target {
+                        current = next;
+                    } else {
+                        let axes = faces
+                            .iter()
+                            .filter_map(|f| assets.get(f))
+                            .flat_map(|facts| facts.axes.iter().map(String::as_str))
+                            .collect();
+                        declared.insert(role.as_str(), axes);
+                        break;
                     }
                 }
             }

@@ -1193,12 +1193,14 @@ impl Gradient {
             }
         };
         for stop in &self.stops {
-            css = format!("{css}, {}", stop.color.to_css(var_of)?);
+            use std::fmt::Write as _;
+            let _ = write!(css, ", {}", stop.color.to_css(var_of)?);
             if let Some(at) = stop.at {
-                css = format!("{css} {at}%");
+                let _ = write!(css, " {at}%");
             }
         }
-        Ok(css + ")")
+        css.push(')');
+        Ok(css)
     }
 }
 

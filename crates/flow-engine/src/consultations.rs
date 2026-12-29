@@ -61,14 +61,12 @@ pub fn resolve_talk_line(
     let max_messages = step_override
         .and_then(|o| o.max_messages)
         .or(line.max_messages)
-        .map_or(DEFAULT_TALK_MAX_MESSAGES, |n| n.get());
+        .map_or(DEFAULT_TALK_MAX_MESSAGES, std::num::NonZeroU32::get);
     let forward = asker == &line.from_node;
     let backward = asker == &line.to_node;
     let peer = match line.direction.unwrap_or(TalkDirection::TwoWay) {
-        TalkDirection::OneWay if forward => &line.to_node,
-        TalkDirection::Reverse if backward => &line.from_node,
-        TalkDirection::TwoWay if forward => &line.to_node,
-        TalkDirection::TwoWay if backward => &line.from_node,
+        TalkDirection::OneWay | TalkDirection::TwoWay if forward => &line.to_node,
+        TalkDirection::Reverse | TalkDirection::TwoWay if backward => &line.from_node,
         TalkDirection::OneWay | TalkDirection::Reverse | TalkDirection::TwoWay => return None,
     };
     (enabled && max_messages > 0 && peer != asker).then(|| ResolvedTalkLine {

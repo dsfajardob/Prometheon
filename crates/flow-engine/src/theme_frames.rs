@@ -93,20 +93,32 @@ impl PictureBag {
         }
         id
     }
+
+    fn insert_mode_pair(
+        &mut self,
+        mc: &ModeColors<'_>,
+        mut render: impl FnMut(&ModeValues, &Oklch) -> Option<String>,
+    ) -> Option<(String, Option<String>)> {
+        let light = self.insert(render(mc.primary_mv, &mc.primary)?);
+        let dark = mc
+            .dark
+            .and_then(|(mv, c)| render(mv, &c))
+            .map(|svg| self.insert(svg));
+        Some((light, dark))
+    }
 }
 
 fn asset_var(id: &str) -> String {
     format!("var(--asset-{id})")
 }
 
-/// Builds an [`EffectOutput`] without listing fields that sibling tasks may add to it.
-#[allow(clippy::field_reassign_with_default)]
 fn output(rules: Vec<Rule>, pictures: Vec<GeneratedPicture>, isolate: bool) -> EffectOutput {
-    let mut out = EffectOutput::default();
-    out.rules = rules;
-    out.pictures = pictures;
-    out.isolate = isolate;
-    out
+    EffectOutput {
+        rules,
+        pictures,
+        isolate,
+        ..EffectOutput::default()
+    }
 }
 
 fn single_rule(selector: impl Into<String>, prop: &str, value: &str) -> EffectOutput {
@@ -149,27 +161,26 @@ fn scope_prefix(scope: CompileScope, pack_id: &str) -> String {
     }
 }
 
-/// Qualifies `selector` for dark mode without raising specificity (`:where(.dark)`).
-fn dark_selector(scope: CompileScope, pack_id: &str, selector: &str) -> String {
+fn qualify_selector(scope: CompileScope, pack_id: &str, selector: &str, qual: &str) -> String {
     let prefix = scope_prefix(scope, pack_id);
     if let Some(rest) = selector.strip_prefix(&prefix) {
-        format!("{prefix}:where(.dark){rest}")
+        format!("{prefix}{qual}{rest}")
     } else {
-        format!(":root:where(.dark) {selector}")
+        format!(":root{qual} {selector}")
     }
+}
+
+/// Qualifies `selector` for dark mode without raising specificity (`:where(.dark)`).
+fn dark_selector(scope: CompileScope, pack_id: &str, selector: &str) -> String {
+    qualify_selector(scope, pack_id, selector, ":where(.dark)")
 }
 
 /// Qualifies `selector` for reduced effects or reduced motion (unquoted attribute values).
 fn reduced_selector(scope: CompileScope, pack_id: &str, selector: &str) -> String {
-    let prefix = scope_prefix(scope, pack_id);
     let flag = ":where([data-effects=reduced], [data-motion=reduced])";
     match scope {
         CompileScope::Root | CompileScope::Builtin => {
-            if let Some(rest) = selector.strip_prefix(&prefix) {
-                format!("{prefix}{flag}{rest}")
-            } else {
-                format!(":root{flag} {selector}")
-            }
+            qualify_selector(scope, pack_id, selector, flag)
         }
         CompileScope::Preview => format!(":root{flag} {selector}"),
     }
@@ -292,21 +303,37 @@ fn render_sketch_svg(s: &Sketch, color: &Oklch, preserve_aspect_none: bool) -> S
     svg
 }
 
-fn resolve_vector_color(name: &str, mv: &ModeValues, current: &Oklch) -> Option<Option<Oklch>> {
+enum VectorPaint {
+    None,
+    Color(Oklch),
+}
+
+impl VectorPaint {
+    const fn color(&self) -> Option<&Oklch> {
+        match self {
+            Self::None => None,
+            Self::Color(c) => Some(c),
+        }
+    }
+}
+
+fn resolve_vector_color(name: &str, mv: &ModeValues, current: &Oklch) -> Option<VectorPaint> {
     if name == "none" {
-        return Some(None);
+        return Some(VectorPaint::None);
     }
     if name == "current" {
-        return Some(Some(*current));
+        return Some(VectorPaint::Color(*current));
     }
     if let Some(custom) = name.strip_prefix("custom.") {
         let (group, value) = mv.custom.get(custom)?;
         if group != "color" {
             return None;
         }
-        return mv.color(&Color::parse(value.as_str()?).ok()?).map(Some);
+        return mv
+            .color(&Color::parse(value.as_str()?).ok()?)
+            .map(VectorPaint::Color);
     }
-    mv.token_color(name).map(Some)
+    mv.token_color(name).map(VectorPaint::Color)
 }
 
 /// Renders a checked drawing from `vectors.json` into a safe `<path>`-only SVG.
@@ -353,11 +380,11 @@ pub(crate) fn render_vector_svg(
         let fill_op = num_or(map, "fill_opacity", OPACITY_BOUNDS, 1.0)?.to_f64();
 
         let _ = write!(svg, "<path d=\"{checked_d}\"");
-        write_fill_attr(&mut svg, fill_c.as_ref(), fill_op);
-        if let Some(c) = stroke_c {
+        write_fill_attr(&mut svg, fill_c.color(), fill_op);
+        if let Some(c) = stroke_c.color() {
             let stroke_op = num_or(map, "stroke_opacity", OPACITY_BOUNDS, 1.0)?.to_f64();
             let sw = num_or(map, "width", VECTOR_WIDTH_BOUNDS, 1.0)?;
-            write_stroke_attr(&mut svg, &c, sw, stroke_op);
+            write_stroke_attr(&mut svg, c, sw, stroke_op);
             if let Some(dash) = map.get("dash").and_then(Value::as_array)
                 && !dash.is_empty()
             {
@@ -420,16 +447,8 @@ fn frame(call: &EffectCall<'_>) -> Option<EffectOutput> {
     if let Some(vector_id) = map.get("vector").and_then(Value::as_str) {
         let vectors = call.vectors?;
         let mut bag = PictureBag::default();
-        let light_id = bag.insert(render_vector_svg(
-            vectors,
-            vector_id,
-            mc.primary_mv,
-            &mc.primary,
-        )?);
-        let dark_id = mc
-            .dark
-            .and_then(|(mv, c)| render_vector_svg(vectors, vector_id, mv, &c))
-            .map(|svg| bag.insert(svg));
+        let (light_id, dark_id) =
+            bag.insert_mode_pair(&mc, |mv, c| render_vector_svg(vectors, vector_id, mv, c))?;
         let mut base = Rule::new(call.selector);
         base.set("border-image-source", asset_var(&light_id));
         base.set("border-image-slice", slice.to_string());
@@ -472,10 +491,8 @@ fn frame(call: &EffectCall<'_>) -> Option<EffectOutput> {
             grain: Grain::Hand,
         })
         .ok()?;
-        let light_id = bag.insert(render_sketch_svg(&drawn, &mc.primary, false));
-        let dark_id = mc
-            .dark
-            .map(|(_, c)| bag.insert(render_sketch_svg(&drawn, &c, false)));
+        let (light_id, dark_id) =
+            bag.insert_mode_pair(&mc, |_, c| Some(render_sketch_svg(&drawn, c, false)))?;
 
         if index == 1 {
             // Reach-aware 9-slice: adding overshoot (scaled by width/slice) keeps the ideal
@@ -650,10 +667,8 @@ fn mark(call: &EffectCall<'_>) -> Option<EffectOutput> {
             pressure.to_f64(),
             grain,
         )?;
-        let light_id = bag.insert(render_sketch_svg(&drawn, &mc.primary, stretch));
-        let dark_id = mc
-            .dark
-            .map(|(_, c)| bag.insert(render_sketch_svg(&drawn, &c, stretch)));
+        let (light_id, dark_id) =
+            bag.insert_mode_pair(&mc, |_, c| Some(render_sketch_svg(&drawn, c, stretch)))?;
 
         if index == 1 {
             let mut rule = Rule::new(format!("{target}::after"));
@@ -783,11 +798,8 @@ fn tape(call: &EffectCall<'_>) -> Option<EffectOutput> {
         }
         "torn" => {
             let mc = resolve_modes(call, map)?;
-            let light_id = bag.insert(render_torn_tape_svg(call.part, &mc.primary)?);
-            let dark_id = mc
-                .dark
-                .and_then(|(_, c)| render_torn_tape_svg(call.part, &c))
-                .map(|svg| bag.insert(svg));
+            let (light_id, dark_id) =
+                bag.insert_mode_pair(&mc, |_, c| render_torn_tape_svg(call.part, c))?;
             rule.set("background-color", "transparent");
             rule.set("background-image", asset_var(&light_id));
             rule.set("background-repeat", "no-repeat");
@@ -1042,11 +1054,7 @@ fn double_rule(
 ) -> Option<EffectOutput> {
     let mc = resolve_modes(call, map)?;
     let mut bag = PictureBag::default();
-    let light_id = bag.insert(double_rule_svg(&mc.primary)?);
-    let dark_id = mc
-        .dark
-        .and_then(|(_, c)| double_rule_svg(&c))
-        .map(|svg| bag.insert(svg));
+    let (light_id, dark_id) = bag.insert_mode_pair(&mc, |_, c| double_rule_svg(c))?;
 
     let mut rule = under_pseudo(format!("{}::{layer}", call.pseudo));
     rule.set("left", "0");
@@ -1088,16 +1096,8 @@ fn vector_tile(call: &EffectCall<'_>) -> Option<EffectOutput> {
     let tile = px_or(map, "tile", TILE_BOUNDS, 32.0)?;
 
     let mut bag = PictureBag::default();
-    let light_id = bag.insert(render_vector_svg(
-        vectors,
-        vector_id,
-        mc.primary_mv,
-        &mc.primary,
-    )?);
-    let dark_id = mc
-        .dark
-        .and_then(|(mv, c)| render_vector_svg(vectors, vector_id, mv, &c))
-        .map(|svg| bag.insert(svg));
+    let (light_id, dark_id) =
+        bag.insert_mode_pair(&mc, |mv, c| render_vector_svg(vectors, vector_id, mv, c))?;
 
     let mut rule = Rule::new(call.selector);
     if let Some(c2_str) = map.get("color_2").and_then(Value::as_str)

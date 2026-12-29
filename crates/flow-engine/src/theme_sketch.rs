@@ -175,11 +175,15 @@ pub fn sketch(spec: &SketchSpec) -> Result<Sketch, ValueError> {
         let mut out = Writer::default();
         match (cell, style) {
             (Some(c), _) => out.pixels(&strokes, [rx, ry, gw, gh], c),
-            (None, Style::Even) => strokes.iter().for_each(|(Line(pts, _), _)| out.open(pts)),
+            (None, Style::Even) => {
+                for (Line(pts, _), _) in &strokes {
+                    out.open(pts);
+                }
+            }
             (None, Style::Pencil | Style::Nib) => {
-                strokes
-                    .iter()
-                    .for_each(|(Line(pts, _), hw)| out.closed(&outline(pts, hw)));
+                for (Line(pts, _), hw) in &strokes {
+                    out.closed(&outline(pts, hw));
+                }
             }
         }
         (out.0.len() <= MAX_PATH_BYTES).then_some(out.0)

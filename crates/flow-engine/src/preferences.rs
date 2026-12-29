@@ -50,7 +50,7 @@ pub fn resolve_preferences(
     let mut sources = BTreeMap::new();
     record_leaves("", &merged, SettingSource::AppDefault, &mut sources);
     let user_layer = to_object(&user);
-    let project_layer = project.map(to_object).unwrap_or_default();
+    let project_layer = project.map_or_default(to_object);
     merge_layer(
         "",
         &mut merged,
@@ -195,7 +195,7 @@ pub fn validate_preferences(
             ("default_cli.model", cli.model.as_deref()),
             (
                 "default_cli.effort",
-                cli.effort.as_ref().map(|e| e.as_str()),
+                cli.effort.as_ref().map(flow_contracts::EffortId::as_str),
             ),
         ];
         for (field, id) in ids {

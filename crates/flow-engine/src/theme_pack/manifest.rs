@@ -383,12 +383,11 @@ pub(super) fn read_manifest(
             ));
         }
     }
-    let axes: BTreeSet<String> = c
+    let axes: BTreeSet<&str> = c
         .raw
         .pointer("/value_types/font-axes/axes")
         .and_then(Value::as_object)
-        .map(|axes| axes.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|axes| axes.keys().map(String::as_str).collect());
     let mut ids = BTreeSet::new();
     for (i, asset) in manifest.assets.iter().enumerate() {
         let field = |name: &str| format!("assets[{i}].{name}");
@@ -427,7 +426,7 @@ pub(super) fn read_manifest(
         if asset.kind != ThemeAssetKind::Font && !asset.axes.is_empty() {
             return Err(manifest_invalid(&field("axes"), "Only a font has axes."));
         }
-        if asset.axes.iter().any(|a| !axes.contains(a))
+        if asset.axes.iter().any(|a| !axes.contains(a.as_str()))
             || asset.axes.iter().collect::<BTreeSet<_>>().len() != asset.axes.len()
         {
             return Err(manifest_invalid(

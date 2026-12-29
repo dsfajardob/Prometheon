@@ -255,21 +255,19 @@ fn graph(cx: &Cx<'_>, vectors: &mut RuntimeVectors<'_>) -> C<Map<String, Value>>
         let value = match key.as_str() {
             "background" => {
                 let mut bg = fields(cx, &c.graph.background, v)?;
-                if let Value::Object(map) = &mut bg {
+                let mut compile_vec = |map: &mut Map<String, Value>| -> C<()> {
                     if let Some(drawing_id) =
                         map.get("vector").and_then(Value::as_str).map(str::to_owned)
                     {
                         let asset_id = vectors.compile_drawing(&drawing_id)?;
                         map.insert("vector".to_owned(), Value::String(asset_id));
                     }
-                    if let Some(Value::Object(overlay)) = map.get_mut("overlay")
-                        && let Some(drawing_id) = overlay
-                            .get("vector")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    {
-                        let asset_id = vectors.compile_drawing(&drawing_id)?;
-                        overlay.insert("vector".to_owned(), Value::String(asset_id));
+                    Ok(())
+                };
+                if let Value::Object(map) = &mut bg {
+                    compile_vec(map)?;
+                    if let Some(Value::Object(overlay)) = map.get_mut("overlay") {
+                        compile_vec(overlay)?;
                     }
                 }
                 bg
@@ -356,28 +354,8 @@ fn edge(cx: &Cx<'_>, entry: &Value) -> C<Value> {
 /// channel clipped to the gamut.
 #[must_use]
 pub fn oklch_to_srgb(color: &Oklch) -> [f64; 3] {
-    let (l, c, h) = (
-        color.l.to_f64(),
-        color.c.to_f64(),
-        color.h.to_f64().to_radians(),
-    );
-    let (a, b) = (c * h.cos(), c * h.sin());
-    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
-    let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
-    let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
-    let linear = [
-        4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
-        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
-        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701_0 * s_,
-    ];
-    linear.map(|x| {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.003_130_8 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        }
-    })
+    let s = crate::theme_contrast::oklch_srgb(color);
+    [s.r, s.g, s.b]
 }
 
 /// A color as xterm reads it: `#rrggbb`, or `#rrggbbaa` when it is translucent.

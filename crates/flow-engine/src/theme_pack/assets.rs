@@ -147,8 +147,7 @@ pub(super) fn check_asset(
     let extension = asset
         .file
         .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|(_, e)| e.to_ascii_lowercase());
     if !kind.formats.iter().any(|f| f == format)
         || !extensions(format).contains(&extension.as_str())
     {

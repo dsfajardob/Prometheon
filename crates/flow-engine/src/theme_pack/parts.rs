@@ -15,23 +15,19 @@ impl<'a> Walk<'a> {
         let c = self.c;
         for (i, (name, entry)) in parts.iter().enumerate() {
             let here = at.key(name, i);
-            let (name, part) = match c.parts.get_key_value(name) {
-                Some(found) => found,
-                None => match c
-                    .aliases
-                    .parts
-                    .get(name)
-                    .and_then(|canon| c.parts.get_key_value(canon))
-                {
-                    Some(found) => {
-                        self.notes.alias(&here, found.0);
-                        found
-                    }
-                    None => {
-                        self.notes.unknown(&here);
-                        continue;
-                    }
-                },
+            let (name, part) = if let Some(found) = c.parts.get_key_value(name) {
+                found
+            } else if let Some(found) = c
+                .aliases
+                .parts
+                .get(name)
+                .and_then(|canon| c.parts.get_key_value(canon))
+            {
+                self.notes.alias(&here, found.0);
+                found
+            } else {
+                self.notes.unknown(&here);
+                continue;
             };
             let entry = object(entry, &here)?;
             if part.surface.is_some() && !c.guarded.part_styles {
@@ -210,23 +206,19 @@ impl<'a> Walk<'a> {
         let c = self.c;
         for (i, (name, v)) in slots.iter().enumerate() {
             let here = at.key(name, i);
-            let (name, slot) = match c.slots.get_key_value(name) {
-                Some(found) => found,
-                None => match c
-                    .aliases
-                    .slots
-                    .get(name)
-                    .and_then(|canon| c.slots.get_key_value(canon))
-                {
-                    Some(found) => {
-                        self.notes.alias(&here, found.0);
-                        found
-                    }
-                    None => {
-                        self.notes.unknown(&here);
-                        continue;
-                    }
-                },
+            let (name, slot) = if let Some(found) = c.slots.get_key_value(name) {
+                found
+            } else if let Some(found) = c
+                .aliases
+                .slots
+                .get(name)
+                .and_then(|canon| c.slots.get_key_value(canon))
+            {
+                self.notes.alias(&here, found.0);
+                found
+            } else {
+                self.notes.unknown(&here);
+                continue;
             };
             let kept = self.value(&slot.value, v, &here)?;
             if slot.guarded && !c.guarded.slots.contains(name) {

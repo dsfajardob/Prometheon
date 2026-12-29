@@ -195,20 +195,16 @@ impl Walk<'_> {
             };
             for (k, (key, v)) in object(keys, &at_g)?.iter().enumerate() {
                 let at_k = at_g.key(key, k);
-                let spec = match specs.get(key) {
-                    Some(spec) => spec,
-                    None => match alias_of(&c.aliases.tokens, group, key)
-                        .and_then(|canon| specs.get_key_value(canon))
-                    {
-                        Some((canon, spec)) => {
-                            self.notes.alias(&at_k, canon);
-                            spec
-                        }
-                        None => {
-                            self.notes.unknown(&at_k);
-                            continue;
-                        }
-                    },
+                let spec = if let Some(spec) = specs.get(key) {
+                    spec
+                } else if let Some((canon, spec)) = alias_of(&c.aliases.tokens, group, key)
+                    .and_then(|canon| specs.get_key_value(canon))
+                {
+                    self.notes.alias(&at_k, canon);
+                    spec
+                } else {
+                    self.notes.unknown(&at_k);
+                    continue;
                 };
                 let kept = if group == "font" {
                     self.font(v, &at_k).map(|()| true)?

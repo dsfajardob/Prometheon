@@ -263,16 +263,12 @@ pub fn resolve_responder_profile(
     installed: &BTreeSet<HarnessId>,
     rule: ToolServerRule,
 ) -> Result<ResolvedCoordinator, CoordinatorUnavailable> {
-    match responder.and_then(|id| agents.iter().find(|agent| &agent.id == id)) {
-        Some(profile) => {
-            let resolved = resolve_agent_settings(profile, &[], harnesses, installed);
-            let fallbacks = resolve_agent_fallbacks(profile, &[]).fallbacks;
-            finish(profile, resolved, fallbacks, harnesses, rule)
-        }
-        None => {
-            let cli = default_cli;
-            resolve_coordinator_profile(settings, agents, cli, harnesses, installed, rule)
-        }
+    if let Some(profile) = responder.and_then(|id| agents.iter().find(|agent| &agent.id == id)) {
+        let resolved = resolve_agent_settings(profile, &[], harnesses, installed);
+        let fallbacks = resolve_agent_fallbacks(profile, &[]).fallbacks;
+        finish(profile, resolved, fallbacks, harnesses, rule)
+    } else {
+        resolve_coordinator_profile(settings, agents, default_cli, harnesses, installed, rule)
     }
 }
 
@@ -417,13 +413,13 @@ pub fn build_coordinator_prompt(
         ));
     }
 
-    let rules = part(PromptPartOrigin::RuntimeFooter, "session chat rules", rules);
-    let state = part(
-        PromptPartOrigin::PinnedContext,
-        "session state",
-        vec![state],
+    let rules = part(
+        PromptPartOrigin::RuntimeFooter,
+        "session chat rules",
+        &rules,
     );
-    let chat = part(PromptPartOrigin::PeerQuestion, "session chat", chat);
+    let state = part(PromptPartOrigin::PinnedContext, "session state", &[state]);
+    let chat = part(PromptPartOrigin::PeerQuestion, "session chat", &chat);
     ComposedPromptBundle {
         system_parts: vec![rules],
         main_parts: vec![state, chat],
@@ -431,7 +427,7 @@ pub fn build_coordinator_prompt(
     }
 }
 
-fn part(origin: PromptPartOrigin, source: &str, blocks: Vec<String>) -> ComposedPromptPart {
+fn part(origin: PromptPartOrigin, source: &str, blocks: &[String]) -> ComposedPromptPart {
     ComposedPromptPart {
         origin,
         source: Some(source.to_owned()),

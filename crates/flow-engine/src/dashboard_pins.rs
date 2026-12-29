@@ -286,7 +286,7 @@ pub fn pin_metric_with_backfill(
             .is_none_or(|prev| point.recorded_at_utc_ms >= prev.recorded_at_utc_ms)
         {
             let mut normalized = point.clone();
-            normalized.pin_name = pin_name.to_owned();
+            pin_name.clone_into(&mut normalized.pin_name);
             normalized.unit = trim_non_empty(normalized.unit.as_deref());
             by_round.insert(point.round, normalized);
         }

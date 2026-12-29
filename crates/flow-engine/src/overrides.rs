@@ -180,7 +180,7 @@ fn base_settings(profile: &AgentProfile) -> (ResolvedAgentSettings, bool) {
         sub_agents: false,
         library_item_ids: Vec::new(),
         budgets: profile.budgets.clone(),
-        fallback_models: ui.map(|m| m.fallback_models.clone()).unwrap_or_default(),
+        fallback_models: ui.map_or_default(|m| m.fallback_models.clone()),
         context_mode: ui.and_then(|m| m.context_mode).unwrap_or_default(),
         env_names: ui.and_then(|m| m.env_names.clone()).unwrap_or_default(),
         enabled: true,

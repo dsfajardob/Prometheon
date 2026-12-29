@@ -217,13 +217,12 @@ pub fn bind_template_palette(
             TemplateParam::Color { name, .. } => name,
             TemplateParam::Text { .. } | TemplateParam::Size { .. } => continue,
         };
-        let slot = match palette_slot(name) {
-            Some(index) => index,
-            None => {
-                let index = next;
-                next += 1;
-                index
-            }
+        let slot = if let Some(index) = palette_slot(name) {
+            index
+        } else {
+            let index = next;
+            next += 1;
+            index
         };
         if !values.contains_key(name)
             && let Some(colour) = palette.get(slot)

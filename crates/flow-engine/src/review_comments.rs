@@ -157,45 +157,42 @@ pub fn open_comments_brief_with_media(
             out.push_str("\n\n");
         }
         let asset_info = context.info_for(comment.asset_id.as_ref(), &comment.path);
-        match &comment.media_anchor {
-            Some(anchor) => {
-                if matches!(
-                    anchor,
-                    MediaCommentAnchor::ImagePoint { .. } | MediaCommentAnchor::ImageBox { .. }
-                ) {
-                    has_image_pin = true;
-                }
-                let anchor_desc =
-                    format_media_anchor(anchor, asset_info.and_then(|i| i.measures.as_ref()));
-                let _ = write!(out, "### {} — {anchor_desc}", comment.path);
-                match comment.side {
-                    ReviewCommentSide::Old => out.push_str(" (old)"),
-                    ReviewCommentSide::New => {}
-                }
-                match comment.anchor_status {
-                    ReviewCommentAnchorStatus::LineChanged => out.push_str(" (file changed)"),
-                    ReviewCommentAnchorStatus::Anchored => {}
-                }
+        if let Some(anchor) = &comment.media_anchor {
+            if matches!(
+                anchor,
+                MediaCommentAnchor::ImagePoint { .. } | MediaCommentAnchor::ImageBox { .. }
+            ) {
+                has_image_pin = true;
             }
-            None => {
-                let _ = write!(out, "### {}:", comment.path);
-                if comment.start_line == comment.end_line {
-                    let _ = write!(out, "{}", comment.start_line);
-                } else {
-                    let _ = write!(out, "{}-{}", comment.start_line, comment.end_line);
-                }
-                match comment.side {
-                    ReviewCommentSide::Old => out.push_str(" (old)"),
-                    ReviewCommentSide::New => {}
-                }
-                match comment.anchor_status {
-                    ReviewCommentAnchorStatus::LineChanged => out.push_str(" (line changed)"),
-                    ReviewCommentAnchorStatus::Anchored => {}
-                }
-                for line in comment.line_text.split('\n') {
-                    out.push_str("\n> ");
-                    out.push_str(line);
-                }
+            let anchor_desc =
+                format_media_anchor(anchor, asset_info.and_then(|i| i.measures.as_ref()));
+            let _ = write!(out, "### {} — {anchor_desc}", comment.path);
+            match comment.side {
+                ReviewCommentSide::Old => out.push_str(" (old)"),
+                ReviewCommentSide::New => {}
+            }
+            match comment.anchor_status {
+                ReviewCommentAnchorStatus::LineChanged => out.push_str(" (file changed)"),
+                ReviewCommentAnchorStatus::Anchored => {}
+            }
+        } else {
+            let _ = write!(out, "### {}:", comment.path);
+            if comment.start_line == comment.end_line {
+                let _ = write!(out, "{}", comment.start_line);
+            } else {
+                let _ = write!(out, "{}-{}", comment.start_line, comment.end_line);
+            }
+            match comment.side {
+                ReviewCommentSide::Old => out.push_str(" (old)"),
+                ReviewCommentSide::New => {}
+            }
+            match comment.anchor_status {
+                ReviewCommentAnchorStatus::LineChanged => out.push_str(" (line changed)"),
+                ReviewCommentAnchorStatus::Anchored => {}
+            }
+            for line in comment.line_text.split('\n') {
+                out.push_str("\n> ");
+                out.push_str(line);
             }
         }
         if let Some(src) = asset_info
