@@ -135,7 +135,7 @@ export const WINDOWS_SHORTCUT_PS = [
   '    $sc.Save()',
   '  }',
   '}',
-  'Add-Type -Namespace PrometheonIcon -Name ShellNotify -MemberDefinition "[DllImport(\\"shell32.dll\\")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);"',
+  `Add-Type -Namespace PrometheonIcon -Name ShellNotify -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);'`,
   '[PrometheonIcon.ShellNotify]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)',
 ].join('\n');
 
@@ -233,15 +233,15 @@ export function buildMacosOsascriptArgs(mode, appPath, iconPath) {
 
 /**
  * Parses CLI arguments into a normalized options object. Throws on invalid usage.
+ * Leaves `themesDir` as `null` when `--themes-dir` is omitted so theme resolution can check
+ * `$FLOW_DATA_DIR/themes` before falling back to `DEFAULT_THEMES_DIR`.
  * @param {readonly string[]} argv
- * @param {NodeJS.ProcessEnv} [env]
- * @param {string} [defaultThemesDir]
  */
-export function parseArgs(argv, env = process.env, defaultThemesDir = DEFAULT_THEMES_DIR) {
+export function parseArgs(argv) {
   let icon = null;
   let theme = null;
   let reset = false;
-  let themesDir = defaultThemesDir;
+  let themesDir = null;
   const appPaths = [];
   let refreshDock = false;
   let dryRun = false;
@@ -324,16 +324,13 @@ export function parseArgs(argv, env = process.env, defaultThemesDir = DEFAULT_TH
   }
 
   const resolvedMode = reset || theme === BUILTIN_THEME_ID ? 'reset' : icon !== null ? 'icon' : 'theme';
-  const resolvedThemesDir = resolve(
-    themesDir || (env.FLOW_DATA_DIR ? join(env.FLOW_DATA_DIR, 'themes') : defaultThemesDir),
-  );
 
   return {
     help: false,
     mode: resolvedMode,
     iconPath: icon !== null ? resolve(icon) : null,
     themeId: theme,
-    themesDir: resolvedThemesDir,
+    themesDir: themesDir !== null ? resolve(themesDir) : null,
     appPaths: appPaths.map((p) => resolve(p)),
     refreshDock,
     dryRun,
@@ -342,13 +339,16 @@ export function parseArgs(argv, env = process.env, defaultThemesDir = DEFAULT_TH
 
 /**
  * Resolves a theme's icon image path from `<themesDir>/<themeId>/prometheon-theme.json`.
- * Returns `null` for `'base'` (signaling `--reset`). Prefers `manifest.app_icon`, falling
- * back to `manifest.preview` only when `app_icon` is absent. Refuses symlinks and escapes.
+ * Returns `null` for `'base'` (signaling `--reset`). When `themesDir` is `null`/`undefined`,
+ * checks `$FLOW_DATA_DIR/themes/<themeId>/prometheon-theme.json` before falling back to
+ * `defaultThemesDir` (`DEFAULT_THEMES_DIR`). Prefers `manifest.app_icon`, falling back to
+ * `manifest.preview` only when `app_icon` is absent. Refuses symlinks and path escapes.
  * @param {string} themeId
- * @param {string} [themesDir]
+ * @param {string | null} [themesDir]
+ * @param {{ env?: NodeJS.ProcessEnv, defaultThemesDir?: string }} [options]
  * @returns {string | null}
  */
-export function resolveThemeIconPath(themeId, themesDir = DEFAULT_THEMES_DIR) {
+export function resolveThemeIconPath(themeId, themesDir = null, options = {}) {
   if (typeof themeId !== 'string' || !THEME_ID_RE.test(themeId)) {
     throw new Error(`Invalid theme id "${themeId}"`);
   }
@@ -356,7 +356,19 @@ export function resolveThemeIconPath(themeId, themesDir = DEFAULT_THEMES_DIR) {
     return null;
   }
 
-  const resolvedThemesDir = resolve(themesDir);
+  let resolvedThemesDir;
+  if (typeof themesDir === 'string' && themesDir.length > 0) {
+    resolvedThemesDir = resolve(themesDir);
+  } else {
+    const env = options.env ?? process.env;
+    const fallbackDir = resolve(options.defaultThemesDir ?? DEFAULT_THEMES_DIR);
+    const flowDataDir = env.FLOW_DATA_DIR?.trim();
+    const dataThemesDir = flowDataDir && flowDataDir.length > 0 ? resolve(flowDataDir, 'themes') : null;
+    resolvedThemesDir =
+      dataThemesDir !== null && existsSync(join(dataThemesDir, themeId, THEME_MANIFEST_FILENAME))
+        ? dataThemesDir
+        : fallbackDir;
+  }
   const themeDir = resolve(resolvedThemesDir, themeId);
   if (!existsSync(themeDir) || !statSync(themeDir).isDirectory()) {
     throw new Error(`Theme folder not found: ${themeDir}`);
@@ -612,7 +624,10 @@ export function applyAppIcon(options) {
   let resolvedIconPath = options.iconPath ?? null;
 
   if (options.mode === 'theme') {
-    const themeIcon = resolveThemeIconPath(options.themeId, options.themesDir);
+    const themeIcon = resolveThemeIconPath(options.themeId, options.themesDir ?? null, {
+      env,
+      defaultThemesDir: options.defaultThemesDir ?? DEFAULT_THEMES_DIR,
+    });
     if (themeIcon === null) {
       actionMode = 'reset';
       resolvedIconPath = null;
@@ -702,6 +717,7 @@ export function applyAppIcon(options) {
     const { hicolorDir, iconDest, desktopFiles } = resolveLinuxPaths(env, homeDir);
     const existingDesktops = desktopFiles.filter((filePath) => existsSync(filePath));
     const cacheArgs = ['-f', '-t', hicolorDir];
+    const actions = [];
 
     if (dryRun) {
       log(
@@ -710,7 +726,10 @@ export function applyAppIcon(options) {
       for (const desktopPath of existingDesktops) {
         log(`[dry-run] linux: touch ${desktopPath}`);
       }
-      log(`[dry-run] linux: gtk-update-icon-cache ${cacheArgs.join(' ')}`);
+      if (actionMode === 'set' || existsSync(hicolorDir)) {
+        actions.push({ command: 'gtk-update-icon-cache', args: cacheArgs });
+        log(`[dry-run] linux: gtk-update-icon-cache ${cacheArgs.join(' ')}`);
+      }
     } else {
       if (actionMode === 'set') {
         mkdirSync(dirname(iconDest), { recursive: true });
@@ -722,11 +741,14 @@ export function applyAppIcon(options) {
       for (const desktopPath of existingDesktops) {
         utimesSync(desktopPath, now, now);
       }
-      try {
-        execFile('gtk-update-icon-cache', cacheArgs, { stdio: 'pipe' });
-      } catch (err) {
-        if (!isRecord(err) || err.code !== 'ENOENT') {
-          throw err;
+      if (existsSync(hicolorDir)) {
+        actions.push({ command: 'gtk-update-icon-cache', args: cacheArgs });
+        try {
+          execFile('gtk-update-icon-cache', cacheArgs, { stdio: 'pipe' });
+        } catch (err) {
+          if (!isRecord(err) || err.code !== 'ENOENT') {
+            throw err;
+          }
         }
       }
       log(`linux: ${actionMode === 'set' ? `applied ${iconDest}` : 'reset icon'}`);
@@ -738,7 +760,7 @@ export function applyAppIcon(options) {
       iconPath: resolvedIconPath,
       targets: [iconDest],
       desktopFiles: existingDesktops,
-      actions: [{ command: 'gtk-update-icon-cache', args: cacheArgs }],
+      actions,
       dryRun,
     };
   }
@@ -752,7 +774,7 @@ export function main(argv, runtime = {}) {
 
   let opts;
   try {
-    opts = parseArgs(argv, runtime.env ?? process.env, runtime.defaultThemesDir ?? DEFAULT_THEMES_DIR);
+    opts = parseArgs(argv);
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     error(USAGE);
@@ -767,6 +789,7 @@ export function main(argv, runtime = {}) {
   try {
     applyAppIcon({
       ...opts,
+      defaultThemesDir: runtime.defaultThemesDir ?? DEFAULT_THEMES_DIR,
       platform: runtime.platform,
       env: runtime.env,
       homeDir: runtime.homeDir,

@@ -95,6 +95,10 @@ void test('parseArgs handles --icon, --theme, --theme base, --reset, --app, --re
   assert.equal(themeOpts.refreshDock, false);
   assert.equal(themeOpts.dryRun, false);
 
+  const implicitDirThemeOpts = parseArgs(['--theme', 'kiln']);
+  assert.equal(implicitDirThemeOpts.mode, 'theme');
+  assert.equal(implicitDirThemeOpts.themesDir, null);
+
   const baseThemeOpts = parseArgs(['--theme', 'base']);
   assert.equal(baseThemeOpts.mode, 'reset');
   assert.equal(baseThemeOpts.themeId, 'base');
@@ -284,6 +288,29 @@ void test('resolveThemeIconPath handles base, prefers app_icon over preview, fal
 
     // Invalid theme id -> refused.
     assert.throws(() => resolveThemeIconPath('../kiln', dir), /Invalid theme id/);
+
+    // When themesDir is omitted (null), checks FLOW_DATA_DIR/themes first before falling back to defaultThemesDir.
+    const dataDir = join(dir, 'flow-data');
+    const dataKilnDir = join(dataDir, 'themes', 'kiln');
+    mkdirSync(join(dataKilnDir, 'assets'), { recursive: true });
+    writeFileSync(join(dataKilnDir, 'assets', 'data-icon.png'), makeSyntheticPng(256, 256));
+    writeFileSync(
+      join(dataKilnDir, 'prometheon-theme.json'),
+      JSON.stringify({
+        id: 'kiln',
+        app_icon: 'app-icon',
+        assets: [{ id: 'app-icon', kind: 'image', file: 'assets/data-icon.png' }],
+      }),
+    );
+    assert.equal(
+      resolveThemeIconPath('kiln', null, { env: { FLOW_DATA_DIR: dataDir }, defaultThemesDir: dir }),
+      join(dataKilnDir, 'assets', 'data-icon.png'),
+    );
+    // Theme absent from FLOW_DATA_DIR/themes falls back to defaultThemesDir.
+    assert.equal(
+      resolveThemeIconPath('preview_only', null, { env: { FLOW_DATA_DIR: dataDir }, defaultThemesDir: dir }),
+      join(previewOnlyDir, 'assets', 'card.png'),
+    );
   });
 });
 
@@ -397,12 +424,18 @@ void test('applyAppIcon win32 writes PNG-in-ICO, invokes powershell.exe strictly
       calls.push({ cmd, args, opts });
     };
 
-    // Pure helper verification (injection safety).
+    // Pure helper verification (injection safety & PowerShell single-quoted MemberDefinition syntax).
     const evilIcoPath = `C:\\Users\\a'; Remove-Item -Recurse\\Prometheon\\theme-app-icon.ico`;
     const psPlan = buildWindowsPowershellInvocation('set', evilIcoPath, { PATH: 'C:\\Windows' });
     assert.equal(psPlan.command, 'powershell.exe');
     assert.ok(psPlan.args.includes(WINDOWS_SHORTCUT_PS));
     assert.ok(!WINDOWS_SHORTCUT_PS.includes(evilIcoPath));
+    assert.equal(WINDOWS_SHORTCUT_PS.includes('\\"'), false);
+    assert.ok(
+      WINDOWS_SHORTCUT_PS.includes(
+        `-MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);'`,
+      ),
+    );
     assert.equal(psPlan.env.PROMETHEON_ICON_MODE, 'set');
     assert.equal(psPlan.env.PROMETHEON_ICON_ICO_PATH, evilIcoPath);
     assert.ok(WINDOWS_SHORTCUT_PS.includes('SHChangeNotify(0x08000000'));
@@ -502,7 +535,7 @@ void test('applyAppIcon linux copies/removes hicolor icon, touches prometheon.de
     assert.equal(calls[0].cmd, 'gtk-update-icon-cache');
     assert.deepEqual(calls[0].args, ['-f', '-t', linuxPaths.hicolorDir]);
 
-    // Reset removes the copied PNG.
+    // Reset removes the copied PNG and updates existing hicolor cache.
     calls.length = 0;
     applyAppIcon({
       mode: 'reset',
@@ -514,6 +547,21 @@ void test('applyAppIcon linux copies/removes hicolor icon, touches prometheon.de
     });
     assert.equal(existsSync(linuxPaths.iconDest), false);
     assert.equal(calls.length, 1);
+
+    // Reset on a clean Linux host without icons/hicolor skips gtk-update-icon-cache so non-zero exit never occurs.
+    const cleanXdg = join(dir, 'clean-xdg');
+    const failIfCalled = () => {
+      throw new Error('gtk-update-icon-cache must not run when hicolor dir does not exist');
+    };
+    const cleanRes = applyAppIcon({
+      mode: 'reset',
+      platform: 'linux',
+      env: { XDG_DATA_HOME: cleanXdg },
+      homeDir: dir,
+      execFile: failIfCalled,
+      log: () => {},
+    });
+    assert.deepEqual(cleanRes.actions, []);
   });
 });
 
