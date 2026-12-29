@@ -7,7 +7,6 @@ import type {
   ProjectSpecSummary,
   Session,
   SessionId,
-  SessionStatus,
   SessionViewTab,
 } from '@prometheon/contracts';
 import { useNavigationStore, useProjectStore } from '@prometheon/domain';
@@ -28,10 +27,10 @@ import {
   translate,
   useI18n,
 } from '@prometheon/ui';
-import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { NewSessionModal } from '../session/NewSessionModal';
-import { formatDateTimeStamp, formatSessionStand, formatSessionStatusLabel, formatSessionStop } from '../session/sessionFormatters';
+import { formatDateTimeStamp, formatSessionStand, formatSessionStatusLabel, formatSessionStop, getSessionStatusTone } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -52,30 +51,6 @@ export interface ProjectSessionsTabProps {
     | undefined;
   readonly onStartSession?: (() => void) | undefined;
   readonly onSessionCreated?: ((session: Session) => void) | undefined;
-}
-
-function getSessionStatusTone(status: SessionStatus): BadgeTone {
-  switch (status) {
-    case 'Completed':
-      return 'success';
-    case 'NeedsYou':
-    case 'BlockedNeedsYou':
-      return 'warning';
-    case 'Failed':
-      return 'danger';
-    case 'Running':
-      return 'info';
-    case 'Paused':
-    case 'Pausing':
-    case 'BetweenRounds':
-    case 'Stopped':
-    case 'Cancelled':
-      return 'neutral';
-    case 'StoppedAtLimit':
-      return 'warning';
-    default:
-      return status satisfies never;
-  }
 }
 
 /**

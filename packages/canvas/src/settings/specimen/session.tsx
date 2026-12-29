@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { THEME_PART_KINDS } from '@prometheon/contracts';
 import { part, useI18n } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function SessionSpecimen(): ReactElement {
   const { t } = useI18n();

@@ -6,8 +6,8 @@ import {
   Button, Field, FieldLabel, Input, NativeSelect, PromptTextarea,
   Select, SelectItem, Textarea, ToggleGroup, ToggleGroupItem, part, useI18n,
 } from '@prometheon/ui';
-import { useSpecimenMode } from '../ThemeSpecimen';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import { useSpecimenMode } from '../specimenContext';
+import type { SpecimenEntry } from '../specimenContext';
 
 const noop = (): void => undefined;
 

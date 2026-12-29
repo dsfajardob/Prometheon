@@ -6,7 +6,7 @@ import type { ExpandedPipeline, ExpandedPipelineNode, FlowApiClient, VersionsApi
 import type { SubFlowFrameBox, SubFlowFrameNodeProps, ZoomDetailTier } from '@prometheon/nodes';
 import { cn } from '@prometheon/ui';
 import type { Edge } from '@xyflow/react';
-import type { PrometheonFlowNode } from '../FlowCanvas';
+import type { PrometheonFlowNode } from './flowCanvasTypes';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 
 // The flow editor's canvas with the flows its flow steps run drawn open inside it (v5 s9.11): the

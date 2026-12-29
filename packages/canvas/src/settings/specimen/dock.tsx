@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import { Icon, IconContext, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import { shouldShowDockLabel } from '../../shell/nav/AppDock';
 import { navItemClassName } from '../../shell/nav/navPageMeta';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function DockSpecimen(): ReactElement {
   const { t } = useI18n();

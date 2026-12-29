@@ -26,7 +26,7 @@ import {
   formatTokensInteger,
   formatUsd,
 } from './sessionFormatters';
-import { SessionInvocationContext } from './SessionWorkspace';
+import { SessionInvocationContext } from './sessionInvocationContext';
 import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
 import { resolveApiBaseUrl } from '../origin';
 import { openDashboard } from '../dashboard/dashboardLinks';

@@ -30,7 +30,7 @@ import { createAssetCatalogApiClient, formatReported, isAutoGate, isWaitingToRes
 import type { AssetCatalogApiClient, DurableEventFrame, EventStreamClient, ExpandedPipeline, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
-import { SessionInvocationContext } from './SessionWorkspace';
+import { SessionInvocationContext } from './sessionInvocationContext';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
 import { InsideNodeMark } from './InsideNodeFrame';
 import { buildNestedLayer, composeSessionTree, useLiveNestedPipeline } from './useLiveNestedPipeline';

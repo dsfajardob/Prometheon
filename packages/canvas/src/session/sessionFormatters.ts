@@ -34,7 +34,7 @@ import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
 import type { DeliveryNotice, InsideNotice, RefusalText, SubRunDoing, SubRunRead, SubRunStarter, SubRunStatus } from '@prometheon/domain';
 import { subRunName } from '@prometheon/domain';
 import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
-import type { MessageKey, MessageParams } from '@prometheon/ui';
+import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 
 /** A message in the language in force; for text built outside a component. */
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -247,6 +247,31 @@ export function formatSessionStatusLabel(status: SessionStatus): string {
 /** What an agent at work does now, in the language in force ("Thinking", "Using Bash", …). */
 export function formatLiveStateLabel(state: LiveWorkerState): string {
   return state.kind === 'tool_call' ? tr('live.state.tool_call', { tool: state.tool_name }) : tr(`live.state.${state.kind}`);
+}
+
+/** Maps a session status to its semantic badge tone. */
+export function getSessionStatusTone(status: SessionStatus): BadgeTone {
+  switch (status) {
+    case 'Completed':
+      return 'success';
+    case 'NeedsYou':
+    case 'BlockedNeedsYou':
+      return 'warning';
+    case 'Failed':
+      return 'danger';
+    case 'Running':
+      return 'info';
+    case 'Paused':
+    case 'Pausing':
+    case 'BetweenRounds':
+    case 'Stopped':
+    case 'Cancelled':
+      return 'neutral';
+    case 'StoppedAtLimit':
+      return 'warning';
+    default:
+      return status satisfies never;
+  }
 }
 
 export function formatSessionStatusDotClass(status: SessionStatus): string {

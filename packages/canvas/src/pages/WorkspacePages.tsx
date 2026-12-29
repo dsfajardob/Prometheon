@@ -55,7 +55,7 @@ import {
 } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { formatBreakReasonText, formatSessionStand } from '../session/sessionFormatters';
+import { formatBreakReasonText, formatSessionStand, getSessionStatusTone } from '../session/sessionFormatters';
 import type {
   AppPage,
   AttentionResolutionDecision,
@@ -96,7 +96,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import { SearchPage } from '../search/SearchPage';
-import type { BadgeTone, MessageKey } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { BuilderPage } from '../builder';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
@@ -522,30 +522,6 @@ function HomePage(props: {
       />
     </div>
   );
-}
-
-function getSessionStatusTone(status: SessionStatus): BadgeTone {
-  switch (status) {
-    case 'Completed':
-      return 'success';
-    case 'NeedsYou':
-    case 'BlockedNeedsYou':
-      return 'warning';
-    case 'Failed':
-      return 'danger';
-    case 'Running':
-      return 'info';
-    case 'Paused':
-    case 'Pausing':
-    case 'BetweenRounds':
-    case 'Stopped':
-    case 'Cancelled':
-      return 'neutral';
-    case 'StoppedAtLimit':
-      return 'warning';
-    default:
-      return status satisfies never;
-  }
 }
 
 const SESSION_STATUS_LABELS: Readonly<Record<SessionStatus, MessageKey>> = {

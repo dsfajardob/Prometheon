@@ -1,6 +1,5 @@
 import {
   Suspense,
-  createContext,
   lazy,
   useCallback,
   useEffect,
@@ -10,7 +9,6 @@ import {
 } from 'react';
 import type {
   ComponentType,
-  Context,
   FormEvent,
   LazyExoticComponent,
   ReactElement,
@@ -48,11 +46,9 @@ import type {
 import {
   buildSubRunTree,
   createInsideApiClient,
-  createInvocationsApiClient,
   createPictureRequestApiClient,
   createPromptPartsClient,
   createQuestionApiClient,
-  Spec002ApiError,
   selectFirstPendingQuestion,
   selectInvocationInside,
   selectLiveInside,
@@ -101,7 +97,7 @@ import { OfflineGuard } from '../ConnectionStatusStrip';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
-import { formatDeliveryNotice, sessionRepeat } from './sessionFormatters';
+import { formatDeliveryNotice, isSessionEnded, sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
@@ -112,92 +108,21 @@ import { CopyToProjectModal } from './CopyToProjectModal';
 import { partialLabel, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
-import { CardDetailContext, CardDetailDrawer } from './CardDetailDrawer';
+import { CardDetailContext } from './cardDetailContext';
+import { CardDetailDrawer } from './CardDetailDrawer';
 import { CardReviewPanel } from './CardReviewPanel';
 import { PictureRequestDialog } from './PictureRequestDialog';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
 import { LiveActivityScope } from './LiveNodeBadge';
 import { SessionTreeBreadcrumb } from './SessionTreeBreadcrumb';
+import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
+import type { SessionInvocationContextValue } from './sessionInvocationContext';
 
-export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
-export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
+export { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
+export type { SessionInvocationContextValue } from './sessionInvocationContext';
+
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
-const EMPTY_RUN_INVOCATIONS: readonly InvocationRecord[] = [];
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
-}
-
-/** Loads historical invocations for a session (`GET /api/sessions/{id}/invocations`) or fallback run (`GET /api/runs/{id}/invocations`). */
-export function useRunInvocations(params: {
-  readonly sessionId?: SessionId | null | undefined;
-  readonly runId: RunId | null;
-  readonly propInvocations?: readonly InvocationRecord[] | undefined;
-  readonly loadSessionInvocations?: ((sessionId: SessionId) => Promise<readonly InvocationRecord[]>) | undefined;
-  readonly loadRunInvocations?: ((runId: RunId) => Promise<readonly InvocationRecord[]>) | undefined;
-  readonly apiBaseUrl: string;
-  readonly enabled: boolean;
-  readonly refreshKey?: number | undefined;
-  readonly onError?: ((error: Error) => void) | undefined;
-}): readonly InvocationRecord[] {
-  const { sessionId = null, runId, propInvocations, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey, onError } = params;
-  const scopeKey = `${sessionId ?? ''}\0${runId ?? ''}`;
-  const [loaded, setLoaded] = useState<{ readonly scopeKey: string; readonly refreshKey: number; readonly items: readonly InvocationRecord[] } | null>(null);
-  const onErrorRef = useRef<((error: Error) => void) | undefined>(onError);
-  useEffect(() => { onErrorRef.current = onError; }, [onError]);
-
-  useEffect(() => {
-    if (propInvocations !== undefined || (sessionId === null && runId === null) || (!enabled && loadRunInvocations === undefined)) return undefined;
-    let live = true;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const invocationsClient = createInvocationsApiClient(apiBaseUrl);
-
-    const load = async (): Promise<readonly InvocationRecord[]> => {
-      if (runId !== null && loadRunInvocations !== undefined) return loadRunInvocations(runId);
-      if (sessionId !== null) {
-        let bySession: readonly InvocationRecord[];
-        if (loadSessionInvocations !== undefined) {
-          bySession = await loadSessionInvocations(sessionId);
-        } else if (invocationsClient.listSessionInvocations !== undefined) {
-          try {
-            bySession = await invocationsClient.listSessionInvocations(sessionId, { signal });
-          } catch (err: unknown) {
-            if (runId !== null && err instanceof Spec002ApiError && err.status === 404) {
-              bySession = EMPTY_RUN_INVOCATIONS;
-            } else {
-              throw err;
-            }
-          }
-        } else {
-          bySession = EMPTY_RUN_INVOCATIONS;
-        }
-        if (bySession.length > 0 || runId === null) return bySession;
-      }
-      if (runId !== null && invocationsClient.listRunInvocations !== undefined) {
-        return invocationsClient.listRunInvocations(runId, { signal });
-      }
-      return EMPTY_RUN_INVOCATIONS;
-    };
-
-    void load().then(
-      (items) => {
-        if (live && !signal.aborted) setLoaded({ scopeKey, refreshKey: refreshKey ?? 0, items });
-      },
-      (err: unknown) => {
-        if (!live || signal.aborted || isAbortError(err)) return;
-        const normalized = err instanceof Error ? err : new Error(String(err));
-        onErrorRef.current?.(normalized);
-      },
-    );
-    return (): void => {
-      live = false;
-      controller.abort();
-    };
-  }, [propInvocations, sessionId, runId, scopeKey, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey]);
-  return propInvocations ?? (loaded?.scopeKey === scopeKey ? loaded.items : EMPTY_RUN_INVOCATIONS);
-}
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -279,29 +204,6 @@ const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
   'KeepAgentName',
   'UseGitConfig',
 ];
-
-/** The daemon's `is_ended`: an ended session takes no Pause, Finish or Cancel. */
-function isSessionEnded(status: SessionStatus): boolean {
-  switch (status) {
-    case 'Completed':
-    case 'Failed':
-    case 'Stopped':
-    case 'StoppedAtLimit':
-    case 'Cancelled':
-      return true;
-    case 'Running':
-    case 'NeedsYou':
-    case 'BlockedNeedsYou':
-    case 'Pausing':
-    case 'Paused':
-    case 'BetweenRounds':
-      return false;
-    default: {
-      const unreachable: never = status;
-      return unreachable;
-    }
-  }
-}
 
 function getSessionStatusDotClass(status: SessionStatus): string {
   switch (status) {

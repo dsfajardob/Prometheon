@@ -65,7 +65,7 @@ import type { MessageKey } from '@prometheon/ui';
 import { formatBoardColumnLabel, formatCardKindLabel, formatRefusal, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
-import { CardDetailContext } from './CardDetailDrawer';
+import { CardDetailContext } from './cardDetailContext';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
 import { OfflineGuard } from '../ConnectionStatusStrip';

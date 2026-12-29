@@ -51,7 +51,7 @@ import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
-import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
+import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { launchedStep, stepPlace } from './SessionTurnLine';
 import type { StepPlace } from './SessionTurnLine';

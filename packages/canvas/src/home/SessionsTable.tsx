@@ -3,7 +3,7 @@ import type { AgentProfile, SessionId, SessionViewTab } from '@prometheon/contra
 import type { RunningNowStrip } from '@prometheon/domain';
 import { Segments, StatusIndicator, part, useI18n, useListHotkeys } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { AgentAvatarStack, formatElapsed, turnSegmentState } from './RunningNowSection';
+import { AgentAvatarStack, formatElapsed, turnSegmentState } from './runningNowPrimitives';
 
 export interface SessionsTableProps {
   readonly strips: readonly RunningNowStrip[];

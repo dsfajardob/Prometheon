@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { Icon, IconContext, Protected, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import { navItemClassName } from '../../shell/nav/navPageMeta';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function RailSpecimen(): ReactElement {
   const { t } = useI18n();

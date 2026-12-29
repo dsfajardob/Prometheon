@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { Panel, part, useI18n } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function SmallModelsSpecimen(): ReactElement {
   const { t } = useI18n();

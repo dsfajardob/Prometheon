@@ -29,7 +29,7 @@ import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
 import { resolveApiBaseUrl } from '../origin';
 import { AssetComparisonStrip } from './AssetComparisonStrip';
 import { AssetDetailModal } from './AssetDetailModal';
-import { CardDetailContext } from './CardDetailDrawer';
+import { CardDetailContext } from './cardDetailContext';
 import { useSessionTree } from './SessionTreeBreadcrumb';
 import { assetFacts, formatAssetKindLabel, formatAssetSource, formatAssetWay, formatByteSize } from './sessionFormatters';
 

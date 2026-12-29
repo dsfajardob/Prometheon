@@ -4,7 +4,7 @@ import type {
 } from '@prometheon/contracts';
 import type { RunningNowStrip } from '@prometheon/domain';
 import { Segments, StatusIndicator, part, useI18n } from '@prometheon/ui';
-import { AgentAvatarStack, formatElapsed, turnSegmentState } from './RunningNowSection';
+import { AgentAvatarStack, formatElapsed, turnSegmentState } from './runningNowPrimitives';
 
 export interface SessionTilesProps {
   readonly strips: readonly RunningNowStrip[];

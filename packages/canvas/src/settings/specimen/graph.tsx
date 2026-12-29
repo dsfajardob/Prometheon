@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import { THEME_PART_KINDS, THEME_PART_VARIANTS } from '@prometheon/contracts';
 import type { Value } from '@prometheon/contracts';
 import { StatusIndicator, part, useThemeRuntime } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function edgeRecord(edges: Readonly<Record<string, Value>>, kind: string): Readonly<Record<string, Value>> {
   const value = edges[kind];

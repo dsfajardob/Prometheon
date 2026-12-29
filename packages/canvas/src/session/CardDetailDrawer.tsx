@@ -1,5 +1,5 @@
-import { createContext, useEffect, useRef, useState } from 'react';
-import type { Context, FormEvent, ReactElement } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent, ReactElement } from 'react';
 import { gateCanSendBack } from '@prometheon/contracts';
 import type {
   ArtifactRecord,
@@ -21,14 +21,13 @@ import { Button, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
-import { ScreenshotGallery } from './SummaryView';
+import { ScreenshotGallery } from './ScreenshotGallery';
 import { OfflineGuard } from '../ConnectionStatusStrip';
+
+export { CardDetailContext } from './cardDetailContext';
 
 /** One remembered width for every card's detail drawer. */
 export const CARD_DETAIL_DRAWER_KEY = 'prometheon.card-detail.drawer-width.v1';
-
-/** Opens a card's detail drawer; `null` where no session screen holds one (the Board alone in tests). */
-export const CardDetailContext: Context<((cardId: string) => void) | null> = createContext<((cardId: string) => void) | null>(null);
 
 export type CardDetailTab = 'timeline' | 'review' | 'artifacts' | 'conversation' | 'invocations';
 const TABS: readonly { readonly id: CardDetailTab; readonly label: MessageKey }[] = [

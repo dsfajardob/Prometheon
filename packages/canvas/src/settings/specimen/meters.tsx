@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { Meter, Segments } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function MetersSpecimen(): ReactElement {
   return (

@@ -23,7 +23,8 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { BuilderPage } from './BuilderPage';
+import { BuilderWorkspace } from './BuilderWorkspace';
+import type { BuilderDraftEditorContext } from './BuilderWorkspace';
 
 export interface BuilderModalSheetProps {
   readonly open: boolean;
@@ -38,6 +39,7 @@ export interface BuilderModalSheetProps {
   readonly entityTitle?: string | undefined;
   readonly savedFlows?: readonly FlowSummary[] | undefined;
   readonly onSaved?: ((response: BuilderSaveResponse) => void) | undefined;
+  readonly renderDraftEditor?: ((context: BuilderDraftEditorContext) => ReactElement) | undefined;
 }
 
 export function findNewestScopedOpenChat(
@@ -70,6 +72,7 @@ export function BuilderModalSheet(props: BuilderModalSheetProps): ReactElement |
     entityTitle,
     savedFlows,
     onSaved,
+    renderDraftEditor,
   } = props;
 
   const resolvedBaseUrl = useMemo<string>(() => apiBaseUrl ?? resolveApiBaseUrl(), [apiBaseUrl]);
@@ -162,7 +165,7 @@ export function BuilderModalSheet(props: BuilderModalSheetProps): ReactElement |
           </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <BuilderPage
+          <BuilderWorkspace
             registry={registry}
             apiBaseUrl={resolvedBaseUrl}
             builderClient={client}
@@ -171,6 +174,7 @@ export function BuilderModalSheet(props: BuilderModalSheetProps): ReactElement |
             savedFlows={savedFlows}
             hideChatSidebar={true}
             skipInitialLoad={true}
+            renderDraftEditor={renderDraftEditor}
             onSaved={onSaved}
           />
         </div>

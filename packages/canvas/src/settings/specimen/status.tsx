@@ -12,7 +12,7 @@ import {
   useThemeSlot,
 } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 const STATUS_TO_SHAPE: Readonly<Record<(typeof THEME_STATUSES)[number], StatusShape>> = {
   idle: 'idle',

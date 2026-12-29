@@ -1,35 +1,19 @@
-import { createContext, useContext, useMemo } from 'react';
+import { useMemo } from 'react';
 import type { ReactElement } from 'react';
-import type { CompiledThemePack, ThemePartName } from '@prometheon/contracts';
+import type { CompiledThemePack } from '@prometheon/contracts';
 import { ThemePreviewProvider, cn, useI18n } from '@prometheon/ui';
 import type { ResolvedTheme, ThemeAssetResolver, ThemeEffectsLevel } from '@prometheon/ui';
+import { SpecimenModeContext } from './specimenContext';
+import type { SpecimenEntry } from './specimenContext';
 
-/** A group of contract parts rendered inside `ThemeSpecimen`. */
-export interface SpecimenEntry {
-  /** Stable id for ordering and `data-testid="specimen-group-<id>"`. */
-  readonly id: string;
-  /** Group heading shown inside the specimen pane. */
-  readonly title: string;
-  /** Sort order (lower renders first). */
-  readonly order: number;
-  /** Contract parts demonstrated by this entry. */
-  readonly parts: readonly ThemePartName[];
-  /** Renders the group's samples inside the active `ThemePreviewProvider`. */
-  readonly render: () => ReactElement;
-}
+export { useSpecimenMode } from './specimenContext';
+export type { SpecimenEntry } from './specimenContext';
 
 interface SpecimenModule {
   readonly specimenEntry?: SpecimenEntry | undefined;
 }
 
 const SPECIMEN_MODULES = import.meta.glob<SpecimenModule>('./specimen/*.tsx', { eager: true });
-
-const SpecimenModeContext = createContext<ResolvedTheme>('light');
-
-/** Returns the color mode (`light` or `dark`) of the enclosing specimen pane. */
-export function useSpecimenMode(): ResolvedTheme {
-  return useContext(SpecimenModeContext);
-}
 
 /** All registered specimen entries from `./specimen/*.tsx`, sorted by `order` then `id`. */
 export function getSpecimenEntries(): readonly SpecimenEntry[] {

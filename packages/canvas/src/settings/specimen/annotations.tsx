@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { part, resolveAnnotationText, useI18n, useThemeSlot } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function AnnotationsSpecimen(): ReactElement {
   const { locale } = useI18n();

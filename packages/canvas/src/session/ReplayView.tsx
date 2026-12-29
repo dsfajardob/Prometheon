@@ -10,7 +10,7 @@ import { Button, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
 import { formatBoardColumnLabel, formatClockTime, formatSubRunState, formatSubRunTitle } from './sessionFormatters';
-import { SessionInvocationContext } from './SessionWorkspace';
+import { SessionInvocationContext } from './sessionInvocationContext';
 
 /** How often the replay clock moves while it plays. */
 const REPLAY_TICK_MS = 100;

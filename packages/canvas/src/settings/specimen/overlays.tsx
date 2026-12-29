@@ -4,7 +4,7 @@ import {
   Command, CommandGroup, CommandInput, CommandItem, CommandSeparator, CommandShortcut,
   Tabs, TabsContent, TabsList, TabsTrigger, part, useI18n,
 } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 const noop = (): void => undefined;
 

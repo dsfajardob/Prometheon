@@ -73,7 +73,8 @@ import {
 } from '@prometheon/ui';
 import { SubflowCardContext } from '@prometheon/nodes';
 import type { SubflowCardInfo } from '@prometheon/nodes';
-import { BuilderModalSheet } from '../builder';
+import { BuilderModalSheet } from '../builder/BuilderModalSheet';
+import type { BuilderDraftEditorContext } from '../builder/BuilderWorkspace';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
@@ -1245,6 +1246,7 @@ export function DedicatedFlowGraphView(
           targetFlowId={flowId}
           entityTitle={flowName}
           savedFlows={savedFlows}
+          renderDraftEditor={(ctx): ReactElement => <BuilderDraftGraphEditor {...ctx} />}
           onSaved={onRefreshSavedFlows}
         />
       ) : null}
@@ -1271,5 +1273,47 @@ export function DedicatedFlowGraphView(
         }}
       />
     </div>
+  );
+}
+
+const defaultBuilderBrowseDirectory = (): Promise<BrowseDirectoryResponse> =>
+  Promise.resolve({ current_path: '/', parent_path: null, is_writable_on_disk: false, shortcuts: [], entries: [] });
+
+export function BuilderDraftGraphEditor(props: BuilderDraftEditorContext): ReactElement {
+  const {
+    draft, registry, apiBaseUrl, builderClient, projectId, savedFlows,
+    onExit, onBrowseDirectory, onCheckDirectory, onCreateDirectory,
+  } = props;
+  const { t } = useI18n();
+  const rosterAgents = useAgentRosterStore((s) => s.agents);
+  const loading = useBuilderStore((s) => s.loading);
+  const error = useBuilderStore((s) => s.error);
+  const selectedNodeId = useFlowGraphStore((s) => s.selectedNodeId);
+  const flowNodes = useFlowGraphStore((s) => s.nodes);
+  const [editorEdgeMode, setEditorEdgeMode] = useState<EdgeKind>('Forward');
+  const [editorEdgeInteraction, setEditorEdgeInteraction] = useState<EdgeInteraction>('OutputHandoff');
+  const [editorTurnFilter, setEditorTurnFilter] = useState<string | null>(null);
+  const [editorHideTalkLines, setEditorHideTalkLines] = useState<boolean>(false);
+
+  const selectedNode = selectedNodeId !== null ? (flowNodes.find((n) => n.id === selectedNodeId) ?? null) : null;
+  const noop = (): void => undefined;
+
+  return (
+    <DedicatedFlowGraphView
+      registry={registry} apiBaseUrl={apiBaseUrl} rosterAgents={rosterAgents} savedFlows={savedFlows}
+      edgeMode={editorEdgeMode} edgeInteraction={editorEdgeInteraction} activeTurnFilter={editorTurnFilter}
+      hideTalkLines={editorHideTalkLines} isSaving={loading} isStartingRun={false} isCancellingRun={false}
+      selectedNode={selectedNode} bannerTitle={t('builder.draft')} bannerMessages={error !== null ? [error] : []}
+      canDismissBanner={true} onBackToFlows={onExit} onBackToBuilder={onExit}
+      onChangeEdgeMode={setEditorEdgeMode} onChangeEdgeInteraction={setEditorEdgeInteraction}
+      onChangeTurnFilter={setEditorTurnFilter} onToggleHideTalkLines={(): void => { setEditorHideTalkLines((prev) => !prev); }}
+      onRefreshSavedFlows={noop} onSave={noop} onRun={async (): Promise<void> => undefined} onCancel={noop}
+      onBrowseDirectory={onBrowseDirectory ?? defaultBuilderBrowseDirectory} onCheckDirectory={onCheckDirectory}
+      onCreateDirectory={onCreateDirectory} onCloseInspector={(): void => { useFlowGraphStore.getState().selectNode(null); }}
+      onUpdateNode={(updated): void => { useFlowGraphStore.getState().updateNode(updated); }}
+      onDeleteNode={(nodeId): void => { useFlowGraphStore.getState().removeNode(nodeId); }}
+      onDismissBanner={(): void => { useBuilderStore.setState({ error: null }); }}
+      builderDraftId={draft.id} isBuilderDraft={true} builderClient={builderClient} builderProjectId={projectId}
+    />
   );
 }

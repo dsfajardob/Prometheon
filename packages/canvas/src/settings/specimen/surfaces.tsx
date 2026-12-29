@@ -5,7 +5,7 @@ import {
   Empty, EmptyDescription, EmptyHeader, EmptyTitle, PageContainer, PageHeader,
   Panel, ResizableHandle, SectionHeading, Separator, Skeleton, StatTile, part, useI18n,
 } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 function SurfacesSpecimen(): ReactElement {
   const { t } = useI18n();

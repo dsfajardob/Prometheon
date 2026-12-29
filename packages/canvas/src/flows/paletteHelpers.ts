@@ -9,10 +9,59 @@ import type {
   PluginRegistry,
   SessionTemplateDocument,
 } from '@prometheon/contracts';
-import type {
-  FlowPaletteDropPayload,
-  FlowPaletteNodeKind,
-} from './FlowGraphPaletteSidebar';
+
+export const FLOW_PALETTE_MIME_TYPE: string =
+  'application/prometheon-flow-palette';
+
+export type FlowPaletteNodeKind = NodeKindTag | 'AutoGate';
+
+export type FlowPaletteDropPayload =
+  | {
+      readonly type: 'agent';
+      readonly agentId: string;
+    }
+  | {
+      readonly type: 'node';
+      readonly kind: FlowPaletteNodeKind;
+    };
+
+/** Maps a named agent icon color onto its semantic CSS token, falling back when unset. */
+export function resolveAgentIconColorToken(
+  iconColor: string | null | undefined,
+  emptyFallback = 'var(--muted-foreground)',
+): string {
+  if (
+    iconColor === undefined ||
+    iconColor === null ||
+    iconColor.trim().length === 0
+  ) {
+    return emptyFallback;
+  }
+  switch (iconColor.trim().toLowerCase()) {
+    case 'rose':
+    case 'pink':
+      return 'var(--status-error)';
+    case 'emerald':
+    case 'green':
+    case 'teal':
+      return 'var(--status-success)';
+    case 'sky':
+    case 'cyan':
+    case 'blue':
+      return 'var(--status-running)';
+    case 'indigo':
+      return 'var(--primary)';
+    case 'violet':
+    case 'purple':
+      return 'var(--status-accent)';
+    case 'amber':
+    case 'orange':
+    case 'yellow':
+      return 'var(--status-warning)';
+    default:
+      return 'var(--muted-foreground)';
+  }
+}
 
 function getPaletteNodePrefix(kind: FlowPaletteNodeKind): string {
   switch (kind) {

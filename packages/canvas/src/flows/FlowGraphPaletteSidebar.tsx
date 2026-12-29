@@ -9,7 +9,6 @@ import type {
   FlowId,
   FlowSummary,
   FlowTurnDef,
-  NodeKindTag,
   OutputContract,
   OutputKind,
   ProjectId,
@@ -26,23 +25,19 @@ import type { FlowApiClient } from '@prometheon/domain';
 import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, cn, getLocale, part, translate, useDragLook, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { FlowChoiceList } from './FromFlowsWizardModal';
-import { groupPluginAgents } from './paletteHelpers';
+import {
+  FLOW_PALETTE_MIME_TYPE,
+  groupPluginAgents,
+  resolveAgentIconColorToken,
+} from './paletteHelpers';
+import type {
+  FlowPaletteDropPayload,
+  FlowPaletteNodeKind,
+} from './paletteHelpers';
 import { formatSubflowTreeFinding } from './subflowProblemWords';
 
-export const FLOW_PALETTE_MIME_TYPE: string =
-  'application/prometheon-flow-palette';
-
-export type FlowPaletteNodeKind = NodeKindTag | 'AutoGate';
-
-export type FlowPaletteDropPayload =
-  | {
-      readonly type: 'agent';
-      readonly agentId: string;
-    }
-  | {
-      readonly type: 'node';
-      readonly kind: FlowPaletteNodeKind;
-    };
+export { FLOW_PALETTE_MIME_TYPE } from './paletteHelpers';
+export type { FlowPaletteDropPayload, FlowPaletteNodeKind } from './paletteHelpers';
 
 export interface FlowGraphPaletteSidebarProps {
   readonly rosterAgents: readonly AgentProfile[];
@@ -264,40 +259,6 @@ function resolveOutputKind(contract: OutputContract): OutputKind {
       const unreachable: never = contract;
       throw new Error(`Unsupported output contract: ${String(unreachable)}`);
     }
-  }
-}
-
-function resolveAgentDotColor(iconColor: string | null | undefined): string {
-  if (
-    iconColor === undefined ||
-    iconColor === null ||
-    iconColor.trim().length === 0
-  ) {
-    return 'var(--muted-foreground)';
-  }
-  switch (iconColor.trim().toLowerCase()) {
-    case 'rose':
-    case 'pink':
-      return 'var(--status-error)';
-    case 'emerald':
-    case 'green':
-    case 'teal':
-      return 'var(--status-success)';
-    case 'sky':
-    case 'cyan':
-    case 'blue':
-      return 'var(--status-running)';
-    case 'indigo':
-      return 'var(--primary)';
-    case 'violet':
-    case 'purple':
-      return 'var(--status-accent)';
-    case 'amber':
-    case 'orange':
-    case 'yellow':
-      return 'var(--status-warning)';
-    default:
-      return 'var(--muted-foreground)';
   }
 }
 
@@ -656,7 +617,7 @@ function PaletteAgentRow(props: {
   const { t } = useI18n();
   const dragLook = useDragLook<HTMLDivElement>();
   const outputKind = resolveOutputKind(agent.output_contract);
-  const dotColor = resolveAgentDotColor(agent.ui_meta?.icon_color);
+  const dotColor = resolveAgentIconColorToken(agent.ui_meta?.icon_color);
   const runtimeSummary =
     agent.runtime.runtime_kind === 'cli_harness'
       ? `${agent.runtime.provider} · ${agent.runtime.model}`

@@ -7,7 +7,7 @@ import {
   NodeStatusBadge, PortPill, QuotaStatusBadge, RunStatusBadge, StatusIndicator,
   TokenChip, part, useI18n,
 } from '@prometheon/ui';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import type { SpecimenEntry } from '../specimenContext';
 
 const PORT_TYPES = ['Text', 'Json', 'Asset', 'Workspace', 'Any'] as const;
 

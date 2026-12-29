@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { KeyboardEvent, ReactElement } from 'react';
+import type { ReactElement } from 'react';
 import type { ThemeSlotValues } from '@prometheon/contracts';
 import {
   APP_PAGES, selectAttentionCount, useAttentionStore, useNavigationStore, useRunTelemetryStore,
@@ -13,6 +13,7 @@ import { computeVisibleNavCount } from './AppTopbar';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { useOpenProject } from './NavProjects';
 import { getNavPageMeta, navItemClassName } from './navPageMeta';
+import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 
 /** Flipped to `true` by NAV-04: `AppDock` renders the floating bottom dock navigation. */
@@ -95,26 +96,6 @@ function measureDockBudget(dockEl: HTMLElement, fullWidth: boolean): number {
   }
   const selfW = Math.floor(dockEl.getBoundingClientRect().width || dockEl.clientWidth);
   return selfW > 0 ? Math.max(0, selfW - DOCK_PAD_X_PX) : 0;
-}
-
-function moveRovingFocus(
-  event: KeyboardEvent<HTMLElement>,
-  items: readonly HTMLButtonElement[],
-  nextKey: string,
-  prevKey: string,
-  requireFocusedMember: boolean,
-): void {
-  if (event.key !== nextKey && event.key !== prevKey && event.key !== 'Home' && event.key !== 'End') return;
-  if (items.length === 0) return;
-  const idx = items.findIndex((el) => el === document.activeElement);
-  if (requireFocusedMember && idx < 0) return;
-  event.preventDefault();
-  const next =
-    event.key === 'Home' ? 0
-      : event.key === 'End' ? items.length - 1
-        : event.key === nextKey ? (idx < 0 ? 0 : (idx + 1) % items.length)
-          : idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length;
-  items[next]?.focus();
 }
 
 // Isolated subscriber so 30 Hz run telemetry never re-renders the dock shell.

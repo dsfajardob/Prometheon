@@ -1,8 +1,8 @@
 import type { CSSProperties, ReactElement } from 'react';
 import type { Value } from '@prometheon/contracts';
 import { part, useI18n, useThemeRuntime } from '@prometheon/ui';
-import { useSpecimenMode } from '../ThemeSpecimen';
-import type { SpecimenEntry } from '../ThemeSpecimen';
+import { useSpecimenMode } from '../specimenContext';
+import type { SpecimenEntry } from '../specimenContext';
 
 function recordOf(v: Value | undefined): Readonly<Record<string, Value>> {
   return typeof v === 'object' && v !== null && !Array.isArray(v) ? v : {};
