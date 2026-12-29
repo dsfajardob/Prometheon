@@ -68,7 +68,7 @@ import {
 } from './loopGroups';
 import { extractGraphMetaExtras } from './flowConfigHelpers';
 import { evaluateNodeReplacements } from './nodeReplacement';
-import { createBlankTurnAwareFlow } from './flowTemplatesLibrary';
+import { createBlankTurnAwareFlow } from './flowTemplateHelpers';
 import {
   formatValidationError,
   validateFlowAll,

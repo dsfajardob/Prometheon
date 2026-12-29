@@ -15,6 +15,8 @@ const defsDirArg = process.argv.indexOf('--definitions-dir');
 const defsRoot =
   defsDirArg === -1 ? path.join(repoRoot, 'definitions') : path.resolve(process.argv[defsDirArg + 1] ?? '');
 const outPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedDefinitions.ts');
+const secretPatternsOutPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedSecretPatterns.ts');
+const harnessesOutPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedHarnesses.ts');
 
 const MIN_BOUNDING_BOX_GAP_PX = 36;
 const UPPERCASE_ASCII_MONOGRAM_RE = /^[A-Z0-9]{1,3}$/;
@@ -1388,14 +1390,9 @@ const agentDefs = toBundledEntries(agentEntries, 'agent_id');
 const flowDefs = toBundledEntries(flowEntries, 'flow_id');
 const sessionDefs = toBundledEntries(sessionEntries, 'template_id');
 
-const lines = [
-  '// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json and definitions/secret-patterns.json via scripts/sync-definitions.mjs.',
-  '// Do not edit hardcoded definitions here — edit or add JSON files under definitions/ instead.',
-  '',
-  'export interface BundledDefinitionEntry {',
-  '  readonly fileName: string;',
-  '  readonly rawJson: string;',
-  '}',
+const secretPatternsRendered = [
+  '// Auto-synced from definitions/secret-patterns.json via scripts/sync-definitions.mjs.',
+  '// Do not edit hardcoded definitions here — edit definitions/secret-patterns.json instead.',
   '',
   "export type SecretPatternCharset = 'key' | 'upper_alnum';",
   '',
@@ -1424,7 +1421,36 @@ const lines = [
   '',
   `export const BUNDLED_SECRET_PATTERNS: SecretPatternsConfig = ${JSON.stringify(secretPatternsEntry.data)};`,
   '',
+].join('\n');
+
+const harnessesRendered = [
+  '// Auto-synced from definitions/harnesses/*.json via scripts/sync-definitions.mjs.',
+  '// Do not edit hardcoded definitions here — edit or add JSON files under definitions/harnesses/ instead.',
+  '',
+  'export interface BundledDefinitionEntry {',
+  '  readonly fileName: string;',
+  '  readonly rawJson: string;',
+  '}',
+  '',
   `export const BUNDLED_HARNESS_DEFINITION_FILES: readonly BundledDefinitionEntry[] = ${JSON.stringify(harnessDefs, null, 2)};`,
+  '',
+].join('\n');
+
+const rendered = [
+  '// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json and definitions/secret-patterns.json via scripts/sync-definitions.mjs.',
+  '// Do not edit hardcoded definitions here — edit or add JSON files under definitions/ instead.',
+  '',
+  "import type { BundledDefinitionEntry } from './generatedHarnesses';",
+  '',
+  "export type { BundledDefinitionEntry } from './generatedHarnesses';",
+  "export { BUNDLED_HARNESS_DEFINITION_FILES } from './generatedHarnesses';",
+  'export type {',
+  '  SecretKeyShapePattern,',
+  '  SecretLineMarkerPattern,',
+  '  SecretPatternCharset,',
+  '  SecretPatternsConfig,',
+  "} from './generatedSecretPatterns';",
+  "export { BUNDLED_SECRET_PATTERNS } from './generatedSecretPatterns';",
   '',
   `export const BUNDLED_AGENT_DEFINITION_FILES: readonly BundledDefinitionEntry[] = ${JSON.stringify(agentDefs, null, 2)};`,
   '',
@@ -1432,18 +1458,30 @@ const lines = [
   '',
   `export const BUNDLED_SESSION_DEFINITION_FILES: readonly BundledDefinitionEntry[] = ${JSON.stringify(sessionDefs, null, 2)};`,
   '',
+].join('\n');
+
+const generatedOutputs = [
+  { filePath: secretPatternsOutPath, name: 'generatedSecretPatterns.ts', content: secretPatternsRendered },
+  { filePath: harnessesOutPath, name: 'generatedHarnesses.ts', content: harnessesRendered },
+  { filePath: outPath, name: 'generatedDefinitions.ts', content: rendered },
 ];
 
-const rendered = lines.join('\n');
 const checkOnly = process.argv.includes('--check');
 
 if (checkOnly) {
-  const existing = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : '';
-  if (existing !== rendered) {
-    console.error('generatedDefinitions.ts is out of sync with definitions/*.json. Run: node scripts/sync-definitions.mjs');
+  const outOfSync = generatedOutputs.filter(({ filePath, content }) => {
+    const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+    return existing !== content;
+  });
+  if (outOfSync.length > 0) {
+    console.error(
+      `${outOfSync.map((item) => item.name).join(', ')} is out of sync with definitions/*.json. Run: node scripts/sync-definitions.mjs`,
+    );
     process.exit(1);
   }
   process.exit(0);
 }
 
-fs.writeFileSync(outPath, rendered, 'utf8');
+for (const { filePath, content } of generatedOutputs) {
+  fs.writeFileSync(filePath, content, 'utf8');
+}

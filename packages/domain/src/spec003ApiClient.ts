@@ -192,7 +192,7 @@ import type { AttentionLists } from './attentionApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseEnvAuditSummary } from './environmentApiClient';
 import { parseAgentOverride, parseFlowRepeat, parseQuotaStatus, parseYoloConfig } from './apiClient';
-import { parseSessionTemplateDocument } from './definitionRegistry';
+import { parseSessionTemplateDocument } from './definitionParsers';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';

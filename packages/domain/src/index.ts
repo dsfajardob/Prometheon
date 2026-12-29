@@ -28,13 +28,61 @@ export * from './reviewAdvisers';
 export * from './sessionStore';
 export * from './sessionYolo';
 export * from './flowEngineClass';
-export * from './flowTemplatesLibrary';
+export * from './flowTemplateHelpers';
+export {
+  findBuiltInFlowConfigDefinition,
+  findBuiltInFlowGraphTemplate,
+  listBuiltInFlowConfigDefinitions,
+  listBuiltInFlowGraphTemplates,
+} from './flowTemplatesLibrary';
 export * from './harnessApiClient';
 export * from './workerApiClient';
 export * from './artifactsApiClient';
 export * from './invocationsApiClient';
 export * from './conversationsApiClient';
-export * from './definitionRegistry';
+export type {
+  DefinitionRegistry,
+  ExportFlowOptions,
+  ParseAgentConfigResult,
+  ParseFlowConfigOptions,
+  ParseFlowConfigResult,
+  ParseFlowTreeBundleResult,
+  ParseSessionTemplateResult,
+  RegisterFlowOptions,
+} from './definitionParsers';
+export { parseAndValidateAgentConfigJson } from './agentConfigValidator';
+export {
+  FLOW_TREE_BUNDLE_SCHEMA_VERSION,
+  MAX_BUNDLE_FLOWS,
+  agentConfigFileToProfile,
+  computeSessionTemplateHasCardsContract,
+  definitionVersionError,
+  exportAgentProfileJson,
+  findConditionProblem,
+  findSecretPatternMatches,
+  parseAndValidateFlowConfigJson,
+  parseAndValidateFlowTreeBundleJson,
+  parseAndValidateSessionTemplateJson,
+  parseSessionTemplateConfigFile,
+  parseSessionTemplateDocument,
+  parseSessionTemplateTurnDef,
+  validateStepCheckFields,
+  validateStepTransitionFields,
+} from './definitionParsers';
+export { createEmptyDefinitionRegistry } from './definitionRegistryCore';
+export {
+  parseHarnessEstimateDefaults,
+  parseSubAgentTokenAccounting,
+} from './harnessDefinitionParser';
+export {
+  createDefinitionRegistry,
+  defaultDefinitionRegistry,
+  listBuiltInSessionTemplates,
+  loadBuiltInFlowConfigDefinitions,
+  loadBuiltInFlowGraphTemplates,
+  loadBuiltInStarterAgents,
+} from './definitionRegistry';
+export * from './lazyBundledDefinitions';
 export * from './kanbanRules';
 export * from './nodeReplacement';
 export * from './trialsApiClient';

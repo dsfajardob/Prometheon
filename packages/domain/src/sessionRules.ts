@@ -20,11 +20,11 @@ import type {
   TurnId,
   TurnStatus,
 } from '@prometheon/contracts';
-import { loadBuiltInStarterAgents } from './definitionRegistry';
 import { flowConfigMakesCards, recomputeSessionStatus } from './kanbanRules';
 import { NO_RUN_PRICES } from './modelPrices';
 import type { RunPriceLookup } from './modelPrices';
 
+export { createStarterAgents } from './definitionRegistry';
 export { recomputeSessionStatus };
 
 const MS_PER_DAY = 86_400_000;
@@ -1112,12 +1112,6 @@ export function computeReplaySnapshot(
     completedCards,
     cardsDoneCount: completedCards.length,
   };
-}
-
-export function createStarterAgents(
-  nowUtcMs: number = Date.now(),
-): readonly AgentProfile[] {
-  return loadBuiltInStarterAgents(nowUtcMs);
 }
 
 /**

@@ -44,9 +44,9 @@ import type {
 } from '@prometheon/contracts';
 import {
   getUnmetCardDependencies,
+  recomputeSessionStatus,
   synchronizeSessionTurnCards,
 } from './kanbanRules';
-import { recomputeSessionStatus } from './sessionRules';
 import type { AttentionRow } from './attentionApiClient';
 import { useAttentionStore } from './attentionStore';
 import type { AttentionReader } from './attentionStore';

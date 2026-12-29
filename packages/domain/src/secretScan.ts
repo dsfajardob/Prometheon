@@ -3,7 +3,7 @@ import {
   type SecretKeyShapePattern,
   type SecretLineMarkerPattern,
   type SecretPatternCharset,
-} from './generatedDefinitions';
+} from './generatedSecretPatterns';
 
 const MIN_VARIABLE_VALUE_LEN = 16;
 
