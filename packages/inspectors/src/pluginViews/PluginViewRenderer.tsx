@@ -1,17 +1,19 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { PLUGIN_ACTION_ARGUMENTS_MAX_BYTES, PluginViewUnreadable, parsePluginActionAnswer, utf8ByteLength } from '@prometheon/contracts';
 import type {
-  PluginActionAnswer, PluginActionCall, PluginActionDef, PluginConfirm, PluginFormField, PluginGraphEdge, PluginHostApi, PluginSettingField,
+  PluginActionAnswer, PluginActionCall, PluginActionDef, PluginConfirm, PluginFormField, PluginHostApi, PluginSettingField,
   PluginSurfaceDef, PluginSurfaceScope, PluginTone, PluginToolResult, PluginViewData, Value,
 } from '@prometheon/contracts';
 import {
   ActionMenu, Alert, AlertDescription, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
   AlertDialogTitle, AlertTitle, Badge, Button, Card, CardDescription, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogHeader,
-  DialogTitle, DrawerShell, DropdownMenuItem, Input, SectionHeading, StatTile, cn, formatNumber, formatTime, getLocale, part, translate, useI18n,
+  DialogTitle, DrawerShell, DropdownMenuItem, Icon, Input, SectionHeading, StatTile, cn, formatNumber, formatTime, getLocale, part, translate, useI18n,
 } from '@prometheon/ui';
 import { UnifiedDiffViewer } from '../outputs/UnifiedDiffViewer';
+import { ChartView } from './ChartView';
 import { FormView, defaultPatternChecker } from './FormView';
+import { GraphView } from './GraphView';
 import { MatrixView } from './MatrixView';
 import { ProposalsView } from './ProposalsView';
 import { RunsView } from './RunsView';
@@ -32,7 +34,7 @@ export interface PluginViewRendererProps {
   readonly declaredActions?: readonly PluginActionDef[] | undefined;
   /** The daemon's review says the plugin spends quota: every action asks first. */
   readonly confirmActions: boolean;
-  readonly host: Pick<PluginHostApi, 'loadData' | 'runAction'> & Partial<Pick<PluginHostApi, 'openSurface' | 'listChoices' | 'runs' | 'proposals'>>;
+  readonly host: Pick<PluginHostApi, 'loadData' | 'runAction'> & Partial<Pick<PluginHostApi, 'openSurface' | 'listChoices' | 'runs' | 'proposals' | 'refreshTick'>>;
   /** Where this surface is drawn, forwarded to data placeholder resolution and action scope. */
   readonly scope?: PluginSurfaceScope | undefined;
   /** Why the surface cannot be read or acted on here (no project open); nothing is loaded then. */
@@ -44,6 +46,7 @@ export interface PluginViewRendererProps {
 const MAX_TABLE_ROWS = 500;
 const MAX_DRAWN_ITEMS = 500;
 const MAX_DRAWN_CARDS = 200;
+const MAX_PRESENTED_HISTORY = 24;
 /** How long an answer's Undo stays beside its message. */
 const UNDO_MS = 10_000;
 /** Where a surface's own buttons, and the form of an action, are clicked. */
@@ -193,73 +196,6 @@ function TableView(props: { readonly data: TableData; readonly place: string }):
       {order.length === 0 && data.rows.length > 0 ? <p className="text-xs text-muted-foreground">{t('pluginView.noMatch')}</p> : null}
       {order.length > MAX_TABLE_ROWS ? (
         <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_TABLE_ROWS, locale), total: formatNumber(order.length, locale) })}</p>
-      ) : null}
-    </div>
-  );
-}
-
-function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'graph' }>; readonly place: string }): ReactElement {
-  const { data, place } = props;
-  const prefix = useId();
-  const domId = (id: string): string => `${prefix}-${id}`;
-  const { locale, t } = useI18n();
-  const ctx = usePluginViewActions();
-  const { labels, outgoing, nodes } = useMemo(() => {
-    const out = new Map<string, PluginGraphEdge[]>();
-    for (const edge of data.edges) out.set(edge.from, [...(out.get(edge.from) ?? []), edge]);
-    // The node the graph is about comes first; the others keep the plugin's order.
-    const focus = data.focus ?? null;
-    const ordered = focus === null ? data.nodes : [...data.nodes.filter((n) => n.id === focus), ...data.nodes.filter((n) => n.id !== focus)];
-    return { labels: new Map(data.nodes.map((n) => [n.id, n.label])), outgoing: out, nodes: ordered };
-  }, [data]);
-  if (data.nodes.length === 0 && data.empty_text != null) return <p className="text-sm text-muted-foreground" data-testid="plugin-view-graph">{data.empty_text}</p>;
-  const shown = nodes.slice(0, MAX_DRAWN_ITEMS);
-  return (
-    <div className="space-y-2">
-      {data.summary != null ? <p className="text-xs text-muted-foreground tabular-nums">{data.summary}</p> : null}
-      <ol className="space-y-2 text-sm" data-testid="plugin-view-graph">
-        {shown.map((node) => {
-          const out = outgoing.get(node.id) ?? [];
-          const open = node.open ?? null;
-          const nodePlace = `${place}/node:${node.id}`;
-          const isFocus = data.focus != null && node.id === data.focus;
-          const depth = Math.min(Math.max(node.group ?? 0, 0), 3);
-          return (
-            <li
-              key={node.id} id={domId(node.id)} tabIndex={-1} {...part('row')}
-              className={cn('min-w-0 break-words rounded-md px-2 py-1 focus-visible:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45', isFocus && 'bg-muted/50', depth === 1 && 'ml-4', depth === 2 && 'ml-8', depth === 3 && 'ml-12')}
-            >
-              <span className="inline-flex flex-wrap items-center gap-2">
-                <ToneDot tone={node.tone} />
-                {open !== null ? (
-                  <Button variant="link" size="xs" disabled={ctx === null || ctx.busy} testId={`plugin-node-open-${node.id}`} onClick={(): void => { if (ctx !== null) void ctx.run(open, nodePlace); }}>{node.label}</Button>
-                ) : (
-                  <span className={cn('text-foreground', depth === 0 && 'font-medium')}>{node.label}</span>
-                )}
-                {node.badge != null ? <Badge tone={node.badge.tone ?? 'neutral'}>{node.badge.label}</Badge> : null}
-              </span>
-              {node.subtitle != null ? <span className="block font-mono text-xs text-muted-foreground">{node.subtitle}</span> : null}
-              {out.length > 0 ? (
-                <span className="ml-2 text-muted-foreground">
-                  {t('pluginView.leadsTo')}
-                  {out.map((edge, i) => (
-                    <span key={`${edge.to}-${String(i)}`} className={cn(edge.emphasis === true && 'font-medium text-foreground')}>
-                      {i > 0 ? ', ' : null}
-                      <Button variant="link" size="xs" onClick={(): void => { document.getElementById(domId(edge.to))?.focus(); }}>
-                        {labels.get(edge.to) ?? edge.to}
-                      </Button>
-                      {edge.label != null ? ` (${edge.label})` : null}
-                    </span>
-                  ))}
-                </span>
-              ) : null}
-              <InlineSlot places={[nodePlace]} />
-            </li>
-          );
-        })}
-      </ol>
-      {nodes.length > MAX_DRAWN_ITEMS ? (
-        <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_DRAWN_ITEMS, locale), total: formatNumber(nodes.length, locale) })}</p>
       ) : null}
     </div>
   );
@@ -420,7 +356,9 @@ export function PluginViewBody(props: { readonly data: PluginViewData; readonly 
       );
     }
     case 'graph':
-      return <GraphList data={data} place={place} />;
+      return <GraphView data={data} place={place} />;
+    case 'chart':
+      return <ChartView data={data} place={place} />;
     case 'form':
       return <FormView data={data} place={place} />;
     case 'matrix':
@@ -453,11 +391,15 @@ interface Notice {
   readonly undo: PluginActionCall | null;
 }
 
+interface PresentedEntry {
+  readonly title: string;
+  readonly view: PluginViewData | null;
+}
+
 interface Presented {
   readonly runAction: unknown;
   readonly mode: 'drawer' | 'dialog';
-  readonly title: string;
-  readonly view: PluginViewData | null;
+  readonly stack: readonly PresentedEntry[];
 }
 
 /**
@@ -467,11 +409,11 @@ interface Presented {
  */
 export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement | null {
   const { surface, actions, declaredActions, confirmActions, host, scope, unavailable = null } = props;
-  const { loadData, runAction, openSurface, listChoices, runs, proposals } = host;
+  const { loadData, runAction, openSurface, listChoices, runs, proposals, refreshTick } = host;
   const checkPattern = props.checkPattern ?? defaultPatternChecker();
   // The last read and the last action's answer, each for one surface and one host (project):
   // another surface or project counts as not read yet and has no answer.
-  const [read, setRead] = useState<{ readonly surface: PluginSurfaceDef; readonly loadData: unknown; readonly reload: number; readonly data: PluginViewData | null; readonly error: string | null } | null>(null);
+  const [read, setRead] = useState<{ readonly surface: PluginSurfaceDef; readonly loadData: unknown; readonly reload: string; readonly data: PluginViewData | null; readonly error: string | null } | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
   const [actionForm, setActionForm] = useState<PluginActionDef | null>(null);
@@ -484,19 +426,21 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   const { t } = useI18n();
   const defs = useMemo(() => new Map([...actions, ...(declaredActions ?? [])].map((a) => [a.id, a])), [actions, declaredActions]);
 
+  const reloadVersion = `${String(reloads)}:${String(refreshTick ?? 0)}`;
+
   useEffect(() => {
     if (unavailable !== null) return undefined;
     let live = true;
     (scope === undefined ? loadData(surface) : loadData(surface, scope)).then(
-      (data) => { if (live) setRead({ surface, loadData, reload: reloads, data, error: null }); },
+      (data) => { if (live) setRead({ surface, loadData, reload: reloadVersion, data, error: null }); },
       (err: unknown) => {
         if (!live) return;
         const error = err instanceof PluginViewUnreadable ? translate(getLocale(), 'pluginView.cannotShow') : messageOf(err);
-        setRead({ surface, loadData, reload: reloads, data: null, error });
+        setRead({ surface, loadData, reload: reloadVersion, data: null, error });
       },
     );
     return (): void => { live = false; };
-  }, [surface, scope, loadData, unavailable, reloads]);
+  }, [surface, scope, loadData, unavailable, reloadVersion]);
 
   // An Undo is offered for a short while only.
   const undoNotice = notice?.undo != null ? notice : null;
@@ -511,9 +455,22 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   const present = (def: PluginActionDef, place: string, title: string, view: PluginViewData | null): void => {
     switch (def.presents) {
       case 'drawer':
-      case 'dialog':
-        setPresented({ runAction, mode: def.presents, title, view });
+      case 'dialog': {
+        const mode = def.presents;
+        const fromPresented = place === 'answer' || place.startsWith('answer/');
+        setPresented((prev) => {
+          if (fromPresented && prev !== null && prev.runAction === runAction && prev.mode === mode) {
+            const nextStack = [...prev.stack, { title, view }];
+            return {
+              runAction,
+              mode,
+              stack: nextStack.length > MAX_PRESENTED_HISTORY ? nextStack.slice(-MAX_PRESENTED_HISTORY) : nextStack,
+            };
+          }
+          return { runAction, mode, stack: [{ title, view }] };
+        });
         break;
+      }
       case 'inline':
         // The form of an action closes once it ran: its answer goes under the surface's buttons.
         setInline({ runAction, place: place === ACTION_FORM_PLACE ? SURFACE_PLACE : place, title, view });
@@ -589,6 +546,14 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   const shownNotice = notice?.runAction === runAction ? notice : null;
   const shownInline = inline?.runAction === runAction ? inline : null;
   const shownPresented = presented?.runAction === runAction ? presented : null;
+  const topPresented = shownPresented !== null ? (shownPresented.stack[shownPresented.stack.length - 1] ?? null) : null;
+  const canGoBackPresented = shownPresented !== null && shownPresented.stack.length > 1;
+  const popPresented = (): void => {
+    setPresented((prev) => {
+      if (prev === null || prev.stack.length <= 1) return null;
+      return { ...prev, stack: prev.stack.slice(0, -1) };
+    });
+  };
 
   const renderView = (view: PluginViewData | null, place: string): ReactNode => (
     view === null ? <p className="text-sm text-muted-foreground">{t('pluginView.cannotShow')}</p> : <PluginViewBody data={view} place={place} />
@@ -684,15 +649,38 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
             ) : null}
           </DialogContent>
         </Dialog>
-        <Dialog open={shownPresented?.mode === 'dialog'} onOpenChange={(open): void => { if (!open) setPresented(null); }}>
+        <Dialog open={shownPresented?.mode === 'dialog' && topPresented !== null} onOpenChange={(open): void => { if (!open) setPresented(null); }}>
           <DialogContent testId="plugin-answer-dialog" className="max-w-3xl">
-            <DialogHeader><DialogTitle>{shownPresented?.title ?? ''}</DialogTitle></DialogHeader>
-            <div className="max-h-[70vh] overflow-auto">{shownPresented?.mode === 'dialog' ? renderView(shownPresented.view, 'answer') : null}</div>
+            <DialogHeader>
+              <div className="flex items-center gap-2">
+                {canGoBackPresented ? (
+                  <Button variant="ghost" size="xs" testId="plugin-answer-dialog-back" onClick={popPresented}>
+                    <Icon name="arrow-left" className="size-3.5" aria-hidden="true" />
+                    {t('pluginView.drawer.back')}
+                  </Button>
+                ) : null}
+                <DialogTitle>{topPresented?.title ?? ''}</DialogTitle>
+              </div>
+            </DialogHeader>
+            <div className="max-h-[70vh] overflow-auto">{shownPresented?.mode === 'dialog' && topPresented !== null ? renderView(topPresented.view, 'answer') : null}</div>
           </DialogContent>
         </Dialog>
-        {shownPresented?.mode === 'drawer' ? (
-          <DrawerShell title={shownPresented.title} overlay testId="plugin-answer-drawer" onClose={(): void => { setPresented(null); }}>
-            <div className="p-4">{renderView(shownPresented.view, 'answer')}</div>
+        {shownPresented?.mode === 'drawer' && topPresented !== null ? (
+          <DrawerShell
+            title={topPresented.title}
+            overlay
+            defaultWidth={520}
+            maxWidth={760}
+            headerActions={canGoBackPresented ? (
+              <Button variant="ghost" size="xs" testId="plugin-answer-drawer-back" onClick={popPresented}>
+                <Icon name="arrow-left" className="size-3.5" aria-hidden="true" />
+                {t('pluginView.drawer.back')}
+              </Button>
+            ) : undefined}
+            testId="plugin-answer-drawer"
+            onClose={(): void => { setPresented(null); }}
+          >
+            <div className="p-4">{renderView(topPresented.view, 'answer')}</div>
           </DrawerShell>
         ) : null}
       </section>

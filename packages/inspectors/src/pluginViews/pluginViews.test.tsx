@@ -4,7 +4,7 @@ import type { PluginActionDef, PluginChoiceRequest, PluginFormField, PluginSurfa
 import { PluginViewRenderer } from './PluginViewRenderer';
 import { FormView, createPatternChecker } from './FormView';
 import type { PatternWorker } from './FormView';
-import { MatrixView } from './MatrixView';
+import { MatrixView, matrixCellHeatStyle } from './MatrixView';
 import type { PatternChecker } from './viewParts';
 
 const surface = (view: PluginSurfaceDef['view']): PluginSurfaceDef => ({ id: 's', title: 'Surface', slot: 'app_page', view, data_file: 's.json' });
@@ -487,5 +487,214 @@ describe('declared plugin views (1440x900)', () => {
     expect(screen.getByTestId('plugin-matrix-cell-x\0y-z').textContent).toBe('cell-xy-z');
     expect(screen.getByTestId('plugin-matrix-cell-x-y\0z').textContent).toBe('cell-x-yz');
     expect(screen.getAllByText('Empty')).toHaveLength(12);
+  });
+
+  it('draws interactive GraphView with clustered hulls, search, group filters, zoom, hover tooltip, click-open, and Graph|List toggle', async () => {
+    const view: PluginViewData = {
+      kind: 'graph',
+      layout: 'clustered',
+      summary: '3 nodes · 2 edges',
+      nodes: [
+        {
+          id: 'core', label: 'Core Engine', subtitle: 'src/core.rs', group: 0, group_label: 'Engine',
+          weight: 0.95, metrics: 'PR 0.42 · C=6', badge: { label: 'Hub', tone: 'info' }, tone: 'info',
+          open: { action: 'inspect', arguments: { id: 'core' } },
+        },
+        { id: 'leaf', label: 'Leaf Util', subtitle: 'src/leaf.rs', group: 0, weight: 0.2 },
+        { id: 'view', label: 'Graph UI', subtitle: 'src/view.tsx', group: 1, group_label: 'UI', weight: 0.7, tone: 'success' },
+      ],
+      edges: [
+        { from: 'core', to: 'leaf', label: 'imports', kind: 'imports', confidence: 'extracted', weight: 1.5 },
+        { from: 'view', to: 'core', label: 'bridge', kind: 'bridge', confidence: 'inferred', emphasis: true },
+      ],
+    };
+    const { runAction } = draw(view, { actions: [action('inspect', { presents: 'drawer' })] });
+    expect(await screen.findByTestId('plugin-graph-svg')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-cluster-0')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-cluster-1')).toBeTruthy();
+
+    // Hovering a node surfaces the tooltip with subtitle, metrics, and neighbor counts.
+    fireEvent.mouseEnter(screen.getByTestId('plugin-graph-node-core'));
+    const tooltip = screen.getByTestId('plugin-graph-tooltip');
+    expect(tooltip.textContent).toContain('Core Engine');
+    expect(tooltip.textContent).toContain('src/core.rs');
+    expect(tooltip.textContent).toContain('PR 0.42 · C=6');
+    expect(tooltip.textContent).toContain('1 in · 1 out');
+
+    // Zoom controls update zoom percentage and Reset restores fit zoom.
+    const initialZoom = screen.getByTestId('plugin-graph-zoom-pct').textContent;
+    fireEvent.click(screen.getByTestId('plugin-graph-zoom-in'));
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).not.toBe(initialZoom);
+    fireEvent.click(screen.getByTestId('plugin-graph-zoom-reset'));
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).toBe(initialZoom);
+
+    // Search reports match count; group chip narrows visible nodes.
+    fireEvent.change(screen.getByTestId('plugin-graph-search'), { target: { value: 'Leaf' } });
+    expect(screen.getByTestId('plugin-graph-match-count').textContent).toBe('1 matching');
+    fireEvent.change(screen.getByTestId('plugin-graph-search'), { target: { value: '' } });
+
+    fireEvent.click(screen.getByTestId('plugin-graph-group-1'));
+    expect(screen.queryByTestId('plugin-graph-node-core')).toBeNull();
+    expect(screen.getByTestId('plugin-graph-node-view')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('plugin-graph-group-all'));
+    expect(screen.getByTestId('plugin-graph-node-core')).toBeTruthy();
+
+    // Clicking a node with `open` dispatches its action.
+    fireEvent.click(screen.getByTestId('plugin-graph-node-core'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('inspect', { id: 'core' }); });
+    await screen.findByRole('status');
+
+    // Accessible segmented toggle switches cleanly to List mode.
+    fireEvent.click(screen.getByTestId('plugin-graph-mode-list'));
+    expect(screen.getByTestId('plugin-graph-list')).toBeTruthy();
+    expect(screen.getByTestId('plugin-node-open-core')).toBeTruthy();
+  });
+
+  it('draws ChartView for scatter (with frontier & log scale), grouped_bar, stacked_bar, and sparkline', async () => {
+    const scatter: PluginViewData = {
+      kind: 'chart', chart_type: 'scatter', title: 'Quality vs Tokens', subtitle: 'Upper-left is optimal',
+      x_label: 'Tokens', y_label: 'Pass rate', x_scale: 'log',
+      series: [
+        {
+          id: 'pareto', label: 'Pareto', tone: 'success', frontier: true,
+          points: [
+            { id: 'v1', label: 'Baseline', x: 500, y: 0.72, size: 0.6, detail: '72% pass', open: { action: 'go', arguments: { arm: 'v1' } } },
+            { id: 'v2', label: 'Candidate', x: 1200, y: 0.94, size: 1.0, badge: 'Optimal', detail: '94% pass' },
+          ],
+        },
+        {
+          id: 'dom', label: 'Dominated', tone: 'neutral', frontier: false,
+          points: [{ id: 'v3', label: 'Heavy', x: 4000, y: 0.8 }],
+        },
+      ],
+    };
+    const { runAction } = draw(scatter);
+    expect(await screen.findByTestId('plugin-chart-svg')).toBeTruthy();
+    expect(screen.getByTestId('plugin-chart-frontier-pareto')).toBeTruthy();
+    expect(screen.getByTestId('plugin-chart-legend')).toBeTruthy();
+
+    fireEvent.mouseEnter(screen.getByTestId('plugin-chart-point-pareto-v1'));
+    expect(screen.getByTestId('plugin-chart-tooltip').textContent).toContain('Baseline');
+    expect(screen.getByTestId('plugin-chart-tooltip').textContent).toContain('72% pass');
+
+    fireEvent.click(screen.getByTestId('plugin-chart-point-pareto-v1'));
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('go', { arm: 'v1' }); });
+
+    // Legend chip hides a series cleanly.
+    fireEvent.click(screen.getByTestId('plugin-chart-series-dom'));
+    expect(screen.queryByTestId('plugin-chart-point-dom-v3')).toBeNull();
+    cleanup();
+
+    // Grouped bar, stacked bar, sparkline, and empty state all render cleanly.
+    for (const chartType of ['grouped_bar', 'stacked_bar', 'sparkline'] as const) {
+      draw({
+        kind: 'chart', chart_type: chartType, title: chartType,
+        series: [{ id: 's1', label: 'A', points: [{ id: 'p1', label: 'Accuracy', group: 'Accuracy', x: 0, y: 4 }, { id: 'p2', label: 'Style', group: 'Style', x: 1, y: 5 }] }],
+      });
+      expect((await screen.findByTestId('plugin-view-chart')).getAttribute('data-chart-type')).toBe(chartType);
+      expect(screen.getByTestId('plugin-chart-point-s1-p1')).toBeTruthy();
+      cleanup();
+    }
+
+    draw({ kind: 'chart', chart_type: 'sparkline', series: [], empty_text: 'No history yet.' });
+    expect((await screen.findByTestId('plugin-view-chart')).textContent).toBe('No history yet.');
+  });
+
+  it('draws additive MatrixView quick-filters, heat tint, inline meter, and delta chips', async () => {
+    const view: PluginViewData = {
+      kind: 'matrix', corner_label: 'Case',
+      filters: [
+        { id: 'regressed', label: 'Regressed', row_ids: ['c2'] },
+        { id: 'empty_filter', label: 'Errors', row_ids: [] },
+      ],
+      columns: [{ id: 'v1', label: 'Variant 1' }],
+      rows: [{ id: 'c1', label: 'Passing Case' }, { id: 'c2', label: 'Regressed Case' }],
+      cells: [
+        {
+          row: 'c1', column: 'v1', status: { label: 'Pass', tone: 'success' },
+          heat: 0.9, meter: { value: 9, max: 10, label: '9 / 10', tone: 'success' },
+          delta: { label: '+15%', tone: 'success' },
+        },
+        {
+          row: 'c2', column: 'v1', status: { label: 'Fail', tone: 'danger' },
+          heat: 0.25, delta: { label: '-20%', tone: 'danger' },
+        },
+      ],
+    };
+    draw(view);
+    expect(await screen.findByTestId('plugin-matrix-filters')).toBeTruthy();
+    expect(screen.getByTestId('plugin-matrix-meter-c1-v1').textContent).toContain('90%');
+    expect(screen.getByTestId('plugin-matrix-delta-c1-v1').textContent).toBe('+15%');
+    const c1Cell = screen.getByTestId('plugin-matrix-cell-c1-v1').closest('td');
+    expect(c1Cell?.getAttribute('data-heat')).toBe('90');
+    expect(matrixCellHeatStyle(view.cells[0])).toEqual({
+      backgroundColor: 'color-mix(in oklab, var(--status-success) 18%, transparent)',
+    });
+
+    fireEvent.click(screen.getByTestId('plugin-matrix-filter-regressed'));
+    expect(screen.queryByTestId('plugin-matrix-cell-c1-v1')).toBeNull();
+    expect(screen.getByTestId('plugin-matrix-cell-c2-v1')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('plugin-matrix-filter-empty_filter'));
+    expect(screen.getByText('No row matches.')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('plugin-matrix-filter-all'));
+    expect(screen.getByTestId('plugin-matrix-cell-c1-v1')).toBeTruthy();
+  });
+
+  it('maintains a drawer navigation history stack with Back and reloads on host.refreshTick', async () => {
+    const rootGraph: PluginViewData = {
+      kind: 'graph',
+      nodes: [{ id: 'a', label: 'Node A', open: { action: 'drill', arguments: { id: 'a' } } }],
+      edges: [],
+    };
+    const drawerA: PluginViewData = {
+      kind: 'graph',
+      nodes: [{ id: 'b', label: 'Node B', open: { action: 'drill', arguments: { id: 'b' } } }],
+      edges: [],
+    };
+    const drawerB: PluginViewData = { kind: 'text', text: 'Leaf B details' };
+    let reads = 0;
+    const loadData = vi.fn(() => Promise.resolve<PluginViewData>({ ...rootGraph, summary: `read ${String(++reads)}` }));
+    const runAction = vi.fn((_id: string, args: Value) => {
+      const target = typeof args === 'object' && args !== null && !Array.isArray(args) ? args['id'] : null;
+      if (target === 'a') return Promise.resolve(answered(json({ view_title: 'Detail A', view: drawerA })));
+      return Promise.resolve(answered(json({ view_title: 'Detail B', view: drawerB })));
+    });
+    const hostBase = { loadData, runAction };
+    const { rerender } = render(
+      <PluginViewRenderer
+        surface={surface('graph')} actions={[]} declaredActions={[action('drill', { presents: 'drawer' })]}
+        confirmActions={false} host={{ ...hostBase, refreshTick: 0 }} checkPattern={matches}
+      />,
+    );
+    expect(await screen.findByText('read 1')).toBeTruthy();
+
+    // First hop opens drawer without a Back button.
+    fireEvent.click(screen.getByTestId('plugin-graph-node-a'));
+    const drawer = await screen.findByTestId('plugin-answer-drawer');
+    expect(within(drawer).getByText('Detail A')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-answer-drawer-back')).toBeNull();
+
+    // Second hop inside drawer pushes onto history stack and shows Back.
+    fireEvent.click(within(drawer).getByTestId('plugin-graph-node-b'));
+    await waitFor(() => { expect(within(drawer).getByText('Detail B')).toBeTruthy(); });
+    expect(within(drawer).getByText('Leaf B details')).toBeTruthy();
+    expect(screen.getByTestId('plugin-answer-drawer-back')).toBeTruthy();
+
+    // Clicking Back pops back to Detail A.
+    fireEvent.click(screen.getByTestId('plugin-answer-drawer-back'));
+    expect(within(drawer).getByText('Detail A')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-answer-drawer-back')).toBeNull();
+
+    // Bumping host.refreshTick reloads surface data.
+    const readsBeforeTick = loadData.mock.calls.length;
+    rerender(
+      <PluginViewRenderer
+        surface={surface('graph')} actions={[]} declaredActions={[action('drill', { presents: 'drawer' })]}
+        confirmActions={false} host={{ ...hostBase, refreshTick: 1 }} checkPattern={matches}
+      />,
+    );
+    await waitFor(() => { expect(loadData.mock.calls.length).toBeGreaterThan(readsBeforeTick); });
   });
 });

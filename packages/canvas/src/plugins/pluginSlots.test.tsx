@@ -52,11 +52,27 @@ describe('plugin slots (1440x900)', () => {
     [{ kind: 'text', text: '**not markdown**' }, '**not markdown**'],
     [{ kind: 'diff', before: 'old', after: 'new', path: 'a.txt' }, 'a.txtBeforeoldAfternew'],
     [{ kind: 'trace', steps: [{ label: 'read', detail: 'file' }] }, '1readfile'],
-    [{ kind: 'graph', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ from: 'a', to: 'b', label: 'then' }] }, 'Aleads to B (then)B'],
   ])('draws the %s view as plain text', (data, text) => {
     const { container } = render(<PluginViewBody data={data} />);
     expect(container.textContent).toBe(text);
     expect(container.querySelector('b')).toBeNull();
+  });
+
+  it('draws graph and chart views as plain SVG/text without turning labels into HTML', () => {
+    const graphRender = render(
+      <PluginViewBody data={{ kind: 'graph', nodes: [{ id: 'a', label: '<b>A</b>' }, { id: 'b', label: 'B' }], edges: [{ from: 'a', to: 'b', label: 'then' }] }} />,
+    );
+    expect(graphRender.container.querySelector('b')).toBeNull();
+    expect(graphRender.container.textContent).toContain('<b>A</b>');
+    expect(graphRender.container.textContent).toContain('then');
+    graphRender.unmount();
+
+    const chartRender = render(
+      <PluginViewBody data={{ kind: 'chart', chart_type: 'scatter', title: '<b>Chart</b>', series: [{ id: 's', label: 'S', points: [{ label: '<b>P1</b>', x: 1, y: 2 }] }] }} />,
+    );
+    expect(chartRender.container.querySelector('b')).toBeNull();
+    expect(chartRender.container.textContent).toContain('<b>Chart</b>');
+    expect(chartRender.container.textContent).toContain('<b>P1</b>');
   });
 
   it('runs an action after the confirmation the manifest asks for, once while pending, and shows the refusal sentence', async () => {
@@ -295,7 +311,9 @@ describe('plugin slots (1440x900)', () => {
     expect(scopes).toHaveBeenCalledWith('proj', undefined);
     // A page open in one project closes on a switch and stays closed once the next one answers.
     fireEvent.click(screen.getByTestId('nav-item-plugin-b-page'));
-    expect(await screen.findByTestId('plugin-page')).toBeTruthy();
+    const dialog = await screen.findByTestId('plugin-page');
+    expect(dialog).toBeTruthy();
+    expect(dialog.className).toContain('max-w-6xl');
     act(() => { useProjectStore.setState({ activeProjectId: 'proj2' }); });
     await waitFor(() => { expect(scopes).toHaveBeenCalledWith('proj2', undefined); });
     expect(await screen.findByTestId('nav-item-plugin-b-page')).toBeTruthy();
