@@ -9,7 +9,7 @@
 //! never written through a symbolic link.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsStr,
     io,
     path::{Path, PathBuf},
@@ -20,11 +20,11 @@ use flow_contracts::{
 };
 use flow_engine::{DocumentFileFacts, document_target_path};
 
-use crate::delivery::{
-    GitOut, busy, common_dir, git, git_bytes, git_raw, git_raw_env, git_with_hooks,
-    missing_identity, nul_paths, require_head, worktree_branches,
+use crate::{
+    delivery::{busy, common_dir, missing_identity, require_head, worktree_branches},
+    git_cmd::{GitOut, git, git_bytes, git_raw, git_raw_env, git_with_hooks, nul_paths},
+    identity::IdentityEnv,
 };
-use crate::identity::IdentityEnv;
 
 /// Content hash of a document, the same for the session's copy and the folder's.
 fn content_hash(bytes: &[u8]) -> String {
@@ -144,20 +144,20 @@ pub async fn probe_documents(
     // Entries are `XY <path>`, relative to the repository's root whatever `status.relativePaths`
     // says: strip the folder's own place in the repository (a workspace may be a subfolder).
     let prefix = git(folder, ["rev-parse", "--show-prefix"]).await?;
-    let dirty: Vec<String> = out
+    let dirty: HashSet<String> = out
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|entry| entry.get(3..))
         .map(|path| String::from_utf8_lossy(path).into_owned())
         .filter_map(|path| path.strip_prefix(prefix.as_str()).map(str::to_owned))
         .collect();
-    let mut ignored = ignored_paths(folder, &paths).await?;
+    let mut ignored: HashSet<String> = ignored_paths(folder, &paths).await?.into_iter().collect();
     // `ls-files` lists only files on disk: a document not written yet, going to an ignored
     // place, must block the delivery too. Few documents, so one check each.
     for path in &paths {
         let on_disk = tokio::fs::symlink_metadata(folder.join(path)).await.is_ok();
         if !on_disk && ignored_missing(folder, path).await? {
-            ignored.push((*path).to_owned());
+            ignored.insert((*path).to_owned());
         }
     }
     for (index, target) in plain {
@@ -242,18 +242,21 @@ pub async fn extract_changed_documents(
         ],
     )
     .await?;
-    // `<status>\0<path>\0` pairs.
-    let fields: Vec<&str> = listing.split('\0').collect();
+    // `<status>\0<path>\0` pairs, indexed once for O(F + D) lookup.
+    let mut status_by_path: HashMap<&str, &str> = HashMap::new();
+    let mut fields = listing.split('\0');
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        if !path.is_empty() {
+            status_by_path.insert(path, status.trim());
+        }
+    }
     let mut changed = Vec::new();
     for document in declared {
         let target = document_target_path(settings, document);
-        let Some(pair) = fields
-            .chunks(2)
-            .find(|pair| pair.get(1) == Some(&target.as_str()))
-        else {
+        let Some(&status) = status_by_path.get(target.as_str()) else {
             continue;
         };
-        if pair.first().is_some_and(|status| status.trim() == "D") {
+        if status == "D" {
             changed.push((document.clone(), None));
             continue;
         }

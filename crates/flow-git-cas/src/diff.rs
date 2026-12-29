@@ -7,19 +7,17 @@
 //! drivers, text conversion and colour off. Both sides of a diff are commits, so the working
 //! tree is never read. What one git may print is capped while it is read.
 
-use std::{
-    borrow::Cow, collections::BTreeSet, ffi::OsStr, path::Path, process::Stdio, time::Duration,
-};
+use std::{borrow::Cow, collections::BTreeSet, ffi::OsStr, path::Path, process::Stdio};
 
 use flow_contracts::{
     Blake3Hash, CardDiffFile, ContractError, ContractResult, DiffFileStatus, DiffHunk,
     DiffLinesResponse, SpecDiffLine, SpecDiffLineKind, is_safe_relative_path,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::io::AsyncReadExt;
 
-use crate::{
-    delivery::{GitBytes, git_bytes, git_bytes_capped},
-    worktree::ISOLATED_GIT_ENV_KEYS,
+use crate::git_cmd::{
+    GIT_TIMEOUT, GitBytes, apply_envs, base_command, git_bytes, git_bytes_capped, is_full_hex,
+    safe_git_env,
 };
 
 /// A file with more changed lines than this is large: its hunks are left out.
@@ -44,8 +42,6 @@ pub const MAX_WINDOW_LINES: u32 = 500;
 pub const MAX_RAW_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Suffix of the [`ContractError::InvalidInput`] sentence when a path does not exist at a commit.
 pub const MISSING_AT_COMMIT_SUFFIX: &str = "does not exist at that commit.";
-/// The longest a streamed diff git process may run; matches [`crate::delivery`].
-const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Extensions (lowercase) that make a binary file an image.
 const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif"];
 /// Exact prefix of each file section printed by `git diff --patch`.
@@ -102,26 +98,11 @@ pub struct CardDiffFiles {
     pub files: Vec<CardDiffFile>,
 }
 
-/// The environment of every git this module runs: no config from the daemon's environment, no
-/// replaced objects or grafts, and no remote: a missing object is never fetched
-/// (`GIT_NO_LAZY_FETCH`, Git 2.44+) and no transport is allowed (`GIT_ALLOW_PROTOCOL`, which
-/// beats the repository's own `protocol.<name>.allow`, unlike `-c protocol.allow=never`), so
-/// `core.sshCommand` or an `ext::` remote never starts, on an older Git too.
-fn quiet_env() -> [(&'static str, Option<&'static OsStr>); 5] {
-    [
-        ("GIT_CONFIG_PARAMETERS", None),
-        ("GIT_CONFIG_COUNT", None),
-        ("GIT_NO_LAZY_FETCH", Some(OsStr::new("1"))),
-        ("GIT_NO_REPLACE_OBJECTS", Some(OsStr::new("1"))),
-        ("GIT_ALLOW_PROTOCOL", Some(OsStr::new("none"))),
-    ]
-}
-
 /// The one way this module runs git: `core.fsmonitor` off (reading the index, as `check-attr`
-/// does, would start that program), [`quiet_env`], and at most `cap` bytes of output read.
+/// does, would start that program), [`safe_git_env`], and at most `cap` bytes of output read.
 async fn exec(repo: &Path, args: &[&str], cap: usize) -> ContractResult<GitBytes> {
     let args = [&["-c", "core.fsmonitor=false"][..], args].concat();
-    git_bytes_capped(repo, &args, &quiet_env(), cap)
+    git_bytes_capped(repo, &args, &safe_git_env(), cap)
         .await?
         .ok_or_else(|| {
             ContractError::InvalidInput(format!(
@@ -145,11 +126,11 @@ async fn run(repo: &Path, args: &[&str], cap: usize) -> ContractResult<Vec<u8>> 
     )))
 }
 
-/// Runs git with `core.fsmonitor` off and [`quiet_env`] without a stdout byte cap (still bounded
+/// Runs git with `core.fsmonitor` off and [`safe_git_env`] without a stdout byte cap (still bounded
 /// by the process time limit), for metadata listings that must never fail for size.
 async fn run_uncapped(repo: &Path, args: &[&str]) -> ContractResult<Vec<u8>> {
     let args = [&["-c", "core.fsmonitor=false"][..], args].concat();
-    let out = git_bytes(repo, &args, &quiet_env()).await?;
+    let out = git_bytes(repo, &args, &safe_git_env()).await?;
     if out.code == Some(0) {
         return Ok(out.stdout);
     }
@@ -167,7 +148,7 @@ async fn run_uncapped(repo: &Path, args: &[&str]) -> ContractResult<Vec<u8>> {
 async fn commit_id<'a>(repo: &Path, id: &'a str) -> ContractResult<&'a str> {
     let refused =
         || ContractError::InvalidInput("That commit id is not a full commit id.".to_owned());
-    if !(matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+    if !is_full_hex(id) {
         return Err(refused());
     }
     let out = exec(repo, &["cat-file", "-t", id], 64).await?;
@@ -300,25 +281,12 @@ async fn stream_patch(
     args: &[&str],
     collector: &mut PatchCollector<'_>,
 ) -> ContractResult<()> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["-c", "core.fsmonitor=false"])
+    let mut cmd = base_command(repo);
+    cmd.args(["-c", "core.fsmonitor=false"])
         .args(args)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for key in ISOLATED_GIT_ENV_KEYS {
-        cmd.env_remove(key);
-    }
-    for (key, value) in quiet_env() {
-        match value {
-            Some(value) => cmd.env(key, value),
-            None => cmd.env_remove(key),
-        };
-    }
+        .stderr(Stdio::piped());
+    apply_envs(&mut cmd, &safe_git_env());
     let mut child = cmd.spawn().map_err(|err| {
         ContractError::Git(format!(
             "failed to spawn git in '{}': {err}",
@@ -924,11 +892,14 @@ mod tests {
         assert_eq!((hunks[1].old_lines, hunks[1].new_lines), (1, 0));
         assert_eq!(kinds(&hunks[1]), vec![(Removed, "z", Some(9), None)]);
         // A rename without edits and a binary file have no hunks.
-        assert!(
-            parse_hunks("diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b\n")
-                .is_empty()
+        assert_eq!(
+            parse_hunks("diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b\n"),
+            Vec::new()
         );
-        assert!(parse_hunks("diff --git a/i b/i\nBinary files a/i and b/i differ\n").is_empty());
+        assert_eq!(
+            parse_hunks("diff --git a/i b/i\nBinary files a/i and b/i differ\n"),
+            Vec::new()
+        );
         // The second patch of a type change: its header lines are not changes of the first hunk,
         // and streaming across arbitrary chunk boundaries yields the exact same hash and hunks.
         let typechange = "diff --git a/l b/l\n@@ -1 +0,0 @@\n-x\ndiff --git a/l b/l\nnew file mode 100644\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+t\n";
@@ -989,9 +960,11 @@ mod tests {
         let repo = dir.path();
         git(repo, &["init", "-q", "-b", "main"])?;
         let lines = |word: &str| {
-            (1..=100)
-                .map(|n| format!("{word} {n}\n"))
-                .collect::<String>()
+            use std::fmt::Write as _;
+            (1..=100).fold(String::new(), |mut out, n| {
+                let _ = writeln!(out, "{word} {n}");
+                out
+            })
         };
         std::fs::write(repo.join("a.txt"), lines("old"))?;
         git(repo, &["add", "-A"])?;

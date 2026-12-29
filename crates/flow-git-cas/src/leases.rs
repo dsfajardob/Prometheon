@@ -34,8 +34,8 @@ pub fn now_unix_ms() -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn map_db_err(err: sqlx::Error) -> ContractError {
-    ContractError::Database(err.to_string())
+fn map_db<T>(res: Result<T, sqlx::Error>) -> ContractResult<T> {
+    res.map_err(|err| ContractError::Database(err.to_string()))
 }
 
 fn path_to_utf8<'a>(path: &'a Path, field: &str) -> ContractResult<&'a str> {
@@ -48,14 +48,14 @@ fn path_to_utf8<'a>(path: &'a Path, field: &str) -> ContractResult<&'a str> {
 }
 
 fn row_to_lease(row: &SqliteRow) -> ContractResult<WorktreeLease> {
-    let id: String = row.try_get("id").map_err(map_db_err)?;
-    let run_id: String = row.try_get("run_id").map_err(map_db_err)?;
-    let node_id: String = row.try_get("node_id").map_err(map_db_err)?;
-    let repo_root: String = row.try_get("repo_root").map_err(map_db_err)?;
-    let worktree_path: String = row.try_get("worktree_path").map_err(map_db_err)?;
-    let pid: i64 = row.try_get("pid").map_err(map_db_err)?;
-    let created_at_ms: i64 = row.try_get("created_at_ms").map_err(map_db_err)?;
-    let expires_at_ms: i64 = row.try_get("expires_at_ms").map_err(map_db_err)?;
+    let id: String = map_db(row.try_get("id"))?;
+    let run_id: String = map_db(row.try_get("run_id"))?;
+    let node_id: String = map_db(row.try_get("node_id"))?;
+    let repo_root: String = map_db(row.try_get("repo_root"))?;
+    let worktree_path: String = map_db(row.try_get("worktree_path"))?;
+    let pid: i64 = map_db(row.try_get("pid"))?;
+    let created_at_ms: i64 = map_db(row.try_get("created_at_ms"))?;
+    let expires_at_ms: i64 = map_db(row.try_get("expires_at_ms"))?;
 
     Ok(WorktreeLease {
         id,
@@ -71,7 +71,7 @@ fn row_to_lease(row: &SqliteRow) -> ContractResult<WorktreeLease> {
 
 /// Idempotently creates the `worktree_leases` table and supporting indexes in SQLite.
 pub async fn init_worktree_leases_schema(pool: &SqlitePool) -> ContractResult<()> {
-    sqlx::query(
+    for ddl in [
         "CREATE TABLE IF NOT EXISTS worktree_leases (
             id TEXT PRIMARY KEY,
             run_id TEXT NOT NULL,
@@ -82,26 +82,13 @@ pub async fn init_worktree_leases_schema(pool: &SqlitePool) -> ContractResult<()
             created_at_ms INTEGER NOT NULL,
             expires_at_ms INTEGER NOT NULL
         )",
-    )
-    .execute(pool)
-    .await
-    .map_err(map_db_err)?;
-
-    sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_worktree_leases_run_node
             ON worktree_leases (run_id, node_id)",
-    )
-    .execute(pool)
-    .await
-    .map_err(map_db_err)?;
-
-    sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_worktree_leases_expires_at
             ON worktree_leases (expires_at_ms)",
-    )
-    .execute(pool)
-    .await
-    .map_err(map_db_err)?;
+    ] {
+        map_db(sqlx::query(ddl).execute(pool).await)?;
+    }
 
     Ok(())
 }
@@ -111,45 +98,47 @@ pub async fn upsert_lease(pool: &SqlitePool, lease: &WorktreeLease) -> ContractR
     let repo_root = path_to_utf8(&lease.repo_root, "repo_root")?;
     let worktree_path = path_to_utf8(&lease.worktree_path, "worktree_path")?;
 
-    let mut tx = pool.begin().await.map_err(map_db_err)?;
+    let mut tx = map_db(pool.begin().await)?;
 
-    sqlx::query(
-        "DELETE FROM worktree_leases
-         WHERE run_id = ?1 AND node_id = ?2 AND id != ?3",
-    )
-    .bind(lease.run_id.as_str())
-    .bind(lease.node_id.as_str())
-    .bind(&lease.id)
-    .execute(&mut *tx)
-    .await
-    .map_err(map_db_err)?;
+    map_db(
+        sqlx::query(
+            "DELETE FROM worktree_leases
+             WHERE run_id = ?1 AND node_id = ?2 AND id != ?3",
+        )
+        .bind(lease.run_id.as_str())
+        .bind(lease.node_id.as_str())
+        .bind(&lease.id)
+        .execute(&mut *tx)
+        .await,
+    )?;
 
-    sqlx::query(
-        "INSERT INTO worktree_leases (
-            id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-        ON CONFLICT(id) DO UPDATE SET
-            run_id = excluded.run_id,
-            node_id = excluded.node_id,
-            repo_root = excluded.repo_root,
-            worktree_path = excluded.worktree_path,
-            pid = excluded.pid,
-            created_at_ms = excluded.created_at_ms,
-            expires_at_ms = excluded.expires_at_ms",
-    )
-    .bind(&lease.id)
-    .bind(lease.run_id.as_str())
-    .bind(lease.node_id.as_str())
-    .bind(repo_root)
-    .bind(worktree_path)
-    .bind(lease.pid)
-    .bind(lease.created_at_ms)
-    .bind(lease.expires_at_ms)
-    .execute(&mut *tx)
-    .await
-    .map_err(map_db_err)?;
+    map_db(
+        sqlx::query(
+            "INSERT INTO worktree_leases (
+                id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(id) DO UPDATE SET
+                run_id = excluded.run_id,
+                node_id = excluded.node_id,
+                repo_root = excluded.repo_root,
+                worktree_path = excluded.worktree_path,
+                pid = excluded.pid,
+                created_at_ms = excluded.created_at_ms,
+                expires_at_ms = excluded.expires_at_ms",
+        )
+        .bind(&lease.id)
+        .bind(lease.run_id.as_str())
+        .bind(lease.node_id.as_str())
+        .bind(repo_root)
+        .bind(worktree_path)
+        .bind(lease.pid)
+        .bind(lease.created_at_ms)
+        .bind(lease.expires_at_ms)
+        .execute(&mut *tx)
+        .await,
+    )?;
 
-    tx.commit().await.map_err(map_db_err)?;
+    map_db(tx.commit().await)?;
     Ok(())
 }
 
@@ -159,23 +148,21 @@ pub async fn get_lease(
     run_id: &RunId,
     node_id: &NodeId,
 ) -> ContractResult<Option<WorktreeLease>> {
-    let row = sqlx::query(
-        "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
-         FROM worktree_leases
-         WHERE run_id = ?1 AND node_id = ?2
-         ORDER BY created_at_ms DESC, id DESC
-         LIMIT 1",
-    )
-    .bind(run_id.as_str())
-    .bind(node_id.as_str())
-    .fetch_optional(pool)
-    .await
-    .map_err(map_db_err)?;
+    let row = map_db(
+        sqlx::query(
+            "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
+             FROM worktree_leases
+             WHERE run_id = ?1 AND node_id = ?2
+             ORDER BY created_at_ms DESC, id DESC
+             LIMIT 1",
+        )
+        .bind(run_id.as_str())
+        .bind(node_id.as_str())
+        .fetch_optional(pool)
+        .await,
+    )?;
 
-    match row {
-        Some(ref r) => Ok(Some(row_to_lease(r)?)),
-        None => Ok(None),
-    }
+    row.as_ref().map(row_to_lease).transpose()
 }
 
 /// Deletes any lease rows associated with a `(run_id, node_id)` pair.
@@ -184,22 +171,24 @@ pub async fn delete_lease(
     run_id: &RunId,
     node_id: &NodeId,
 ) -> ContractResult<()> {
-    sqlx::query("DELETE FROM worktree_leases WHERE run_id = ?1 AND node_id = ?2")
-        .bind(run_id.as_str())
-        .bind(node_id.as_str())
-        .execute(pool)
-        .await
-        .map_err(map_db_err)?;
+    map_db(
+        sqlx::query("DELETE FROM worktree_leases WHERE run_id = ?1 AND node_id = ?2")
+            .bind(run_id.as_str())
+            .bind(node_id.as_str())
+            .execute(pool)
+            .await,
+    )?;
     Ok(())
 }
 
 /// Deletes a lease row by its primary key `id`.
 pub async fn delete_lease_by_id(pool: &SqlitePool, id: &str) -> ContractResult<()> {
-    sqlx::query("DELETE FROM worktree_leases WHERE id = ?1")
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(map_db_err)?;
+    map_db(
+        sqlx::query("DELETE FROM worktree_leases WHERE id = ?1")
+            .bind(id)
+            .execute(pool)
+            .await,
+    )?;
     Ok(())
 }
 
@@ -208,16 +197,17 @@ pub async fn list_leases_for_run(
     pool: &SqlitePool,
     run_id: &RunId,
 ) -> ContractResult<Vec<WorktreeLease>> {
-    let rows = sqlx::query(
-        "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
-         FROM worktree_leases
-         WHERE run_id = ?1
-         ORDER BY created_at_ms ASC, id ASC",
-    )
-    .bind(run_id.as_str())
-    .fetch_all(pool)
-    .await
-    .map_err(map_db_err)?;
+    let rows = map_db(
+        sqlx::query(
+            "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
+             FROM worktree_leases
+             WHERE run_id = ?1
+             ORDER BY created_at_ms ASC, id ASC",
+        )
+        .bind(run_id.as_str())
+        .fetch_all(pool)
+        .await,
+    )?;
 
     rows.iter().map(row_to_lease).collect()
 }
@@ -227,30 +217,32 @@ pub async fn list_expired_leases(
     pool: &SqlitePool,
     now_ms: i64,
 ) -> ContractResult<Vec<WorktreeLease>> {
-    let rows = sqlx::query(
-        "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
-         FROM worktree_leases
-         WHERE expires_at_ms <= ?1
-         ORDER BY expires_at_ms ASC, id ASC",
-    )
-    .bind(now_ms)
-    .fetch_all(pool)
-    .await
-    .map_err(map_db_err)?;
+    let rows = map_db(
+        sqlx::query(
+            "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
+             FROM worktree_leases
+             WHERE expires_at_ms <= ?1
+             ORDER BY expires_at_ms ASC, id ASC",
+        )
+        .bind(now_ms)
+        .fetch_all(pool)
+        .await,
+    )?;
 
     rows.iter().map(row_to_lease).collect()
 }
 
 /// Lists all tracked worktree leases across all runs.
 pub async fn list_all_leases(pool: &SqlitePool) -> ContractResult<Vec<WorktreeLease>> {
-    let rows = sqlx::query(
-        "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
-         FROM worktree_leases
-         ORDER BY created_at_ms ASC, id ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(map_db_err)?;
+    let rows = map_db(
+        sqlx::query(
+            "SELECT id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
+             FROM worktree_leases
+             ORDER BY created_at_ms ASC, id ASC",
+        )
+        .fetch_all(pool)
+        .await,
+    )?;
 
     rows.iter().map(row_to_lease).collect()
 }
