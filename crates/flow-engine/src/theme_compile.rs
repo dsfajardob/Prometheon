@@ -581,6 +581,12 @@ pub fn compile_theme(input: &CompileInput<'_>) -> C<CompiledTheme> {
     });
     let mut compiled_assets: Vec<ThemeCompiledAsset> = cx.assets.values().cloned().collect();
     compiled_assets.extend(generated.iter().map(|(asset, _)| asset.clone()));
+    let app_icon_path = pack.manifest.app_icon.as_deref().and_then(|icon_id| {
+        compiled_assets
+            .iter()
+            .find(|a| !a.generated && a.id == icon_id)
+            .map(|a| a.path.clone())
+    });
     let preload_fonts = tokens.preload;
     let runtime_json =
         serde_json::to_string(&runtime).map_err(|_| unusable("the runtime object"))?;
@@ -596,6 +602,11 @@ pub fn compile_theme(input: &CompileInput<'_>) -> C<CompiledTheme> {
         hasher.update(part.as_bytes());
         hasher.update(&[0]);
     }
+    if let Some(icon_path) = app_icon_path.as_deref() {
+        hasher.update(b"app_icon:");
+        hasher.update(icon_path.as_bytes());
+        hasher.update(&[0]);
+    }
     Ok(CompiledTheme {
         pack: CompiledThemePack {
             id: pack.manifest.id.clone(),
@@ -607,6 +618,7 @@ pub fn compile_theme(input: &CompileInput<'_>) -> C<CompiledTheme> {
             preload_fonts,
             runtime,
             raw_css_path: None,
+            app_icon_path,
         },
         generated,
         skipped: cx.skipped,

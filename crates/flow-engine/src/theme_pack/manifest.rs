@@ -27,7 +27,7 @@ use super::{
 /// Whether a JSON value reads as the type of one manifest field.
 pub(super) type FieldReader = fn(&Value) -> bool;
 
-pub(super) const MANIFEST_FIELDS: [(&str, bool, FieldReader); 18] = [
+pub(super) const MANIFEST_FIELDS: [(&str, bool, FieldReader); 19] = [
     ("schema_version", true, reads_as::<u32>),
     ("id", true, reads_as::<String>),
     ("name", true, reads_as::<String>),
@@ -46,6 +46,7 @@ pub(super) const MANIFEST_FIELDS: [(&str, bool, FieldReader); 18] = [
     ("touches", true, reads_as::<Vec<ThemePackTouch>>),
     ("assets", false, reads_as::<Vec<ThemePackAsset>>),
     ("preview", false, reads_as::<String>),
+    ("app_icon", false, reads_as::<String>),
 ];
 
 pub(super) fn reads_as<T: DeserializeOwned>(value: &Value) -> bool {
@@ -444,6 +445,18 @@ pub(super) fn read_manifest(
         secret_in("preview", preview)?;
         return Err(manifest_invalid(
             "preview",
+            "It names no picture the manifest lists.",
+        ));
+    }
+    if let Some(app_icon) = &manifest.app_icon
+        && !manifest
+            .assets
+            .iter()
+            .any(|a| a.id == *app_icon && a.kind == ThemeAssetKind::Image)
+    {
+        secret_in("app_icon", app_icon)?;
+        return Err(manifest_invalid(
+            "app_icon",
             "It names no picture the manifest lists.",
         ));
     }

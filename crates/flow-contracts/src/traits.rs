@@ -845,6 +845,13 @@ pub trait PlatformServices: Send + Sync {
             },
         }
     }
+
+    /// Applies a custom OS application icon (Finder/Dock/Spotlight `.app` bundle on macOS,
+    /// Start Menu/Desktop `.lnk` shortcut `.ico` on Windows, XDG desktop icon on Linux),
+    /// or restores the built-in default Prometheon icon when `icon_png_path` is `None`.
+    fn set_app_icon(&self, _icon_png_path: Option<&Path>) -> ContractResult<()> {
+        Ok(())
+    }
 }
 
 #[async_trait]

@@ -2544,6 +2544,8 @@ export type CompiledThemePack = {
 	 *  while the developer switch is on and the user confirmed this version's raw CSS.
 	 */
 	raw_css_path?: string | null,
+	/**  Where the daemon serves the manifest's `app_icon` picture, or a `data:` URL in a preview. */
+	app_icon_path?: string | null,
 };
 
 /**  The system and main prompts of one invocation, each kept as source-attributed parts. */
@@ -6104,6 +6106,11 @@ export type InstalledThemePack = {
 	 *  first form of [`ThemeCompiledAsset::path`].
 	 */
 	preview_path?: string | null,
+	/**
+	 *  Where the daemon serves the manifest's `app_icon` picture: a path on the daemon, the
+	 *  first form of [`ThemeCompiledAsset::path`].
+	 */
+	app_icon_path?: string | null,
 	/**  The pack carries raw CSS: the notice to confirm before it is used. */
 	raw_css?: ThemeRawCssNotice | null,
 	/**
@@ -13746,6 +13753,8 @@ export type ThemePackManifest = {
 	assets?: ThemePackAsset[],
 	/**  The id of a packaged picture shown in the theme list. */
 	preview?: string | null,
+	/**  The id of a packaged picture used as the application icon while this theme is active. */
+	app_icon?: string | null,
 };
 
 /**

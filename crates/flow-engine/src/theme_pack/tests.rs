@@ -816,3 +816,60 @@ fn wav_second_data_chunk_and_ogg_chained_lies_are_refused_in_pack_check() -> Tes
     ));
     Ok(())
 }
+
+#[test]
+fn app_icon_manifest_field_validates_like_preview() -> TestResult {
+    let fx = Fixture::new()?;
+    let with_app_icon = |value: Value| -> Result<Files, Box<dyn Error>> {
+        let mut files = fixture_files("_rich.json")?;
+        for (path, bytes, _) in &mut files {
+            if path == THEME_MANIFEST_FILE {
+                let mut doc: Value = serde_json::from_slice(bytes)?;
+                doc["app_icon"] = value.clone();
+                *bytes = serde_json::to_vec(&doc)?;
+            }
+        }
+        Ok(files)
+    };
+
+    // Valid image asset id passes and is recognized (not flagged as unknown).
+    let checked = fx.pass(&with_app_icon(json!("smoke"))?)?;
+    assert_eq!(checked.manifest.app_icon.as_deref(), Some("smoke"));
+    assert!(
+        !checked
+            .report
+            .unknown_names
+            .iter()
+            .any(|name| name.contains("app_icon")),
+        "app_icon must not be reported as an unknown manifest field"
+    );
+
+    // Non-image asset id is refused.
+    assert!(matches!(
+        fx.check(&with_app_icon(json!("mono-font"))?, false),
+        Err(ThemePackRefusal::InvalidManifest { ref field, .. }) if field == "app_icon"
+    ));
+
+    // Missing asset id is refused.
+    assert!(matches!(
+        fx.check(&with_app_icon(json!("missing_icon"))?, false),
+        Err(ThemePackRefusal::InvalidManifest { ref field, .. }) if field == "app_icon"
+    ));
+
+    // Non-string value is refused.
+    assert!(matches!(
+        fx.check(&with_app_icon(json!(42))?, false),
+        Err(ThemePackRefusal::InvalidManifest { ref field, .. }) if field == "app_icon"
+    ));
+
+    // Credential-like value is refused as SecretFound on `app_icon`.
+    assert!(matches!(
+        fx.check(
+            &with_app_icon(json!("sk-ant-api03-1234567890abcdef1234567890abcdef"))?,
+            false
+        ),
+        Err(ThemePackRefusal::SecretFound { ref location, .. }) if location == "app_icon"
+    ));
+
+    Ok(())
+}

@@ -223,6 +223,9 @@ pub struct ThemePackManifest {
     /// The id of a packaged picture shown in the theme list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// The id of a packaged picture used as the application icon while this theme is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon: Option<String>,
 }
 
 /// `theme.json`: the theme as its author wrote it, one object per section. The sections named
@@ -614,6 +617,9 @@ pub struct CompiledThemePack {
     /// while the developer switch is on and the user confirmed this version's raw CSS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_css_path: Option<String>,
+    /// Where the daemon serves the manifest's `app_icon` picture, or a `data:` URL in a preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon_path: Option<String>,
 }
 
 /// What installing a pack would bring, shown before the user confirms.
@@ -730,6 +736,10 @@ pub struct InstalledThemePack {
     /// first form of [`ThemeCompiledAsset::path`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_path: Option<String>,
+    /// Where the daemon serves the manifest's `app_icon` picture: a path on the daemon, the
+    /// first form of [`ThemeCompiledAsset::path`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon_path: Option<String>,
     /// The pack carries raw CSS: the notice to confirm before it is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_css: Option<ThemeRawCssNotice>,
@@ -786,9 +796,11 @@ mod tests {
             "assets": [
                 { "id": "mono", "kind": "font", "file": "assets/fonts/Mono.woff2",
                   "axes": ["wght"] },
-                { "id": "grid", "kind": "image", "file": "assets/images/grid.webp" }
+                { "id": "grid", "kind": "image", "file": "assets/images/grid.webp" },
+                { "id": "badge", "kind": "image", "file": "assets/images/badge.png" }
             ],
-            "preview": "grid"
+            "preview": "grid",
+            "app_icon": "badge"
         })
     }
 
@@ -858,7 +870,8 @@ mod tests {
                 "graph": { "ports": "socket", "charts": { "fills": ["solid", "hatch"] } },
                 "terminal": { "background": "#001a00", "cursor": "block" }
             },
-            "raw_css_path": "/api/themes/phosphor/raw/r.css"
+            "raw_css_path": "/api/themes/phosphor/raw/r.css",
+            "app_icon_path": "/api/themes/phosphor/assets/i.png"
         });
         assert_eq!(
             round_trip::<CompiledThemePack>(&compiled),
@@ -904,6 +917,7 @@ mod tests {
                         "content_hash": "c", "origin": "bundled",
                         "confirmed_raw_css_notice_hash": "r" },
             "compiled_hash": "c", "preview_path": "/api/themes/phosphor/assets/g.webp",
+            "app_icon_path": "/api/themes/phosphor/assets/i.png",
             "raw_css": { "bytes": 17, "notice_hash": "r" },
             "unusable": { "code": "low_contrast", "pair": pair }
         });

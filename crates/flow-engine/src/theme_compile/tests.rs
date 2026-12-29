@@ -1025,3 +1025,41 @@ fn preview_excludes_inline_data_url_excess_but_still_caps_css_rules() -> TestRes
     }
     Ok(())
 }
+
+#[test]
+fn compiled_theme_populates_app_icon_path_for_root_and_preview() -> TestResult {
+    let fx = Fx::new()?;
+    let without_icon = hostile("_rich.json")?;
+    let compiled_without = fx.compile(&without_icon, CompileScope::Root)?;
+    assert_eq!(compiled_without.pack.app_icon_path, None);
+
+    let with_icon = with_json(without_icon, MANIFEST, |m| {
+        m["app_icon"] = json!("smoke");
+    })?;
+    let root_compiled = fx.compile(&with_icon, CompileScope::Root)?;
+    let root_icon = root_compiled
+        .pack
+        .app_icon_path
+        .as_deref()
+        .ok_or("expected root app_icon_path")?;
+    assert!(
+        root_icon.starts_with("/api/themes/rich_pack/assets/") && root_icon.ends_with(".png"),
+        "unexpected root app_icon_path: {root_icon}"
+    );
+    assert_ne!(
+        root_compiled.pack.compiled_hash, compiled_without.pack.compiled_hash,
+        "declaring app_icon must change compiled_hash"
+    );
+
+    let preview_compiled = fx.compile(&with_icon, CompileScope::Preview)?;
+    let preview_icon = preview_compiled
+        .pack
+        .app_icon_path
+        .as_deref()
+        .ok_or("expected preview app_icon_path")?;
+    assert!(
+        preview_icon.starts_with("data:image/png;base64,"),
+        "unexpected preview app_icon_path: {preview_icon}"
+    );
+    Ok(())
+}
