@@ -226,7 +226,6 @@ pub fn estimate_run_tokens(text_tokens: u64, past: Option<TokenUsage>) -> TokenU
 #[must_use]
 pub fn estimate_cost_usd(usage: TokenUsage, price: Option<&ModelPrice>) -> Option<f64> {
     let price = price?;
-    #[allow(clippy::cast_precision_loss)]
     let cost = (usage.input_tokens as f64)
         .mul_add(price.input, usage.output_tokens as f64 * price.output)
         / 1_000_000.0;
@@ -633,21 +632,6 @@ fn parts(target: &PluginDefinitionTarget) -> (Field, TargetPlace<'_>) {
             } => (Field::Messages, TargetPlace::Line(flow_id, talk_line_id)),
         },
     }
-}
-
-/// Where `target`'s setting lives.
-#[must_use]
-pub fn target_place(target: &PluginDefinitionTarget) -> TargetPlace<'_> {
-    parts(target).1
-}
-
-/// Whether `target` is a prompt or a task (what `prompts_only` keeps).
-#[must_use]
-pub fn is_prompt_target(target: &PluginDefinitionTarget) -> bool {
-    matches!(
-        parts(target).0,
-        Field::SystemPrompt | Field::MainPrompt | Field::Task | Field::Purpose
-    )
 }
 
 /// Every setting a proposal may change of `def`, in a fixed order; with `prompts_only`, only

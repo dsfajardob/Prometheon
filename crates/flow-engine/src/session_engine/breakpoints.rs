@@ -60,6 +60,18 @@ pub enum BreakpointResolution {
     },
 }
 
+/// Inputs for building a [`HeldBreakpointState`] snapshot when a node pauses at a breakpoint.
+#[derive(Clone, Debug)]
+pub struct HeldStateInput<'a> {
+    pub target: BreakpointTarget,
+    pub node: &'a FlowNode,
+    pub inputs: &'a BTreeMap<PortId, FlowValue>,
+    pub scratch_dir: Option<&'a Path>,
+    pub iteration: u32,
+    pub merges_workspaces: bool,
+    pub now_ms: i64,
+}
+
 impl BreakpointPlan {
     /// The target `node` holds at, or `None` when it runs straight away. A hold uses up the
     /// card target and a pending Step at once, so nodes that start together hold only once.
@@ -104,17 +116,16 @@ impl BreakpointPlan {
     /// prompt as its executor's note with the same path; the inputs by port stay whole. Writes
     /// nothing.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn held_state(
-        &self,
-        target: BreakpointTarget,
-        node: &FlowNode,
-        inputs: &BTreeMap<PortId, FlowValue>,
-        scratch_dir: Option<&Path>,
-        iteration: u32,
-        merges_workspaces: bool,
-        now_ms: i64,
-    ) -> HeldBreakpointState {
+    pub fn held_state(&self, input: HeldStateInput<'_>) -> HeldBreakpointState {
+        let HeldStateInput {
+            target,
+            node,
+            inputs,
+            scratch_dir,
+            iteration,
+            merges_workspaces,
+            now_ms,
+        } = input;
         let statics = static_vars(node);
         // Only an agent's executor hands a long text as a file; a code node gets it whole.
         let agent = matches!(node.kind, NodeKind::Harness { .. });
@@ -433,7 +444,16 @@ mod tests {
     fn hold(plan: &mut BreakpointPlan) -> Option<HeldBreakpointState> {
         let node = harness("a", true);
         let target = plan.hold_target(&node)?;
-        Some(plan.held_state(target, &node, &handoff(), None, 1, false, 7))
+        let inputs = handoff();
+        Some(plan.held_state(HeldStateInput {
+            target,
+            node: &node,
+            inputs: &inputs,
+            scratch_dir: None,
+            iteration: 1,
+            merges_workspaces: false,
+            now_ms: 7,
+        }))
     }
 
     #[test]
@@ -472,7 +492,15 @@ mod tests {
             let Some(target) = plan.hold_target(&node) else {
                 panic!("node a holds at its breakpoint");
             };
-            let held = plan.held_state(target, &node, &inputs, None, 1, false, 7);
+            let held = plan.held_state(HeldStateInput {
+                target,
+                node: &node,
+                inputs: &inputs,
+                scratch_dir: None,
+                iteration: 1,
+                merges_workspaces: false,
+                now_ms: 7,
+            });
             let pairs = |v: &[(&str, &str)]| -> BTreeMap<String, String> {
                 v.iter()
                     .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -504,7 +532,15 @@ mod tests {
                 brief.as_ref(),
                 named_values.as_ref(),
             );
-            let edited = plan.held_state(held.target.clone(), &node, &inputs, None, 1, false, 9);
+            let edited = plan.held_state(HeldStateInput {
+                target: held.target.clone(),
+                node: &node,
+                inputs: &inputs,
+                scratch_dir: None,
+                iteration: 1,
+                merges_workspaces: false,
+                now_ms: 9,
+            });
             assert_eq!(edited.resolved_prompt, after);
             assert_eq!(edited.brief, "a new plan");
         }
@@ -523,7 +559,16 @@ mod tests {
         let target = BreakpointTarget::Node {
             node_id: node.id.clone(),
         };
-        let held = plan.held_state(target, &node, &handoff(), None, 3, false, 7);
+        let inputs = handoff();
+        let held = plan.held_state(HeldStateInput {
+            target,
+            node: &node,
+            inputs: &inputs,
+            scratch_dir: None,
+            iteration: 3,
+            merges_workspaces: false,
+            now_ms: 7,
+        });
         assert_eq!(held.resolved_prompt, "Round 3: the plan");
     }
 

@@ -43,7 +43,7 @@ use crate::{
 };
 
 /// The largest data or trace file the host reads.
-const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_JSON_BYTES: u64 = PLUGIN_VIEW_MAX_BYTES as u64;
 const MAX_TRACE_FILES: usize = 50;
 const MAX_TRACE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_WALK_ENTRIES: usize = 10_000;
@@ -874,7 +874,7 @@ async fn post_action(
 }
 
 /// The most an open action's arguments may weigh, as JSON.
-const OPEN_ARGUMENTS_MAX_BYTES: usize = 256 * 1024;
+const OPEN_ARGUMENTS_MAX_BYTES: usize = PLUGIN_ACTION_ARGUMENTS_MAX_BYTES;
 
 /// 422 `invalid_arguments` naming `field`, with one sentence.
 fn invalid_argument(field: String, code: &str, message: String) -> Spec002ApiError {

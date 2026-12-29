@@ -418,7 +418,6 @@ fn duration_seconds_value(duration_ms: u64) -> Value {
     if duration_ms.is_multiple_of(1000) {
         Value::from(duration_ms / 1000)
     } else {
-        #[allow(clippy::cast_precision_loss)]
         let secs = (duration_ms as f64) / 1000.0;
         serde_json::Number::from_f64(secs)
             .map_or_else(|| Value::from(duration_ms / 1000), Value::Number)
@@ -426,10 +425,7 @@ fn duration_seconds_value(duration_ms: u64) -> Value {
 }
 
 fn trim_non_empty(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    crate::flow_context::non_empty_trimmed(value).map(str::to_owned)
 }
 
 #[cfg(test)]

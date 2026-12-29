@@ -1224,7 +1224,15 @@ mod tests {
         let target = BreakpointTarget::Node {
             node_id: node.id.clone(),
         };
-        let held = plan.held_state(target, &node, inputs, Some(&scratch), 1, false, 0);
+        let held = plan.held_state(crate::session_engine::breakpoints::HeldStateInput {
+            target,
+            node: &node,
+            inputs,
+            scratch_dir: Some(&scratch),
+            iteration: 1,
+            merges_workspaces: false,
+            now_ms: 0,
+        });
         assert!(!scratch.exists(), "a held breakpoint writes nothing");
         let cancel = CancellationToken::new();
         let req = NodeExecutionRequest::new(

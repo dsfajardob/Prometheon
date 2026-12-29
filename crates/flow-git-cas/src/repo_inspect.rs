@@ -8,6 +8,7 @@ use std::{
 };
 
 use flow_contracts::{ContractError, ContractResult, GitInitPreview};
+use flow_engine::folder_rules::detect_cloud_sync_in_path;
 use tokio::{io::AsyncWriteExt, process::Command};
 
 use crate::{
@@ -51,20 +52,6 @@ pub struct RepoPreflightFacts {
     pub is_network_mount: bool,
     pub cloud_sync_provider: Option<String>,
     pub free_disk_mb: Option<u64>,
-}
-
-fn cloud_provider(path: &str) -> Option<String> {
-    const MAP: [(&str, &str); 6] = [
-        ("Mobile Documents", "iCloud"),
-        ("iCloud Drive", "iCloud"),
-        ("iCloud", "iCloud"),
-        ("Dropbox", "Dropbox"),
-        ("OneDrive", "OneDrive"),
-        ("Google Drive", "Google Drive"),
-    ];
-    path.split(['/', '\\'])
-        .find_map(|s| MAP.iter().find(|(k, _)| s.eq_ignore_ascii_case(k)))
-        .map(|(_, v)| (*v).to_owned())
 }
 
 async fn check_writable(dir: &Path) -> bool {
@@ -368,7 +355,7 @@ async fn active_git_operation(cgd: &Path) -> Option<String> {
 pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
     let ps = path.to_string_lossy().into_owned();
     let mut f = RepoPreflightFacts {
-        cloud_sync_provider: cloud_provider(&ps),
+        cloud_sync_provider: detect_cloud_sync_in_path(&ps).map(str::to_owned),
         path: ps,
         ..Default::default()
     };
@@ -754,5 +741,27 @@ mod tests {
                 .is_empty()
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn inspect_repo_facts_uses_shared_cloud_sync_detector_including_google_drive() {
+        for (path, expected) in [
+            (
+                "/Users/dev/Google Drive/My Drive/repo",
+                Some("Google Drive"),
+            ),
+            (r"C:\Users\dev\google drive\project", Some("Google Drive")),
+            ("/Users/dev/Dropbox/project", Some("Dropbox")),
+            (r"C:\Users\dev\OneDrive\project", Some("OneDrive")),
+            (
+                "/Users/dev/Library/Mobile Documents/com~apple~CloudDocs/repo",
+                Some("iCloud"),
+            ),
+            ("/Users/dev/iCloud Drive/repo", Some("iCloud")),
+            ("/Users/dev/src/local-repo", None),
+        ] {
+            let facts = inspect_repo_facts(Path::new(path)).await;
+            assert_eq!(facts.cloud_sync_provider.as_deref(), expected, "{path}");
+        }
     }
 }

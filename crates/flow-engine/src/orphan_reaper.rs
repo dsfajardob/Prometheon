@@ -6,16 +6,14 @@ use flow_contracts::{
     OrphanSweepDecision, OsProcessIdentity, RunId, TrackedProcessRecord, TrackedProcessState,
 };
 
+use crate::flow_context::non_empty_trimmed;
+
 /// Extracts the non-empty executable basename from a POSIX or Windows path.
 #[must_use]
 pub fn command_basename(raw: &str) -> Option<&str> {
     let trimmed = raw.trim().trim_end_matches(['/', '\\']);
     let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
     (!base.is_empty() && base != "." && base != "..").then_some(base)
-}
-
-fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|s| !s.is_empty())
 }
 
 fn verify_identity(

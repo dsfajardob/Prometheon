@@ -18,9 +18,9 @@ use crate::{
     HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent,
     LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
     OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
-    SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome,
-    TakeBackPreview, TakeBackRequest, TokenUsage, ToolEndpoint, ToolWiring, TrackedProcessRecord,
-    UndeliveredBranch, WorkspacePaths,
+    SessionBranch, SessionId, StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview,
+    TakeBackRequest, TokenUsage, ToolEndpoint, ToolWiring, TrackedProcessRecord, UndeliveredBranch,
+    WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -561,17 +561,6 @@ pub trait EventStore: Send + Sync {
 
     /// The `seq` of the newest stored event, or 0 when the log is empty.
     async fn last_seq(&self) -> ContractResult<u64>;
-}
-
-/// Carries out what the session engine decided. This is the imperative shell of a session:
-/// each command it runs shows up in the log as the events of what happened.
-///
-/// A command that cannot be carried out (Git refused, a process would not start) is recorded
-/// as an event too, so the session shows why it stopped. `Err` is only for the case where the
-/// log itself could not be written.
-#[async_trait]
-pub trait SessionCommandRunner: Send + Sync {
-    async fn run(&self, session_id: &SessionId, command: SessionCommand) -> ContractResult<()>;
 }
 
 /// Local Git delivery: session branches, card worktrees, merging a card and putting the

@@ -1,9 +1,6 @@
-use std::{
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::{Path, PathBuf};
 
-use flow_contracts::{ContractError, ContractResult, NodeId, RunId};
+use flow_contracts::{ContractError, ContractResult, NodeId, RunId, now_utc_ms};
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 
 /// Crash-safe SQLite lease record tracking an active Git worktree checkout.
@@ -28,10 +25,7 @@ pub fn lease_id_for(run_id: &RunId, node_id: &NodeId) -> String {
 /// Returns the current wall-clock time as Unix epoch milliseconds.
 #[must_use]
 pub fn now_unix_ms() -> i64 {
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+    now_utc_ms()
 }
 
 fn map_db<T>(res: Result<T, sqlx::Error>) -> ContractResult<T> {

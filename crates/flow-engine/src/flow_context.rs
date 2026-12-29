@@ -294,7 +294,15 @@ pub fn node_contract(
     }
 }
 
-fn step_of(node: &FlowNode) -> Option<&StepId> {
+/// Trims an optional string and returns `None` when absent or whitespace-only.
+#[must_use]
+pub(crate) fn non_empty_trimmed(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Returns the step (`turn_id`) declared in a flow node's UI metadata, if any.
+#[must_use]
+pub(crate) fn step_of(node: &FlowNode) -> Option<&StepId> {
     node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
 }
 

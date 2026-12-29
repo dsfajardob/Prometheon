@@ -144,9 +144,7 @@ pub fn render_subflow_input_template(template: &str, context: &FlowContextSnapsh
     cut(out, SUBFLOW_INPUT_MAX_CHARS)
 }
 
-fn step_of(node: &FlowNode) -> Option<&flow_contracts::StepId> {
-    node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
-}
+use crate::flow_context::step_of;
 
 /// The brief of the flow step `node` with no text of its own, so a plain chain needs no setup: the
 /// session's input, then the fenced handover of each flow step of the step before, under its label.

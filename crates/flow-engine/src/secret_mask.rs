@@ -461,7 +461,7 @@ struct Pem {
     begin: Vec<usize>,
     end: Vec<usize>,
     /// BEGIN markers seen while a header is open, oldest first: the next header if it gives up.
-    later: Vec<usize>,
+    later: VecDeque<usize>,
     phase: Phase,
 }
 
@@ -481,7 +481,7 @@ impl Pem {
             }
             // A line that only mentions the marker loses the marker alone; a later one takes over.
             Phase::Header(start, _) if pos + 1 - start >= HEADER_LIMIT => {
-                let next = (!self.later.is_empty()).then(|| self.later.remove(0));
+                let next = self.later.pop_front();
                 let next = next.map_or(Phase::Idle, |next| Phase::Header(next, byte == b'\\'));
                 (next, Some((start, start + marker.starts.len() - 1)))
             }
@@ -503,7 +503,7 @@ impl Pem {
         // A header still open keeps a new BEGIN marker for later; a block starts again at it.
         if let Some(start) = find(&mut self.begin, marker.starts.as_bytes(), pos, byte) {
             match self.phase {
-                Phase::Header(..) => self.later.push(start),
+                Phase::Header(..) => self.later.push_back(start),
                 Phase::Idle | Phase::Block(..) | Phase::Extend => {
                     (self.phase, self.end) = (Phase::Header(start, false), Vec::new());
                 }
@@ -1293,5 +1293,38 @@ mod tests {
         }
         let empty_prefix = Pats(Some(&*Box::leak(Box::new(empty_prefix))).filter(|p| usable(p)));
         assert_eq!(mask_with(empty_prefix, "text"), MARK);
+    }
+
+    #[test]
+    fn repeated_begin_markers_on_one_long_line_promote_in_fifo_order() {
+        let m = marker();
+        // Pack repeated BEGIN markers without END across >HEADER_LIMIT bytes, ending with a real
+        // header + body + END so every queued `later` entry promotes in FIFO order.
+        let mut line = String::new();
+        for _ in 0..40 {
+            line.push_str(&m.starts);
+            line.push_str(" filler ");
+        }
+        line.push_str(&m.starts);
+        line.push_str("RSA");
+        line.push_str(&m.ends);
+        line.push('\n');
+        line.push_str("MIIEowIBAAKCAQEAsecretpayload\n");
+        line.push_str(&m.ends);
+        line.push_str("\nafter");
+
+        let masked = mask_secrets(&line);
+        assert!(collect_secret_pattern_hits(&masked).is_empty(), "{masked}");
+        assert!(!masked.contains("secretpayload"), "{masked}");
+        assert!(masked.ends_with("\nafter"), "{masked}");
+
+        // Streamed chunk-by-chunk matches whole-text masking identically.
+        let mut stream = MaskedStream::default();
+        let mut streamed = Vec::new();
+        for chunk in line.as_bytes().chunks(13) {
+            streamed.extend(stream.push(chunk));
+        }
+        streamed.extend(stream.finish());
+        assert_eq!(streamed, masked.as_bytes());
     }
 }

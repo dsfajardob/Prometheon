@@ -105,7 +105,6 @@ pub fn check_plan_fit(
     // The limit in half-seconds, rounded to a whole one: the ratio is a decimal from the flow
     // file, and rounding drops the float error of the product (1.5 x 60 min = 10 800 exactly).
     // A float-to-int `as` saturates; a validated ratio is finite and at least 1.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let limit_half_secs = (limit_minutes * f64::from(HALF_SECS_PER_MINUTE)).round() as u64;
     let mut planned_half_secs: u64 = 0;
     let mut deferred_card_ids = Vec::new();
@@ -119,7 +118,6 @@ pub fn check_plan_fit(
             deferred_card_ids.push(id.clone());
         }
     }
-    #[allow(clippy::cast_precision_loss)]
     let planned_minutes = planned_half_secs as f64 / f64::from(HALF_SECS_PER_MINUTE);
     Some(PlanFit {
         planned_minutes,

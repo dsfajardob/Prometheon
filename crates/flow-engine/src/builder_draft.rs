@@ -41,12 +41,11 @@ pub enum BuilderDraftError {
     FlowCompileFailed(FlowId, String),
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuilderDraftPatch {
-    UpsertAgent(BuilderDraftAgent, Option<String>),
+    UpsertAgent(Box<BuilderDraftAgent>, Option<String>),
     RemoveAgent(AgentId),
-    UpsertFlow(BuilderDraftFlow, Option<String>),
+    UpsertFlow(Box<BuilderDraftFlow>, Option<String>),
     RemoveFlow(FlowId),
     SetRationale(BuilderElementRationale),
     RemoveRationale(String, String),
@@ -125,7 +124,7 @@ pub fn apply_snapshot_patches(
         match p {
             P::UpsertAgent(a, r) => {
                 n.agents.retain(|x| x.agent_id != a.agent_id);
-                n.agents.push(a.clone());
+                n.agents.push((**a).clone());
                 if r.is_some() {
                     put_rat(
                         &mut n.rationales,
@@ -141,7 +140,7 @@ pub fn apply_snapshot_patches(
             }
             P::UpsertFlow(f, r) => {
                 n.flows.retain(|x| x.flow_id != f.flow_id);
-                n.flows.push(f.clone());
+                n.flows.push((**f).clone());
                 if r.is_some() {
                     put_rat(&mut n.rationales, "flow", f.flow_id.as_str(), r.as_deref());
                 }
@@ -1211,7 +1210,7 @@ mod tests {
         let draft1 = apply_draft_patches(
             &draft0,
             &[BuilderDraftPatch::UpsertAgent(
-                agent_v1.clone(),
+                Box::new(agent_v1.clone()),
                 Some("Initial planner agent for triage.".to_owned()),
             )],
             step1_id.clone(),
@@ -1231,11 +1230,11 @@ mod tests {
             &draft1,
             &[
                 BuilderDraftPatch::UpsertAgent(
-                    agent_v2,
+                    Box::new(agent_v2),
                     Some("Renamed planner after user feedback.".to_owned()),
                 ),
                 BuilderDraftPatch::UpsertFlow(
-                    BuilderDraftFlow {
+                    Box::new(BuilderDraftFlow {
                         flow_id: FlowId::new("flw_draft_1"),
                         config: sample_flow_config(
                             "flw_draft_1",
@@ -1244,7 +1243,7 @@ mod tests {
                         ),
                         base_revision: None,
                         is_new: true,
-                    },
+                    }),
                     Some("Single build step wires planner.".to_owned()),
                 ),
             ],

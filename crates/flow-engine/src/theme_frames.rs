@@ -229,7 +229,6 @@ fn num_or(map: &Map<String, Value>, key: &str, bounds: Bounds, default: f64) -> 
 fn int_or(map: &Map<String, Value>, key: &str, bounds: Bounds, default: u32) -> Option<u32> {
     let v = num_or(map, key, bounds, f64::from(default))?.to_f64();
     if v >= 0.0 && (v - v.round()).abs() < 1e-9 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         Some(v.round() as u32)
     } else {
         None

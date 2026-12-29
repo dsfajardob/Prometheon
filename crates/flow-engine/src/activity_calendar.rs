@@ -147,7 +147,6 @@ fn add(totals: &mut Totals, kind: ActivityFactKind) {
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn as_f64(value: u64) -> f64 {
     value as f64
 }

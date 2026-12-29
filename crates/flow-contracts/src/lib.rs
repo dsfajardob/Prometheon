@@ -305,8 +305,8 @@ pub use traits::{
     ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
     HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
-    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
-    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
+    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, WorktreeDriver,
+    WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{

@@ -513,7 +513,10 @@ pub struct PluginTrustDiff {
 }
 
 /// Whether the user approved what the plugin may do.
-#[allow(clippy::large_enum_variant)] // one record per installed plugin; boxing buys nothing
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one record per installed plugin; boxing buys nothing and preserves Specta wire shape"
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PluginApproval {

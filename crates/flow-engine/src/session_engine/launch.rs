@@ -358,11 +358,9 @@ pub(super) fn check(
 /// warn.
 #[must_use]
 pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightReport {
+    use crate::flow_context::step_of;
     use FolderPreflightStatus::{Fail, Warn};
     let in_skipped = |s: Option<&StepId>| s.is_some_and(|s| f.skipped_step_ids.contains(s));
-    fn step_of(n: &flow_contracts::FlowNode) -> Option<&StepId> {
-        n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
-    }
     let skipped_nodes: BTreeSet<&NodeId> = f
         .graph
         .nodes

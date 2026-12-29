@@ -89,7 +89,10 @@ pub struct AssetDiffSide {
 /// its previous kept version or the commit the card started from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "change", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)] // one answer per request; boxing buys nothing
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one answer per request; boxing buys nothing and preserves Specta wire shape"
+)]
 pub enum AssetDiffPair {
     Added {
         after: AssetDiffSide,

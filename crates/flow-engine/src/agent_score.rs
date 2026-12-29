@@ -179,15 +179,6 @@ pub fn compute_agent_performance_record(samples: &[AgentRunSample]) -> AgentPerf
     }
 }
 
-fn non_empty_trimmed(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
-}
-
 /// Picks the quota window with the lowest finite `remaining_percent` (`0.0..=100.0`), or returns
 /// `reported: false` when no live quota window is present.
 #[must_use]
@@ -220,9 +211,11 @@ pub fn compute_tightest_plan_health(windows: &[PlanQuotaWindow]) -> TightestPlan
         },
         Some((window, remaining)) => TightestPlanHealth {
             reported: true,
-            window_label: non_empty_trimmed(&window.label),
+            window_label: crate::flow_context::non_empty_trimmed(Some(&window.label))
+                .map(str::to_owned),
             remaining_percent: Some(remaining),
-            resets_at_label: non_empty_trimmed(&window.reset_note),
+            resets_at_label: crate::flow_context::non_empty_trimmed(Some(&window.reset_note))
+                .map(str::to_owned),
         },
     }
 }

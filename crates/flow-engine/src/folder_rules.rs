@@ -85,21 +85,25 @@ fn field_err(
     }
 }
 
-fn detect_cloud_sync_in_path(path: &str) -> Option<&'static str> {
-    path.split(['/', '\\']).find_map(|seg| {
-        if seg.eq_ignore_ascii_case("Mobile Documents")
-            || seg.eq_ignore_ascii_case("iCloud Drive")
-            || seg.eq_ignore_ascii_case("iCloud")
-        {
-            Some("iCloud")
-        } else if seg.eq_ignore_ascii_case("Dropbox") {
-            Some("Dropbox")
-        } else if seg.eq_ignore_ascii_case("OneDrive") {
-            Some("OneDrive")
-        } else {
-            None
-        }
-    })
+/// Detects a cloud-synced folder provider from path segments (case-insensitive across POSIX and
+/// Windows separators). Shared by preflight evaluation and filesystem repository inspection.
+#[must_use]
+pub fn detect_cloud_sync_in_path(path: &str) -> Option<&'static str> {
+    const PROVIDERS: [(&str, &str); 6] = [
+        ("Mobile Documents", "iCloud"),
+        ("iCloud Drive", "iCloud"),
+        ("iCloud", "iCloud"),
+        ("Dropbox", "Dropbox"),
+        ("OneDrive", "OneDrive"),
+        ("Google Drive", "Google Drive"),
+    ];
+    path.split(['/', '\\'])
+        .find_map(|seg| {
+            PROVIDERS
+                .iter()
+                .find(|(key, _)| seg.eq_ignore_ascii_case(key))
+        })
+        .map(|(_, provider)| *provider)
 }
 
 macro_rules! emit_if {
@@ -892,5 +896,43 @@ mod tests {
 
         let none_selected = find_partial_group_selections(&all, &BTreeSet::new());
         assert!(none_selected.is_empty());
+    }
+
+    #[test]
+    fn detect_cloud_sync_in_path_covers_google_drive_dropbox_onedrive_and_icloud() {
+        for (path, expected) in [
+            (
+                "/Users/alice/Google Drive/My Drive/repo",
+                Some("Google Drive"),
+            ),
+            (r"C:\Users\alice\google drive\repo", Some("Google Drive")),
+            ("/Users/alice/Dropbox/repo", Some("Dropbox")),
+            (r"C:\Users\alice\OneDrive\repo", Some("OneDrive")),
+            (
+                "/Users/alice/Library/Mobile Documents/com~apple~CloudDocs/repo",
+                Some("iCloud"),
+            ),
+            ("/Users/alice/iCloud Drive/repo", Some("iCloud")),
+            ("/Users/alice/iCloud/repo", Some("iCloud")),
+            ("/Users/alice/projects/repo", None),
+        ] {
+            assert_eq!(detect_cloud_sync_in_path(path), expected, "{path}");
+        }
+
+        let report = evaluate_folder_preflight(&FolderPreflightFacts {
+            path: "/Users/alice/Google Drive/repo".to_owned(),
+            directory_exists: true,
+            is_writable: true,
+            is_git_repo: true,
+            ..Default::default()
+        });
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.id == "cloud_sync" && c.summary.contains("Google Drive")),
+            "{:?}",
+            report.checks
+        );
     }
 }

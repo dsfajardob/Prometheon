@@ -39,7 +39,6 @@ fn has_contract(session: &Session, kind: OutputKind) -> bool {
     })
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn number(value: u64) -> f64 {
     value as f64
 }

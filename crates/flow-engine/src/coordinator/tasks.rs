@@ -158,15 +158,17 @@ async fn hold_at_breakpoint(hold: &RunHold, req: &mut NodeExecutionRequest) -> O
         let target = state.plan.hold_target(&req.node)?;
         let merges = req.workspace_inputs.len() > 1;
         let scratch = req.workspace.run_scratch_dir(&req.run_id, &req.node.id);
-        state.plan.held_state(
-            target,
-            &req.node,
-            &req.inputs,
-            scratch.as_deref(),
-            req.iteration,
-            merges,
-            now(),
-        )
+        state
+            .plan
+            .held_state(crate::session_engine::breakpoints::HeldStateInput {
+                target,
+                node: &req.node,
+                inputs: &req.inputs,
+                scratch_dir: scratch.as_deref(),
+                iteration: req.iteration,
+                merges_workspaces: merges,
+                now_ms: now(),
+            })
     };
     let started = clock_now();
     let mut refusal: Option<String> = None;

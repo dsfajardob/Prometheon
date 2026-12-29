@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Instant};
 
 use async_trait::async_trait;
 use flow_contracts::{
@@ -299,7 +294,5 @@ pub(super) fn clock_now() -> Instant {
 }
 
 pub(super) fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    u64::try_from(flow_contracts::now_utc_ms()).unwrap_or(0)
 }

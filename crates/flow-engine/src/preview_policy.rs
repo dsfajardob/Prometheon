@@ -71,11 +71,12 @@ pub fn validate_preview_start(
     if trimmed_key.is_empty() {
         return Err(PreviewRefusal::EmptyWorktreeKey);
     }
-    if non_empty_trimmed(folder.proposed_preview_command.as_deref()).is_some() {
+    if crate::flow_context::non_empty_trimmed(folder.proposed_preview_command.as_deref()).is_some()
+    {
         return Err(PreviewRefusal::ProposedCommandPending);
     }
 
-    if let Some(cmd) = non_empty_trimmed(folder.preview_command.as_deref()) {
+    if let Some(cmd) = crate::flow_context::non_empty_trimmed(folder.preview_command.as_deref()) {
         if folder.preview_command_read_at_utc_ms.is_none() {
             return Err(PreviewRefusal::CommandUnread);
         }
@@ -123,7 +124,8 @@ pub fn accept_proposed_preview_command(
     now_utc_ms: i64,
 ) -> Result<String, PreviewRefusal> {
     let Some(accepted) =
-        non_empty_trimmed(folder.proposed_preview_command.as_deref()).map(str::to_owned)
+        crate::flow_context::non_empty_trimmed(folder.proposed_preview_command.as_deref())
+            .map(str::to_owned)
     else {
         return Err(PreviewRefusal::CommandUnread);
     };
@@ -149,10 +151,6 @@ pub fn build_loopback_preview_url(port: u16, normalized_url_path: &str) -> Strin
     } else {
         format!("http://127.0.0.1:{port}/{trimmed}")
     }
-}
-
-fn non_empty_trimmed(raw: Option<&str>) -> Option<&str> {
-    raw.map(str::trim).filter(|value| !value.is_empty())
 }
 
 fn check_active_preview_caps(

@@ -201,10 +201,7 @@ fn norm_to_px(norm: f64, extent_px: u32) -> u32 {
     } else if scaled >= f64::from(extent_px) {
         extent_px
     } else {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            scaled as u32
-        }
+        scaled as u32
     }
 }
 

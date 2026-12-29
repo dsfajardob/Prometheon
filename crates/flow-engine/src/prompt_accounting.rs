@@ -173,7 +173,6 @@ pub fn merge_prompt_source_shares(
     let total: u64 = (by_source.values().map(|s| s.tokens)).fold(0, u64::saturating_add);
     let mut shares: Vec<PromptSourceShare> = by_source.into_values().collect();
     for share in &mut shares {
-        #[allow(clippy::cast_precision_loss)]
         let percent = if total == 0 {
             0.0
         } else {

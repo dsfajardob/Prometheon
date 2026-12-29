@@ -27,7 +27,6 @@ pub fn estimate_cost_usd(
         .find(|e| e.model.id == model)?
         .model
         .price_per_mtok?;
-    #[allow(clippy::cast_precision_loss)]
     let cost = (usage.input_tokens as f64)
         .mul_add(price.input, usage.output_tokens as f64 * price.output)
         / 1_000_000.0;

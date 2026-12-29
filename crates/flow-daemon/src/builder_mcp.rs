@@ -590,7 +590,7 @@ async fn draft_patch_tool(
                 base_revision: base_rev,
                 is_new,
             };
-            (BuilderDraftPatch::UpsertAgent(da, rat), lbl)
+            (BuilderDraftPatch::UpsertAgent(Box::new(da), rat), lbl)
         }
         (false, false) => {
             let raw = args.get("config").cloned().ok_or("config required")?;
@@ -617,7 +617,7 @@ async fn draft_patch_tool(
                 base_revision: base_rev,
                 is_new,
             };
-            (BuilderDraftPatch::UpsertFlow(df, rat), lbl)
+            (BuilderDraftPatch::UpsertFlow(Box::new(df), rat), lbl)
         }
     };
     let store = st

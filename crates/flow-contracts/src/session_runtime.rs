@@ -1740,6 +1740,13 @@ pub enum SessionEvent {
 /// A command that creates something carries its id. The engine derives that id from what it
 /// already knows (step, round, kind), so deciding twice names the same thing and the driver
 /// can tell a repeat from a new request.
+#[cfg_attr(
+    doc,
+    expect(
+        rustdoc::broken_intra_doc_links,
+        reason = "Specta emits this doc comment verbatim into frozen bindings.ts; update when TS bindings are next regenerated"
+    )
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionCommand {
