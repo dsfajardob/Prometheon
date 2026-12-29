@@ -80,29 +80,36 @@ impl Utf8ChunkDecoder {
         }
         self.pending.extend_from_slice(bytes);
         let mut out = String::new();
-        loop {
-            match std::str::from_utf8(&self.pending) {
+        let mut cursor = 0_usize;
+        while cursor < self.pending.len() {
+            match std::str::from_utf8(&self.pending[cursor..]) {
                 Ok(valid) => {
                     out.push_str(valid);
-                    self.pending.clear();
+                    cursor = self.pending.len();
                     break;
                 }
                 Err(err) => {
                     let valid_up_to = err.valid_up_to();
                     if valid_up_to > 0
-                        && let Ok(prefix) = std::str::from_utf8(&self.pending[..valid_up_to])
+                        && let Ok(prefix) =
+                            std::str::from_utf8(&self.pending[cursor..cursor + valid_up_to])
                     {
                         out.push_str(prefix);
                     }
+                    cursor += valid_up_to;
                     if let Some(bad_len) = err.error_len() {
                         out.push('\u{FFFD}');
-                        self.pending.drain(..valid_up_to + bad_len);
+                        cursor += bad_len;
                     } else {
-                        self.pending.drain(..valid_up_to);
                         break;
                     }
                 }
             }
+        }
+        if cursor >= self.pending.len() {
+            self.pending.clear();
+        } else if cursor > 0 {
+            self.pending.drain(..cursor);
         }
         out
     }
@@ -1307,6 +1314,13 @@ mod tests {
         // Incomplete sequence at EOF flushes U+FFFD on finish.
         assert_eq!(decoder.push(&[0xE2, 0x82]), "");
         assert_eq!(decoder.finish(), "\u{FFFD}");
+
+        // Large all-invalid binary chunk decodes linearly without leftover state.
+        let binary = vec![0xFF_u8; 4096];
+        let decoded = decoder.push(&binary);
+        assert_eq!(decoded.chars().count(), 4096);
+        assert!(decoded.chars().all(|c| c == '\u{FFFD}'));
+        assert!(decoder.pending.is_empty());
     }
 
     #[tokio::test]

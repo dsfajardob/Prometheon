@@ -39,7 +39,7 @@ use crate::{
     },
     definitions::ensure_no_secret,
     env_policy::{EnvFor, process_env, workspace_process_env},
-    error::{DaemonError, Spec002ApiError},
+    error::DaemonError,
     flow_configs::{persist_flow_file_first, validate_flow_for_write, validate_safe_flow_id},
     routes::AppState,
 };
@@ -282,7 +282,7 @@ async fn test_run_code_node(
     State(state): State<AppState>,
     AxumPath((id, raw_node_id)): AxumPath<(String, String)>,
     body: Bytes,
-) -> Result<Response, DaemonError> {
+) -> Result<Json<CodeNodeTestRunResponse>, DaemonError> {
     let (flow_id, node_id) = non_empty_path_ids(id, raw_node_id)?;
     let Some(flow) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
@@ -361,11 +361,10 @@ async fn test_run_code_node(
         )));
     }
     let Some(loose_cli) = state.emergency_stop.loose_clis().start() else {
-        return Ok(Spec002ApiError::conflict(
-            "An emergency stop is under way; nothing new starts",
-            Vec::new(),
-        )
-        .into_response());
+        return Err(DaemonError::Conflict {
+            message: "An emergency stop is under way; nothing new starts".to_owned(),
+            current_version: 0,
+        });
     };
     let cancel_token = loose_cli.token();
 
@@ -571,7 +570,7 @@ async fn test_run_code_node(
         }
     };
 
-    Ok(Json(response).into_response())
+    Ok(Json(response))
 }
 
 fn resolve_test_run(

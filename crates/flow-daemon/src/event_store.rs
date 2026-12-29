@@ -240,7 +240,7 @@ fn floor_char_boundary(s: &str, mut index: usize) -> usize {
     index
 }
 
-fn split_utf8_chunks(text: &str, max_bytes: usize) -> Vec<String> {
+pub(crate) fn split_utf8_chunks(text: &str, max_bytes: usize) -> Vec<String> {
     if text.len() <= max_bytes || max_bytes == 0 {
         return vec![text.to_owned()];
     }
@@ -433,6 +433,15 @@ async fn mask_log_bytes_offload(raw_log_bytes: Vec<u8>) -> Vec<u8> {
     }
 }
 
+#[derive(Debug, Default)]
+struct ActiveStreamsState {
+    /// Monotonic internal sequence stamped on every ephemeral broadcast while holding
+    /// `active_streams`, so WebSocket catch-up snapshots can skip already-included frames
+    /// without altering the wire `EphemeralEvent { seq: 0, .. }` contract.
+    ephemeral_seq: u64,
+    streams: HashMap<String, ActiveInvocationStream>,
+}
+
 /// SQLite-backed [`EventStore`] over a single workspace's `store.db` pool.
 #[derive(Debug)]
 pub struct WorkspaceEventStore {
@@ -441,7 +450,8 @@ pub struct WorkspaceEventStore {
     broadcast_tx: broadcast::Sender<StoredEvent>,
     latest_seq: Arc<AtomicU64>,
     ephemeral_tx: broadcast::Sender<EphemeralEvent>,
-    active_streams: std::sync::Mutex<HashMap<String, ActiveInvocationStream>>,
+    sequenced_ephemeral_tx: broadcast::Sender<(u64, EphemeralEvent)>,
+    active_streams: std::sync::Mutex<ActiveStreamsState>,
     /// The invocations that run now, by id, with their session: memory only (FTR-LIVE).
     running: std::sync::Mutex<HashMap<String, (SessionId, LiveRunningInvocation)>>,
 }
@@ -451,13 +461,15 @@ impl WorkspaceEventStore {
     pub fn new(pool: SqlitePool) -> Self {
         let (broadcast_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
         let (ephemeral_tx, _) = broadcast::channel(EPHEMERAL_BROADCAST_CAPACITY);
+        let (sequenced_ephemeral_tx, _) = broadcast::channel(EPHEMERAL_BROADCAST_CAPACITY);
         Self {
             pool,
             write_lock: Mutex::new(()),
             broadcast_tx,
             latest_seq: Arc::new(AtomicU64::new(0)),
             ephemeral_tx,
-            active_streams: std::sync::Mutex::new(HashMap::new()),
+            sequenced_ephemeral_tx,
+            active_streams: std::sync::Mutex::new(ActiveStreamsState::default()),
             running: std::sync::Mutex::new(HashMap::new()),
         }
     }
@@ -500,6 +512,28 @@ impl WorkspaceEventStore {
     #[must_use]
     pub fn subscribe_ephemeral(&self) -> broadcast::Receiver<EphemeralEvent> {
         self.ephemeral_tx.subscribe()
+    }
+
+    #[must_use]
+    pub(crate) fn subscribe_ephemeral_sequenced(
+        &self,
+    ) -> broadcast::Receiver<(u64, EphemeralEvent)> {
+        self.sequenced_ephemeral_tx.subscribe()
+    }
+
+    fn send_ephemeral_locked(&self, state: &mut ActiveStreamsState, event: EphemeralEvent) {
+        state.ephemeral_seq = state.ephemeral_seq.wrapping_add(1);
+        let seq = state.ephemeral_seq;
+        let has_seq = self.sequenced_ephemeral_tx.receiver_count() > 0;
+        let has_plain = self.ephemeral_tx.receiver_count() > 0;
+        if has_seq && has_plain {
+            let _ = self.sequenced_ephemeral_tx.send((seq, event.clone()));
+            let _ = self.ephemeral_tx.send(event);
+        } else if has_seq {
+            let _ = self.sequenced_ephemeral_tx.send((seq, event));
+        } else if has_plain {
+            let _ = self.ephemeral_tx.send(event);
+        }
     }
 
     pub fn publish_ephemeral(&self, event: EphemeralEvent) {
@@ -550,20 +584,23 @@ impl WorkspaceEventStore {
         let mut guard = crate::lock::lock_mutex(&self.active_streams);
         let key = event.invocation_id.clone();
         let e = if open {
-            guard.entry(key).or_insert_with(|| ActiveInvocationStream {
-                template: EphemeralEvent {
-                    payload: EphemeralPayload::ReplayDone,
-                    ..event.clone()
-                },
-                text_mask: StreamMask::default(),
-                reasoning_mask: StreamMask::default(),
-                joined_text: String::new(),
-                joined_reasoning: String::new(),
-                raw_log_bytes: Vec::new(),
-                progress: None,
-                inside: None,
-            })
-        } else if let Some(e) = guard.get_mut(&key) {
+            guard
+                .streams
+                .entry(key)
+                .or_insert_with(|| ActiveInvocationStream {
+                    template: EphemeralEvent {
+                        payload: EphemeralPayload::ReplayDone,
+                        ..event.clone()
+                    },
+                    text_mask: StreamMask::default(),
+                    reasoning_mask: StreamMask::default(),
+                    joined_text: String::new(),
+                    joined_reasoning: String::new(),
+                    raw_log_bytes: Vec::new(),
+                    progress: None,
+                    inside: None,
+                })
+        } else if let Some(e) = guard.streams.get_mut(&key) {
             e
         } else {
             return false;
@@ -612,7 +649,7 @@ impl WorkspaceEventStore {
             | EphemeralPayload::ReasoningSoFar { .. }
             | EphemeralPayload::ReplayDone => {}
         }
-        let _ = self.ephemeral_tx.send(event);
+        self.send_ephemeral_locked(&mut guard, event);
         true
     }
 
@@ -620,10 +657,40 @@ impl WorkspaceEventStore {
     /// broadcast receiver.
     #[must_use]
     pub fn snapshot_invocation(&self, invocation_id: &str) -> Option<InvocationDeltaSnapshot> {
+        self.snapshot_invocation_sequenced(invocation_id).0
+    }
+
+    /// Snapshots an active invocation alongside the exact internal ephemeral broadcast sequence
+    /// already included in the snapshot, so callers keeping a shared receiver skip duplicates.
+    #[must_use]
+    pub(crate) fn snapshot_invocation_sequenced(
+        &self,
+        invocation_id: &str,
+    ) -> (Option<InvocationDeltaSnapshot>, u64) {
         let guard = crate::lock::lock_mutex(&self.active_streams);
-        guard
+        let snap = guard
+            .streams
             .get(invocation_id)
-            .map(|e| snapshot_from_stream(invocation_id, e))
+            .map(|e| snapshot_from_stream(invocation_id, e));
+        (snap, guard.ephemeral_seq)
+    }
+
+    #[must_use]
+    pub(crate) fn follow_invocation_sequenced(
+        &self,
+        invocation_id: &str,
+    ) -> (
+        Option<InvocationDeltaSnapshot>,
+        u64,
+        broadcast::Receiver<(u64, EphemeralEvent)>,
+    ) {
+        let guard = crate::lock::lock_mutex(&self.active_streams);
+        let rx = self.sequenced_ephemeral_tx.subscribe();
+        let snap = guard
+            .streams
+            .get(invocation_id)
+            .map(|e| snapshot_from_stream(invocation_id, e));
+        (snap, guard.ephemeral_seq, rx)
     }
 
     #[must_use]
@@ -637,6 +704,7 @@ impl WorkspaceEventStore {
         let guard = crate::lock::lock_mutex(&self.active_streams);
         let rx = self.ephemeral_tx.subscribe();
         let snap = guard
+            .streams
             .get(invocation_id)
             .map(|e| snapshot_from_stream(invocation_id, e));
         (snap, rx)
@@ -650,7 +718,7 @@ impl WorkspaceEventStore {
         crate::lock::lock_mutex(&self.running).remove(invocation_id);
         let s = {
             let mut guard = crate::lock::lock_mutex(&self.active_streams);
-            let Some(mut s) = guard.remove(invocation_id) else {
+            let Some(mut s) = guard.streams.remove(invocation_id) else {
                 return Ok(None);
             };
             let ts_utc_ms = now_utc_ms();
@@ -658,23 +726,29 @@ impl WorkspaceEventStore {
                 if s.joined_reasoning.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
                     s.joined_reasoning.push_str(&tail);
                 }
-                let _ = self.ephemeral_tx.send(EphemeralEvent {
-                    seq: 0,
-                    ts_utc_ms,
-                    payload: EphemeralPayload::ReasoningDelta { text: tail },
-                    ..s.template.clone()
-                });
+                self.send_ephemeral_locked(
+                    &mut guard,
+                    EphemeralEvent {
+                        seq: 0,
+                        ts_utc_ms,
+                        payload: EphemeralPayload::ReasoningDelta { text: tail },
+                        ..s.template.clone()
+                    },
+                );
             }
             if let Some(tail) = into_nonempty_utf8(s.text_mask.0.finish()) {
                 if s.joined_text.len() < MAX_EPHEMERAL_STREAM_BUFFER_BYTES {
                     s.joined_text.push_str(&tail);
                 }
-                let _ = self.ephemeral_tx.send(EphemeralEvent {
-                    seq: 0,
-                    ts_utc_ms,
-                    payload: EphemeralPayload::TextDelta { text: tail },
-                    ..s.template.clone()
-                });
+                self.send_ephemeral_locked(
+                    &mut guard,
+                    EphemeralEvent {
+                        seq: 0,
+                        ts_utc_ms,
+                        payload: EphemeralPayload::TextDelta { text: tail },
+                        ..s.template.clone()
+                    },
+                );
             }
             s
         };
@@ -1088,7 +1162,9 @@ impl WorkspaceEventStore {
     /// return): neither `running` nor `active_streams` retains stale entries.
     pub fn forget_running(&self, invocation_id: &str) {
         crate::lock::lock_mutex(&self.running).remove(invocation_id);
-        crate::lock::lock_mutex(&self.active_streams).remove(invocation_id);
+        crate::lock::lock_mutex(&self.active_streams)
+            .streams
+            .remove(invocation_id);
     }
 
     /// The invocations of `session` that run now, the oldest first: started in this store and
@@ -1136,7 +1212,7 @@ impl WorkspaceEventStore {
         running
             .into_iter()
             .map(|(sid, entry)| {
-                let frame = streams.get(&entry.invocation_id).and_then(|e| {
+                let frame = streams.streams.get(&entry.invocation_id).and_then(|e| {
                     e.progress.as_ref().map(|(frame, made)| {
                         let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
                         InvocationProgressEvent {

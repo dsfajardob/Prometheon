@@ -292,20 +292,20 @@ impl SessionDrivers {
         if self.shutdown.is_cancelled() || runs.stopping() {
             return;
         }
-        // Checked, claimed, and per-session handles fetched under one lock and inside the
-        // emergency-stop launch gate: two wakes never start two drivers, and no driver slips in
-        // while an emergency stop is snapshotting active sessions.
-        let (control, asks) = {
+        // Checked, claimed, spawned, and `driver_handle` stored under one lock acquisition inside
+        // the emergency-stop launch gate: two wakes never start two drivers, no driver spawns
+        // after `begin_shutdown()`, and `driver_handle` is always recorded before `Slot::drop`.
+        let ready_rx = {
             let Some(_launch_guard) = runs
                 .emergency_stop()
                 .map_or(Some(None), |es| es.try_enter_launch().map(Some))
             else {
                 return;
             };
+            let mut reg = self.lock_registry();
             if self.shutdown.is_cancelled() || runs.stopping() {
                 return;
             }
-            let mut reg = self.lock_registry();
             let entry = reg.entry_mut(&sid);
             if let Some(again) = &mut entry.active {
                 *again = true;
@@ -314,94 +314,86 @@ impl SessionDrivers {
             entry.active = Some(false);
             let control = Arc::clone(entry.control.get_or_insert_with(Arc::default));
             let asks = Arc::clone(entry.asks.get_or_insert_with(Arc::default));
-            (control, asks)
-        };
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let drivers = self.clone();
-        let sid_for_handle = sid.clone();
-        let task = tokio::spawn(async move {
-            // A driver that panics or is dropped frees its slot and answers what was asked of
-            // it, so the next wake starts anew and no route waits for it.
-            let mut slot = Slot {
-                drivers: drivers.clone(),
-                sid: Some(sid.clone()),
-                asks,
-            };
-            let asks = &slot.asks;
-            let mut ready = Some(ready_tx);
-            loop {
-                let cleared = drivers.lock_registry().cleared_generation;
-                // A stopping daemon starts nothing: what is going is left interrupted for the
-                // next boot, and a wake that came meanwhile never rebuilds or starts a run.
-                let stopping = runs.stopping() || drivers.shutdown.is_cancelled();
-                let again = if stopping {
-                    false
-                } else {
-                    let ctx = DriveContext {
-                        runs: &runs,
-                        held: &drivers.held,
-                        asks,
-                        platform: &drivers.platform,
-                    };
-                    match Box::pin(drive(&store, ctx, &sid, &control, &mut ready)).await {
-                        Ok((held, due)) => {
-                            if let Some(at) = due {
-                                drivers.wake_at(&sid, (&store, &runs), at);
-                            }
-                            drivers.tell_limit(&sid, held);
-                            held && !drivers.park(&sid, (&store, &runs), cleared)
-                        }
-                        Err(err) => {
-                            tracing::warn!(session = %sid, error = %err, "session driver stopped");
-                            drivers.platform.hold_for(&sid, false);
-                            asks.refuse(&err.to_string());
-                            false
-                        }
-                    }
+            let (ready_tx, ready_rx) = oneshot::channel();
+            let drivers = self.clone();
+            let task_sid = sid.clone();
+            let task = tokio::spawn(async move {
+                // A driver that panics or is dropped frees its slot and answers what was asked of
+                // it, so the next wake starts anew and no route waits for it.
+                let mut slot = Slot {
+                    drivers: drivers.clone(),
+                    sid: Some(task_sid.clone()),
+                    asks,
                 };
-                ready.take().map(|tx| tx.send(()));
-                let stopping_now = runs.stopping() || drivers.shutdown.is_cancelled();
-                let mut reg = drivers.lock_registry();
-                // Commands asked meanwhile keep the driver going until they are answered.
-                let asked = !asks.lock().is_empty();
-                let next_ready = asks.take_rebuilt();
-                let wake_again = reg
-                    .sessions
-                    .get(&sid)
-                    .and_then(|e| e.active)
-                    .unwrap_or(false);
-                if stopping_now || (!again && !asked && next_ready.is_none() && !wake_again) {
-                    if stopping_now {
-                        asks.refuse("the app is stopping");
+                let asks = &slot.asks;
+                let mut ready = Some(ready_tx);
+                loop {
+                    let cleared = drivers.lock_registry().cleared_generation;
+                    // A stopping daemon starts nothing: what is going is left interrupted for the
+                    // next boot, and a wake that came meanwhile never rebuilds or starts a run.
+                    let stopping = runs.stopping() || drivers.shutdown.is_cancelled();
+                    let again = if stopping {
+                        false
+                    } else {
+                        let ctx = DriveContext {
+                            runs: &runs,
+                            held: &drivers.held,
+                            asks,
+                            platform: &drivers.platform,
+                        };
+                        match Box::pin(drive(&store, ctx, &task_sid, &control, &mut ready)).await {
+                            Ok((held, due)) => {
+                                if let Some(at) = due {
+                                    drivers.wake_at(&task_sid, (&store, &runs), at);
+                                }
+                                drivers.tell_limit(&task_sid, held);
+                                held && !drivers.park(&task_sid, (&store, &runs), cleared)
+                            }
+                            Err(err) => {
+                                tracing::warn!(session = %task_sid, error = %err, "session driver stopped");
+                                drivers.platform.hold_for(&task_sid, false);
+                                asks.refuse(&err.to_string());
+                                false
+                            }
+                        }
+                    };
+                    ready.take().map(|tx| tx.send(()));
+                    let stopping_now = runs.stopping() || drivers.shutdown.is_cancelled();
+                    let mut reg = drivers.lock_registry();
+                    // Commands asked meanwhile keep the driver going until they are answered.
+                    let asked = !asks.lock().is_empty();
+                    let next_ready = asks.take_rebuilt();
+                    let wake_again = reg
+                        .sessions
+                        .get(&task_sid)
+                        .and_then(|e| e.active)
+                        .unwrap_or(false);
+                    if stopping_now || (!again && !asked && next_ready.is_none() && !wake_again) {
+                        if stopping_now {
+                            asks.refuse("the app is stopping");
+                        }
+                        if let Some(entry) = reg.sessions.get_mut(&task_sid) {
+                            entry.active = None;
+                            entry.driver_handle = None;
+                        }
+                        reg.forget_queue_in_place(&task_sid, asks);
+                        reg.prune_if_empty(&task_sid);
+                        drop(reg);
+                        slot.sid = None;
+                        drivers.driver_done.notify_waiters();
+                        break;
                     }
-                    if let Some(entry) = reg.sessions.get_mut(&sid) {
-                        entry.active = None;
-                        entry.driver_handle = None;
+                    if ready.is_none() {
+                        ready = next_ready;
                     }
-                    reg.forget_queue_in_place(&sid, asks);
-                    reg.prune_if_empty(&sid);
-                    drop(reg);
-                    slot.sid = None;
-                    drivers.driver_done.notify_waiters();
-                    break;
+                    reg.entry_mut(&task_sid).active = Some(false);
                 }
-                if ready.is_none() {
-                    ready = next_ready;
-                }
-                reg.entry_mut(&sid).active = Some(false);
-            }
-            drop(control);
-            drivers.forget_control(&sid);
-        });
-        {
-            let mut reg = self.lock_registry();
-            if let Some(entry) = reg.sessions.get_mut(&sid_for_handle)
-                && entry.active.is_some()
-                && !task.is_finished()
-            {
-                entry.driver_handle = Some(task.abort_handle());
-            }
-        }
+                drop(control);
+                drivers.forget_control(&task_sid);
+            });
+            entry.driver_handle = Some(task.abort_handle());
+            ready_rx
+        };
         let _ = ready_rx.await;
     }
 
@@ -562,10 +554,10 @@ impl SessionDrivers {
         (store, runs): (&Arc<WorkspaceStore>, &Arc<RunManager>),
         at: i64,
     ) {
-        if self.shutdown.is_cancelled() {
+        let mut reg = self.lock_registry();
+        if self.shutdown.is_cancelled() || runs.stopping() {
             return;
         }
-        let mut reg = self.lock_registry();
         if reg
             .sessions
             .get(sid)

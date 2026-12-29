@@ -595,15 +595,14 @@ impl LimitHoldScheduler {
     /// Runs the probe in its own task, so a dropped request or an aborted timer cannot cut it
     /// halfway and leave its CLI marked as probing.
     fn spawn_probe(&self, harness: &HarnessId) -> tokio::task::JoinHandle<()> {
-        let probe_id = {
-            let mut state = self.lock();
-            if state.shutting_down {
-                return tokio::spawn(async {});
-            }
-            let id = state.next_probe_id;
-            state.next_probe_id = state.next_probe_id.wrapping_add(1);
-            id
-        };
+        // Hold `self.state` across `tokio::spawn` and `active_probes.insert` so `shutting_down`
+        // is checked atomically and `ActiveProbeGuard::drop` can never run before `insert`.
+        let mut state = self.lock();
+        if state.shutting_down {
+            return tokio::spawn(async {});
+        }
+        let probe_id = state.next_probe_id;
+        state.next_probe_id = state.next_probe_id.wrapping_add(1);
         let (me, id) = (self.clone(), harness.clone());
         let task = tokio::spawn(async move {
             let _active_guard = ActiveProbeGuard {
@@ -612,14 +611,7 @@ impl LimitHoldScheduler {
             };
             me.probe_now(&id).await;
         });
-        let abort_handle = task.abort_handle();
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
-            abort_handle.abort();
-        } else if !task.is_finished() {
-            state.active_probes.insert(probe_id, abort_handle);
-        }
+        state.active_probes.insert(probe_id, task.abort_handle());
         task
     }
 

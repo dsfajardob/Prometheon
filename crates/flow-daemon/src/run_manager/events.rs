@@ -94,37 +94,6 @@ struct BufferedLogEntry {
 /// Maximum byte size of a single coalesced `NodeLogChunk` frame written to SQLite and broadcast.
 pub const MAX_COALESCED_CHUNK_BYTES: usize = 64 * 1024;
 
-fn floor_char_boundary(s: &str, mut index: usize) -> usize {
-    if index >= s.len() {
-        return s.len();
-    }
-    while index > 0 && !s.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
-fn split_utf8_chunks(text: &str, max_bytes: usize) -> Vec<String> {
-    if text.len() <= max_bytes || max_bytes == 0 {
-        return vec![text.to_owned()];
-    }
-    let mut out = Vec::with_capacity(text.len() / max_bytes + 1);
-    let mut rest = text;
-    while rest.len() > max_bytes {
-        let mut split = floor_char_boundary(rest, max_bytes);
-        if split == 0 {
-            split = rest.chars().next().map_or(rest.len(), char::len_utf8);
-        }
-        let (head, tail) = rest.split_at(split);
-        out.push(head.to_owned());
-        rest = tail;
-    }
-    if !rest.is_empty() {
-        out.push(rest.to_owned());
-    }
-    out
-}
-
 /// Pure coalescing accumulator merging rapid `NodeLogChunk` events per `(node_id, stream)`.
 #[derive(Default)]
 pub struct LogCoalesceBuffer {
@@ -176,7 +145,10 @@ impl LogCoalesceBuffer {
                         timestamp_unix_ms: entry.timestamp_unix_ms,
                     });
                 } else {
-                    for chunk in split_utf8_chunks(&entry.text, MAX_COALESCED_CHUNK_BYTES) {
+                    for chunk in crate::event_store::split_utf8_chunks(
+                        &entry.text,
+                        MAX_COALESCED_CHUNK_BYTES,
+                    ) {
                         drained.push(RunEvent::NodeLogChunk {
                             run_id: run_id.clone(),
                             node_id: key.0.clone(),

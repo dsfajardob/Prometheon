@@ -1,13 +1,7 @@
 //! `GET /ws/sessions/{id}`, `GET /ws/global`, and `GET /ws/invocations/{id}`: read-only
 //! WebSocket replay and live event streams with `1013` lag cutoff and invocation follow filtering.
 
-use std::{
-    collections::{HashMap, HashSet},
-    future::Future,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, close_code};
 use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
@@ -236,12 +230,12 @@ async fn send_close(ws_tx: &mut (impl Sink<Message> + Unpin), code: u16, reason:
 
 async fn drain_ephemeral(
     ws_tx: &mut (impl Sink<Message> + Unpin),
-    rx: &mut broadcast::Receiver<EphemeralEvent>,
-    accept: impl Fn(&EphemeralEvent) -> bool,
+    rx: &mut broadcast::Receiver<(u64, EphemeralEvent)>,
+    accept: impl Fn(u64, &EphemeralEvent) -> bool,
 ) -> bool {
     loop {
         match rx.try_recv() {
-            Ok(ev) if accept(&ev) && !send_json(ws_tx, &ev).await => return false,
+            Ok((seq, ev)) if accept(seq, &ev) && !send_json(ws_tx, &ev).await => return false,
             Ok(_) | Err(TryRecvError::Lagged(_)) => {}
             Err(TryRecvError::Empty | TryRecvError::Closed) => return true,
         }
@@ -347,14 +341,30 @@ enum SingleStoreMode {
 }
 
 impl SingleStoreMode {
-    fn matches_ephemeral(&self, ev: &EphemeralEvent, followed: &HashSet<String>) -> bool {
+    fn matches_ephemeral_scope(&self, ev: &EphemeralEvent) -> bool {
         match self {
             Self::Session(sid) => {
-                (ev.session_id.as_ref().is_none_or(|s| s == sid)
-                    || ev.top_session_id.as_ref() == Some(sid))
-                    && followed.contains(&ev.invocation_id)
+                ev.session_id.as_ref().is_none_or(|s| s == sid)
+                    || ev.top_session_id.as_ref() == Some(sid)
             }
             Self::Invocation { id, .. } => ev.invocation_id == *id,
+        }
+    }
+
+    fn matches_ephemeral(
+        &self,
+        seq: u64,
+        ev: &EphemeralEvent,
+        followed: &HashMap<String, u64>,
+    ) -> bool {
+        if !self.matches_ephemeral_scope(ev) {
+            return false;
+        }
+        match self {
+            Self::Session(_) => followed
+                .get(&ev.invocation_id)
+                .is_some_and(|&cutoff| seq > cutoff),
+            Self::Invocation { id, .. } => followed.get(id).is_none_or(|&cutoff| seq > cutoff),
         }
     }
 
@@ -377,9 +387,10 @@ struct SingleStoreSub {
     since_seq: u64,
     tail: bool,
     snap: Option<Box<InvocationDeltaSnapshot>>,
+    initial_cutoff: u64,
     event_store: Arc<WorkspaceEventStore>,
     durable_rx: LagAwareReceiver,
-    ephemeral_rx: broadcast::Receiver<EphemeralEvent>,
+    ephemeral_rx: broadcast::Receiver<(u64, EphemeralEvent)>,
     pool: SqlitePool,
     superseded: CancellationToken,
 }
@@ -388,11 +399,11 @@ impl SingleStoreSub {
     fn new(store: &WorkspaceStore, mode: SingleStoreMode, query: WsCursorQuery) -> Self {
         let event_store = Arc::clone(store.db().event_store());
         let durable_rx = event_store.subscribe_lag_aware();
-        let (snap, ephemeral_rx) = match &mode {
-            SingleStoreMode::Session(_) => (None, event_store.subscribe_ephemeral()),
+        let (snap, initial_cutoff, ephemeral_rx) = match &mode {
+            SingleStoreMode::Session(_) => (None, 0, event_store.subscribe_ephemeral_sequenced()),
             SingleStoreMode::Invocation { id, .. } => {
-                let (s, rx) = event_store.follow_invocation(id);
-                (s.map(Box::new), rx)
+                let (s, cutoff, rx) = event_store.follow_invocation_sequenced(id);
+                (s.map(Box::new), cutoff, rx)
             }
         };
         Self {
@@ -400,6 +411,7 @@ impl SingleStoreSub {
             since_seq: query.since_seq,
             tail: query.tail,
             snap,
+            initial_cutoff,
             durable_rx,
             ephemeral_rx,
             pool: store.db().pool().clone(),
@@ -412,7 +424,7 @@ impl SingleStoreSub {
 async fn apply_client_cmd(
     ws_tx: &mut (impl Sink<Message> + Unpin),
     sub: &mut SingleStoreSub,
-    followed: &mut HashSet<String>,
+    followed: &mut HashMap<String, u64>,
     text: &str,
 ) -> bool {
     if !matches!(sub.mode, SingleStoreMode::Session(_)) {
@@ -424,29 +436,23 @@ async fn apply_client_cmd(
     match cmd {
         WsClientCommand::Follow(inv_id) => {
             let mode = &sub.mode;
-            if !drain_ephemeral(ws_tx, &mut sub.ephemeral_rx, |e| {
-                mode.matches_ephemeral(e, followed)
+            if !drain_ephemeral(ws_tx, &mut sub.ephemeral_rx, |seq, e| {
+                mode.matches_ephemeral(seq, e, followed)
             })
             .await
             {
                 return false;
             }
-            // Keep the active broadcast receiver whenever another invocation is already followed
-            // so in-flight deltas for already-followed invocations are never dropped across a
-            // newly issued `Follow`.
-            let snap = if followed.iter().any(|id| id != &inv_id) {
-                sub.event_store.snapshot_invocation(&inv_id)
-            } else {
-                let (snap, fresh_rx) = sub.event_store.follow_invocation(&inv_id);
-                sub.ephemeral_rx = fresh_rx;
-                snap
-            };
-            followed.insert(inv_id);
+            // Keep `sub.ephemeral_rx` intact so live frames for other followed invocations are
+            // never dropped; record the exact internal broadcast sequence captured by `snap` so
+            // any frame for `inv_id` already folded into `snap` is skipped without duplication.
+            let (snap, cutoff) = sub.event_store.snapshot_invocation_sequenced(&inv_id);
+            followed.insert(inv_id, cutoff);
             for ev in snap
                 .into_iter()
                 .flat_map(|s| s.catchup_events(now_utc_ms()))
             {
-                if sub.mode.matches_ephemeral(&ev, followed) && !send_json(ws_tx, &ev).await {
+                if sub.mode.matches_ephemeral_scope(&ev) && !send_json(ws_tx, &ev).await {
                     return false;
                 }
             }
@@ -472,7 +478,7 @@ where
     }
 
     let mut cursor = if sub.tail { watermark } else { sub.since_seq };
-    let mut followed = HashSet::<String>::new();
+    let mut followed = HashMap::<String, u64>::new();
     match &sub.mode {
         SingleStoreMode::Session(sid) => {
             if !sub.tail {
@@ -536,7 +542,7 @@ where
                 send_close(&mut ws_tx, close_code::NORMAL, "").await;
                 return;
             }
-            followed.insert(id.clone());
+            followed.insert(id.clone(), sub.initial_cutoff);
             for ev in snapshot
                 .into_iter()
                 .flat_map(|s| s.catchup_events(now_utc_ms()))
@@ -557,7 +563,7 @@ where
                 Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
             },
             ephem = sub.ephemeral_rx.recv() => match ephem {
-                Ok(ev) if sub.mode.matches_ephemeral(&ev, &followed) && !send_json(&mut ws_tx, &ev).await => return,
+                Ok((seq, ev)) if sub.mode.matches_ephemeral(seq, &ev, &followed) && !send_json(&mut ws_tx, &ev).await => return,
                 Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -566,7 +572,7 @@ where
                     cursor = stored.seq;
                     if sub.mode.matches_durable(&stored) {
                         let mode = &sub.mode;
-                        if !drain_ephemeral(&mut ws_tx, &mut sub.ephemeral_rx, |e| mode.matches_ephemeral(e, &followed)).await
+                        if !drain_ephemeral(&mut ws_tx, &mut sub.ephemeral_rx, |seq, e| mode.matches_ephemeral(seq, e, &followed)).await
                             || !send_json(&mut ws_tx, &*stored).await
                         {
                             return;
@@ -982,8 +988,9 @@ mod tests {
             since_seq: 1,
             tail: false,
             snap: None,
+            initial_cutoff: 0,
             durable_rx: store.subscribe_lag_aware(),
-            ephemeral_rx: store.subscribe_ephemeral(),
+            ephemeral_rx: store.subscribe_ephemeral_sequenced(),
             pool: ws_db.pool().clone(),
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
@@ -1133,8 +1140,9 @@ mod tests {
             since_seq: 0,
             tail: true,
             snap: None,
+            initial_cutoff: 0,
             durable_rx: store.subscribe_lag_aware(),
-            ephemeral_rx: store.subscribe_ephemeral(),
+            ephemeral_rx: store.subscribe_ephemeral_sequenced(),
             pool: ws_db.pool().clone(),
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
@@ -1175,8 +1183,9 @@ mod tests {
             since_seq: 1,
             tail: false,
             snap: None,
+            initial_cutoff: 0,
             durable_rx: store.subscribe_lag_aware(),
-            ephemeral_rx: store.subscribe_ephemeral(),
+            ephemeral_rx: store.subscribe_ephemeral_sequenced(),
             pool: ws_db.pool().clone(),
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
@@ -1231,8 +1240,9 @@ mod tests {
             since_seq: 0,
             tail: false,
             snap: None,
+            initial_cutoff: 0,
             durable_rx,
-            ephemeral_rx: store.subscribe_ephemeral(),
+            ephemeral_rx: store.subscribe_ephemeral_sequenced(),
             pool: ws_db.pool().clone(),
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
@@ -1298,7 +1308,7 @@ mod tests {
         ));
 
         let durable_rx = store.subscribe_lag_aware();
-        let (snap, ephemeral_rx) = store.follow_invocation("inv_solo");
+        let (snap, initial_cutoff, ephemeral_rx) = store.follow_invocation_sequenced("inv_solo");
         let (out_tx, mut out_rx) = mpsc::unbounded_channel();
         let (_in_tx, in_rx) = mpsc::unbounded_channel();
 
@@ -1310,6 +1320,7 @@ mod tests {
             since_seq: 0,
             tail: false,
             snap: snap.map(Box::new),
+            initial_cutoff,
             durable_rx,
             ephemeral_rx,
             pool: ws_db.pool().clone(),
@@ -1650,7 +1661,7 @@ mod tests {
         );
         let (out_tx, mut out_rx) = mpsc::unbounded_channel();
         let mut sink = ChannelSink(out_tx);
-        let mut followed = HashSet::new();
+        let mut followed = HashMap::new();
 
         // Follow inv_a first.
         let follow_a = serde_json::to_string(&WsClientCommand::Follow("inv_a".to_owned()))?;
@@ -1682,10 +1693,23 @@ mod tests {
         let follow_b = serde_json::to_string(&WsClientCommand::Follow("inv_b".to_owned()))?;
         assert!(apply_client_cmd(&mut sink, &mut sub, &mut followed, &follow_b).await);
 
-        // Emit another delta on inv_a immediately after Follow(inv_b) and confirm it arrives on
-        // the preserved receiver without loss.
+        // Simulate the concurrent race window where an `inv_b` delta was published AFTER
+        // `drain_ephemeral` returned Empty and BEFORE `snapshot_invocation_sequenced` locked
+        // `active_streams`: its broadcast sequence is <= `cutoff` while `inv_a` and post-cutoff
+        // `inv_b` deltas have sequences > their cutoffs.
+        let mut raced_rx = ev_store.subscribe_ephemeral_sequenced();
         ev_store.publish_ephemeral(EphemeralEvent {
-            session_id: Some(sid),
+            session_id: Some(sid.clone()),
+            ..EphemeralEvent::new(
+                now_utc_ms(),
+                "inv_b".to_owned(),
+                EphemeralPayload::TextDelta {
+                    text: "B-raced".to_owned(),
+                },
+            )
+        });
+        ev_store.publish_ephemeral(EphemeralEvent {
+            session_id: Some(sid.clone()),
             ..EphemeralEvent::new(
                 now_utc_ms(),
                 "inv_a".to_owned(),
@@ -1694,9 +1718,30 @@ mod tests {
                 },
             )
         });
+        let (raced_snap, raced_cutoff) = ev_store.snapshot_invocation_sequenced("inv_b");
+        followed.insert("inv_b".to_owned(), raced_cutoff);
+        for ev in raced_snap
+            .into_iter()
+            .flat_map(|s| s.catchup_events(now_utc_ms()))
+        {
+            assert!(send_json(&mut sink, &ev).await);
+        }
+        // Now emit a post-cutoff delta on inv_b and drain `raced_rx`:
+        // `A-after-follow` and `B-post` must arrive, while `B-raced` (already in `raced_snap`)
+        // must NOT be duplicated.
+        ev_store.publish_ephemeral(EphemeralEvent {
+            session_id: Some(sid),
+            ..EphemeralEvent::new(
+                now_utc_ms(),
+                "inv_b".to_owned(),
+                EphemeralPayload::TextDelta {
+                    text: "B-post".to_owned(),
+                },
+            )
+        });
         assert!(
-            drain_ephemeral(&mut sink, &mut sub.ephemeral_rx, |e| {
-                sub.mode.matches_ephemeral(e, &followed)
+            drain_ephemeral(&mut sink, &mut raced_rx, |seq, e| {
+                sub.mode.matches_ephemeral(seq, e, &followed)
             })
             .await
         );
@@ -1710,8 +1755,17 @@ mod tests {
             && matches!(p, EphemeralPayload::TextDelta { text } if text == "A-during-follow")));
         assert!(received.iter().any(|(id, p)| id == "inv_b"
             && matches!(p, EphemeralPayload::TextSoFar { text } if text == "B-initial")));
+        assert!(received.iter().any(|(id, p)| id == "inv_b"
+            && matches!(p, EphemeralPayload::TextSoFar { text } if text == "B-initialB-raced")));
         assert!(received.iter().any(|(id, p)| id == "inv_a"
             && matches!(p, EphemeralPayload::TextDelta { text } if text == "A-after-follow")));
+        assert!(received.iter().any(|(id, p)| id == "inv_b"
+            && matches!(p, EphemeralPayload::TextDelta { text } if text == "B-post")));
+        assert!(
+            !received.iter().any(|(id, p)| id == "inv_b"
+                && matches!(p, EphemeralPayload::TextDelta { text } if text == "B-raced")),
+            "raced inv_b delta already included in TextSoFar must not be duplicated"
+        );
         Ok(())
     }
 }
