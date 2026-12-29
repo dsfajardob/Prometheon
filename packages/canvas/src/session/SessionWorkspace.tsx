@@ -48,10 +48,11 @@ import type {
 import {
   buildSubRunTree,
   createInsideApiClient,
+  createInvocationsApiClient,
   createPictureRequestApiClient,
   createPromptPartsClient,
   createQuestionApiClient,
-  parseInvocationRecord,
+  Spec002ApiError,
   selectFirstPendingQuestion,
   selectInvocationInside,
   selectLiveInside,
@@ -124,8 +125,8 @@ export const SessionInvocationContext: Context<SessionInvocationContextValue | n
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
 const EMPTY_RUN_INVOCATIONS: readonly InvocationRecord[] = [];
 
-function parseInvocationList(raw: unknown): readonly InvocationRecord[] {
-  return Array.isArray(raw) ? raw.map((item, i) => parseInvocationRecord(item, `invocations[${String(i)}]`)) : [];
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
 }
 
 /** Loads historical invocations for a session (`GET /api/sessions/{id}/invocations`) or fallback run (`GET /api/runs/{id}/invocations`). */
@@ -138,33 +139,62 @@ export function useRunInvocations(params: {
   readonly apiBaseUrl: string;
   readonly enabled: boolean;
   readonly refreshKey?: number | undefined;
+  readonly onError?: ((error: Error) => void) | undefined;
 }): readonly InvocationRecord[] {
-  const { sessionId = null, runId, propInvocations, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey } = params;
+  const { sessionId = null, runId, propInvocations, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey, onError } = params;
   const scopeKey = `${sessionId ?? ''}\0${runId ?? ''}`;
   const [loaded, setLoaded] = useState<{ readonly scopeKey: string; readonly refreshKey: number; readonly items: readonly InvocationRecord[] } | null>(null);
+  const onErrorRef = useRef<((error: Error) => void) | undefined>(onError);
+  useEffect(() => { onErrorRef.current = onError; }, [onError]);
+
   useEffect(() => {
     if (propInvocations !== undefined || (sessionId === null && runId === null) || (!enabled && loadRunInvocations === undefined)) return undefined;
     let live = true;
-    const base = apiBaseUrl.replace(/\/+$/, '');
+    const controller = new AbortController();
+    const { signal } = controller;
+    const invocationsClient = createInvocationsApiClient(apiBaseUrl);
+
     const load = async (): Promise<readonly InvocationRecord[]> => {
       if (runId !== null && loadRunInvocations !== undefined) return loadRunInvocations(runId);
       if (sessionId !== null) {
-        const bySession = loadSessionInvocations !== undefined
-          ? await loadSessionInvocations(sessionId)
-          : await fetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}/invocations`, { method: 'GET' })
-              .then((res) => (res.ok ? res.json() : []))
-              .then(parseInvocationList);
+        let bySession: readonly InvocationRecord[];
+        if (loadSessionInvocations !== undefined) {
+          bySession = await loadSessionInvocations(sessionId);
+        } else if (invocationsClient.listSessionInvocations !== undefined) {
+          try {
+            bySession = await invocationsClient.listSessionInvocations(sessionId, { signal });
+          } catch (err: unknown) {
+            if (runId !== null && err instanceof Spec002ApiError && err.status === 404) {
+              bySession = EMPTY_RUN_INVOCATIONS;
+            } else {
+              throw err;
+            }
+          }
+        } else {
+          bySession = EMPTY_RUN_INVOCATIONS;
+        }
         if (bySession.length > 0 || runId === null) return bySession;
       }
-      if (runId !== null) {
-        return fetch(`${base}/api/runs/${encodeURIComponent(runId)}/invocations`, { method: 'GET' })
-          .then((res) => (res.ok ? res.json() : []))
-          .then(parseInvocationList);
+      if (runId !== null && invocationsClient.listRunInvocations !== undefined) {
+        return invocationsClient.listRunInvocations(runId, { signal });
       }
       return EMPTY_RUN_INVOCATIONS;
     };
-    load().then((items) => { if (live) setLoaded({ scopeKey, refreshKey: refreshKey ?? 0, items }); }, () => undefined);
-    return (): void => { live = false; };
+
+    void load().then(
+      (items) => {
+        if (live && !signal.aborted) setLoaded({ scopeKey, refreshKey: refreshKey ?? 0, items });
+      },
+      (err: unknown) => {
+        if (!live || signal.aborted || isAbortError(err)) return;
+        const normalized = err instanceof Error ? err : new Error(String(err));
+        onErrorRef.current?.(normalized);
+      },
+    );
+    return (): void => {
+      live = false;
+      controller.abort();
+    };
   }, [propInvocations, sessionId, runId, scopeKey, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey]);
   return propInvocations ?? (loaded?.scopeKey === scopeKey ? loaded.items : EMPTY_RUN_INVOCATIONS);
 }

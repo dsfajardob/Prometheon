@@ -859,7 +859,7 @@ export function createPluginRegistry(
     );
   }
 
-  const nodes: Readonly<Record<NodeKindTag, NodePlugin>> = {
+  const nodes: Readonly<Record<NodeKindTag, NodePlugin>> = Object.freeze({
     Start: startPlugin,
     End: endPlugin,
     Input: inputPlugin,
@@ -868,10 +868,11 @@ export function createPluginRegistry(
     LoopController: loopPlugin,
     Router: routerPlugin,
     SubFlow: subflowPlugin ?? agentPlugin,
-  };
+  });
 
-  const harnessScreens = extensions.harnessScreens ?? [];
-  const outputRenderers = extensions.outputRenderers ?? [];
+  const inspectors = [...inspectorPlugins];
+  const harnessScreens = [...(extensions.harnessScreens ?? [])];
+  const outputRenderers = [...(extensions.outputRenderers ?? [])];
   const registeredViews = extensions.sessionViews ?? [];
   const sessionViews = SESSION_VIEW_TABS.flatMap((id) => {
     const matches = registeredViews.filter((view) => view.id === id);
@@ -892,12 +893,14 @@ export function createPluginRegistry(
 
   return {
     nodes,
-    inspectors: inspectorPlugins,
+    get inspectors(): readonly InspectorPlugin[] {
+      return [...inspectors];
+    },
     getNodePlugin(kind: NodeKind): NodePlugin {
       return nodes[getNodeKindTag(kind)];
     },
     getInspectorsForNode(node: FlowNode): readonly InspectorPlugin[] {
-      return inspectorPlugins.filter((inspector) => inspector.supports(node));
+      return inspectors.filter((inspector) => inspector.supports(node));
     },
     getHarnessScreen(harnessClass: string): HarnessScreenPlugin | undefined {
       return (
@@ -906,7 +909,7 @@ export function createPluginRegistry(
       );
     },
     listSessionViews(): readonly SessionViewPlugin[] {
-      return sessionViews;
+      return [...sessionViews];
     },
     getOutputRenderer(kind: OutputKind): OutputRendererPlugin | undefined {
       return (
@@ -915,7 +918,7 @@ export function createPluginRegistry(
       );
     },
     listSettingsSections(): readonly SettingsSectionPlugin[] {
-      return settingsSections;
+      return [...settingsSections];
     },
   };
 }

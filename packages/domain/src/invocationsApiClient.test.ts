@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { parseInvocationRecord, parseToolCallRecords } from './invocationsApiClient';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createInvocationsApiClient, parseInvocationRecord, parseToolCallRecords } from './invocationsApiClient';
+import { Spec002ApiError } from './wireHelpers';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const BASE = {
   id: 'inv_1', run_id: 'run_1', node_id: 'n1', agent_id: 'a1', iteration: 1, is_demo: false, succeeded: false,
@@ -45,5 +50,39 @@ describe('parseToolCallRecords', () => {
     expect(records[1]?.module_tool).toBe('records/list');
     expect(records[2]?.tool).toBe('save_asset');
     expect(records[3]?.coordinator_command).toBe('session_state');
+  });
+});
+
+describe('createInvocationsApiClient session & run invocation list routes', () => {
+  it('fetches GET /api/sessions/{id}/invocations and /api/runs/{id}/invocations with AbortSignal and typed error handling', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'http://127.0.0.1:4321/api/sessions/ses%201/invocations') {
+        return new Response(JSON.stringify([BASE]), { status: 200 });
+      }
+      if (url === 'http://127.0.0.1:4321/api/runs/run%201/invocations') {
+        return new Response(JSON.stringify([{ ...BASE, id: 'inv_run' }]), { status: 200 });
+      }
+      return new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 });
+    });
+
+    const client = createInvocationsApiClient('http://127.0.0.1:4321/');
+    const controller = new AbortController();
+
+    const bySession = await client.listSessionInvocations?.('ses 1', { signal: controller.signal });
+    expect(bySession?.map((r) => r.id)).toEqual(['inv_1']);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://127.0.0.1:4321/api/sessions/ses%201/invocations',
+      { method: 'GET', signal: controller.signal },
+    );
+
+    const byRun = await client.listRunInvocations?.('run 1', { signal: controller.signal });
+    expect(byRun?.map((r) => r.id)).toEqual(['inv_run']);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://127.0.0.1:4321/api/runs/run%201/invocations',
+      { method: 'GET', signal: controller.signal },
+    );
+
+    await expect(client.listRunInvocations?.('missing')).rejects.toBeInstanceOf(Spec002ApiError);
   });
 });

@@ -320,4 +320,62 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     const classes = [...drawer.querySelectorAll('[class]')].map((el) => el.getAttribute('class') ?? '').join(' ');
     expect(classes).not.toMatch(/(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/);
   });
+
+  it('aborts direct blob fetch on unmount and invocation re-select, preventing stale blob preview overwrites and surfacing HTTP errors', async () => {
+    let resolveFirst: (res: Response) => void = (): void => {};
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      signals.push(init?.signal);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/assets/h_log_a')) {
+        return new Promise<Response>((resolve) => { resolveFirst = resolve; });
+      }
+      if (url.endsWith('/api/assets/h_log_b')) {
+        return Promise.resolve(new Response('BLOB B CONTENT', { status: 200 }));
+      }
+      return Promise.resolve(new Response('Blob missing', { status: 404 }));
+    });
+
+    const detailA = makeDetail({ id: 'inv_a', log_blob: makeBlob('h_log_a', 1024, false, '/api/assets/h_log_a') });
+    const detailB = makeDetail({ id: 'inv_b', log_blob: makeBlob('h_log_b', 1024, false, '/api/assets/h_log_b') });
+    const detailErr = makeDetail({ id: 'inv_err', log_blob: makeBlob('h_log_err', 1024, false, '/api/assets/h_log_err') });
+
+    const { rerender, unmount } = render(
+      <InvocationInspectorDrawer detail={detailA} apiBaseUrl={API_BASE} onClose={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Re-selecting a different invocation aborts blob A's fetch and resets preview state.
+    rerender(<InvocationInspectorDrawer detail={detailB} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(screen.queryByTestId('invocation-log-blob-preview')).toBeNull();
+
+    // Open blob B and verify blob B's content loads cleanly; resolving stale blob A must NOT overwrite blob B.
+    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('invocation-log-blob-preview').textContent).toBe('BLOB B CONTENT');
+    });
+    resolveFirst(new Response('STALE BLOB A CONTENT', { status: 200 }));
+    await Promise.resolve();
+    expect(screen.getByTestId('invocation-log-blob-preview').textContent).toBe('BLOB B CONTENT');
+
+    // Non-OK HTTP status surfaces error message cleanly.
+    rerender(<InvocationInspectorDrawer detail={detailErr} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('invocation-log-blob').textContent).toContain('Blob missing');
+    });
+
+    // Unmounting while a blob fetch is in flight aborts its AbortSignal.
+    rerender(<InvocationInspectorDrawer detail={detailA} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    const unmountSignal = signals.at(-1);
+    expect(unmountSignal).toBeInstanceOf(AbortSignal);
+    expect(unmountSignal?.aborted).toBe(false);
+    unmount();
+    expect(unmountSignal?.aborted).toBe(true);
+    expect(fetchSpy).toHaveBeenCalled();
+  });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { holdsSecretMark } from '@prometheon/contracts';
 import type {
@@ -143,6 +143,36 @@ function SecretRemovedNotice(): ReactElement {
   );
 }
 
+class BlobFetchError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'BlobFetchError';
+    this.status = status;
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+async function fetchBlobText(href: string, signal: AbortSignal): Promise<string> {
+  const res = await fetch(href, { method: 'GET', signal });
+  if (!res.ok) {
+    const fallback = `HTTP ${String(res.status)}`;
+    let detail = fallback;
+    try {
+      const text = (await res.text()).trim();
+      if (text.length > 0) detail = text;
+    } catch {
+      detail = fallback;
+    }
+    throw new BlobFetchError(res.status, detail);
+  }
+  return res.text();
+}
+
 function BlobPayloadNotice(props: {
   readonly blob: InspectableBlobRef; readonly label: string; readonly apiBaseUrl: string;
   readonly onLoadBlobText?: ((blob: InspectableBlobRef) => Promise<string>) | undefined;
@@ -153,24 +183,68 @@ function BlobPayloadNotice(props: {
   const { t } = useI18n();
   const oversized = blob.truncated || blob.size_bytes > INLINE_TRUNCATION_THRESHOLD_BYTES;
   const visible = oversized || alwaysShow;
-  const [preview, setPreview] = useState<BlobPreviewState>({ kind: 'idle' });
-  const [open, setOpen] = useState<boolean>(false);
+  const href = resolveBlobDownloadUrl(apiBaseUrl, blob.download_url);
+  const blobKey = `${blob.blake3_hash}\0${href}`;
+  const [previewEntry, setPreviewEntry] = useState<{ readonly forKey: string; readonly state: BlobPreviewState }>({
+    forKey: blobKey,
+    state: { kind: 'idle' },
+  });
+  const [openEntry, setOpenEntry] = useState<{ readonly forKey: string; readonly open: boolean }>({
+    forKey: blobKey,
+    open: false,
+  });
+  const abortRef = useRef<{ readonly key: string; readonly controller: AbortController } | null>(null);
+  const preview: BlobPreviewState = previewEntry.forKey === blobKey ? previewEntry.state : { kind: 'idle' };
+  const open = openEntry.forKey === blobKey ? openEntry.open : false;
   const shownHasMark = visible && open && preview.kind === 'loaded' && holdsSecretMark(preview.content);
+
+  useEffect(() => {
+    const activeKey = blobKey;
+    return (): void => {
+      if (abortRef.current?.key === activeKey) {
+        abortRef.current.controller.abort();
+        abortRef.current = null;
+      }
+    };
+  }, [blobKey]);
+
   useEffect(() => {
     onShownMarkChange?.(testId, shownHasMark);
     return (): void => { onShownMarkChange?.(testId, false); };
   }, [onShownMarkChange, shownHasMark, testId]);
+
   if (!visible) return null;
-  const href = resolveBlobDownloadUrl(apiBaseUrl, blob.download_url);
+
   const handleToggle = (): void => {
-    if (open) { setOpen(false); return; }
-    setOpen(true);
-    if (preview.kind === 'loaded') return;
-    setPreview({ kind: 'loading' });
+    if (open) {
+      abortRef.current?.controller.abort();
+      abortRef.current = null;
+      setOpenEntry({ forKey: blobKey, open: false });
+      if (preview.kind === 'loading') setPreviewEntry({ forKey: blobKey, state: { kind: 'idle' } });
+      return;
+    }
+    setOpenEntry({ forKey: blobKey, open: true });
+    if (preview.kind === 'loaded' || preview.kind === 'loading') return;
+    abortRef.current?.controller.abort();
+    const controller = new AbortController();
+    const requestToken = { key: blobKey, controller };
+    abortRef.current = requestToken;
+    setPreviewEntry({ forKey: blobKey, state: { kind: 'loading' } });
     const req = onLoadBlobText !== undefined
       ? onLoadBlobText(blob)
-      : fetch(href, { method: 'GET' }).then((res) => (res.ok ? res.text() : Promise.reject(new Error(`HTTP ${String(res.status)}`))));
-    req.then((content) => { setPreview({ kind: 'loaded', content }); }, (err: unknown) => { setPreview({ kind: 'error', message: err instanceof Error ? err.message : String(err) }); });
+      : fetchBlobText(href, controller.signal);
+    void req.then(
+      (content) => {
+        if (controller.signal.aborted || abortRef.current !== requestToken) return;
+        abortRef.current = null;
+        setPreviewEntry({ forKey: blobKey, state: { kind: 'loaded', content } });
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted || abortRef.current !== requestToken || isAbortError(err)) return;
+        abortRef.current = null;
+        setPreviewEntry({ forKey: blobKey, state: { kind: 'error', message: err instanceof Error ? err.message : String(err) } });
+      },
+    );
   };
   return (
     <div data-testid={testId} className="space-y-1.5 rounded-md bg-status-warning/10 px-2.5 py-2 text-xs">

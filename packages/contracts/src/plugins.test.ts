@@ -186,4 +186,46 @@ describe('plugin registry extension points', () => {
     expect(registry.listSettingsSections()).toEqual([]);
     expect(registry.getOutputRenderer('Text')).toBeUndefined();
   });
+
+  it('returns defensive array copies from read accessors and isolates internal lists from caller mutations', () => {
+    const stubInspector = {
+      id: 'insp_1',
+      label: 'Inspector 1',
+      supports: () => true,
+      loadComponent: () => Promise.resolve({ default: () => null }),
+    };
+    const inputInspectors = [stubInspector];
+    const inputScreens = [harnessScreen('AlphaHarness')];
+    const inputRenderers = [outputRenderer('Text')];
+    const inputViews = [sessionView('summary')];
+    const inputSections = [settingsSection('personal', 10)];
+
+    const registry = createPluginRegistry(NODE_PLUGINS, inputInspectors, {
+      harnessScreens: inputScreens,
+      outputRenderers: inputRenderers,
+      sessionViews: inputViews,
+      settingsSections: inputSections,
+    });
+
+    // Mutating caller input arrays after registry creation does not alter the registry.
+    inputInspectors.length = 0;
+    inputScreens.length = 0;
+    inputRenderers.length = 0;
+    inputViews.length = 0;
+    inputSections.length = 0;
+
+    expect(registry.inspectors).toEqual([stubInspector]);
+    expect(registry.getHarnessScreen('AlphaHarness')).toBeDefined();
+    expect(registry.getOutputRenderer('Text')).toBeDefined();
+    expect(registry.listSessionViews().map((v) => v.id)).toEqual(['summary']);
+    expect(registry.listSettingsSections().map((s) => s.id)).toEqual(['personal']);
+
+    // Returned arrays are fresh copies each call, so mutating a returned copy cannot corrupt registry internals.
+    const viewsCopy = [...registry.listSessionViews()];
+    expect(registry.listSessionViews()).not.toBe(registry.listSessionViews());
+    expect(registry.listSettingsSections()).not.toBe(registry.listSettingsSections());
+    expect(registry.inspectors).not.toBe(registry.inspectors);
+    expect(viewsCopy.map((v) => v.id)).toEqual(['summary']);
+    expect(Object.isFrozen(registry.nodes)).toBe(true);
+  });
 });

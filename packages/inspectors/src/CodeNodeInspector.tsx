@@ -1,18 +1,56 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { clearPluginSwitch, getPluginSwitchValue, setPluginSwitch } from '@prometheon/contracts';
 import type {
   AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, DataFieldDef, FlowGraph,
-  FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PluginId, PortId, Value,
+  FlowId, FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PluginId, PortId, Value,
 } from '@prometheon/contracts';
 import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Icon, Panel, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
 import { dataFieldErrors } from './dataFieldWords';
 
 export interface CodeNodeInspectorProps extends InspectorPanelProps {
+  readonly flowId?: FlowId | undefined;
   readonly onTestRunCodeNode?: ((req: CodeNodeTestRunRequest) => Promise<CodeNodeTestRunResponse>) | undefined;
   readonly onMarkCodeNodeReviewed?: (() => Promise<void> | void) | undefined;
   readonly workspaceRoot?: string | undefined;
+}
+
+type CodeNodeTestRunErrorCode = 'missing_context' | 'http_error' | 'invalid_payload';
+
+class CodeNodeTestRunError extends Error {
+  readonly code: CodeNodeTestRunErrorCode;
+  readonly status: number | null;
+
+  constructor(code: CodeNodeTestRunErrorCode, message: string, status: number | null = null) {
+    super(message);
+    this.name = 'CodeNodeTestRunError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+async function readHttpErrorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const raw = (await res.text()).trim();
+    if (raw.length === 0) return fallback;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isRecord(parsed)) {
+        if (typeof parsed['detail'] === 'string' && parsed['detail'].trim().length > 0) return parsed['detail'];
+        if (typeof parsed['message'] === 'string' && parsed['message'].trim().length > 0) return parsed['message'];
+      }
+    } catch {
+      return raw;
+    }
+    return raw;
+  } catch {
+    return fallback;
+  }
 }
 
 type CodeKindPayload = Extract<FlowNode['kind'], { Code: unknown }>['Code'];
@@ -68,7 +106,7 @@ function resolveWorkspaceRoot(explicit: string | undefined, graph: FlowGraph | u
 }
 
 function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
-  if (!isRecord(raw)) throw new Error('Invalid test-run response payload.');
+  if (!isRecord(raw)) throw new CodeNodeTestRunError('invalid_payload', 'Invalid test-run response payload.');
   return {
     ok: raw.ok === true,
     exit_code: typeof raw.exit_code === 'number' ? raw.exit_code : null,
@@ -84,7 +122,7 @@ function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
 
 export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const {
-    node, apiBaseUrl, onClose, onUpdateNode, graph, onTestRunCodeNode,
+    node, apiBaseUrl, onClose, onUpdateNode, graph, flowId, onTestRunCodeNode,
     onMarkCodeNodeReviewed, workspaceRoot, pluginSwitches = [],
   } = props;
   const { t } = useI18n();
@@ -96,6 +134,19 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<{ readonly stdinJson: string; readonly response: CodeNodeTestRunResponse } | null>(null);
+  const runAbortRef = useRef<{ readonly nodeId: string; readonly controller: AbortController } | null>(null);
+
+  useEffect(() => {
+    const activeNodeId = node.id;
+    return (): void => {
+      if (runAbortRef.current?.nodeId === activeNodeId) {
+        runAbortRef.current.controller.abort();
+        runAbortRef.current = null;
+      }
+    };
+  }, [node.id]);
+
+  const resolvedFlowId = (flowId ?? graph?.id ?? '').trim();
 
   const code: CodeKindPayload | null = 'Code' in node.kind ? node.kind.Code : null;
   const highlightedLines = useMemo(() => (code !== null ? tokenizeCode(code.script, code.language) : []), [code]);
@@ -150,6 +201,10 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const handleTestRun = async (): Promise<void> => {
     const parsedStdin = parseSampleStdin(stdinDraft);
     if (!parsedStdin.ok) { setStdinError(parsedStdin.error); return; }
+    runAbortRef.current?.controller.abort();
+    const controller = new AbortController();
+    const requestToken = { nodeId: node.id, controller };
+    runAbortRef.current = requestToken;
     setStdinError(null); setRunError(null); setIsRunning(true);
     try {
       const req: CodeNodeTestRunRequest = {
@@ -157,15 +212,37 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
         output_kind: code.output_kind, writes_code: writesCode, timeout_secs: timeoutSecs, env_names: [...envNames], inputs: parsedStdin.inputs,
       };
       let response: CodeNodeTestRunResponse;
-      if (onTestRunCodeNode !== undefined) { response = await onTestRunCodeNode(req); } else {
+      if (onTestRunCodeNode !== undefined) {
+        response = await onTestRunCodeNode(req);
+      } else {
         const base = apiBaseUrl.replace(/\/+$/, '');
-        if (base.length === 0) throw new Error(t('codeInspector.noHandler'));
-        const res = await fetch(`${base}/api/code-nodes/test-run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) });
-        if (!res.ok) throw new Error(t('codeInspector.runFailedStatus', { status: res.status }));
+        if (base.length === 0 || resolvedFlowId.length === 0) {
+          throw new CodeNodeTestRunError('missing_context', t('codeInspector.noHandler'));
+        }
+        const url = `${base}/api/flows/${encodeURIComponent(resolvedFlowId)}/nodes/${encodeURIComponent(node.id)}/test-run`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const fallback = t('codeInspector.runFailedStatus', { status: res.status });
+          throw new CodeNodeTestRunError('http_error', await readHttpErrorDetail(res, fallback), res.status);
+        }
         response = parseApiTestRunResponse(await res.json());
       }
+      if (controller.signal.aborted || runAbortRef.current !== requestToken) return;
       setLastRun({ stdinJson: parsedStdin.formatted, response });
-    } catch (err) { setRunError(err instanceof Error ? err.message : t('codeInspector.runFailed')); } finally { setIsRunning(false); }
+    } catch (err: unknown) {
+      if (controller.signal.aborted || runAbortRef.current !== requestToken || isAbortError(err)) return;
+      setRunError(err instanceof Error ? err.message : t('codeInspector.runFailed'));
+    } finally {
+      if (runAbortRef.current === requestToken) {
+        runAbortRef.current = null;
+        setIsRunning(false);
+      }
+    }
   };
 
   return (

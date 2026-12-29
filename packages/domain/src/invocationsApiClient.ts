@@ -1,10 +1,22 @@
 import type {
-  AdapterErrorClass, AgentToolName, Blake3Hash, InvocationMove, InvocationRecord, StuckDetails, ToolCallRecord,
+  AdapterErrorClass,
+  AgentToolName,
+  Blake3Hash,
+  InvocationMove,
+  InvocationRecord,
+  RunId,
+  SessionId,
+  StuckDetails,
+  ToolCallRecord,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNumber, expectRecord, expectString, fetchJson, normalizeBaseUrl,
 } from './wireHelpers';
 import { parseReportedTokens } from './usageApiClient';
+
+export interface InvocationRequestOptions {
+  readonly signal?: AbortSignal | undefined;
+}
 
 /** Reads what an invocation did through the tool service, and where a full tool result lives. */
 export interface InvocationsApiClient {
@@ -14,6 +26,16 @@ export interface InvocationsApiClient {
   readonly listProjectInvocations?: ((
     projectId: string,
     opts?: { readonly agentId?: string | null; readonly limit?: number },
+  ) => Promise<readonly InvocationRecord[]>) | undefined;
+  /** `GET /api/sessions/{id}/invocations`: historical invocations recorded across a session. */
+  readonly listSessionInvocations?: ((
+    sessionId: SessionId,
+    opts?: InvocationRequestOptions,
+  ) => Promise<readonly InvocationRecord[]>) | undefined;
+  /** `GET /api/runs/{id}/invocations`: historical invocations recorded for a single flow run. */
+  readonly listRunInvocations?: ((
+    runId: RunId,
+    opts?: InvocationRequestOptions,
   ) => Promise<readonly InvocationRecord[]>) | undefined;
   readonly listToolCalls: (invocationId: string) => Promise<readonly ToolCallRecord[]>;
   /** The CAS route that serves the full bytes of a result kept outside its row. */
@@ -151,6 +173,16 @@ export function parseInvocationRecord(value: unknown, field = 'invocation'): Inv
   };
 }
 
+function parseInvocationRecords(raw: unknown): InvocationRecord[] {
+  return expectArray(raw, 'invocations').map((item, i) =>
+    parseInvocationRecord(item, `invocations[${String(i)}]`),
+  );
+}
+
+function getInit(opts?: InvocationRequestOptions): RequestInit {
+  return opts?.signal !== undefined ? { method: 'GET', signal: opts.signal } : { method: 'GET' };
+}
+
 export function createInvocationsApiClient(baseUrl: string): InvocationsApiClient {
   const base = normalizeBaseUrl(baseUrl);
   return {
@@ -167,9 +199,19 @@ export function createInvocationsApiClient(baseUrl: string): InvocationsApiClien
       return fetchJson(
         `${base}/api/projects/${encodeURIComponent(projectId)}/invocations${q.length > 0 ? `?${q}` : ''}`,
         { method: 'GET' },
-        (raw) => expectArray(raw, 'invocations').map((item, i) => parseInvocationRecord(item, `invocations[${String(i)}]`)),
+        parseInvocationRecords,
       );
     },
+    listSessionInvocations: (sessionId, opts) => fetchJson(
+      `${base}/api/sessions/${encodeURIComponent(sessionId)}/invocations`,
+      getInit(opts),
+      parseInvocationRecords,
+    ),
+    listRunInvocations: (runId, opts) => fetchJson(
+      `${base}/api/runs/${encodeURIComponent(runId)}/invocations`,
+      getInit(opts),
+      parseInvocationRecords,
+    ),
     listToolCalls: (invocationId) => fetchJson(
       `${base}/api/invocations/${encodeURIComponent(invocationId)}/tool-calls`,
       { method: 'GET' },

@@ -266,4 +266,96 @@ describe('@prometheon/inspectors CodeNodeInspector (1440x900 baseline)', () => {
     expect(screen.queryByTestId('data-fields-editor')).toBeNull();
     expect('Code' in latest.kind && latest.kind.Code.data_fields).toBeUndefined();
   });
+
+  it('calls POST /api/flows/{id}/nodes/{node_id}/test-run (never /api/code-nodes/test-run), aborts on unmount, and fails cleanly without flowId', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          exit_code: 0,
+          timed_out: false,
+          duration_ms: 19,
+          parsed_output: { Json: { passed: true } },
+          brief: 'ok',
+          stdout: '{"passed":true}\n',
+          stderr: '',
+          error: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const node = makeCodeNode();
+    // 1. Without onTestRunCodeNode and without flowId/graph.id: fails explicitly and NEVER calls fetch.
+    const { rerender, unmount } = render(
+      <CodeNodeInspector
+        node={node}
+        runtime={undefined}
+        logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('code-node-test-run-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('code-node-test-run-error').textContent).toContain('No test-run handler or daemon URL configured.');
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. With flowId supplied: calls the real daemon route `/api/flows/{id}/nodes/{node_id}/test-run` with AbortSignal.
+    rerender(
+      <CodeNodeInspector
+        node={node}
+        flowId="flw_real_1"
+        runtime={undefined}
+        logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310/"
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('code-node-test-run-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('code-node-test-result-parsed').textContent).toContain('"passed": true');
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchSpy.mock.calls[0] ?? [];
+    expect(calledUrl).toBe('http://127.0.0.1:4310/api/flows/flw_real_1/nodes/code_1/test-run');
+    expect(typeof calledUrl === 'string' && !calledUrl.includes('/api/code-nodes/test-run')).toBe(true);
+    expect(calledInit?.method).toBe('POST');
+    expect(calledInit?.signal).toBeInstanceOf(AbortSignal);
+
+    // 2b. Resolves flowId from `graph.id` (how LazyInspectorHost supplies it) and surfaces HTTP error details.
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'Code node execution refused' }), { status: 422 }),
+    );
+    rerender(
+      <CodeNodeInspector
+        node={node}
+        graph={{ id: 'flw_from_graph', name: 'G', description: '', nodes: [node], edges: [] }}
+        runtime={undefined}
+        logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('code-node-test-run-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('code-node-test-run-error').textContent).toContain('Code node execution refused');
+    });
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe(
+      'http://127.0.0.1:4310/api/flows/flw_from_graph/nodes/code_1/test-run',
+    );
+
+    // 3. Unmounting while a test-run fetch is in flight aborts its AbortSignal cleanly.
+    let capturedSignal: AbortSignal | null | undefined;
+    fetchSpy.mockImplementationOnce((_input, init) => {
+      capturedSignal = init?.signal;
+      return new Promise<Response>(() => {});
+    });
+    fireEvent.click(screen.getByTestId('code-node-test-run-button'));
+    await waitFor(() => { expect(capturedSignal).toBeInstanceOf(AbortSignal); });
+    expect(capturedSignal?.aborted).toBe(false);
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });
