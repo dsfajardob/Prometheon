@@ -86,8 +86,16 @@ describe('the one view reader (D-094)', () => {
     { kind: 'diff', before: 'a', after: 'b', path: 'p', unified: '@@ -1 +1 @@', changed_lines_only: false },
     { kind: 'trace', empty_text: 'none', steps: [{ label: 's', detail: null, at_utc_ms: 5, badges: [badge], entries: [kv], actions: [call] }] },
     {
-      kind: 'graph', focus: 'a', layout: 'radial', summary: '1 note', empty_text: null, edges: [{ from: 'a', to: 'a', label: null, emphasis: true }],
-      nodes: [{ id: 'a', label: 'A', subtitle: 'a.md', group: 0, badge, tone: 'neutral', open: call }],
+      kind: 'graph', focus: 'a', layout: 'clustered', summary: '1 note', empty_text: null,
+      edges: [{ from: 'a', to: 'a', label: null, emphasis: true, kind: 'cycle', confidence: 'extracted', weight: 1.5 }],
+      nodes: [{ id: 'a', label: 'A', subtitle: 'a.md', group: 0, badge, tone: 'neutral', open: call, weight: 0.85, metrics: 'PR 0.14 · C=8', group_label: 'Core' }],
+    },
+    {
+      kind: 'chart', chart_type: 'scatter', title: 'Quality vs Cost', subtitle: 'Pareto frontier', x_label: 'Tokens', y_label: 'Pass rate', x_scale: 'log', empty_text: 'No runs',
+      series: [{
+        id: 's1', label: 'Frontier', tone: 'success', frontier: true,
+        points: [{ id: 'p1', label: 'V1', x: 1200, y: 0.94, size: 1.2, group: 'g1', badge: 'Pareto', tone: 'success', detail: 'Best balance', open: call }],
+      }],
     },
     {
       kind: 'form', values: { title: 'Hi' }, description: 'd', secondary: [call], submit: { action: 'save', label: 'Save', arguments: { id: '1' }, confirm: null },
@@ -105,6 +113,7 @@ describe('the one view reader (D-094)', () => {
     },
     {
       kind: 'matrix', corner_label: 'Case', empty_cell_text: 'Not run', empty_text: null,
+      filters: [{ id: 'failed', label: 'Failed', row_ids: ['c1'] }],
       columns: [{ id: 'v1', label: 'V1', description: null, badges: [badge], actions: [call] }],
       rows: [{ id: 'c1', label: 'Case 1', description: 'd', notes: [{ title: 'Note', text: 't', tone: 'warning', entries: [kv] }], actions: [] }],
       cells: [{
@@ -112,6 +121,9 @@ describe('the one view reader (D-094)', () => {
         scores: [{ label: 'Judge', value: 4, out_of: 5, text: 'won', tone: 'success', reason: 'r' }],
         metrics: [{ label: 'Cost', value: 0.1, format: 'usd', missing_reason: null }, { label: 'Time', value: null, format: 'duration_ms', missing_reason: 'not run' }],
         toggles: [{ label: 'Pick', pressed: true, action: call }],
+        heat: 0.75,
+        meter: { value: 4, max: 5, label: '4 / 5', tone: 'success' },
+        delta: { label: '+12%', tone: 'success' },
       }],
     },
     { kind: 'runs', group: 'g', empty_text: null },
@@ -135,6 +147,11 @@ describe('the one view reader (D-094)', () => {
     expect(parsePluginViewData(JSON.parse(JSON.stringify(stack)))).toEqual(stack);
     // The first seven kinds still read without any of the parts added since.
     expect(parsePluginViewData({ kind: 'text', text: 'x' })).toEqual({ kind: 'text', text: 'x', title: null, tone: null, mono: null });
+    expect(parsePluginViewData({ kind: 'graph', nodes: [{ id: 'a', label: 'A' }], edges: [{ from: 'a', to: 'a' }] })).toEqual({
+      kind: 'graph', focus: null, layout: null, summary: null, empty_text: null,
+      nodes: [{ id: 'a', label: 'A', subtitle: null, group: null, badge: null, tone: null, open: null, weight: null, metrics: null, group_label: null }],
+      edges: [{ from: 'a', to: 'a', label: null, emphasis: null, kind: null, confidence: null, weight: null }],
+    });
   });
 
   it('refuses a view over a cap, so none of it is drawn', () => {
@@ -157,17 +174,43 @@ describe('the one view reader (D-094)', () => {
     expect(unreadable(() => parsePluginViewData(form([list], { l: Array.from({ length: 101 }, () => ({ x: true })) })))).toBe('too_many_items');
     for (const bad of ['(?=a)a', '(?<!a)b', '(a)\\1', '(?<n>a)\\k<n>', 'a'.repeat(201), '[a-', '(']) expect(unreadable(() => parsePluginViewData(text(bad)))).toBe('bad_pattern');
     expect(unreadable(() => parsePluginViewData(text('[(?=]\\d+')))).toBe('read');
+    // Chart caps: at most 16 series and 1,000 total points.
+    const chartSeries = (count: number, ptsPer: number): unknown => ({
+      kind: 'chart', chart_type: 'scatter',
+      series: Array.from({ length: count }, (_, i) => ({
+        id: `s${String(i)}`, label: `S${String(i)}`,
+        points: Array.from({ length: ptsPer }, (__, j) => ({ label: `P${String(j)}`, x: j, y: j })),
+      })),
+    });
+    expect(unreadable(() => parsePluginViewData(chartSeries(16, 1)))).toBe('read');
+    expect(unreadable(() => parsePluginViewData(chartSeries(17, 1)))).toBe('too_many_items');
+    expect(unreadable(() => parsePluginViewData(chartSeries(10, 100)))).toBe('read');
+    expect(unreadable(() => parsePluginViewData(chartSeries(10, 101)))).toBe('too_many_items');
   });
 
   it('refuses a shape it cannot read', () => {
     const cellsOf = (cells: unknown[]): unknown => ({ kind: 'matrix', rows: [{ id: 'r', label: 'r' }], columns: [{ id: 'c', label: 'c' }], cells });
     for (const raw of [
+      { kind: 'unknown_kind' },
       { kind: 'chart' },
+      { kind: 'chart', chart_type: 'pie', series: [] },
+      { kind: 'chart', chart_type: 'scatter', x_scale: 'sqrt', series: [] },
+      { kind: 'chart', chart_type: 'scatter', series: [{ id: 's', label: 'S', points: [] }, { id: 's', label: 'S2', points: [] }] },
+      { kind: 'chart', chart_type: 'scatter', series: [{ id: 's', label: 'S', points: [{ label: 'p', x: 1, y: 2, size: -1 }] }] },
+      { kind: 'graph', layout: 'circular', nodes: [], edges: [] },
+      { kind: 'graph', nodes: [{ id: 'a', label: 'A', weight: -0.1 }], edges: [] },
+      { kind: 'graph', nodes: [{ id: 'a', label: 'A' }], edges: [{ from: 'a', to: 'a', confidence: 'guessed' }] },
+      { kind: 'graph', nodes: [{ id: 'a', label: 'A' }], edges: [{ from: 'a', to: 'a', weight: -1 }] },
       { kind: 'text', text: 1 },
       { kind: 'table', columns: ['a'], rows: [], filter: { column: 1 } },
       { kind: 'text', text: 'x', tone: 'red' },
       cellsOf([{ row: 'r', column: 'x' }]),
       cellsOf([{ row: 'r', column: 'c' }, { row: 'r', column: 'c' }]),
+      cellsOf([{ row: 'r', column: 'c', heat: 1.5 }]),
+      cellsOf([{ row: 'r', column: 'c', heat: -0.1 }]),
+      cellsOf([{ row: 'r', column: 'c', meter: { value: -1 } }]),
+      cellsOf([{ row: 'r', column: 'c', meter: { value: 1, max: 0 } }]),
+      { kind: 'matrix', rows: [{ id: 'r', label: 'r' }], columns: [{ id: 'c', label: 'c' }], cells: [], filters: [{ id: 'f', label: 'F', row_ids: [] }, { id: 'f', label: 'F2', row_ids: [] }] },
       { kind: 'form', submit: { action: 'a' }, fields: [field('a', { type: 'boolean' }), field('a', { type: 'boolean' })] },
       { kind: 'form', submit: { action: 'a' }, fields: [field('a b', { type: 'boolean' })] },
       { kind: 'form', submit: { action: 'a' }, fields: [field('l', { type: 'list', fields: [field('m', { type: 'list', fields: [] })] })] },

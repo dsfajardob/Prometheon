@@ -12,15 +12,21 @@ import type {
   PluginActionCall,
   PluginActionScope,
   PluginBadge,
+  PluginChartPoint,
+  PluginChartScale,
+  PluginChartSeries,
+  PluginChartType,
   PluginConfirm,
   PluginFormField,
   PluginFormFieldKind,
   PluginFormOption,
+  PluginGraphEdgeConfidence,
   PluginHostRefusal,
   PluginId,
   PluginKeyValue,
   PluginListEntry,
   PluginMatrixCell,
+  PluginMatrixFilter,
   PluginMetric,
   PluginProposalId,
   PluginProposalStatus,
@@ -326,6 +332,10 @@ export const PLUGIN_FORM_MAX_FIELDS: number = 64;
 export const PLUGIN_FORM_MAX_LIST_ITEMS: number = 100;
 /** The most cells (rows × columns) of one matrix. */
 export const PLUGIN_MATRIX_MAX_CELLS: number = 2_000;
+/** The most series of one chart. */
+export const PLUGIN_CHART_MAX_SERIES: number = 16;
+/** The most total data points across all series of one chart. */
+export const PLUGIN_CHART_MAX_POINTS: number = 1_000;
 /** The most bytes of the arguments one action call sends, a form's values included. */
 export const PLUGIN_ACTION_ARGUMENTS_MAX_BYTES: number = 256 * 1024;
 /** The most characters of a text field's `pattern`. */
@@ -392,6 +402,9 @@ function json(v: unknown, at: string, depth = 0): Value {
 const value: Reader<Value> = (v, at) => (v === undefined ? fail('shape', at) : v);
 const str: Reader<string> = (v, at) => (typeof v === 'string' ? v : fail('shape', at));
 const num: Reader<number> = (v, at) => (typeof v === 'number' ? v : fail('shape', at));
+const nonNegNum: Reader<number> = (v, at) => (typeof v === 'number' && v >= 0 ? v : fail('shape', at));
+const posNum: Reader<number> = (v, at) => (typeof v === 'number' && v > 0 ? v : fail('shape', at));
+const unitNum: Reader<number> = (v, at) => (typeof v === 'number' && v >= 0 && v <= 1 ? v : fail('shape', at));
 const count: Reader<number> = (v, at) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : fail('shape', at));
 const flag: Reader<boolean> = (v, at) => (v == null ? false : typeof v === 'boolean' ? v : fail('shape', at));
 const optFlag: Reader<boolean | null> = (v, at) => (v == null ? null : flag(v, at));
@@ -412,6 +425,10 @@ function fields(v: Value | undefined, at: string): <T>(key: string, read: Reader
 const TONES: readonly PluginTone[] = ['neutral', 'info', 'success', 'warning', 'danger'];
 const FORMATS: readonly PluginValueFormat[] = ['text', 'mono', 'number', 'percent', 'duration_ms', 'tokens', 'usd', 'date_time'];
 const STATUSES: readonly PluginProposalStatus[] = ['pending', 'accepted', 'accepted_after_edit', 'refused', 'undone'];
+const GRAPH_LAYOUTS: readonly ('auto' | 'radial' | 'layered' | 'clustered')[] = ['auto', 'radial', 'layered', 'clustered'];
+const EDGE_CONFIDENCES: readonly PluginGraphEdgeConfidence[] = ['extracted', 'inferred', 'ambiguous'];
+const CHART_TYPES: readonly PluginChartType[] = ['scatter', 'grouped_bar', 'stacked_bar', 'sparkline'];
+const CHART_SCALES: readonly PluginChartScale[] = ['linear', 'log'];
 const tone = maybe(oneOf(TONES));
 const format = maybe(oneOf(FORMATS));
 const args: Reader<{ [key: string]: Value }> = (v, at) => ({ ...(isObj(v) ? v : fail('shape', at)) });
@@ -566,15 +583,78 @@ function matrix(f: <T>(key: string, read: Reader<T>) => T, at: string): Extract<
       badges: g('badges', many(badge)), metrics: g('metrics', many(metric)), text: g('text', optStr),
       toggles: g('toggles', many((t, b) => { const h = fields(t, b); return { label: h('label', str), pressed: h('pressed', flag), action: h('action', call) }; })),
       actions: g('actions', many(call)),
+      heat: g('heat', maybe(unitNum)),
+      meter: g('meter', maybe((m, b) => {
+        const h = fields(m, b);
+        return { value: h('value', nonNegNum), max: h('max', maybe(posNum)), label: h('label', optStr), tone: h('tone', tone) };
+      })),
+      delta: g('delta', maybe((d, b) => {
+        const h = fields(d, b);
+        return { label: h('label', str), tone: h('tone', tone) };
+      })),
     };
     const place = JSON.stringify([cell.row, cell.column]);
     if (!rowIds.has(cell.row) || !columnIds.has(cell.column) || taken.has(place)) fail('shape', a);
     taken.add(place);
     return cell;
   }));
+  const filters = f('filters', maybe(arr<PluginMatrixFilter>((fl, a) => {
+    const g = fields(fl, a);
+    return { id: g('id', str), label: g('label', str), row_ids: g('row_ids', arr(str)) };
+  })));
+  if (filters !== null && new Set(filters.map((fl) => fl.id)).size !== filters.length) fail('shape', `${at}.filters`);
   return {
     kind: 'matrix', columns, rows, cells, corner_label: f('corner_label', optStr),
-    empty_cell_text: f('empty_cell_text', optStr), empty_text: f('empty_text', optStr),
+    empty_cell_text: f('empty_cell_text', optStr), empty_text: f('empty_text', optStr), filters,
+  };
+}
+
+/** A chart's series and points: unique series ids, bounded series and total points. */
+function chart(f: <T>(key: string, read: Reader<T>) => T): Extract<PluginViewData, { kind: 'chart' }> {
+  const chartType = f('chart_type', oneOf(CHART_TYPES));
+  let totalPoints = 0;
+  const seriesIds = new Set<string>();
+  const series = f('series', arr<PluginChartSeries>((s, a) => {
+    if (seriesIds.size >= PLUGIN_CHART_MAX_SERIES) fail('too_many_items', a);
+    const g = fields(s, a);
+    const id = g('id', str);
+    if (seriesIds.has(id)) fail('shape', `${a}.id`);
+    seriesIds.add(id);
+    const points = g('points', arr<PluginChartPoint>((p, b) => {
+      totalPoints += 1;
+      if (totalPoints > PLUGIN_CHART_MAX_POINTS) fail('too_many_items', b);
+      const h = fields(p, b);
+      return {
+        id: h('id', optStr),
+        label: h('label', str),
+        x: h('x', num),
+        y: h('y', num),
+        size: h('size', maybe(nonNegNum)),
+        group: h('group', optStr),
+        badge: h('badge', optStr),
+        tone: h('tone', tone),
+        detail: h('detail', optStr),
+        open: h('open', maybe(call)),
+      };
+    }));
+    return {
+      id,
+      label: g('label', str),
+      tone: g('tone', tone),
+      frontier: g('frontier', flag),
+      points,
+    };
+  }));
+  return {
+    kind: 'chart',
+    chart_type: chartType,
+    series,
+    title: f('title', optStr),
+    subtitle: f('subtitle', optStr),
+    x_label: f('x_label', optStr),
+    y_label: f('y_label', optStr),
+    x_scale: f('x_scale', maybe(oneOf(CHART_SCALES))),
+    empty_text: f('empty_text', optStr),
   };
 }
 
@@ -637,18 +717,23 @@ function view(depth: number): Reader<PluginViewData> {
         };
       case 'graph':
         return {
-          kind: 'graph', focus: f('focus', optStr), layout: f('layout', maybe(oneOf(['auto', 'radial', 'layered'] as const))),
+          kind: 'graph', focus: f('focus', optStr), layout: f('layout', maybe(oneOf(GRAPH_LAYOUTS))),
           summary: f('summary', optStr), empty_text: emptyText(),
           nodes: f('nodes', arr((x, a) => {
             const g = fields(x, a);
             return {
               id: g('id', str), label: g('label', str), subtitle: g('subtitle', optStr), group: g('group', maybe(count)),
               badge: g('badge', maybe(badge)), tone: g('tone', tone), open: g('open', maybe(call)),
+              weight: g('weight', maybe(nonNegNum)), metrics: g('metrics', optStr), group_label: g('group_label', optStr),
             };
           })),
           edges: f('edges', arr((x, a) => {
             const g = fields(x, a);
-            return { from: g('from', str), to: g('to', str), label: g('label', optStr), emphasis: g('emphasis', optFlag) };
+            return {
+              from: g('from', str), to: g('to', str), label: g('label', optStr), emphasis: g('emphasis', optFlag),
+              kind: g('kind', optStr), confidence: g('confidence', maybe(oneOf(EDGE_CONFIDENCES))),
+              weight: g('weight', maybe(nonNegNum)),
+            };
           })),
         };
       case 'form': {
@@ -668,6 +753,8 @@ function view(depth: number): Reader<PluginViewData> {
       }
       case 'matrix':
         return matrix(f, at);
+      case 'chart':
+        return chart(f);
       case 'stack':
         if (depth >= PLUGIN_VIEW_MAX_DEPTH) fail('too_deep', at);
         return {

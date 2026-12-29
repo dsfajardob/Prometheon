@@ -31,6 +31,10 @@ pub const PLUGIN_FORM_MAX_FIELDS: usize = 64;
 pub const PLUGIN_FORM_MAX_LIST_ITEMS: u32 = 100;
 /// The most cells (rows × columns) of one matrix.
 pub const PLUGIN_MATRIX_MAX_CELLS: usize = 2_000;
+/// The most series of one chart.
+pub const PLUGIN_CHART_MAX_SERIES: usize = 16;
+/// The most total data points across all series of one chart.
+pub const PLUGIN_CHART_MAX_POINTS: usize = 1_000;
 /// The most bytes of the arguments one action call sends, the form's values included.
 pub const PLUGIN_ACTION_ARGUMENTS_MAX_BYTES: usize = 256 * 1024;
 /// The most characters of a text field's `pattern`.
@@ -405,6 +409,36 @@ pub struct PluginMatrixToggle {
     pub action: PluginActionCall,
 }
 
+/// Inline progress/ratio meter rendered inside a matrix cell.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginMatrixMeter {
+    #[specta(type = specta_typescript::Number)]
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginTone>,
+}
+
+/// Compact delta chip rendered inside a matrix cell (e.g. `+12%`, `-140 ms`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginMatrixDelta {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginTone>,
+}
+
+/// Pure-data quick-filter pill declared by a plugin for a matrix view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginMatrixFilter {
+    pub id: String,
+    pub label: String,
+    pub row_ids: Vec<String>,
+}
+
 /// What stands where one row meets one column. A pair without a cell is drawn as the matrix's
 /// `empty_cell_text`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -433,6 +467,79 @@ pub struct PluginMatrixCell {
     pub toggles: Vec<PluginMatrixToggle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<PluginActionCall>,
+    /// Score or intensity tint (`0.0..=1.0`) rendered as subtle OKLCH cell tinting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub heat: Option<f64>,
+    /// Optional inline progress meter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter: Option<PluginMatrixMeter>,
+    /// Optional compact delta chip (relative to a baseline or previous run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<PluginMatrixDelta>,
+}
+
+// ── Charts ──────────────────────────────────────────────────────────────────────────────
+
+/// Visual chart family drawn by the host from plain data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginChartType {
+    Scatter,
+    GroupedBar,
+    StackedBar,
+    Sparkline,
+}
+
+/// Horizontal axis scale for numeric charts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginChartScale {
+    #[default]
+    Linear,
+    Log,
+}
+
+/// One data point or bar segment of a chart series.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginChartPoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub label: String,
+    #[specta(type = specta_typescript::Number)]
+    pub x: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub y: f64,
+    /// Optional relative size weight (`>= 0`, finite) for scatter point sizing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub size: Option<f64>,
+    /// Optional categorical grouping key (e.g. shared bar category across series).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginTone>,
+    /// Secondary detail line shown in the point's tooltip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What a click on the point or bar does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<PluginActionCall>,
+}
+
+/// One named series of a chart view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginChartSeries {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginTone>,
+    /// For scatter charts: draw a stepped frontier polyline across this series' points.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frontier: bool,
+    pub points: Vec<PluginChartPoint>,
 }
 
 // ── Table, graph and stack parts ────────────────────────────────────────────────────────
@@ -503,8 +610,19 @@ pub enum PluginGraphLayout {
     Auto,
     /// Rings around the `focus` node, one ring per `group`.
     Radial,
-    /// Top to bottom along the edges.
+    /// Topological layers along the edges.
     Layered,
+    /// Grouped community clusters with soft cluster hulls.
+    Clustered,
+}
+
+/// Confidence tier of a graph edge, styled generically via stroke opacity and dash pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginGraphEdgeConfidence {
+    Extracted,
+    Inferred,
+    Ambiguous,
 }
 
 /// The place a surface is drawn in, by the ids that place has: a session view has a session
@@ -609,5 +727,52 @@ mod tests {
         );
         let scope = json!({ "session_id": "ses_1", "turn_id": "trn_1" });
         assert_eq!(round_trip::<PluginActionScope>(&scope), Some(scope));
+    }
+
+    #[test]
+    fn additive_matrix_chart_and_graph_parts_round_trip() {
+        let rich_cell = json!({
+            "row": "c_1", "column": "v_1",
+            "heat": 0.85,
+            "meter": { "value": 4.0, "max": 5.0, "label": "4 / 5", "tone": "success" },
+            "delta": { "label": "+12%", "tone": "success" }
+        });
+        assert_eq!(round_trip::<PluginMatrixCell>(&rich_cell), Some(rich_cell));
+        let filter =
+            json!({ "id": "regressed", "label": "Regressions", "row_ids": ["c_1", "c_3"] });
+        assert_eq!(round_trip::<PluginMatrixFilter>(&filter), Some(filter));
+
+        let series = json!({
+            "id": "pareto", "label": "Frontier", "tone": "success", "frontier": true,
+            "points": [{
+                "id": "p1", "label": "Variant A", "x": 1200.0, "y": 0.92,
+                "size": 1.5, "group": "accuracy", "badge": "Pareto", "tone": "success",
+                "detail": "1,200 tokens · 92% pass",
+                "open": { "action": "inspect_variant", "arguments": { "id": "v1" } }
+            }]
+        });
+        assert_eq!(round_trip::<PluginChartSeries>(&series), Some(series));
+        assert_eq!(
+            round_trip::<PluginGraphLayout>(&json!("clustered")),
+            Some(json!("clustered"))
+        );
+        for confidence in ["extracted", "inferred", "ambiguous"] {
+            assert_eq!(
+                round_trip::<PluginGraphEdgeConfidence>(&json!(confidence)),
+                Some(json!(confidence))
+            );
+        }
+        for chart_type in ["scatter", "grouped_bar", "stacked_bar", "sparkline"] {
+            assert_eq!(
+                round_trip::<PluginChartType>(&json!(chart_type)),
+                Some(json!(chart_type))
+            );
+        }
+        for scale in ["linear", "log"] {
+            assert_eq!(
+                round_trip::<PluginChartScale>(&json!(scale)),
+                Some(json!(scale))
+            );
+        }
     }
 }

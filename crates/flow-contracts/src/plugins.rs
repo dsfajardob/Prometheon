@@ -29,8 +29,9 @@ use crate::{
     },
     plugin_views::{
         PluginActionCall, PluginActionPresentation, PluginActionScope, PluginBadge,
-        PluginFormField, PluginFormSubmit, PluginGraphLayout, PluginKeyValueFormat,
-        PluginMatrixCell, PluginMatrixColumn, PluginMatrixRow, PluginTableColumn,
+        PluginChartScale, PluginChartSeries, PluginChartType, PluginFormField, PluginFormSubmit,
+        PluginGraphEdgeConfidence, PluginGraphLayout, PluginKeyValueFormat, PluginMatrixCell,
+        PluginMatrixColumn, PluginMatrixFilter, PluginMatrixRow, PluginTableColumn,
         PluginTableFilter, PluginTableRow, PluginTone, PluginViewSection,
     },
 };
@@ -236,6 +237,8 @@ pub enum PluginViewKind {
     Runs,
     /// The plugin's definition proposals, drawn by the host from its own records.
     Proposals,
+    /// Responsive SVG chart (scatter, grouped/stacked bars, sparkline).
+    Chart,
 }
 
 /// A screen the host draws from data the plugin writes as JSON in its data folder. No plugin
@@ -309,8 +312,7 @@ pub struct PluginGraphNode {
     /// A second line (a path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
-    /// Which ring or tier the node is in, from 0 at the focus outwards; it sets the node's
-    /// style and, in a radial layout, its ring.
+    /// Which ring, tier or community cluster the node belongs to, from 0 outwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,9 +322,19 @@ pub struct PluginGraphNode {
     /// What a click on the node does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<PluginActionCall>,
+    /// Relative importance/hub weight (`>= 0.0`, finite) used for visual node sizing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub weight: Option<f64>,
+    /// Short secondary metric pill (e.g. `PR 0.14 · C=8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<String>,
+    /// Optional human-readable name for this node's `group` (used in cluster hulls and legend chips).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_label: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PluginGraphEdge {
     pub from: String,
     pub to: String,
@@ -331,6 +343,16 @@ pub struct PluginGraphEdge {
     /// Drawn stronger than the others (it touches the focus).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emphasis: Option<bool>,
+    /// Semantic edge style hint (e.g. `imports`, `calls`, `documents`, `cycle`, `bridge`, `parent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Confidence tier (`extracted`, `inferred`, `ambiguous`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<PluginGraphEdgeConfidence>,
+    /// Relative edge weight (`>= 0.0`, finite) for stroke thickness scaling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub weight: Option<f64>,
 }
 
 /// Typed data a surface's file holds, or an action answers with, drawn by the host. Every
@@ -432,6 +454,26 @@ pub enum PluginViewData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         empty_cell_text: Option<String>,
         /// What to say when there are no rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
+        /// Optional pure-data quick-filter pills rendered above the matrix.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filters: Option<Vec<PluginMatrixFilter>>,
+    },
+    /// Responsive SVG chart drawn by the host from plain data.
+    Chart {
+        chart_type: PluginChartType,
+        series: Vec<PluginChartSeries>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x_scale: Option<PluginChartScale>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         empty_text: Option<String>,
     },
@@ -1235,11 +1277,20 @@ mod tests {
                     "badges": [{ "label": "Undone", "tone": "warning" }],
                     "entries": [{ "label": "Agent", "value": "writer" }],
                     "actions": [{ "action": "undo" }] }], "empty_text": "No writes." }),
-            json!({ "kind": "graph", "focus": "n", "layout": "radial", "summary": "1 note",
+            json!({ "kind": "graph", "focus": "n", "layout": "clustered", "summary": "1 note",
                     "nodes": [{ "id": "n", "label": "N", "subtitle": "n.md", "group": 0,
+                                "group_label": "Core", "weight": 0.9, "metrics": "PR 0.14 · C=8",
                                 "badge": { "label": "Center", "tone": "info" },
                                 "open": { "action": "graph", "arguments": { "note": "n" } } }],
-                    "edges": [{ "from": "n", "to": "n", "emphasis": true }] }),
+                    "edges": [{ "from": "n", "to": "n", "emphasis": true, "kind": "cycle",
+                                "confidence": "extracted", "weight": 2.0 }] }),
+            json!({ "kind": "chart", "chart_type": "scatter", "title": "Quality vs Tokens",
+                    "subtitle": "Lower-right is dominated", "x_label": "Tokens", "y_label": "Pass rate",
+                    "x_scale": "log", "empty_text": "No points.",
+                    "series": [{ "id": "s1", "label": "Frontier", "tone": "success", "frontier": true,
+                                 "points": [{ "id": "p1", "label": "V1", "x": 1000.0, "y": 0.95,
+                                              "size": 1.2, "group": "g1", "badge": "Best", "tone": "success",
+                                              "detail": "95% pass", "open": { "action": "open" } }] }] }),
             json!({ "kind": "form",
                     "fields": [{ "key": "label", "label": "Label", "field": { "type": "text" } }],
                     "submit": { "action": "save_variant", "label": "Save variant",
@@ -1247,11 +1298,15 @@ mod tests {
                     "values": { "label": "Variant 1" },
                     "secondary": [{ "action": "remove_variant", "tone": "danger" }] }),
             json!({ "kind": "matrix", "corner_label": "Case", "empty_cell_text": "Not run",
+                    "filters": [{ "id": "failing", "label": "Failing", "row_ids": ["c_1"] }],
                     "columns": [{ "id": "baseline", "label": "Current version" }],
                     "rows": [{ "id": "c_1", "label": "Greeting",
                                "notes": [{ "title": "The judge's verdict", "text": "A tie." }] }],
                     "cells": [{ "row": "c_1", "column": "baseline",
-                                "status": { "label": "Done", "tone": "success" } }] }),
+                                "status": { "label": "Done", "tone": "success" },
+                                "heat": 0.8,
+                                "meter": { "value": 4.0, "max": 5.0, "label": "4 / 5", "tone": "success" },
+                                "delta": { "label": "+10%", "tone": "success" } }] }),
             json!({ "kind": "stack", "sections": [
                     { "title": "Runs", "view": { "kind": "runs", "group": "lab_1" } },
                     { "title": "Proposals", "collapsed": true,

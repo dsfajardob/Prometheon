@@ -51,7 +51,7 @@ const CAPABILITY_KINDS: readonly PluginCapabilityKind[] = ['mcp_tools', 'skill',
 const FIELD_TYPES: readonly PluginSettingFieldType[] = ['string', 'integer', 'boolean', 'number', 'enum'];
 const SETTING_SCOPES: readonly PluginSettingScope[] = ['app', 'project', 'agent'];
 const SLOTS: readonly PluginSlot[] = ['app_page', 'project_section', 'session_view_section', 'inspector_panel', 'agent_section'];
-const VIEW_KINDS: readonly PluginViewKind[] = ['table', 'key_value', 'cards', 'text', 'diff', 'trace', 'graph', 'form', 'matrix', 'stack', 'runs', 'proposals'];
+const VIEW_KINDS: readonly PluginViewKind[] = ['table', 'key_value', 'cards', 'text', 'diff', 'trace', 'graph', 'form', 'matrix', 'stack', 'runs', 'proposals', 'chart'];
 const PRESENTATIONS: readonly PluginActionPresentation[] = ['drawer', 'dialog', 'inline'];
 const SESSION_VIEWS: readonly PluginSessionView[] = ['summary', 'turn', 'board', 'plan', 'graph', 'usage', 'assets', 'timeline', 'replay'];
 

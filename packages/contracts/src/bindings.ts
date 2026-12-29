@@ -7958,6 +7958,40 @@ export type PluginCallReason = "action" | "context_provider" | "tool_relay" |
 
 export type PluginCapabilityKind = "mcp_tools" | "skill" | "commands" | "inspector_trace";
 
+/**  One data point or bar segment of a chart series. */
+export type PluginChartPoint = {
+	id?: string | null,
+	label: string,
+	x: number,
+	y: number,
+	/**  Optional relative size weight (`>= 0`, finite) for scatter point sizing. */
+	size?: number | null,
+	/**  Optional categorical grouping key (e.g. shared bar category across series). */
+	group?: string | null,
+	badge?: string | null,
+	tone?: PluginTone | null,
+	/**  Secondary detail line shown in the point's tooltip. */
+	detail?: string | null,
+	/**  What a click on the point or bar does. */
+	open?: PluginActionCall | null,
+};
+
+/**  Horizontal axis scale for numeric charts. */
+export type PluginChartScale = "linear" | "log";
+
+/**  One named series of a chart view. */
+export type PluginChartSeries = {
+	id: string,
+	label: string,
+	tone?: PluginTone | null,
+	/**  For scatter charts: draw a stepped frontier polyline across this series' points. */
+	frontier?: boolean,
+	points: PluginChartPoint[],
+};
+
+/**  Visual chart family drawn by the host from plain data. */
+export type PluginChartType = "scatter" | "grouped_bar" | "stacked_bar" | "sparkline";
+
 export type PluginCompatibility = { status: "compatible" } | { status: "incompatible"; reason: PluginIncompatibility };
 
 /**  What the user is asked before an action runs. */
@@ -8241,7 +8275,16 @@ export type PluginGraphEdge = {
 	label?: string | null,
 	/**  Drawn stronger than the others (it touches the focus). */
 	emphasis?: boolean | null,
+	/**  Semantic edge style hint (e.g. `imports`, `calls`, `documents`, `cycle`, `bridge`, `parent`). */
+	kind?: string | null,
+	/**  Confidence tier (`extracted`, `inferred`, `ambiguous`). */
+	confidence?: PluginGraphEdgeConfidence | null,
+	/**  Relative edge weight (`>= 0.0`, finite) for stroke thickness scaling. */
+	weight?: number | null,
 };
+
+/**  Confidence tier of a graph edge, styled generically via stroke opacity and dash pattern. */
+export type PluginGraphEdgeConfidence = "extracted" | "inferred" | "ambiguous";
 
 /**  How the host lays a graph out. It never asks the plugin for positions. */
 export type PluginGraphLayout = 
@@ -8249,23 +8292,28 @@ export type PluginGraphLayout =
 "auto" | 
 /**  Rings around the `focus` node, one ring per `group`. */
 "radial" | 
-/**  Top to bottom along the edges. */
-"layered";
+/**  Topological layers along the edges. */
+"layered" | 
+/**  Grouped community clusters with soft cluster hulls. */
+"clustered";
 
 export type PluginGraphNode = {
 	id: string,
 	label: string,
 	/**  A second line (a path). */
 	subtitle?: string | null,
-	/**
-	 *  Which ring or tier the node is in, from 0 at the focus outwards; it sets the node's
-	 *  style and, in a radial layout, its ring.
-	 */
+	/**  Which ring, tier or community cluster the node belongs to, from 0 outwards. */
 	group?: number | null,
 	badge?: PluginBadge | null,
 	tone?: PluginTone | null,
 	/**  What a click on the node does. */
 	open?: PluginActionCall | null,
+	/**  Relative importance/hub weight (`>= 0.0`, finite) used for visual node sizing. */
+	weight?: number | null,
+	/**  Short secondary metric pill (e.g. `PR 0.14 · C=8`). */
+	metrics?: string | null,
+	/**  Optional human-readable name for this node's `group` (used in cluster hulls and legend chips). */
+	group_label?: string | null,
 };
 
 /**
@@ -8529,6 +8577,12 @@ export type PluginMatrixCell = {
 	text?: string | null,
 	toggles?: PluginMatrixToggle[],
 	actions?: PluginActionCall[],
+	/**  Score or intensity tint (`0.0..=1.0`) rendered as subtle OKLCH cell tinting. */
+	heat?: number | null,
+	/**  Optional inline progress meter. */
+	meter?: PluginMatrixMeter | null,
+	/**  Optional compact delta chip (relative to a baseline or previous run). */
+	delta?: PluginMatrixDelta | null,
 };
 
 /**  One column of a matrix (a variant, a model, a version). */
@@ -8539,6 +8593,27 @@ export type PluginMatrixColumn = {
 	badges?: PluginBadge[],
 	/**  Offered in the column's header ("Propose this variant"). */
 	actions?: PluginActionCall[],
+};
+
+/**  Compact delta chip rendered inside a matrix cell (e.g. `+12%`, `-140 ms`). */
+export type PluginMatrixDelta = {
+	label: string,
+	tone?: PluginTone | null,
+};
+
+/**  Pure-data quick-filter pill declared by a plugin for a matrix view. */
+export type PluginMatrixFilter = {
+	id: string,
+	label: string,
+	row_ids: string[],
+};
+
+/**  Inline progress/ratio meter rendered inside a matrix cell. */
+export type PluginMatrixMeter = {
+	value: number,
+	max?: number | null,
+	label?: string | null,
+	tone?: PluginTone | null,
 };
 
 /**  A line the full width of the matrix under one row (a judge's verdict on that case). */
@@ -9516,7 +9591,11 @@ corner_label?: string | null;
 /**  What an empty cell says ("Not run"). */
 empty_cell_text?: string | null; 
 /**  What to say when there are no rows. */
-empty_text?: string | null } | 
+empty_text?: string | null; 
+/**  Optional pure-data quick-filter pills rendered above the matrix. */
+filters?: PluginMatrixFilter[] | null } | 
+/**  Responsive SVG chart drawn by the host from plain data. */
+{ kind: "chart"; chart_type: PluginChartType; series: PluginChartSeries[]; title?: string | null; subtitle?: string | null; x_label?: string | null; y_label?: string | null; x_scale?: PluginChartScale | null; empty_text?: string | null } | 
 /**  Views under one another. A stack with no section hides its surface. */
 { kind: "stack"; sections: PluginViewSection[] } | 
 /**
@@ -9547,7 +9626,9 @@ export type PluginViewKind = "table" | "key_value" | "cards" | "text" | "diff" |
 /**  The plugin's run batches, drawn by the host from its own records. */
 "runs" | 
 /**  The plugin's definition proposals, drawn by the host from its own records. */
-"proposals";
+"proposals" | 
+/**  Responsive SVG chart (scatter, grouped/stacked bars, sparkline). */
+"chart";
 
 /**  One part of a `stack`: a view with its own heading and buttons. */
 export type PluginViewSection = {
