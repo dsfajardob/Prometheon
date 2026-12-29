@@ -117,6 +117,8 @@ describe('ThemeInstallDialog one-link GitHub installer (1440x900)', () => {
 
   it.each([
     ['https://github.com/prometheon-ai/theme-galley', { kind: 'github', url: 'https://github.com/prometheon-ai/theme-galley' }],
+    ['https://www.github.com/prometheon-ai/theme-galley', { kind: 'github', url: 'https://github.com/prometheon-ai/theme-galley' }],
+    ['www.github.com/prometheon-ai/theme-galley', { kind: 'github', url: 'https://github.com/prometheon-ai/theme-galley' }],
     ['github.com/prometheon-ai/theme-galley', { kind: 'github', url: 'https://github.com/prometheon-ai/theme-galley' }],
     ['prometheon-ai/theme-galley', { kind: 'github', url: 'https://github.com/prometheon-ai/theme-galley' }],
     [

@@ -1224,48 +1224,48 @@ function FirstRunSetupWizardBody(props: FirstRunSetupWizardBodyProps): ReactElem
         </div>
         <DialogDescription>{t(STEP_DESCRIPTION_KEYS[step])}</DialogDescription>
 
-        <div
-          {...part('segments')}
-          role="progressbar"
-          aria-label={t('setupWizard.progressLabel')}
-          aria-valuemin={1}
-          aria-valuemax={TOTAL_STEPS}
-          aria-valuenow={step}
-          data-testid="setup-wizard-progress"
-          className="grid grid-cols-4 gap-1.5"
-        >
-          {WIZARD_STEPS.map((s) => {
-            const current = s === step;
-            const completed = s < step;
-            return (
-              <button
-                key={s}
-                type="button"
-                {...part('segment', { state: { current, ran: completed } })}
-                aria-current={current ? 'step' : undefined}
-                data-testid={`setup-wizard-step-tab-${String(s)}`}
-                onClick={(): void => { setStep(s); }}
-                className="group flex flex-col gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <span
-                  {...part('progress')}
-                  aria-hidden="true"
+        <div className="space-y-1.5">
+          <div
+            {...part('progress')}
+            role="progressbar"
+            aria-label={t('setupWizard.progressLabel')}
+            aria-valuemin={1}
+            aria-valuemax={TOTAL_STEPS}
+            aria-valuenow={step}
+            data-testid="setup-wizard-progress"
+            className="h-1.5 w-full overflow-hidden rounded-pill bg-muted"
+          >
+            <div
+              className="h-full rounded-pill bg-primary transition-transform"
+              style={{ width: `${String((step / TOTAL_STEPS) * 100)}%` }}
+            />
+          </div>
+          <nav
+            {...part('segments')}
+            aria-label={t('setupWizard.progressLabel')}
+            className="grid grid-cols-4 gap-1.5"
+          >
+            {WIZARD_STEPS.map((s) => {
+              const current = s === step;
+              const completed = s < step;
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  {...part('segment', { state: { current, ran: completed } })}
+                  aria-current={current ? 'step' : undefined}
+                  data-testid={`setup-wizard-step-tab-${String(s)}`}
+                  onClick={(): void => { setStep(s); }}
                   className={cn(
-                    'block h-1.5 w-full rounded-pill transition-colors',
-                    current || completed ? 'bg-primary' : 'bg-muted',
-                  )}
-                />
-                <span
-                  className={cn(
-                    'truncate text-2xs font-medium tabular-nums',
-                    current ? 'text-foreground' : completed ? 'text-primary' : 'text-muted-foreground',
+                    'truncate rounded-sm px-1 py-0.5 text-left text-2xs font-medium tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                    current ? 'text-foreground' : completed ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   {`${String(s)}. ${t(STEP_SHORT_KEYS[s])}`}
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })}
+          </nav>
         </div>
       </DialogHeader>
 
@@ -1371,13 +1371,14 @@ function FirstRunSetupWizardBody(props: FirstRunSetupWizardBodyProps): ReactElem
         ) : null}
       </div>
 
-      <DialogFooter className="flex-wrap justify-between">
+      <DialogFooter className="flex-wrap">
         <Button
           type="button"
           variant="ghost"
           size="sm"
           disabled={saving}
           testId="setup-wizard-skip"
+          className="mr-auto"
           onClick={(): void => { void handleSkip(); }}
         >
           {t('setupWizard.skip')}

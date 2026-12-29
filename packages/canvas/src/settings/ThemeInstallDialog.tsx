@@ -183,9 +183,16 @@ export function parseThemePackFileJson(raw: unknown): ThemePackFile | null {
   };
 }
 
-const GITHUB_FULL_URL_RE = /^https?:\/\/(?:www\.)?(?:github\.com|raw\.githubusercontent\.com)\/\S+$/iu;
-const GITHUB_HOST_ONLY_RE = /^(?:www\.)?(?:github\.com|raw\.githubusercontent\.com)\/\S+$/iu;
+const GITHUB_FULL_URL_RE = /^https?:\/\/(?:(?:www\.)?github\.com|raw\.githubusercontent\.com)\/\S+$/iu;
+const GITHUB_HOST_ONLY_RE = /^(?:(?:www\.)?github\.com|raw\.githubusercontent\.com)\/\S+$/iu;
 const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+$/u;
+
+function normalizeGitHubUrl(raw: string): string {
+  const withHttps = /^https?:\/\//i.test(raw)
+    ? raw.replace(/^http:\/\//i, 'https://')
+    : `https://${raw}`;
+  return withHttps.replace(/^https:\/\/www\.github\.com\//i, 'https://github.com/');
+}
 
 /**
  * Resolves a typed or pasted location into a one-link GitHub source, a local `.json` pack file,
@@ -193,11 +200,8 @@ const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+
  */
 export function resolveThemeInstallSource(rawInput: string): ThemeInstallSource {
   const trimmed = rawInput.trim();
-  if (GITHUB_FULL_URL_RE.test(trimmed)) {
-    return { kind: 'github', url: trimmed.replace(/^http:\/\//i, 'https://') };
-  }
-  if (GITHUB_HOST_ONLY_RE.test(trimmed)) {
-    return { kind: 'github', url: `https://${trimmed}` };
+  if (GITHUB_FULL_URL_RE.test(trimmed) || GITHUB_HOST_ONLY_RE.test(trimmed)) {
+    return { kind: 'github', url: normalizeGitHubUrl(trimmed) };
   }
   if (GITHUB_SHORTHAND_RE.test(trimmed) && !/\.json$/i.test(trimmed)) {
     return { kind: 'github', url: `https://github.com/${trimmed}` };
