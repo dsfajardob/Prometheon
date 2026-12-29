@@ -42,6 +42,9 @@ macro_rules! shared_platform_methods {
 #[forbid(unsafe_code)]
 pub mod fake;
 #[forbid(unsafe_code)]
+#[cfg(any(windows, test))]
+pub(crate) mod ico;
+#[forbid(unsafe_code)]
 #[cfg(any(all(unix, not(target_os = "macos")), all(test, unix)))]
 mod linux;
 #[forbid(unsafe_code)]
@@ -51,6 +54,28 @@ mod macos;
 pub mod paths;
 #[cfg(windows)]
 mod windows;
+
+/// Disables OS application icon updates when set to `"1"` or `"true"`.
+pub const DISABLE_OS_ICON_SYNC_ENV: &str = "PROMETHEON_DISABLE_OS_ICON_SYNC";
+
+/// Overrides macOS `.app` bundle discovery for OS application icon sync when non-empty.
+pub const APP_BUNDLE_PATH_ENV: &str = "PROMETHEON_APP_BUNDLE_PATH";
+
+pub(crate) fn is_os_icon_sync_disabled(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    env(DISABLE_OS_ICON_SYNC_ENV)
+        .and_then(|value| value.into_string().ok())
+        .is_some_and(|raw| {
+            let trimmed = raw.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+}
+
+#[cfg(any(windows, unix))]
+pub(crate) fn touch_modified(path: &std::path::Path) {
+    if let Ok(file) = std::fs::File::open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
 
 /// Configures `cmd` prior to spawning so the child and all of its descendants form an isolated
 /// OS process tree.

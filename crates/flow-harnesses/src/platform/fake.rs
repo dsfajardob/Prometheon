@@ -32,6 +32,8 @@ pub struct FakePlatformCalls {
     pub notifications: Vec<(String, String)>,
     /// Targets opened.
     pub opened: Vec<OpenRequest>,
+    /// Application icon updates requested via [`PlatformServices::set_app_icon`].
+    pub app_icons: Vec<Option<PathBuf>>,
 }
 
 /// An in-memory [`PlatformServices`]. Clones share their record of calls.
@@ -116,6 +118,12 @@ impl FakePlatformServices {
     #[must_use]
     pub fn calls(&self) -> FakePlatformCalls {
         self.record().clone()
+    }
+
+    /// Recorded [`PlatformServices::set_app_icon`] transitions, in order.
+    #[must_use]
+    pub fn app_icons(&self) -> Vec<Option<PathBuf>> {
+        self.record().app_icons.clone()
     }
 
     fn record(&self) -> MutexGuard<'_, FakePlatformCalls> {
@@ -237,5 +245,12 @@ impl PlatformServices for FakePlatformServices {
             }
             Err(manual_guidance) => OpenOutcome::Unsupported { manual_guidance },
         }
+    }
+
+    fn set_app_icon(&self, icon_png_path: Option<&Path>) -> ContractResult<()> {
+        self.record()
+            .app_icons
+            .push(icon_png_path.map(Path::to_path_buf));
+        Ok(())
     }
 }

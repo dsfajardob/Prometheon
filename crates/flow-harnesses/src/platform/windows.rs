@@ -1,19 +1,50 @@
-//! The Windows backend: keep-awake through `SetThreadExecutionState` (the one unsafe call here),
-//! opening through `explorer.exe` (never through `cmd`), notifications in the browser only.
+//! The Windows backend: keep-awake through `SetThreadExecutionState`, Start Menu/Desktop `.lnk`
+//! icon sync via pure-Rust PNG-in-ICO + PowerShell `WScript.Shell` + `SHChangeNotify`, opening
+//! through `explorer.exe` (never through `cmd`), notifications in the browser only.
 //! NOT RUN on the machine this was written on.
 
-use std::sync::mpsc;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc,
+};
 
 use flow_contracts::{
     CapabilityAvailability, ContractError, ContractResult, KeepAwakeGuard, OpenOutcome,
     OpenRequest, PlatformCapabilities, PlatformCapability, PlatformServices,
 };
-use windows_sys::Win32::System::Power::{
-    ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+use windows_sys::Win32::{
+    System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState},
+    UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify},
 };
+
+use super::{ico, is_os_icon_sync_disabled, other};
 
 const BROWSER_ONLY: &str = "Notifications show in the browser only: Prometheon does not send \
     Windows desktop notifications yet.";
+
+/// Static PowerShell script updating existing Prometheon `.lnk` shortcuts from environment
+/// variables only (zero string interpolation into script source).
+const UPDATE_SHORTCUTS_PS: &str = "\
+$ErrorActionPreference = 'SilentlyContinue'; \
+$mode = $env:PROMETHEON_ICON_MODE; \
+$iconPath = $env:PROMETHEON_ICON_PATH; \
+$dirs = @(); \
+if ($env:APPDATA) { $dirs += Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs' }; \
+if ($env:USERPROFILE) { $dirs += Join-Path $env:USERPROFILE 'Desktop' }; \
+$shell = New-Object -ComObject WScript.Shell; \
+foreach ($dir in $dirs) { \
+  if (-not (Test-Path -LiteralPath $dir)) { continue }; \
+  Get-ChildItem -LiteralPath $dir -Filter '*Prometheon*.lnk' -Recurse -File | ForEach-Object { \
+    $sc = $shell.CreateShortcut($_.FullName); \
+    if ($mode -eq 'set' -and $iconPath) { \
+      $sc.IconLocation = ($iconPath + ',0'); \
+    } elseif ($sc.TargetPath) { \
+      $sc.IconLocation = ($sc.TargetPath + ',0'); \
+    }; \
+    $sc.Save(); \
+  }; \
+}";
 
 /// [`PlatformServices`] on Windows.
 #[derive(Debug, Default)]
@@ -26,6 +57,63 @@ struct PowerRequest {
 }
 
 impl KeepAwakeGuard for PowerRequest {}
+
+fn theme_ico_path() -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    base.is_absolute()
+        .then(|| base.join("Prometheon").join("theme-app-icon.ico"))
+}
+
+fn read_icon_png_bounded(path: &Path) -> ContractResult<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(ContractError::InvalidInput(
+            "theme app icon must be a regular file".to_owned(),
+        ));
+    }
+    let cap = u64::try_from(ico::MAX_ICON_PNG_BYTES).unwrap_or(u64::MAX);
+    if meta.len() > cap {
+        return Err(ContractError::InvalidInput(format!(
+            "theme app icon exceeds {cap} bytes"
+        )));
+    }
+    Ok(std::fs::read(path)?)
+}
+
+fn shortcut_update_command(mode: &str, ico_path: Option<&Path>) -> Command {
+    let mut command = Command::new("powershell.exe");
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        UPDATE_SHORTCUTS_PS,
+    ]);
+    command.env("PROMETHEON_ICON_MODE", mode);
+    match ico_path {
+        Some(path) => {
+            command.env("PROMETHEON_ICON_PATH", path);
+        }
+        None => {
+            command.env_remove("PROMETHEON_ICON_PATH");
+        }
+    }
+    command
+}
+
+fn notify_shell_icon_change() {
+    // SAFETY: `SHChangeNotify` with `SHCNE_ASSOCCHANGED`, `SHCNF_IDLIST`, and null item pointers
+    // broadcasts a standard Explorer icon-cache refresh with no pointer dereferences.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+}
 
 impl PlatformServices for WindowsPlatform {
     shared_platform_methods!();
@@ -76,5 +164,39 @@ impl PlatformServices for WindowsPlatform {
     /// status is not read.
     fn open(&self, request: &OpenRequest) -> OpenOutcome {
         super::open_with(Some("explorer.exe".into()), request, false)
+    }
+
+    fn set_app_icon(&self, icon_png_path: Option<&Path>) -> ContractResult<()> {
+        if is_os_icon_sync_disabled(&|name| std::env::var_os(name)) {
+            return Ok(());
+        }
+        let Some(ico_path) = theme_ico_path() else {
+            return Ok(());
+        };
+        match icon_png_path {
+            Some(png_path) => {
+                let png_bytes = read_icon_png_bounded(png_path)?;
+                let ico_bytes = ico::build_png_ico(&png_bytes).map_err(other)?;
+                if let Some(parent) = ico_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&ico_path, ico_bytes)?;
+                let _ =
+                    super::run_host_tool(shortcut_update_command("set", Some(&ico_path)), false);
+                notify_shell_icon_change();
+            }
+            None => {
+                let existed = match std::fs::remove_file(&ico_path) {
+                    Ok(()) => true,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(err) => return Err(err.into()),
+                };
+                if existed {
+                    let _ = super::run_host_tool(shortcut_update_command("clear", None), false);
+                    notify_shell_icon_change();
+                }
+            }
+        }
+        Ok(())
     }
 }
