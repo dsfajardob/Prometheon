@@ -126,15 +126,7 @@ export function resolveConsultPartnerProfile(
   };
 }
 
-export function buildNodeConsultData(params: {
-  readonly nodes: readonly FlowNode[];
-  readonly edges: readonly FlowEdge[];
-  readonly turnContainers: readonly TurnContainerLayout[];
-  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
-  readonly availableAgents: readonly AgentProfile[];
-  readonly highlightedAgentId: AgentId | null;
-  readonly highlightedConsultNameLower?: string | null | undefined;
-}): {
+export interface NodeConsultDataResult {
   readonly partnersByNodeId: ReadonlyMap<
     NodeId,
     readonly NodeConsultPartnerEntry[]
@@ -145,14 +137,56 @@ export function buildNodeConsultData(params: {
   >;
   readonly consultNamesByTurnId: ReadonlyMap<string, readonly string[]>;
   readonly appearancesByAgentId: ReadonlyMap<AgentId, ReadonlySet<string>>;
-} {
+}
+
+export function applyConsultPartnerHighlight(
+  partners: readonly NodeConsultPartnerEntry[] | undefined,
+  highlightedAgentId: AgentId | null,
+  highlightedConsultNameLower?: string | null,
+): readonly NodeConsultPartnerEntry[] | undefined {
+  if (partners === undefined || partners.length === 0) {
+    return partners;
+  }
+  const hasAgentHighlight =
+    highlightedAgentId !== null && highlightedAgentId.length > 0;
+  const hasNameHighlight =
+    highlightedConsultNameLower !== undefined &&
+    highlightedConsultNameLower !== null &&
+    highlightedConsultNameLower.length > 0;
+  if (!hasAgentHighlight && !hasNameHighlight) {
+    return partners;
+  }
+  let changed = false;
+  const next = partners.map((entry) => {
+    const highlighted =
+      (hasAgentHighlight && entry.agentId === highlightedAgentId) ||
+      (hasNameHighlight &&
+        entry.agentName.trim().toLowerCase() === highlightedConsultNameLower);
+    if (highlighted !== entry.highlighted) {
+      changed = true;
+      return { ...entry, highlighted };
+    }
+    return entry;
+  });
+  return changed ? next : partners;
+}
+
+export function buildNodeConsultData(params: {
+  readonly nodes: readonly FlowNode[];
+  readonly edges: readonly FlowEdge[];
+  readonly turnContainers: readonly TurnContainerLayout[];
+  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly availableAgents: readonly AgentProfile[];
+  readonly highlightedAgentId?: AgentId | null | undefined;
+  readonly highlightedConsultNameLower?: string | null | undefined;
+}): NodeConsultDataResult {
   const {
     nodes,
     edges,
     turnContainers,
     effectiveTurnByNodeId,
     availableAgents,
-    highlightedAgentId,
+    highlightedAgentId = null,
     highlightedConsultNameLower,
   } = params;
 
@@ -757,18 +791,19 @@ export function canNodesConnectWithDataPort(
   return false;
 }
 
-export function buildNodeWirelessData(params: {
+export interface NodeWirelessIndex {
   readonly nodes: readonly FlowNode[];
-  readonly edges: readonly FlowEdge[];
-  readonly turnContainers: readonly TurnContainerLayout[];
-  readonly stepOutputByTurnId: ReadonlyMap<string, FlowStepOutputSpec>;
+  readonly nodeById: ReadonlyMap<NodeId, FlowNode>;
   readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
   readonly loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>;
-  readonly internalLoopEdgeIds: ReadonlySet<string>;
-  readonly workspaceFanOutTargets: ReadonlyMap<NodeId, ReadonlySet<NodeId>>;
-  readonly externalAutoGateIds: ReadonlySet<NodeId>;
   readonly availableAgents: readonly AgentProfile[];
-}): {
+  readonly connectedDataPairs: ReadonlySet<string>;
+  readonly turnTitleById: ReadonlyMap<string, string>;
+  readonly turnOrderById: ReadonlyMap<string, number>;
+  readonly agentColorById: ReadonlyMap<AgentId, string>;
+}
+
+export interface NodeWirelessDataResult {
   readonly wirelessInputsByNodeId: ReadonlyMap<
     NodeId,
     readonly NodeWirelessDataEntry[]
@@ -785,7 +820,191 @@ export function buildNodeWirelessData(params: {
     NodeId,
     readonly NodeWirelessDataCandidate[]
   >;
-} {
+  readonly index: NodeWirelessIndex;
+}
+
+function resolveWirelessNodeDotColor(
+  node: FlowNode,
+  agentColorById: ReadonlyMap<AgentId, string>,
+  fallbackIdx: number,
+): string {
+  if ('Input' in node.kind) {
+    return isWorkspaceInputNode(node)
+      ? 'var(--status-warning)'
+      : 'var(--status-running)';
+  }
+  const agentId = getFlowNodeAgentId(node) ?? '';
+  if (agentId.length > 0) {
+    const matched = agentColorById.get(agentId);
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return resolveAgentDotColor(null, fallbackIdx);
+}
+
+function resolveWirelessNodeTurnBadge(
+  nodeId: NodeId,
+  effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>,
+  turnTitleById: ReadonlyMap<string, string>,
+): string | null {
+  const turnId = effectiveTurnByNodeId.get(nodeId) ?? null;
+  if (turnId === null) {
+    return null;
+  }
+  return turnTitleById.get(turnId) ?? turnId;
+}
+
+/**
+ * Lazily computes 1-click downstream consumer candidates for a single Input node (`O(N)`),
+ * avoiding quadratic `O(I * N)` work across every topology pass when popovers are closed.
+ */
+export function computeDataFeedCandidatesForInput(
+  index: NodeWirelessIndex,
+  inputNodeId: NodeId,
+): readonly NodeWirelessDataCandidate[] {
+  const inputNode = index.nodeById.get(inputNodeId);
+  if (inputNode === undefined || !('Input' in inputNode.kind)) {
+    return [];
+  }
+  const {
+    nodes,
+    nodeById,
+    effectiveTurnByNodeId,
+    loopGroupByControllerId,
+    availableAgents,
+    connectedDataPairs,
+    turnTitleById,
+    agentColorById,
+  } = index;
+  const candidates: NodeWirelessDataCandidate[] = [];
+  for (let idx = 0; idx < nodes.length; idx += 1) {
+    const targetNode = nodes[idx];
+    if (
+      targetNode === undefined ||
+      'Input' in targetNode.kind ||
+      'Start' in targetNode.kind ||
+      'End' in targetNode.kind ||
+      !canNodesConnectWithDataPort(inputNode, targetNode)
+    ) {
+      continue;
+    }
+    candidates.push({
+      nodeId: targetNode.id,
+      label: describeNodeAgent(targetNode, availableAgents).title,
+      dataKindLabel: resolveNodeDataPayloadKind(
+        targetNode,
+        nodeById,
+        loopGroupByControllerId,
+        availableAgents,
+      ),
+      turnBadge: resolveWirelessNodeTurnBadge(
+        targetNode.id,
+        effectiveTurnByNodeId,
+        turnTitleById,
+      ),
+      dotColor: resolveWirelessNodeDotColor(targetNode, agentColorById, idx),
+      group: 'consumers',
+      connected: connectedDataPairs.has(`${inputNode.id}->${targetNode.id}`),
+    });
+  }
+  return candidates;
+}
+
+/**
+ * Lazily computes 1-click upstream input/output candidates for a single working Agent node (`O(N)`),
+ * avoiding quadratic `O(A * N)` work across every topology pass when popovers are closed.
+ */
+export function computeDataInputCandidatesForAgent(
+  index: NodeWirelessIndex,
+  agentNodeId: NodeId,
+): readonly NodeWirelessDataCandidate[] {
+  const agentNode = index.nodeById.get(agentNodeId);
+  if (
+    agentNode === undefined ||
+    (!('Agent' in agentNode.kind) && !('Harness' in agentNode.kind)) ||
+    (agentNode.ui_meta?.gate_role ?? null) !== null
+  ) {
+    return [];
+  }
+  const {
+    nodes,
+    nodeById,
+    effectiveTurnByNodeId,
+    loopGroupByControllerId,
+    availableAgents,
+    connectedDataPairs,
+    turnTitleById,
+    turnOrderById,
+    agentColorById,
+  } = index;
+  const selfTurnId = effectiveTurnByNodeId.get(agentNode.id) ?? null;
+  const selfTurnOrder =
+    selfTurnId !== null ? (turnOrderById.get(selfTurnId) ?? null) : null;
+
+  const candidates: NodeWirelessDataCandidate[] = [];
+  for (let idx = 0; idx < nodes.length; idx += 1) {
+    const sourceNode = nodes[idx];
+    if (
+      sourceNode === undefined ||
+      sourceNode.id === agentNode.id ||
+      'Start' in sourceNode.kind ||
+      'End' in sourceNode.kind ||
+      'LoopController' in sourceNode.kind ||
+      !canNodesConnectWithDataPort(sourceNode, agentNode)
+    ) {
+      continue;
+    }
+    const isConnected = connectedDataPairs.has(
+      `${sourceNode.id}->${agentNode.id}`,
+    );
+    const isInputSource = 'Input' in sourceNode.kind;
+
+    if (!isInputSource && !isConnected && selfTurnOrder !== null) {
+      const srcTurnId = effectiveTurnByNodeId.get(sourceNode.id) ?? null;
+      const srcTurnOrder =
+        srcTurnId !== null ? (turnOrderById.get(srcTurnId) ?? null) : null;
+      if (srcTurnOrder !== null && srcTurnOrder > selfTurnOrder) {
+        continue;
+      }
+    }
+
+    candidates.push({
+      nodeId: sourceNode.id,
+      label: describeNodeAgent(sourceNode, availableAgents).title,
+      dataKindLabel: resolveNodeDataPayloadKind(
+        sourceNode,
+        nodeById,
+        loopGroupByControllerId,
+        availableAgents,
+      ),
+      turnBadge: resolveWirelessNodeTurnBadge(
+        sourceNode.id,
+        effectiveTurnByNodeId,
+        turnTitleById,
+      ),
+      dotColor: resolveWirelessNodeDotColor(sourceNode, agentColorById, idx),
+      group: isInputSource ? 'inputs' : 'outputs',
+      connected: isConnected,
+    });
+  }
+  return candidates;
+}
+
+export function buildNodeWirelessData(params: {
+  readonly nodes: readonly FlowNode[];
+  readonly edges: readonly FlowEdge[];
+  readonly turnContainers: readonly TurnContainerLayout[];
+  readonly stepOutputByTurnId: ReadonlyMap<string, FlowStepOutputSpec>;
+  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>;
+  readonly internalLoopEdgeIds: ReadonlySet<string>;
+  readonly workspaceFanOutTargets: ReadonlyMap<NodeId, ReadonlySet<NodeId>>;
+  readonly externalAutoGateIds: ReadonlySet<NodeId>;
+  readonly availableAgents: readonly AgentProfile[];
+  readonly openFeedPopoverNodeId?: NodeId | null | undefined;
+  readonly openInputPopoverNodeId?: NodeId | null | undefined;
+}): NodeWirelessDataResult {
   const {
     nodes,
     edges,
@@ -797,6 +1016,8 @@ export function buildNodeWirelessData(params: {
     workspaceFanOutTargets,
     externalAutoGateIds,
     availableAgents,
+    openFeedPopoverNodeId = null,
+    openInputPopoverNodeId = null,
   } = params;
 
   const hasTurns = turnContainers.length > 0;
@@ -820,29 +1041,11 @@ export function buildNodeWirelessData(params: {
     );
   });
 
-  const resolveNodeDotColor = (node: FlowNode, fallbackIdx: number): string => {
-    if ('Input' in node.kind) {
-      return isWorkspaceInputNode(node)
-        ? 'var(--status-warning)'
-        : 'var(--status-running)';
-    }
-    const agentId = getFlowNodeAgentId(node) ?? '';
-    if (agentId.length > 0) {
-      const matched = agentColorById.get(agentId);
-      if (matched !== undefined) {
-        return matched;
-      }
-    }
-    return resolveAgentDotColor(null, fallbackIdx);
-  };
+  const resolveNodeDotColor = (node: FlowNode, fallbackIdx: number): string =>
+    resolveWirelessNodeDotColor(node, agentColorById, fallbackIdx);
 
-  const resolveNodeTurnBadge = (nodeId: NodeId): string | null => {
-    const turnId = effectiveTurnByNodeId.get(nodeId) ?? null;
-    if (turnId === null) {
-      return null;
-    }
-    return turnTitleById.get(turnId) ?? turnId;
-  };
+  const resolveNodeTurnBadge = (nodeId: NodeId): string | null =>
+    resolveWirelessNodeTurnBadge(nodeId, effectiveTurnByNodeId, turnTitleById);
 
   const loopEntryMembersByLoopId = new Map<NodeId, NodeId[]>();
   for (const edge of edges) {
@@ -1015,100 +1218,45 @@ export function buildNodeWirelessData(params: {
     dataFeedsByInputId.set(inputId, list);
   }
 
-  // Build 1-click Popover checklist candidates for Input cards (downstream consumers)
+  const index: NodeWirelessIndex = {
+    nodes,
+    nodeById,
+    effectiveTurnByNodeId,
+    loopGroupByControllerId,
+    availableAgents,
+    connectedDataPairs,
+    turnTitleById,
+    turnOrderById,
+    agentColorById,
+  };
+
+  // Defer O(N^2) candidate lists: compute ONLY for an actively open popover node (O(0) when closed).
   const dataFeedCandidatesByInputId = new Map<
     NodeId,
     readonly NodeWirelessDataCandidate[]
   >();
-  for (const inputNode of nodes) {
-    if (!('Input' in inputNode.kind)) {
-      continue;
+  if (openFeedPopoverNodeId !== null) {
+    const candidates = computeDataFeedCandidatesForInput(
+      index,
+      openFeedPopoverNodeId,
+    );
+    if (candidates.length > 0 || nodeById.has(openFeedPopoverNodeId)) {
+      dataFeedCandidatesByInputId.set(openFeedPopoverNodeId, candidates);
     }
-    const candidates: NodeWirelessDataCandidate[] = [];
-    nodes.forEach((targetNode, idx) => {
-      if (
-        'Input' in targetNode.kind ||
-        'Start' in targetNode.kind ||
-        'End' in targetNode.kind ||
-        !canNodesConnectWithDataPort(inputNode, targetNode)
-      ) {
-        return;
-      }
-      candidates.push({
-        nodeId: targetNode.id,
-        label: describeNodeAgent(targetNode, availableAgents).title,
-        dataKindLabel: resolveNodeDataPayloadKind(
-          targetNode,
-          nodeById,
-          loopGroupByControllerId,
-          availableAgents,
-        ),
-        turnBadge: resolveNodeTurnBadge(targetNode.id),
-        dotColor: resolveNodeDotColor(targetNode, idx),
-        group: 'consumers',
-        connected: connectedDataPairs.has(`${inputNode.id}->${targetNode.id}`),
-      });
-    });
-    dataFeedCandidatesByInputId.set(inputNode.id, candidates);
   }
 
-  // Build 1-click Popover checklist candidates for working Agent cards (upstream inputs & outputs)
   const dataInputCandidatesByNodeId = new Map<
     NodeId,
     readonly NodeWirelessDataCandidate[]
   >();
-  for (const agentNode of nodes) {
-    if (
-      (!('Agent' in agentNode.kind) && !('Harness' in agentNode.kind)) ||
-      (agentNode.ui_meta?.gate_role ?? null) !== null
-    ) {
-      continue;
+  if (openInputPopoverNodeId !== null) {
+    const candidates = computeDataInputCandidatesForAgent(
+      index,
+      openInputPopoverNodeId,
+    );
+    if (candidates.length > 0 || nodeById.has(openInputPopoverNodeId)) {
+      dataInputCandidatesByNodeId.set(openInputPopoverNodeId, candidates);
     }
-    const selfTurnId = effectiveTurnByNodeId.get(agentNode.id) ?? null;
-    const selfTurnOrder =
-      selfTurnId !== null ? (turnOrderById.get(selfTurnId) ?? null) : null;
-
-    const candidates: NodeWirelessDataCandidate[] = [];
-    nodes.forEach((sourceNode, idx) => {
-      if (
-        sourceNode.id === agentNode.id ||
-        'Start' in sourceNode.kind ||
-        'End' in sourceNode.kind ||
-        'LoopController' in sourceNode.kind ||
-        !canNodesConnectWithDataPort(sourceNode, agentNode)
-      ) {
-        return;
-      }
-      const isConnected = connectedDataPairs.has(
-        `${sourceNode.id}->${agentNode.id}`,
-      );
-      const isInputSource = 'Input' in sourceNode.kind;
-
-      if (!isInputSource && !isConnected && selfTurnOrder !== null) {
-        const srcTurnId = effectiveTurnByNodeId.get(sourceNode.id) ?? null;
-        const srcTurnOrder =
-          srcTurnId !== null ? (turnOrderById.get(srcTurnId) ?? null) : null;
-        if (srcTurnOrder !== null && srcTurnOrder > selfTurnOrder) {
-          return;
-        }
-      }
-
-      candidates.push({
-        nodeId: sourceNode.id,
-        label: describeNodeAgent(sourceNode, availableAgents).title,
-        dataKindLabel: resolveNodeDataPayloadKind(
-          sourceNode,
-          nodeById,
-          loopGroupByControllerId,
-          availableAgents,
-        ),
-        turnBadge: resolveNodeTurnBadge(sourceNode.id),
-        dotColor: resolveNodeDotColor(sourceNode, idx),
-        group: isInputSource ? 'inputs' : 'outputs',
-        connected: isConnected,
-      });
-    });
-    dataInputCandidatesByNodeId.set(agentNode.id, candidates);
   }
 
   return {
@@ -1116,5 +1264,6 @@ export function buildNodeWirelessData(params: {
     dataInputCandidatesByNodeId,
     dataFeedsByInputId,
     dataFeedCandidatesByInputId,
+    index,
   };
 }

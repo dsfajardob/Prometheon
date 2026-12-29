@@ -48,19 +48,14 @@ import {
   num,
   say,
 } from './flowCanvasConstants';
-import {
-  buildEffectiveTurnByNodeId,
-  buildNodeConsultData,
-  buildNodeWirelessData,
-  formatMacroSpinePayloadLabel,
-  isDataEdgeWirelessInReadableMode,
-  isExternalAutoDecisionGate,
-  isWorkspaceInputNode,
-  resolveNodeDataPayloadKind,
+import * as consultAndWireless from './flowCanvasConsultAndWireless';
+import type {
+  NodeConsultDataResult,
+  NodeWirelessDataResult,
 } from './flowCanvasConsultAndWireless';
 import { toReactFlowEdge } from './flowCanvasEdges';
 
-export interface FlowCanvasTopologyInput {
+export interface FlowCanvasStructuralTopologyInput {
   readonly graph: FlowGraph;
   readonly turnContainers: readonly TurnContainerLayout[];
   readonly endTerminationTurnId: string | null;
@@ -69,6 +64,13 @@ export interface FlowCanvasTopologyInput {
   readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
   readonly internalLoopEdgeIds: ReadonlySet<string>;
   readonly availableAgents: readonly AgentProfile[];
+  readonly showAllDataWires?: boolean | undefined;
+  readonly registry: PluginRegistry;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin | undefined;
+}
+
+export interface FlowCanvasVisualStateInput {
   readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
   readonly selectedNodeId: NodeId | null;
   readonly selectedNodeIds?: ReadonlySet<NodeId> | undefined;
@@ -87,7 +89,6 @@ export interface FlowCanvasTopologyInput {
   readonly activeRound: FlowRoundDef | null;
   readonly roundTurnSet: ReadonlySet<string>;
   readonly hideTalkLines: boolean;
-  readonly showAllDataWires?: boolean | undefined;
   readonly heatMode: FlowCanvasHeatMode;
   readonly isReadOnly?: boolean | undefined;
   readonly zoomTier?: ZoomDetailTier | undefined;
@@ -97,9 +98,6 @@ export interface FlowCanvasTopologyInput {
   readonly liveInstancePositions?:
     | ReadonlyMap<string, NodePosition>
     | undefined;
-  readonly registry: PluginRegistry;
-  /** The paint; `BASE_GRAPH_SKIN` when not given. */
-  readonly skin?: GraphSkin | undefined;
   readonly onAddStepInsideLoop?: ((loopNodeId: NodeId) => void) | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
@@ -125,6 +123,75 @@ export interface FlowCanvasTopologyInput {
       ) => void)
     | undefined;
 }
+
+export interface FlowCanvasTopologyInput
+  extends FlowCanvasStructuralTopologyInput,
+    FlowCanvasVisualStateInput {}
+
+interface ProjectedLoopPackageItem {
+  readonly flowNode: FlowNode;
+  readonly loopGroup: LoopExecutionGroup;
+  readonly subflowMemberCount: number;
+}
+
+interface ProjectedStandardInstanceItem {
+  readonly flowNode: FlowNode;
+  readonly displayNode: FlowNode;
+  readonly instanceId: string;
+  readonly logicalNodeId: NodeId;
+  readonly instanceTurnId: string | null;
+  readonly alsoInStepTitles: readonly string[];
+  readonly nodeAgentId: string;
+  readonly nodeAgentNameLower: string;
+  readonly isBoundaryAnchor: boolean;
+  readonly parentGroup: LoopExecutionGroup | undefined;
+  readonly basePosition: NodePosition;
+}
+
+interface ProjectedVisualRouterItem {
+  readonly id: string;
+  readonly loopNodeId: NodeId;
+  readonly loopTurnId: string | null | undefined;
+  readonly memberNodeIds: readonly NodeId[];
+  readonly position: NodePosition;
+}
+
+interface ClassifiedRawEdge {
+  readonly edge: FlowEdge;
+  readonly isInternal: boolean;
+  readonly isConversation: boolean;
+  readonly isNextRound: boolean;
+  readonly isLoopBack: boolean;
+  readonly isStartForwardInTurnFlow: boolean;
+  readonly isWirelessInReadableMode: boolean;
+}
+
+export interface FlowCanvasStructuralTopology {
+  readonly graph: FlowGraph;
+  readonly turnContainers: readonly TurnContainerLayout[];
+  readonly endTerminationTurnId: string | null;
+  readonly loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>;
+  readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
+  readonly availableAgents: readonly AgentProfile[];
+  readonly showAllDataWires: boolean;
+  readonly registry: PluginRegistry;
+  readonly skin: GraphSkin;
+  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly entryInputsFrame: EntryInputsFrameBounds | null;
+  readonly stepOutputByTurnId: ReadonlyMap<string, FlowStepOutputSpec>;
+  readonly conversationBadgeByTurnId: ReadonlyMap<string, string>;
+  readonly consultData: NodeConsultDataResult;
+  readonly wirelessData: NodeWirelessDataResult;
+  readonly projectedLoopPackages: readonly ProjectedLoopPackageItem[];
+  readonly projectedStandardInstances: readonly ProjectedStandardInstanceItem[];
+  readonly projectedVisualRouters: readonly ProjectedVisualRouterItem[];
+  readonly visualRouterLoopIds: ReadonlySet<NodeId>;
+  readonly classifiedEdges: readonly ClassifiedRawEdge[];
+  readonly baseMacroSpineEdges: readonly Edge[];
+  readonly rawAnchorEdges: readonly Edge[];
+}
+
+const EMPTY_LIVE_TURN_POSITIONS: ReadonlyMap<string, NodePosition> = new Map();
 
 export interface FlowCanvasTopologyResult {
   readonly rfNodes: readonly PrometheonFlowNode[];
@@ -240,7 +307,13 @@ function buildMacroSpineEdges(params: {
   const externalGates: FlowNode[] = [];
   for (const node of nodes) {
     const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
-    if (isExternalAutoDecisionGate(node, turnId, loopParentMap.has(node.id))) {
+    if (
+      consultAndWireless.isExternalAutoDecisionGate(
+        node,
+        turnId,
+        loopParentMap.has(node.id),
+      )
+    ) {
       externalGates.push(node);
     }
   }
@@ -456,11 +529,14 @@ function buildMacroSpineEdges(params: {
           continue;
         }
         const sourceNode = nodeById.get(edge.source_node);
-        if (sourceNode === undefined || isWorkspaceInputNode(sourceNode)) {
+        if (
+          sourceNode === undefined ||
+          consultAndWireless.isWorkspaceInputNode(sourceNode)
+        ) {
           continue;
         }
         crossingPayloadKinds.push(
-          resolveNodeDataPayloadKind(
+          consultAndWireless.resolveNodeDataPayloadKind(
             sourceNode,
             nodeById,
             loopGroupByControllerId,
@@ -468,7 +544,8 @@ function buildMacroSpineEdges(params: {
           ),
         );
       }
-      payloadLabel = formatMacroSpinePayloadLabel(crossingPayloadKinds);
+      payloadLabel =
+        consultAndWireless.formatMacroSpinePayloadLabel(crossingPayloadKinds);
     }
 
     const isRowWrap = next.x < curr.x && next.centerY - curr.centerY >= 140;
@@ -513,9 +590,14 @@ function buildMacroSpineEdges(params: {
   return spineEdges;
 }
 
-export function buildFlowCanvasTopology(
-  input: FlowCanvasTopologyInput,
-): FlowCanvasTopologyResult {
+/**
+ * Stage 1 (`PERF-003`): computes heavy structural graph projection, consult/wireless
+ * relationships, pipeline instance layout, and resting macro-spine edges ONCE per
+ * structural graph change (never on hover, selection, popover, zoom, or drag).
+ */
+export function buildFlowCanvasStructuralTopology(
+  input: FlowCanvasStructuralTopologyInput,
+): FlowCanvasStructuralTopology {
   const {
     graph,
     turnContainers,
@@ -525,39 +607,9 @@ export function buildFlowCanvasTopology(
     loopParentMap,
     internalLoopEdgeIds,
     availableAgents,
-    liveTurnPositions,
-    selectedNodeId,
-    selectedNodeIds,
-    runningNodeIds,
-    selectedEdgeId,
-    highlightedAgentId,
-    highlightedConsultNameLower,
-    openCardPopover = null,
-    openStepOutputTurnId = null,
-    activeEdgeInteraction,
-    activeTurnFilter,
-    selectedStepId = null,
-    activeRound,
-    roundTurnSet,
-    hideTalkLines,
     showAllDataWires = false,
-    heatMode,
-    isReadOnly = false,
-    zoomTier = 'near',
-    dropTargetTurnId = null,
-    hoveredLogicalNodeId = null,
-    hoveredAgentId = null,
-    liveInstancePositions,
     registry,
     skin = BASE_GRAPH_SKIN,
-    onAddStepInsideLoop,
-    onSelectTurn,
-    onAddAgentToTurn,
-    onRenameTurn,
-    onStepOutputPopoverOpenChange,
-    onCardPopoverOpenChange,
-    onFocusDataNode,
-    onFocusConsultPartner,
   } = input;
 
   const { nodes, edges } = graph;
@@ -566,13 +618,44 @@ export function buildFlowCanvasTopology(
     nodeById.set(node.id, node);
   }
 
-  const effectiveTurnByNodeId = buildEffectiveTurnByNodeId(nodes, loopParentMap);
+  const effectiveTurnByNodeId = consultAndWireless.buildEffectiveTurnByNodeId(
+    nodes,
+    loopParentMap,
+  );
   const knownTurnIds = new Set<string>(turnContainers.map((c) => c.turn.id));
   const entryInputsFrame = computeEntryInputsFrameBounds(
     nodes,
     effectiveTurnByNodeId,
     knownTurnIds,
   );
+
+  // Single O(E) pass for both intra-step talk turns and workspace fan-out targets
+  // (replaces O(T * E) edges.some inside the turnContainers loop).
+  const intraStepTalkTurnIds = new Set<string>();
+  const workspaceFanOutTargets = new Map<NodeId, Set<NodeId>>();
+  for (const edge of edges) {
+    if (edge.kind === 'Forward' && edge.interaction === 'Conversation') {
+      const srcTurnId = effectiveTurnByNodeId.get(edge.source_node) ?? null;
+      if (
+        srcTurnId !== null &&
+        srcTurnId === (effectiveTurnByNodeId.get(edge.target_node) ?? null)
+      ) {
+        intraStepTalkTurnIds.add(srcTurnId);
+      }
+    }
+    const sourceNode = nodeById.get(edge.source_node);
+    if (
+      sourceNode !== undefined &&
+      consultAndWireless.isWorkspaceInputNode(sourceNode)
+    ) {
+      let targets = workspaceFanOutTargets.get(sourceNode.id);
+      if (targets === undefined) {
+        targets = new Set<NodeId>();
+        workspaceFanOutTargets.set(sourceNode.id, targets);
+      }
+      targets.add(edge.target_node);
+    }
+  }
 
   const stepOutputByTurnId = new Map<string, FlowStepOutputSpec>();
   const conversationBadgeByTurnId = new Map<string, string>();
@@ -588,58 +671,44 @@ export function buildFlowCanvasTopology(
     if (explicitTurns !== null && explicitTurns >= 1) {
       conversationBadgeByTurnId.set(
         layout.turn.id,
-        say(explicitTurns === 1 ? 'flowCanvas.conversation.one' : 'flowCanvas.conversation.other', { n: num(explicitTurns) }),
+        say(
+          explicitTurns === 1
+            ? 'flowCanvas.conversation.one'
+            : 'flowCanvas.conversation.other',
+          { n: num(explicitTurns) },
+        ),
       );
     } else {
       const hasLoop = memberNodes.some((n) => 'LoopController' in n.kind);
-      const hasIntraStepTalk =
-        !hasLoop &&
-        edges.some(
-          (e) =>
-            e.kind === 'Forward' &&
-            e.interaction === 'Conversation' &&
-            (effectiveTurnByNodeId.get(e.source_node) ?? null) ===
-              layout.turn.id &&
-            (effectiveTurnByNodeId.get(e.target_node) ?? null) ===
-              layout.turn.id,
-        );
-      if (hasIntraStepTalk) {
+      if (!hasLoop && intraStepTalkTurnIds.has(layout.turn.id)) {
         conversationBadgeByTurnId.set(layout.turn.id, 'Conversation');
       }
-    }
-  }
-  const workspaceFanOutTargets = new Map<NodeId, Set<NodeId>>();
-  for (const edge of edges) {
-    const sourceNode = nodeById.get(edge.source_node);
-    if (sourceNode !== undefined && isWorkspaceInputNode(sourceNode)) {
-      let targets = workspaceFanOutTargets.get(sourceNode.id);
-      if (targets === undefined) {
-        targets = new Set<NodeId>();
-        workspaceFanOutTargets.set(sourceNode.id, targets);
-      }
-      targets.add(edge.target_node);
     }
   }
 
   const externalAutoGateIds = new Set<NodeId>();
   for (const node of nodes) {
     const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
-    if (isExternalAutoDecisionGate(node, turnId, loopParentMap.has(node.id))) {
+    if (
+      consultAndWireless.isExternalAutoDecisionGate(
+        node,
+        turnId,
+        loopParentMap.has(node.id),
+      )
+    ) {
       externalAutoGateIds.add(node.id);
     }
   }
 
-  const consultData = buildNodeConsultData({
+  const consultData = consultAndWireless.buildNodeConsultData({
     nodes,
     edges,
     turnContainers,
     effectiveTurnByNodeId,
     availableAgents,
-    highlightedAgentId,
-    highlightedConsultNameLower,
   });
 
-  const wirelessData = buildNodeWirelessData({
+  const wirelessData = consultAndWireless.buildNodeWirelessData({
     nodes,
     edges,
     turnContainers,
@@ -651,6 +720,382 @@ export function buildFlowCanvasTopology(
     externalAutoGateIds,
     availableAgents,
   });
+
+  const pipelineProjection = projectPipelineLayout(graph);
+  const turnTitleById = new Map<string, string>(
+    (graph.ui_meta?.turns ?? []).map((t) => [t.id, t.title]),
+  );
+  const turnContainerById = new Map<string, TurnContainerLayout>(
+    turnContainers.map((c) => [c.turn.id, c]),
+  );
+  const secondaryCursorByTurnId = new Map<string, number>();
+
+  const projectedLoopPackages: ProjectedLoopPackageItem[] = [];
+  const projectedStandardInstances: ProjectedStandardInstanceItem[] = [];
+  const subflowNodeIds = new Set<NodeId>();
+  for (const node of nodes) {
+    if ('SubFlow' in node.kind) {
+      subflowNodeIds.add(node.id);
+    }
+  }
+
+  for (const flowNode of nodes) {
+    const loopGroup = loopGroupByControllerId.get(flowNode.id);
+    if (loopGroup !== undefined) {
+      let subflowMemberCount = 0;
+      for (const memberId of loopGroup.memberNodeIds) {
+        if (subflowNodeIds.has(memberId)) {
+          subflowMemberCount += 1;
+        }
+      }
+      projectedLoopPackages.push({
+        flowNode,
+        loopGroup,
+        subflowMemberCount,
+      });
+      continue;
+    }
+
+    const flowNodeAgentInfo = describeNodeAgent(flowNode, availableAgents);
+    const nodeAgentId = flowNodeAgentInfo.agentId ?? '';
+    const nodeAgentNameLower = (
+      flowNodeAgentInfo.state === 'resolved'
+        ? flowNodeAgentInfo.agentName
+        : flowNodeAgentInfo.title
+    ).toLowerCase();
+    const isBoundaryAnchor =
+      'Start' in flowNode.kind || 'End' in flowNode.kind;
+
+    const projectedInstances =
+      pipelineProjection.instancesByLogicalNodeId.get(flowNode.id) ?? [];
+    const instanceEntries: readonly {
+      readonly instanceId: string;
+      readonly logicalNodeId: NodeId;
+      readonly turnId: string | null;
+      readonly isPrimary: boolean;
+      readonly siblingTurnIds: readonly string[];
+      readonly taskOverride: string | null;
+      readonly relativePosition: NodePosition;
+    }[] =
+      projectedInstances.length >= 2
+        ? projectedInstances
+        : [
+            {
+              instanceId: flowNode.id,
+              logicalNodeId: flowNode.id,
+              turnId: effectiveTurnByNodeId.get(flowNode.id) ?? null,
+              isPrimary: true,
+              siblingTurnIds: [],
+              taskOverride: null,
+              relativePosition: { x: 28, y: 54 },
+            },
+          ];
+
+    for (const inst of instanceEntries) {
+      const instanceTurnId = inst.turnId;
+      const alsoInStepTitles = inst.siblingTurnIds.map(
+        (tid) => turnTitleById.get(tid) ?? tid,
+      );
+      const displayNode = buildInstanceDisplayNode(
+        flowNode,
+        instanceTurnId,
+        inst.isPrimary,
+        inst.taskOverride,
+      );
+      const parentGroup = inst.isPrimary
+        ? loopParentMap.get(flowNode.id)
+        : undefined;
+      let basePosition: NodePosition;
+      if (parentGroup !== undefined) {
+        basePosition = {
+          x: flowNode.position.x - parentGroup.bounds.x,
+          y: flowNode.position.y - parentGroup.bounds.y,
+        };
+      } else {
+        const targetBox =
+          instanceTurnId !== null
+            ? turnContainerById.get(instanceTurnId)
+            : undefined;
+        if (!inst.isPrimary && targetBox !== undefined) {
+          const idx = secondaryCursorByTurnId.get(instanceTurnId ?? '') ?? 0;
+          secondaryCursorByTurnId.set(instanceTurnId ?? '', idx + 1);
+          const hasTaskPos =
+            flowNode.ui_meta?.turn_tasks?.some(
+              (t) => t.turn_id === instanceTurnId && t.position != null,
+            ) === true;
+          basePosition = hasTaskPos
+            ? {
+                x: targetBox.x + inst.relativePosition.x,
+                y: targetBox.y + inst.relativePosition.y,
+              }
+            : {
+                x:
+                  (targetBox.memberNodeIds.length > 0
+                    ? targetBox.x + targetBox.width - 28
+                    : targetBox.x + 28) +
+                  idx * 244,
+                y: targetBox.y + 54,
+              };
+        } else {
+          basePosition = { x: flowNode.position.x, y: flowNode.position.y };
+        }
+      }
+
+      projectedStandardInstances.push({
+        flowNode,
+        displayNode,
+        instanceId: inst.instanceId,
+        logicalNodeId: flowNode.id,
+        instanceTurnId,
+        alsoInStepTitles,
+        nodeAgentId,
+        nodeAgentNameLower,
+        isBoundaryAnchor,
+        parentGroup,
+        basePosition,
+      });
+    }
+  }
+
+  const projectedVisualRouters: ProjectedVisualRouterItem[] = [];
+  const visualRouterLoopIds = new Set<NodeId>();
+  for (const group of loopGroups) {
+    if (group.memberNodeIds.length === 0) {
+      continue;
+    }
+    const hasExplicitLoopRouter = group.memberNodeIds.some(
+      (memberId) => nodeById.get(memberId)?.ui_meta?.gate_role === 'LoopRouter',
+    );
+    if (hasExplicitLoopRouter) {
+      continue;
+    }
+    visualRouterLoopIds.add(group.loopNodeId);
+    projectedVisualRouters.push({
+      id: `${VISUAL_LOOP_ROUTER_PREFIX}${group.loopNodeId}`,
+      loopNodeId: group.loopNodeId,
+      loopTurnId: nodeById.get(group.loopNodeId)?.ui_meta?.turn_id,
+      memberNodeIds: group.memberNodeIds,
+      position: {
+        x: 16,
+        y: Math.max(
+          48,
+          Math.round(group.bounds.height / 2) - VISUAL_ROUTER_HEIGHT / 2,
+        ),
+      },
+    });
+  }
+
+  const hasTurns = turnContainers.length > 0;
+  const classifiedEdges: ClassifiedRawEdge[] = edges.map((edge) => {
+    const isInternal = internalLoopEdgeIds.has(edge.id);
+    const isConversation =
+      edge.kind === 'Forward' && edge.interaction === 'Conversation';
+    const isNextRound =
+      edge.kind === 'Forward' && edge.interaction === 'NextRound';
+    const isLoopBack = edge.kind === 'LoopBack';
+    const sourceNode = nodeById.get(edge.source_node);
+    const isStartForwardInTurnFlow =
+      hasTurns &&
+      sourceNode !== undefined &&
+      'Start' in sourceNode.kind &&
+      edge.kind === 'Forward';
+    const isWirelessInReadableMode =
+      !isConversation &&
+      !isLoopBack &&
+      !isInternal &&
+      !isNextRound &&
+      !isStartForwardInTurnFlow &&
+      consultAndWireless.isDataEdgeWirelessInReadableMode({
+        edge,
+        hasTurns,
+        nodeById,
+        effectiveTurnByNodeId,
+        internalLoopEdgeIds,
+        workspaceFanOutTargets,
+        externalAutoGateIds,
+      });
+    return {
+      edge,
+      isInternal,
+      isConversation,
+      isNextRound,
+      isLoopBack,
+      isStartForwardInTurnFlow,
+      isWirelessInReadableMode,
+    };
+  });
+
+  let baseMacroSpineEdges: readonly Edge[] = [];
+  const rawAnchorEdges: Edge[] = [];
+  if (!showAllDataWires) {
+    baseMacroSpineEdges = buildMacroSpineEdges({
+      nodes,
+      edges,
+      turnContainers,
+      stepOutputByTurnId,
+      entryInputsFrame,
+      effectiveTurnByNodeId,
+      loopGroupByControllerId,
+      loopParentMap,
+      liveTurnPositions: EMPTY_LIVE_TURN_POSITIONS,
+      availableAgents,
+      skin,
+    });
+  } else {
+    const startNode = nodes.find((node) => 'Start' in node.kind);
+    const endNode = nodes.find((node) => 'End' in node.kind);
+    const initialTurnContainer = turnContainers[0];
+    const finalTurnContainer =
+      (endTerminationTurnId !== null
+        ? turnContainers.find(
+            (container) => container.turn.id === endTerminationTurnId,
+          )
+        : undefined) ?? turnContainers[turnContainers.length - 1];
+
+    if (
+      startNode !== undefined &&
+      initialTurnContainer !== undefined &&
+      !edges.some((edge) => edge.source_node === startNode.id)
+    ) {
+      rawAnchorEdges.push({
+        id: '__visual_start_to_initial_turn__',
+        source: startNode.id,
+        sourceHandle: 'out',
+        target: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}`,
+        targetHandle: 'turn-entry',
+        type: 'smoothstep',
+        selectable: false,
+        deletable: false,
+        focusable: false,
+        zIndex: 4,
+        ...edgePaint(skin.edges.anchor),
+      });
+    }
+
+    if (endNode !== undefined && finalTurnContainer !== undefined) {
+      rawAnchorEdges.push({
+        id: VISUAL_END_EDGE_ID,
+        source: `${TURN_BG_PREFIX}${finalTurnContainer.turn.id}`,
+        sourceHandle: 'turn-exit',
+        target: endNode.id,
+        targetHandle: 'visual-end-in',
+        type: 'smoothstep',
+        selectable: false,
+        deletable: false,
+        focusable: false,
+        zIndex: 4,
+        ...edgePaint(skin.edges.anchorEnd),
+      });
+    }
+  }
+
+  return {
+    graph,
+    turnContainers,
+    endTerminationTurnId,
+    loopGroupByControllerId,
+    loopParentMap,
+    availableAgents,
+    showAllDataWires,
+    registry,
+    skin,
+    effectiveTurnByNodeId,
+    entryInputsFrame,
+    stepOutputByTurnId,
+    conversationBadgeByTurnId,
+    consultData,
+    wirelessData,
+    projectedLoopPackages,
+    projectedStandardInstances,
+    projectedVisualRouters,
+    visualRouterLoopIds,
+    classifiedEdges,
+    baseMacroSpineEdges,
+    rawAnchorEdges,
+  };
+}
+
+/**
+ * Stage 2 (`PERF-003`): applies transient UI state (hover, selection, popovers,
+ * live drag positions, zoom tier, focus filters) onto a cached structural topology
+ * without re-running consult/wireless/pipeline/spine calculations.
+ */
+export function applyFlowCanvasVisualState(
+  structural: FlowCanvasStructuralTopology,
+  visual: FlowCanvasVisualStateInput,
+): FlowCanvasTopologyResult {
+  const {
+    graph,
+    turnContainers,
+    loopGroupByControllerId,
+    loopParentMap,
+    availableAgents,
+    showAllDataWires,
+    registry,
+    skin,
+    effectiveTurnByNodeId,
+    entryInputsFrame,
+    stepOutputByTurnId,
+    conversationBadgeByTurnId,
+    consultData,
+    wirelessData,
+    projectedLoopPackages,
+    projectedStandardInstances,
+    projectedVisualRouters,
+    visualRouterLoopIds,
+    classifiedEdges,
+    baseMacroSpineEdges,
+    rawAnchorEdges,
+  } = structural;
+
+  const {
+    liveTurnPositions,
+    selectedNodeId,
+    selectedNodeIds,
+    runningNodeIds,
+    selectedEdgeId,
+    highlightedAgentId,
+    highlightedConsultNameLower,
+    openCardPopover = null,
+    openStepOutputTurnId = null,
+    activeEdgeInteraction,
+    activeTurnFilter,
+    selectedStepId = null,
+    activeRound,
+    roundTurnSet,
+    hideTalkLines,
+    heatMode,
+    isReadOnly = false,
+    zoomTier = 'near',
+    dropTargetTurnId = null,
+    hoveredLogicalNodeId = null,
+    hoveredAgentId = null,
+    liveInstancePositions,
+    onAddStepInsideLoop,
+    onSelectTurn,
+    onAddAgentToTurn,
+    onRenameTurn,
+    onStepOutputPopoverOpenChange,
+    onCardPopoverOpenChange,
+    onFocusDataNode,
+    onFocusConsultPartner,
+  } = visual;
+
+  // Lazy O(N) popover candidate calculation — O(0) when no feed/input popover is open.
+  const openFeedCandidates =
+    openCardPopover !== null && openCardPopover.kind === 'data-feeds'
+      ? consultAndWireless.computeDataFeedCandidatesForInput(
+          wirelessData.index,
+          openCardPopover.nodeId,
+        )
+      : undefined;
+  const openInputCandidates =
+    openCardPopover !== null && openCardPopover.kind === 'data-in'
+      ? consultAndWireless.computeDataInputCandidatesForAgent(
+          wirelessData.index,
+          openCardPopover.nodeId,
+        )
+      : undefined;
 
   const elevatedLoopId =
     openCardPopover !== null
@@ -747,31 +1192,16 @@ export function buildFlowCanvasTopology(
     },
   );
 
-  const pipelineProjection = projectPipelineLayout(graph);
-  const turnTitleById = new Map<string, string>((graph.ui_meta?.turns ?? []).map((t) => [t.id, t.title]));
-  const turnContainerById = new Map<string, TurnContainerLayout>(turnContainers.map((c) => [c.turn.id, c]));
-  const secondaryCursorByTurnId = new Map<string, number>();
-
-  const loopPackageNodes: PrometheonLoopPackageFlowNode[] = [];
-  const topLevelNodes: PrometheonStandardFlowNode[] = [];
-  const packagedChildNodes: (
-    | PrometheonStandardFlowNode
-    | PrometheonVisualLoopRouterFlowNode
-  )[] = [];
-  const visualRouterLoopIds = new Set<NodeId>();
-
   const noopAddStep = (_loopNodeId: NodeId): void => undefined;
-  const subflowNodeIds = new Set(nodes.filter((n) => 'SubFlow' in n.kind).map((n) => n.id));
-
-  for (const flowNode of nodes) {
-    const loopGroup = loopGroupByControllerId.get(flowNode.id);
-    if (loopGroup !== undefined) {
+  const loopPackageNodes: PrometheonLoopPackageFlowNode[] =
+    projectedLoopPackages.map((item) => {
+      const { flowNode, loopGroup, subflowMemberCount } = item;
       const matchesTurn =
         matchesFocusTurn(flowNode.ui_meta?.turn_id) ||
         loopGroup.memberNodeIds.some((memberId) =>
           matchesFocusTurn(effectiveTurnByNodeId.get(memberId)),
         );
-      loopPackageNodes.push({
+      return {
         id: flowNode.id,
         type: 'prometheon-loop-package',
         position: {
@@ -790,23 +1220,37 @@ export function buildFlowCanvasTopology(
         data: {
           flowNode,
           packagedStepCount: loopGroup.memberNodeIds.length,
-          subflowMemberCount: loopGroup.memberNodeIds.filter((id) => subflowNodeIds.has(id)).length,
+          subflowMemberCount,
           isTurnFaded: !matchesTurn,
           onAddStepInsideLoop: onAddStepInsideLoop ?? noopAddStep,
         },
-      });
-      continue;
-    }
+      };
+    });
 
-    const flowNodeAgentInfo = describeNodeAgent(flowNode, availableAgents);
-    const nodeAgentId = flowNodeAgentInfo.agentId ?? '';
-    const nodeAgentNameLower = (
-      flowNodeAgentInfo.state === 'resolved'
-        ? flowNodeAgentInfo.agentName
-        : flowNodeAgentInfo.title
-    ).toLowerCase();
+  const topLevelNodes: PrometheonStandardFlowNode[] = [];
+  const packagedChildNodes: (
+    | PrometheonStandardFlowNode
+    | PrometheonVisualLoopRouterFlowNode
+  )[] = [];
+
+  for (const item of projectedStandardInstances) {
+    const {
+      flowNode,
+      displayNode,
+      instanceId,
+      logicalNodeId,
+      instanceTurnId,
+      alsoInStepTitles,
+      nodeAgentId,
+      nodeAgentNameLower,
+      isBoundaryAnchor,
+      parentGroup,
+      basePosition,
+    } = item;
+
     const isSameAgentHighlighted =
-      (hoveredLogicalNodeId !== null && hoveredLogicalNodeId === flowNode.id) ||
+      (hoveredLogicalNodeId !== null &&
+        hoveredLogicalNodeId === logicalNodeId) ||
       (hoveredAgentId !== null &&
         hoveredAgentId.length > 0 &&
         nodeAgentId === hoveredAgentId) ||
@@ -817,102 +1261,100 @@ export function buildFlowCanvasTopology(
         highlightedConsultNameLower !== null &&
         highlightedConsultNameLower.length > 0 &&
         nodeAgentNameLower === highlightedConsultNameLower);
-    const isBoundaryAnchor =
-      'Start' in flowNode.kind || 'End' in flowNode.kind;
+
     const activePopoverKind: CardPopoverKind | null =
-      openCardPopover !== null && openCardPopover.nodeId === flowNode.id
+      openCardPopover !== null && openCardPopover.nodeId === logicalNodeId
         ? openCardPopover.kind
         : null;
     const isPopoverOpen = activePopoverKind !== null;
-    const nodeConsultPartners = consultData.partnersByNodeId.get(flowNode.id);
-    const nodeConsultCandidates = consultData.candidatesByNodeId.get(
-      flowNode.id,
-    );
-    const nodeWirelessInputs = wirelessData.wirelessInputsByNodeId.get(
-      flowNode.id,
-    );
-    const nodeDataInputCandidates =
-      wirelessData.dataInputCandidatesByNodeId.get(flowNode.id);
-    const nodeDataFeeds = wirelessData.dataFeedsByInputId.get(flowNode.id);
-    const nodeDataFeedCandidates =
-      wirelessData.dataFeedCandidatesByInputId.get(flowNode.id);
 
-    const projectedInstances = pipelineProjection.instancesByLogicalNodeId.get(flowNode.id) ?? [];
-    const instanceEntries: readonly {
-      readonly instanceId: string;
-      readonly logicalNodeId: NodeId;
-      readonly turnId: string | null;
-      readonly isPrimary: boolean;
-      readonly siblingTurnIds: readonly string[];
-      readonly taskOverride: string | null;
-      readonly relativePosition: NodePosition;
-    }[] = projectedInstances.length >= 2 ? projectedInstances : [{ instanceId: flowNode.id, logicalNodeId: flowNode.id, turnId: effectiveTurnByNodeId.get(flowNode.id) ?? null, isPrimary: true, siblingTurnIds: [], taskOverride: null, relativePosition: { x: 28, y: 54 } }];
-    for (const inst of instanceEntries) {
-      const instanceTurnId = inst.turnId;
-      const matchesTurn = matchesFocusTurn(instanceTurnId);
-      const alsoInStepTitles = inst.siblingTurnIds.map((tid) => turnTitleById.get(tid) ?? tid);
-      const nodeData: PrometheonStandardNodeData = {
-        flowNode: buildInstanceDisplayNode(flowNode, instanceTurnId, inst.isPrimary, inst.taskOverride),
-        instanceId: inst.instanceId, logicalNodeId: flowNode.id, instanceTurnId, alsoInStepTitles, zoomTier,
-        registry, rosterAgents: availableAgents, heatMode, isSameAgentHighlighted,
-        consultPartners: nodeConsultPartners, consultCandidates: nodeConsultCandidates,
-        wirelessDataInputs: nodeWirelessInputs, dataInputCandidates: nodeDataInputCandidates,
-        dataFeeds: nodeDataFeeds, dataFeedCandidates: nodeDataFeedCandidates,
-        showAllDataWires, hideTalkLines, isTurnFaded: !matchesTurn, openPopoverKind: activePopoverKind,
-        onCardPopoverOpenChange, onFocusDataNode, onFocusConsultPartner,
-      };
-      const isSelectedInst = isNodeSelected(flowNode) || selectedNodeIds?.has(inst.instanceId) === true;
-      const parentGroup = inst.isPrimary ? loopParentMap.get(flowNode.id) : undefined;
-      if (parentGroup !== undefined) {
-        packagedChildNodes.push({
-          id: inst.instanceId, type: 'prometheon-node', parentId: parentGroup.loopNodeId,
-          position: { x: flowNode.position.x - parentGroup.bounds.x, y: flowNode.position.y - parentGroup.bounds.y },
-          className: matchesTurn ? 'transition-opacity' : 'opacity-25 transition-opacity',
-          zIndex: isPopoverOpen ? 1000 : 10, selectable: !isBoundaryAnchor, selected: isSelectedInst, data: nodeData,
-        });
-        continue;
-      }
-      const livePos = liveInstancePositions?.get(inst.instanceId);
-      const targetBox = instanceTurnId !== null ? turnContainerById.get(instanceTurnId) : undefined;
-      let topPos: NodePosition = { x: flowNode.position.x, y: flowNode.position.y };
-      if (livePos !== undefined) topPos = livePos;
-      else if (!inst.isPrimary && targetBox !== undefined) {
-        const idx = secondaryCursorByTurnId.get(instanceTurnId ?? '') ?? 0;
-        secondaryCursorByTurnId.set(instanceTurnId ?? '', idx + 1);
-        const hasTaskPos = flowNode.ui_meta?.turn_tasks?.some((t) => t.turn_id === instanceTurnId && t.position != null) === true;
-        topPos = hasTaskPos ? { x: targetBox.x + inst.relativePosition.x, y: targetBox.y + inst.relativePosition.y } : { x: (targetBox.memberNodeIds.length > 0 ? targetBox.x + targetBox.width - 28 : targetBox.x + 28) + idx * 244, y: targetBox.y + 54 };
-      }
-      topLevelNodes.push({ id: inst.instanceId, type: 'prometheon-node', position: topPos, className: matchesTurn ? 'transition-opacity' : 'opacity-25 transition-opacity', zIndex: isPopoverOpen ? 1000 : 5, selectable: !isBoundaryAnchor, selected: isSelectedInst, data: nodeData });
+    const nodeConsultPartners = consultAndWireless.applyConsultPartnerHighlight(
+      consultData.partnersByNodeId.get(logicalNodeId),
+      highlightedAgentId,
+      highlightedConsultNameLower,
+    );
+    const nodeConsultCandidates =
+      consultData.candidatesByNodeId.get(logicalNodeId);
+    const nodeWirelessInputs =
+      wirelessData.wirelessInputsByNodeId.get(logicalNodeId);
+    const nodeDataInputCandidates =
+      activePopoverKind === 'data-in' ? openInputCandidates : undefined;
+    const nodeDataFeeds = wirelessData.dataFeedsByInputId.get(logicalNodeId);
+    const nodeDataFeedCandidates =
+      activePopoverKind === 'data-feeds' ? openFeedCandidates : undefined;
+
+    const matchesTurn = matchesFocusTurn(instanceTurnId);
+    const nodeData: PrometheonStandardNodeData = {
+      flowNode: displayNode,
+      instanceId,
+      logicalNodeId,
+      instanceTurnId,
+      alsoInStepTitles,
+      zoomTier,
+      registry,
+      rosterAgents: availableAgents,
+      heatMode,
+      isSameAgentHighlighted,
+      consultPartners: nodeConsultPartners,
+      consultCandidates: nodeConsultCandidates,
+      wirelessDataInputs: nodeWirelessInputs,
+      dataInputCandidates: nodeDataInputCandidates,
+      dataFeeds: nodeDataFeeds,
+      dataFeedCandidates: nodeDataFeedCandidates,
+      showAllDataWires,
+      hideTalkLines,
+      isTurnFaded: !matchesTurn,
+      openPopoverKind: activePopoverKind,
+      onCardPopoverOpenChange,
+      onFocusDataNode,
+      onFocusConsultPartner,
+    };
+    const isSelectedInst =
+      isNodeSelected(flowNode) || selectedNodeIds?.has(instanceId) === true;
+
+    if (parentGroup !== undefined) {
+      packagedChildNodes.push({
+        id: instanceId,
+        type: 'prometheon-node',
+        parentId: parentGroup.loopNodeId,
+        position: basePosition,
+        className: matchesTurn
+          ? 'transition-opacity'
+          : 'opacity-25 transition-opacity',
+        zIndex: isPopoverOpen ? 1000 : 10,
+        selectable: !isBoundaryAnchor,
+        selected: isSelectedInst,
+        data: nodeData,
+      });
+      continue;
     }
+
+    const livePos = liveInstancePositions?.get(instanceId);
+    topLevelNodes.push({
+      id: instanceId,
+      type: 'prometheon-node',
+      position: livePos ?? basePosition,
+      className: matchesTurn
+        ? 'transition-opacity'
+        : 'opacity-25 transition-opacity',
+      zIndex: isPopoverOpen ? 1000 : 5,
+      selectable: !isBoundaryAnchor,
+      selected: isSelectedInst,
+      data: nodeData,
+    });
   }
 
-  for (const group of loopGroups) {
-    if (group.memberNodeIds.length === 0) {
-      continue;
-    }
-    const hasExplicitLoopRouter = group.memberNodeIds.some(
-      (memberId) => nodeById.get(memberId)?.ui_meta?.gate_role === 'LoopRouter',
-    );
-    if (hasExplicitLoopRouter) {
-      continue;
-    }
-    visualRouterLoopIds.add(group.loopNodeId);
+  for (const router of projectedVisualRouters) {
     const matchesLoopTurn =
-      matchesFocusTurn(nodeById.get(group.loopNodeId)?.ui_meta?.turn_id) ||
-      group.memberNodeIds.some((memberId) =>
+      matchesFocusTurn(router.loopTurnId) ||
+      router.memberNodeIds.some((memberId) =>
         matchesFocusTurn(effectiveTurnByNodeId.get(memberId)),
       );
     packagedChildNodes.push({
-      id: `${VISUAL_LOOP_ROUTER_PREFIX}${group.loopNodeId}`,
+      id: router.id,
       type: 'prometheon-visual-loop-router',
-      parentId: group.loopNodeId,
-      position: {
-        x: 16,
-        y: Math.max(
-          48,
-          Math.round(group.bounds.height / 2) - VISUAL_ROUTER_HEIGHT / 2,
-        ),
-      },
+      parentId: router.loopNodeId,
+      position: router.position,
       selectable: false,
       draggable: false,
       focusable: false,
@@ -922,60 +1364,45 @@ export function buildFlowCanvasTopology(
         : 'opacity-25 transition-opacity',
       style: VISUAL_ROUTER_WRAPPER_STYLE,
       data: {
-        loopNodeId: group.loopNodeId,
+        loopNodeId: router.loopNodeId,
         isTurnFaded: !matchesLoopTurn,
       },
     });
   }
 
-  const hasTurns = turnContainers.length > 0;
-
-  const visibleRawEdges = edges.filter((edge) => {
-    if (edge.id === selectedEdgeId) {
-      return true;
-    }
-    // Conversation edges are represented directly by On-Card "Can talk" chips;
-    // only render raw port-to-port Conversation wires when Data wires mode or Talk line authoring mode is active.
-    if (edge.kind === 'Forward' && edge.interaction === 'Conversation') {
-      if (hideTalkLines) {
-        return false;
-      }
-      return showAllDataWires || activeEdgeInteraction === 'Conversation';
-    }
-    if (showAllDataWires) {
-      return true;
-    }
-    if (edge.kind === 'LoopBack' || internalLoopEdgeIds.has(edge.id)) {
-      return true;
-    }
-    if (edge.kind === 'Forward' && edge.interaction === 'NextRound') {
-      return true;
-    }
-
-    const sourceNode = nodeById.get(edge.source_node);
-    if (
-      hasTurns &&
-      sourceNode !== undefined &&
-      'Start' in sourceNode.kind &&
-      edge.kind === 'Forward'
-    ) {
-      return false;
-    }
-
-    return !isDataEdgeWirelessInReadableMode({
+  const rfEdges: Edge[] = [];
+  for (const item of classifiedEdges) {
+    const {
       edge,
-      hasTurns,
-      nodeById,
-      effectiveTurnByNodeId,
-      internalLoopEdgeIds,
-      workspaceFanOutTargets,
-      externalAutoGateIds,
-    });
-  });
-
-  const rfEdges: Edge[] = visibleRawEdges.map((edge) => {
+      isInternal,
+      isConversation,
+      isNextRound,
+      isLoopBack,
+      isStartForwardInTurnFlow,
+      isWirelessInReadableMode,
+    } = item;
     const isSelected = edge.id === selectedEdgeId;
-    const isInternal = internalLoopEdgeIds.has(edge.id);
+    let isVisible = isSelected;
+    if (!isVisible) {
+      if (isConversation) {
+        isVisible =
+          !hideTalkLines &&
+          (showAllDataWires || activeEdgeInteraction === 'Conversation');
+      } else if (
+        showAllDataWires ||
+        isLoopBack ||
+        isInternal ||
+        isNextRound
+      ) {
+        isVisible = true;
+      } else if (!isStartForwardInTurnFlow && !isWirelessInReadableMode) {
+        isVisible = true;
+      }
+    }
+    if (!isVisible) {
+      continue;
+    }
+
     const isExecuting =
       runningNodeIds?.has(edge.source_node) === true ||
       runningNodeIds?.has(edge.target_node) === true;
@@ -992,13 +1419,16 @@ export function buildFlowCanvasTopology(
         edge.source_port === 'continue' &&
         visualRouterLoopIds.has(edge.source_node)
       ) {
-        return {
+        rfEdges.push({
           ...base,
           source: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.source_node}`,
           sourceHandle: 'router-out',
           type: 'smoothstep',
-          ...edgePaint(isSelected ? skin.edges.routerOn.selected : skin.edges.routerOn.idle),
-        };
+          ...edgePaint(
+            isSelected ? skin.edges.routerOn.selected : skin.edges.routerOn.idle,
+          ),
+        });
+        continue;
       }
 
       if (
@@ -1010,7 +1440,7 @@ export function buildFlowCanvasTopology(
           targetGroup !== undefined
             ? targetGroup.bounds.y + targetGroup.bounds.height - 10
             : undefined;
-        return {
+        rfEdges.push({
           ...base,
           target: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.target_node}`,
           targetHandle: 'router-feedback',
@@ -1020,76 +1450,41 @@ export function buildFlowCanvasTopology(
             ...(base.data ?? {}),
             ...(returnRailY !== undefined ? { returnRailY } : {}),
           },
-          ...edgePaint(isSelected ? skin.edges.routerBack.selected : skin.edges.routerBack.idle),
-        };
+          ...edgePaint(
+            isSelected
+              ? skin.edges.routerBack.selected
+              : skin.edges.routerBack.idle,
+          ),
+        });
+        continue;
       }
     }
 
-    return base;
-  });
+    rfEdges.push(base);
+  }
 
   // Macro Pipeline Spine vs raw-wire Start/End visual anchors
   if (!showAllDataWires) {
-    const spineEdges = buildMacroSpineEdges({
-      nodes,
-      edges,
-      turnContainers,
-      stepOutputByTurnId,
-      entryInputsFrame,
-      effectiveTurnByNodeId,
-      loopGroupByControllerId,
-      loopParentMap,
-      liveTurnPositions,
-      availableAgents,
-      skin,
-    });
-    rfEdges.push(...spineEdges);
+    if (liveTurnPositions.size === 0) {
+      rfEdges.push(...baseMacroSpineEdges);
+    } else {
+      const spineEdges = buildMacroSpineEdges({
+        nodes: graph.nodes,
+        edges: graph.edges,
+        turnContainers,
+        stepOutputByTurnId,
+        entryInputsFrame,
+        effectiveTurnByNodeId,
+        loopGroupByControllerId,
+        loopParentMap,
+        liveTurnPositions,
+        availableAgents,
+        skin,
+      });
+      rfEdges.push(...spineEdges);
+    }
   } else {
-    const startNode = nodes.find((node) => 'Start' in node.kind);
-    const endNode = nodes.find((node) => 'End' in node.kind);
-    const initialTurnContainer = turnContainers[0];
-    const finalTurnContainer =
-      (endTerminationTurnId !== null
-        ? turnContainers.find(
-            (container) => container.turn.id === endTerminationTurnId,
-          )
-        : undefined) ?? turnContainers[turnContainers.length - 1];
-
-    if (
-      startNode !== undefined &&
-      initialTurnContainer !== undefined &&
-      !edges.some((edge) => edge.source_node === startNode.id)
-    ) {
-      rfEdges.push({
-        id: '__visual_start_to_initial_turn__',
-        source: startNode.id,
-        sourceHandle: 'out',
-        target: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}`,
-        targetHandle: 'turn-entry',
-        type: 'smoothstep',
-        selectable: false,
-        deletable: false,
-        focusable: false,
-        zIndex: 4,
-        ...edgePaint(skin.edges.anchor),
-      });
-    }
-
-    if (endNode !== undefined && finalTurnContainer !== undefined) {
-      rfEdges.push({
-        id: VISUAL_END_EDGE_ID,
-        source: `${TURN_BG_PREFIX}${finalTurnContainer.turn.id}`,
-        sourceHandle: 'turn-exit',
-        target: endNode.id,
-        targetHandle: 'visual-end-in',
-        type: 'smoothstep',
-        selectable: false,
-        deletable: false,
-        focusable: false,
-        zIndex: 4,
-        ...edgePaint(skin.edges.anchorEnd),
-      });
-    }
+    rfEdges.push(...rawAnchorEdges);
   }
 
   const resolvedEdges: Edge[] = hasActiveTurnFocus
@@ -1109,7 +1504,11 @@ export function buildFlowCanvasTopology(
             );
           }
           const parsed = parseProjectedInstanceIdentity(rfNodeId);
-          return parsed.turnId ?? effectiveTurnByNodeId.get(parsed.logicalNodeId) ?? null;
+          return (
+            parsed.turnId ??
+            effectiveTurnByNodeId.get(parsed.logicalNodeId) ??
+            null
+          );
         };
         const srcMatches = matchesFocusTurn(resolveEndpointTurnId(edge.source));
         const tgtMatches = matchesFocusTurn(resolveEndpointTurnId(edge.target));
@@ -1142,6 +1541,15 @@ export function buildFlowCanvasTopology(
     rfEdges: resolvedEdges,
     appearancesByAgentId: consultData.appearancesByAgentId,
   };
+}
+
+export function buildFlowCanvasTopology(
+  input: FlowCanvasTopologyInput,
+): FlowCanvasTopologyResult {
+  return applyFlowCanvasVisualState(
+    buildFlowCanvasStructuralTopology(input),
+    input,
+  );
 }
 
 export function parseProjectedInstanceIdentity(rfNodeId: string): { readonly logicalNodeId: NodeId; readonly turnId: string | null } {

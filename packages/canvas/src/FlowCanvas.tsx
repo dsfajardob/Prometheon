@@ -123,12 +123,15 @@ import {
   formatMacroSpinePayloadLabel,
 } from './flows/canvas/flowCanvasConsultAndWireless';
 import {
+  applyFlowCanvasVisualState,
+  buildFlowCanvasStructuralTopology,
   buildFlowCanvasTopology,
   findContainingLoopGroup,
   getActiveTurnIdsForNode,
   parseProjectedInstanceIdentity,
 } from './flows/canvas/flowCanvasTopology';
 import type {
+  FlowCanvasStructuralTopology,
   FlowCanvasTopologyInput,
   FlowCanvasTopologyResult,
 } from './flows/canvas/flowCanvasTopology';
@@ -505,10 +508,29 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [nodes],
   );
 
+  // Defer O(N log N) overlap detection off 60 Hz drag frames: freeze during active drag
+  // and recompute immediately on drag-end or any non-drag structural/programmatic edit.
+  const [dragOverlayState, setDragOverlayState] = useState<{
+    readonly flowId: FlowNode['id'];
+    readonly active: boolean;
+    readonly frozenOverlap: boolean;
+  }>({ flowId: '', active: false, frozenOverlap: false });
+
+  const isActivelyDragging =
+    dragOverlayState.active && dragOverlayState.flowId === flowId;
+
   const hasOverlap = useMemo<boolean>(
-    () => turnRoundFlowEngine.hasNodeCardOverlap(currentGraph),
-    [currentGraph],
+    () =>
+      isActivelyDragging
+        ? dragOverlayState.frozenOverlap
+        : turnRoundFlowEngine.hasNodeCardOverlap(currentGraph),
+    [isActivelyDragging, dragOverlayState.frozenOverlap, currentGraph],
   );
+
+  const hasOverlapRef = useRef<boolean>(hasOverlap);
+  useLayoutEffect(() => {
+    hasOverlapRef.current = hasOverlap;
+  }, [hasOverlap]);
 
   const turnContainers = useMemo<readonly TurnContainerLayout[]>(
     () => turnRoundFlowEngine.computeTurnGroupContainers(currentGraph),
@@ -951,9 +973,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   }, [selectedFlowNode, activeConsultTarget]);
 
   const graphSkin = useGraphSkin();
-  const topology = useMemo<FlowCanvasTopologyResult>(
+
+  // Stage 1 (PERF-003): structural projection memoized ONLY on structural graph/agent/skin state.
+  // Hover, selection, popovers, zoom, and live drag do NOT re-run consult/wireless/pipeline/spine builds.
+  const structuralTopology = useMemo<FlowCanvasStructuralTopology>(
     () =>
-      buildFlowCanvasTopology({
+      buildFlowCanvasStructuralTopology({
         graph: currentGraph,
         turnContainers,
         endTerminationTurnId,
@@ -962,6 +987,27 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         loopParentMap,
         internalLoopEdgeIds,
         availableAgents,
+        registry,
+        skin: graphSkin,
+      }),
+    [
+      currentGraph,
+      turnContainers,
+      endTerminationTurnId,
+      loopGroups,
+      loopGroupByControllerId,
+      loopParentMap,
+      internalLoopEdgeIds,
+      availableAgents,
+      registry,
+      graphSkin,
+    ],
+  );
+
+  // Stage 2 (PERF-003): lightweight transient visual overlay + lazy O(N) open-popover candidates.
+  const topology = useMemo<FlowCanvasTopologyResult>(
+    () =>
+      applyFlowCanvasVisualState(structuralTopology, {
         liveTurnPositions,
         selectedNodeId,
         selectedNodeIds: multiSelectedNodeIds,
@@ -984,8 +1030,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         hoveredLogicalNodeId: activeHoveredLogicalNodeId,
         hoveredAgentId: activeHoveredAgentId,
         liveInstancePositions,
-        registry,
-        skin: graphSkin,
         onAddStepInsideLoop: isLiveMode ? undefined : handleAddStepInsideLoop,
         onSelectTurn: handleSelectTurn,
         onAddAgentToTurn: isLiveMode ? undefined : handleAddAgentToTurn,
@@ -1000,14 +1044,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         onFocusConsultPartner: handleFocusConsultPartner,
       }),
     [
-      currentGraph,
-      turnContainers,
-      endTerminationTurnId,
-      loopGroups,
-      loopGroupByControllerId,
-      loopParentMap,
-      internalLoopEdgeIds,
-      availableAgents,
+      structuralTopology,
       liveTurnPositions,
       selectedNodeId,
       multiSelectedNodeIds,
@@ -1030,8 +1067,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       activeHoveredLogicalNodeId,
       activeHoveredAgentId,
       liveInstancePositions,
-      registry,
-      graphSkin,
       handleAddStepInsideLoop,
       handleSelectTurn,
       handleAddAgentToTurn,
@@ -1117,6 +1152,31 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           }
           return next ?? prev;
         });
+      }
+
+      const hasDraggingPosition =
+        !isLiveMode &&
+        changes.some(
+          (change) => change.type === 'position' && change.dragging === true,
+        );
+      const hasDragEndPosition =
+        !isLiveMode &&
+        !hasDraggingPosition &&
+        changes.some(
+          (change) => change.type === 'position' && change.dragging === false,
+        );
+      if (hasDraggingPosition) {
+        setDragOverlayState((prev) =>
+          prev.active && prev.flowId === flowId
+            ? prev
+            : { flowId, active: true, frozenOverlap: hasOverlapRef.current },
+        );
+      } else if (hasDragEndPosition) {
+        setDragOverlayState((prev) =>
+          prev.active
+            ? { flowId: '', active: false, frozenOverlap: false }
+            : prev,
+        );
       }
 
       // Pass 0: handle draggable TurnGroupContainer drags & selection changes
@@ -1610,6 +1670,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     setDropTargetTurnState((prev) => (hitTurnId === null ? (prev !== null ? null : prev) : prev?.flowId === flowId && prev.turnId === hitTurnId ? prev : { flowId, turnId: hitTurnId }));
   }, [flowId, turnContainers]);
 
+  const handleNodeDragStart = useCallback<OnNodeDrag<PrometheonFlowNode>>(
+    (): void => {
+      if (isLiveMode) return;
+      setDragOverlayState((prev) =>
+        prev.active && prev.flowId === flowId
+          ? prev
+          : { flowId, active: true, frozenOverlap: hasOverlapRef.current },
+      );
+    },
+    [flowId, isLiveMode],
+  );
+
   const handleNodeDrag = useCallback<OnNodeDrag<PrometheonFlowNode>>((_event, draggedNode): void => {
     if (isLiveMode) return;
     if (draggedNode.type !== 'prometheon-node') return;
@@ -1619,6 +1691,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const handleNodeDragStop = useCallback<OnNodeDrag<PrometheonFlowNode>>((_event, draggedNode): void => {
     setDropTargetTurnState(null);
+    setDragOverlayState((prev) =>
+      prev.active
+        ? { flowId: '', active: false, frozenOverlap: false }
+        : prev,
+    );
     if (isLiveMode) return;
     if (draggedNode.type !== 'prometheon-node') return;
     const parsed = parseProjectedInstanceIdentity(draggedNode.id);
@@ -2266,6 +2343,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         onNodeClick={onNodeClick}
         onNodeMouseEnter={handleNodeMouseEnter}
         onNodeMouseLeave={handleNodeMouseLeave}
+        onNodeDragStart={handleNodeDragStart}
         onNodeDrag={handleNodeDrag}
         onNodeDragStop={handleNodeDragStop}
         onEdgeClick={onEdgeClick}
