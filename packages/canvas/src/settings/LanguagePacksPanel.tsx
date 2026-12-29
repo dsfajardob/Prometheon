@@ -168,7 +168,8 @@ export interface LanguagePacksPanelProps {
 export function LanguagePacksPanel(props: LanguagePacksPanelProps): ReactElement {
   const { onBrowseDirectory } = props;
   const client = useLanguagesClient();
-  const { list, error } = useLanguagesStore();
+  const list = useLanguagesStore((s) => s.list);
+  const error = useLanguagesStore((s) => s.error);
   const { locale, t } = useI18n();
   const [pending, setPending] = useState<Pending | null>(null);
   const [removing, setRemoving] = useState<InstalledLanguagePack | null>(null);

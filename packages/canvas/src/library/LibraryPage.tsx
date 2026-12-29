@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type {
   BrowseDirectoryResponse, CheckDirectoryResponse, LibraryItemKind,
   LibraryScannedItem, LibrarySourceKind, LibrarySourceRecord, LocalMcpServerConfig, ProjectId,
@@ -79,9 +80,36 @@ function SourceActionsBar(props: {
 export function LibraryPage(props: LibraryPageProps): ReactElement {
   const { activeProjectId, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const client = useMemo(() => props.libraryClient ?? createLibraryApiClient({ baseUrl: '' }), [props.libraryClient]);
-  const store = useLibraryStore();
+  const {
+    sources,
+    localMcpServers,
+    items,
+    activePreview,
+    activeUpdateDiff,
+    selectedItemDetail,
+    searchQuery,
+    kindFilter,
+    groupBy,
+    loading,
+    error,
+    deleteConflictAgents,
+  } = useLibraryStore(
+    useShallow((s) => ({
+      sources: s.sources,
+      localMcpServers: s.localMcpServers,
+      items: s.items,
+      activePreview: s.activePreview,
+      activeUpdateDiff: s.activeUpdateDiff,
+      selectedItemDetail: s.selectedItemDetail,
+      searchQuery: s.searchQuery,
+      kindFilter: s.kindFilter,
+      groupBy: s.groupBy,
+      loading: s.loading,
+      error: s.error,
+      deleteConflictAgents: s.deleteConflictAgents,
+    })),
+  );
   const { locale, t } = useI18n();
-  const { sources, localMcpServers, items, activePreview, activeUpdateDiff, selectedItemDetail, searchQuery, kindFilter, groupBy, loading, error, deleteConflictAgents } = store;
   const [installOpen, setInstallOpen] = useState<boolean>(false);
   const [diffOpen, setDiffOpen] = useState<boolean>(false);
   const [mcpName, setMcpName] = useState<string>('');
@@ -100,10 +128,10 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
   }, [filteredItems]);
 
   async function handleCheckUpdates(sourceId: string): Promise<void> {
-    if ((await store.checkSourceUpdates(client, sourceId)) !== null) setDiffOpen(true);
+    if ((await useLibraryStore.getState().checkSourceUpdates(client, sourceId)) !== null) setDiffOpen(true);
   }
   async function handleApplyUpdate(): Promise<void> {
-    if (activeUpdateDiff !== null && (await store.applySourceUpdates(client, activeUpdateDiff.source_id, activeProjectId)) !== null) setDiffOpen(false);
+    if (activeUpdateDiff !== null && (await useLibraryStore.getState().applySourceUpdates(client, activeUpdateDiff.source_id, activeProjectId)) !== null) setDiffOpen(false);
   }
   async function handleAddMcp(): Promise<void> {
     const name = mcpName.trim(), command = mcpCommand.trim();
@@ -113,12 +141,12 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
       args: mcpArgs.split(/[\s,]+/).map((s) => s.trim()).filter((s) => s.length > 0),
       env_names: parseEnvNames(mcpEnvNames), enabled: true,
     };
-    if ((await store.saveLocalMcpServers(client, [...localMcpServers, next], activeProjectId)) !== null) {
+    if ((await useLibraryStore.getState().saveLocalMcpServers(client, [...localMcpServers, next], activeProjectId)) !== null) {
       setMcpName(''); setMcpCommand(''); setMcpArgs(''); setMcpEnvNames('');
     }
   }
-  const openInstall = (): void => { store.clearPreview(); setInstallOpen(true); };
-  const openItem = (it: LibraryScannedItem): void => { void store.loadItemDetail(client, it.id, activeProjectId); };
+  const openInstall = (): void => { useLibraryStore.getState().clearPreview(); setInstallOpen(true); };
+  const openItem = (it: LibraryScannedItem): void => { void useLibraryStore.getState().loadItemDetail(client, it.id, activeProjectId); };
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -130,7 +158,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
           />
           {error !== null ? (
             <div className="space-y-2">
-              <ErrorBanner messages={[error]} onDismiss={(): void => { store.clearError(); }} />
+              <ErrorBanner messages={[error]} onDismiss={(): void => { useLibraryStore.getState().clearError(); }} />
               {deleteConflictAgents.length > 0 ? (
                 <div data-testid="library-delete-conflict" className="rounded-lg border border-status-warning/40 bg-status-warning/10 p-3 text-xs text-foreground">
                   <p className="font-medium">{t('library.stillUsed')}</p>
@@ -151,23 +179,23 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="w-full max-w-xs">
-                  <Input testId="library-search" type="search" ariaLabel={t('library.searchLabel')} placeholder={t('library.searchPlaceholder')} value={searchQuery} onChange={(e): void => { store.setSearchQuery(e.currentTarget.value); }} />
+                  <Input testId="library-search" type="search" ariaLabel={t('library.searchLabel')} placeholder={t('library.searchPlaceholder')} value={searchQuery} onChange={(e): void => { useLibraryStore.getState().setSearchQuery(e.currentTarget.value); }} />
                 </div>
                 <div {...part('toggle-group')} className="flex items-center gap-1 rounded-md border border-border bg-muted p-0.5">
-                  <Button variant={groupBy === 'source' ? 'secondary' : 'ghost'} size="xs" testId="library-group-source" onClick={(): void => { store.setGroupBy('source'); }}>{t('library.bySource')}</Button>
-                  <Button variant={groupBy === 'kind' ? 'secondary' : 'ghost'} size="xs" testId="library-group-kind" onClick={(): void => { store.setGroupBy('kind'); }}>{t('library.byType')}</Button>
+                  <Button variant={groupBy === 'source' ? 'secondary' : 'ghost'} size="xs" testId="library-group-source" onClick={(): void => { useLibraryStore.getState().setGroupBy('source'); }}>{t('library.bySource')}</Button>
+                  <Button variant={groupBy === 'kind' ? 'secondary' : 'ghost'} size="xs" testId="library-group-kind" onClick={(): void => { useLibraryStore.getState().setGroupBy('kind'); }}>{t('library.byType')}</Button>
                 </div>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {KIND_FILTERS.map((f) => (
-                  <Button key={f} variant={kindFilter === f ? 'primary' : 'outline'} size="xs" testId={`library-filter-${f}`} onClick={(): void => { store.setKindFilter(f); }}>{t(kindFilterKey(f))}</Button>
+                  <Button key={f} variant={kindFilter === f ? 'primary' : 'outline'} size="xs" testId={`library-filter-${f}`} onClick={(): void => { useLibraryStore.getState().setKindFilter(f); }}>{t(kindFilterKey(f))}</Button>
                 ))}
               </div>
               {groupBy === 'source' ? (
                 <div className="space-y-4">
                   {sources.map((src) => (
                     <section key={src.id} {...part('card')} data-testid={`library-source-${src.id}`} className="space-y-2 rounded-lg border border-border bg-card/60 p-3.5">
-                      <SourceActionsBar source={src} busy={loading} onCheckUpdates={(id): void => { void handleCheckUpdates(id); }} onRemove={(id): void => { void store.removeSource(client, id, activeProjectId); }} />
+                      <SourceActionsBar source={src} busy={loading} onCheckUpdates={(id): void => { void handleCheckUpdates(id); }} onRemove={(id): void => { void useLibraryStore.getState().removeSource(client, id, activeProjectId); }} />
                       <div className="space-y-1.5">{filteredItems.filter((i) => i.source_id === src.id).map((item) => <LibraryItemRow key={item.id} item={item} onSelect={openItem} />)}</div>
                     </section>
                   ))}
@@ -182,7 +210,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
                 <div className="space-y-4">
                   {sources.length > 0 ? (
                     <div {...part('card')} className="space-y-2 rounded-lg border border-border bg-card/60 p-3">
-                      {sources.map((src) => <SourceActionsBar key={src.id} source={src} busy={loading} onCheckUpdates={(id): void => { void handleCheckUpdates(id); }} onRemove={(id): void => { void store.removeSource(client, id, activeProjectId); }} />)}
+                      {sources.map((src) => <SourceActionsBar key={src.id} source={src} busy={loading} onCheckUpdates={(id): void => { void handleCheckUpdates(id); }} onRemove={(id): void => { void useLibraryStore.getState().removeSource(client, id, activeProjectId); }} />)}
                     </div>
                   ) : null}
                   {groupedByKind.map(([kind, list]) => (
@@ -203,12 +231,12 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
                   <li {...part('row')} key={srv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <input {...part('checkbox', { state: { checked: srv.enabled } })} type="checkbox" aria-label={t('library.toggle', { name: srv.name })} checked={srv.enabled} className="size-3.5 rounded-xs border-input bg-card accent-primary"
-                        onChange={(e): void => { const next = localMcpServers.map((s) => (s.id === srv.id ? { ...s, enabled: e.currentTarget.checked } : s)); void store.saveLocalMcpServers(client, next, activeProjectId); }} />
+                        onChange={(e): void => { const next = localMcpServers.map((s) => (s.id === srv.id ? { ...s, enabled: e.currentTarget.checked } : s)); void useLibraryStore.getState().saveLocalMcpServers(client, next, activeProjectId); }} />
                       <span className="font-medium text-foreground">{srv.name}</span>
                       <span className="font-mono text-2xs text-muted-foreground">{[srv.command, ...srv.args].join(' ')}</span>
                       {srv.env_names.map((env) => <Badge key={env} variant="outline" className="font-mono">{env}</Badge>)}
                     </div>
-                    <Button variant="ghost" size="xs" onClick={(): void => { void store.saveLocalMcpServers(client, localMcpServers.filter((s) => s.id !== srv.id), activeProjectId); }}>{t('library.remove')}</Button>
+                    <Button variant="ghost" size="xs" onClick={(): void => { void useLibraryStore.getState().saveLocalMcpServers(client, localMcpServers.filter((s) => s.id !== srv.id), activeProjectId); }}>{t('library.remove')}</Button>
                   </li>
                 ))}
               </ul>
@@ -230,8 +258,8 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
       <LibraryInstallModal
         isOpen={installOpen} preview={activePreview} loading={loading} error={error}
         onClose={(): void => { setInstallOpen(false); }}
-        onPreview={(loc) => store.previewSource(client, { location: loc })}
-        onInstall={async (sourceId, req): Promise<boolean> => (await store.installSource(client, sourceId, req, activeProjectId)) !== null}
+        onPreview={(loc) => useLibraryStore.getState().previewSource(client, { location: loc })}
+        onInstall={async (sourceId, req): Promise<boolean> => (await useLibraryStore.getState().installSource(client, sourceId, req, activeProjectId)) !== null}
         onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory} onCreateDirectory={onCreateDirectory}
       />
       <AlertDialog open={diffOpen && activeUpdateDiff !== null} onOpenChange={(open): void => { if (!open) setDiffOpen(false); }}>

@@ -45,6 +45,7 @@ import {
 import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, PromptPartsClient, VersionsApiClient } from '@prometheon/domain';
 import { validationErrorText } from './flows/validationWords';
 import { getOfflineBundledAgents } from './offlineDefinitions';
+import { findProjectById } from './projectLookup';
 import {
   NodeReplacementPanel,
   countAgentTurnsInGraph,
@@ -295,7 +296,9 @@ export function LazyInspectorHost(
     (id: FlowId): Promise<readonly EntityVersionSummary[]> => versionsClient.listVersions('flow', id),
     [versionsClient],
   );
-  const projectFolders = useProjectStore((s) => s.projects.find((p) => p.id === s.activeProjectId)?.linked_folders);
+  const projectFolders = useProjectStore(
+    (s) => findProjectById(s.projects, s.activeProjectId)?.linked_folders,
+  );
   // In the editor's own store a flow step changes through its store action (one undo step; another flow drops the pin).
   const handleUpdateNode = useCallback((updated: FlowNode): void => {
     if (graph === undefined && 'SubFlow' in updated.kind) {

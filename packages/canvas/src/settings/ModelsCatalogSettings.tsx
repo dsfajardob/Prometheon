@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type {
   AgentProfile, CatalogEntryProvenance, CatalogRefreshDiff, HarnessOverview, LoginState,
 } from '@prometheon/contracts';
@@ -60,7 +61,15 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
   const { harnesses, onDirtyChange } = props;
   const { t } = useI18n();
   const client = props.catalogClient ?? null;
-  const { saved, draft, dirty, error, pendingDiffs, discardEdits, save, previewRefresh, acceptRefresh, discardRefresh, editModel } = useCatalogStore();
+  const { saved, draft, dirty, error, pendingDiffs } = useCatalogStore(
+    useShallow((s) => ({
+      saved: s.saved,
+      draft: s.draft,
+      dirty: s.dirty,
+      error: s.error,
+      pendingDiffs: s.pendingDiffs,
+    })),
+  );
 
   useEffect((): (() => void) | undefined => {
     if (client === null) return undefined;
@@ -80,15 +89,15 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
           <p className="text-xs leading-relaxed text-muted-foreground">{t('modelsCatalog.lead')}</p>
         </div>
         {client !== null ? <div className="flex gap-2">
-          {dirty ? <Button type="button" size="sm" variant="ghost" testId="catalog-discard-edits" onClick={(): void => { discardEdits(); }}>{t('modelsCatalog.discardEdits')}</Button> : null}
+          {dirty ? <Button type="button" size="sm" variant="ghost" testId="catalog-discard-edits" onClick={(): void => { useCatalogStore.getState().discardEdits(); }}>{t('modelsCatalog.discardEdits')}</Button> : null}
           {dirty
-            ? <Button type="button" size="sm" variant="primary" testId="catalog-save" onClick={(): void => { void save(client); }}>{t('builder.save')}</Button>
-            : canListModels ? <Button type="button" size="sm" variant="secondary" testId="catalog-refresh" onClick={(): void => { void previewRefresh(client); }}>{t('modelsCatalog.refresh')}</Button> : null}
+            ? <Button type="button" size="sm" variant="primary" testId="catalog-save" onClick={(): void => { void useCatalogStore.getState().save(client); }}>{t('builder.save')}</Button>
+            : canListModels ? <Button type="button" size="sm" variant="secondary" testId="catalog-refresh" onClick={(): void => { void useCatalogStore.getState().previewRefresh(client); }}>{t('modelsCatalog.refresh')}</Button> : null}
         </div> : null}
       </div>
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
       {pendingDiffs !== null && client !== null ? (
-        <DiffPreview diffs={pendingDiffs} harnesses={harnesses} onAccept={(): void => { void acceptRefresh(client); }} onDiscard={(): void => { discardRefresh(); }} />
+        <DiffPreview diffs={pendingDiffs} harnesses={harnesses} onAccept={(): void => { void useCatalogStore.getState().acceptRefresh(client); }} onDiscard={(): void => { useCatalogStore.getState().discardRefresh(); }} />
       ) : null}
       {harnesses.map(({ descriptor, detection }) => {
         const entries = catalogEntriesForEditor(saved, draft, descriptor);
@@ -106,7 +115,7 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
                 <li key={model.id} className="flex items-center gap-3">
                   <Input
                     value={model.label} ariaLabel={t('modelsCatalog.labelFor', { id: model.id })} testId={`catalog-label-${model.id}`} className="h-8 max-w-56 text-xs"
-                    onChange={(event): void => { editModel(descriptor.harness_id, { ...model, label: event.target.value }); }}
+                    onChange={(event): void => { useCatalogStore.getState().editModel(descriptor.harness_id, { ...model, label: event.target.value }); }}
                   />
                   <span className="font-mono text-2xs text-muted-foreground">{model.id}</span>
                   <Badge tone={PROVENANCE[provenance].tone} testId={`catalog-provenance-${model.id}`}>{t(PROVENANCE[provenance].label)}</Badge>

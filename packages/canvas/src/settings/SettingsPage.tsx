@@ -76,8 +76,13 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const requestedId = useNavigationStore((s) => s.settingsSectionId);
   const hasDaemon = workerClient != null;
-  const sections = registry.listSettingsSections()
-    .filter((section) => section.isAvailable?.({ hasDaemon, activeProjectId }) ?? true);
+  const sections = useMemo(
+    () =>
+      registry
+        .listSettingsSections()
+        .filter((section) => section.isAvailable?.({ hasDaemon, activeProjectId }) ?? true),
+    [registry, hasDaemon, activeProjectId],
+  );
   const open = sections.find((section) => section.id === requestedId) ?? sections[0];
 
   const [query, setQuery] = useState<string>('');
@@ -89,7 +94,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const navRef = useRef<HTMLElement>(null);
   // Section and row labels read the catalog when shown; the hook re-renders them on a language change.
   const { t, locale } = useI18n();
-  const hits = searchSettings(sections, query);
+  const hits = useMemo(() => searchSettings(sections, query), [sections, query]);
   const searching = query.trim() !== '';
 
   useEffect((): void => {
@@ -98,7 +103,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
     focusNavId.current = null;
     const buttons = navRef.current?.querySelectorAll<HTMLButtonElement>('[data-section-nav]') ?? [];
     Array.from(buttons).find((button) => button.dataset['sectionNav'] === target)?.focus();
-  });
+  }, [searching]);
 
   useEffect((): (() => void) => {
     const nav = useNavigationStore.getState();

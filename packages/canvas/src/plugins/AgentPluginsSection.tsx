@@ -11,6 +11,7 @@ import type { PluginsApiClient } from '@prometheon/domain';
 import { Button, NativeSelect, Panel, PluginSettingsForm, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { findProjectById } from '../projectLookup';
 import { PluginSlotHost, createPluginHostApi } from './PluginSlotHost';
 
 export const defaultPluginsClient = (): PluginsApiClient => createPluginsApiClient(resolveApiBaseUrl());
@@ -231,7 +232,9 @@ export function AgentPluginsSection(props: AgentPluginsSectionProps): ReactEleme
   const { projectId, agentId } = props;
   const client = useMemo(() => props.client ?? defaultPluginsClient(), [props.client]);
   const installed = usePluginsStore((s) => s.installed);
-  const workspace = useProjectStore((s) => s.projects.find((p) => p.id === projectId)?.root_path ?? null);
+  const workspace = useProjectStore(
+    (s) => findProjectById(s.projects, projectId)?.root_path ?? null,
+  );
   const { entries, reload } = usePluginScopes(client, projectId, agentId);
   const slotScope = useMemo<PluginSurfaceScope>(() => ({ kind: 'agent', workspace, agentId }), [workspace, agentId]);
   const rows = pluginRows(installed, entries);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type {
   AgentProfile,
   BrowseDirectoryResponse,
@@ -14,6 +15,7 @@ import type {
   FlowTemplateId,
   HarnessOverview,
   InstantiateTemplateResponse,
+  InvocationRecord,
   PluginRegistry,
   Project,
   ProjectId,
@@ -100,15 +102,17 @@ import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { triggerNavFromKeyboard, useAppNavRegions } from './shell/nav/AppNav';
 import { ShellLayout } from './shell/ShellLayout';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
+import type { DedicatedFlowGraphViewProps, FlowsOverviewPageProps } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
 import { GlobalCommandPalette } from './search/GlobalCommandPalette';
-import type { PaletteEntry } from './search/GlobalCommandPalette';
+import type { GlobalCommandPaletteProps, PaletteEntry } from './search/GlobalCommandPalette';
 import type { FlowsStartWith } from './flows/FlowsOverviewPage';
 import { KeyboardShortcutsModal, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/KeyboardShortcutsModal';
 import { daemonAgentAvatarUrls } from './agentAvatarUrls';
 import { NewSessionModal, SessionWorkspace } from './session';
+import type { NewSessionModalProps, SessionWorkspaceProps } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
 export interface FlowWorkbenchProps {
@@ -202,11 +206,19 @@ export function ShellAnnouncements(): null {
   const runStatus = useRunTelemetryStore((state) => state.runStatus);
   useAnnounceTransition(`${runId ?? ''}:${runStatus ?? ''}`, runStatus === null ? '' : `The run ${RUN_WORDS[runStatus]}.`);
   const sessionId = useNavigationStore((state) => state.activeSessionId);
-  const turn = useSessionStore((state) => {
+  const turnAnnouncement = useSessionStore((state) => {
+    if (sessionId === null) return '';
     const session = state.sessions.find((s) => s.id === sessionId);
-    return session?.turns.find((t) => t.id === session.active_turn_id) ?? null;
+    if (session === undefined || session.active_turn_id === null) return '';
+    const turn = session.turns.find((t) => t.id === session.active_turn_id);
+    return turn === undefined
+      ? ''
+      : `${turn.id}:${turn.status}\0Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`;
   });
-  useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`, sessionId ?? '');
+  const sep = turnAnnouncement.indexOf('\0');
+  const turnKey = sep < 0 ? '' : turnAnnouncement.slice(0, sep);
+  const turnText = sep < 0 ? '' : turnAnnouncement.slice(sep + 1);
+  useAnnounceTransition(turnKey, turnText, sessionId ?? '');
   const offline = useConnectionStore((state) => state.reach === 'offline');
   // "Back online" is said by its toast, which is read out: said once, never twice.
   useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? translate(locale, 'connection.offline') : '');
@@ -216,6 +228,333 @@ export function ShellAnnouncements(): null {
 /** A term's Learn more and its palette row: the Glossary page at that term. */
 function openGlossaryTerm(term: GlossaryTermId): void {
   useNavigationStore.getState().openGlossary(term);
+}
+
+/** Isolates the 60s plan-meter clock so minute ticks never re-render the root workbench shell. */
+function PlanWindowsProvider(props: { readonly children: ReactNode }): ReactElement {
+  const planWindows = usePlanMeterView();
+  return (
+    <PlanWindowsContext.Provider value={planWindows}>
+      {props.children}
+    </PlanWindowsContext.Provider>
+  );
+}
+
+/** Isolates limit-hold telemetry updates so telemetry changes never re-render the root workbench. */
+function ConnectedLimitHoldsProvider(props: {
+  readonly loadInvocation: ((invocationId: string) => Promise<InvocationRecord>) | null;
+  readonly children: ReactNode;
+}): ReactElement {
+  const limitHolds = useRunTelemetryStore((state) => state.limitHolds);
+  return (
+    <LimitHoldsProvider holds={limitHolds} loadInvocation={props.loadInvocation}>
+      {props.children}
+    </LimitHoldsProvider>
+  );
+}
+
+function ConnectedLimitHoldStrip(props: {
+  readonly client: LimitsApiClient | null | undefined;
+}): ReactElement {
+  const rosterHarnesses = useAgentRosterStore((state) => state.harnesses);
+  const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const savedCatalog = useCatalogStore((state) => state.saved);
+  return (
+    <LimitHoldStrip
+      client={props.client}
+      harnesses={rosterHarnesses}
+      agents={rosterAgents}
+      catalog={savedCatalog}
+    />
+  );
+}
+
+/** Reads the live flow graph inside leaf views only, keeping root FlowWorkbench free of 60 Hz graph churn. */
+function useActiveFlowGraph(): FlowGraph {
+  const { flowId, name, description, nodes, edges, flowUiMeta } = useFlowGraphStore(
+    useShallow((state) => ({
+      flowId: state.flowId,
+      name: state.name,
+      description: state.description,
+      nodes: state.nodes,
+      edges: state.edges,
+      flowUiMeta: state.flowUiMeta,
+    })),
+  );
+  return useMemo<FlowGraph>(
+    () => ({
+      id: flowId,
+      name,
+      description,
+      nodes: [...nodes],
+      edges: [...edges],
+      ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
+    }),
+    [flowId, name, description, nodes, edges, flowUiMeta],
+  );
+}
+
+function mergeKnownFlows(
+  flowTemplates: readonly FlowGraph[],
+  createdFlows: readonly FlowGraph[],
+  activeFlowGraph: FlowGraph,
+): readonly FlowGraph[] {
+  const byId = new Map<FlowId, FlowGraph>();
+  for (const flow of flowTemplates) {
+    byId.set(flow.id, flow);
+  }
+  for (const flow of createdFlows) {
+    byId.set(flow.id, flow);
+  }
+  byId.set(activeFlowGraph.id, activeFlowGraph);
+  return [...byId.values()];
+}
+
+function ConnectedFlowsOverviewPage(
+  props: Omit<FlowsOverviewPageProps, 'activeFlowGraph'>,
+): ReactElement {
+  const activeFlowGraph = useActiveFlowGraph();
+  return <FlowsOverviewPage {...props} activeFlowGraph={activeFlowGraph} />;
+}
+
+interface ConnectedDedicatedFlowGraphViewProps
+  extends Omit<
+    DedicatedFlowGraphViewProps,
+    | 'rosterAgents'
+    | 'selectedNode'
+    | 'bannerTitle'
+    | 'bannerMessages'
+    | 'canDismissBanner'
+    | 'onUpdateNode'
+    | 'onDeleteNode'
+  > {
+  readonly apiErrors: readonly string[];
+}
+
+const EMPTY_BANNER_MESSAGES: readonly string[] = [];
+
+function ConnectedDedicatedFlowGraphView(
+  props: ConnectedDedicatedFlowGraphViewProps,
+): ReactElement {
+  const { apiErrors, ...viewProps } = props;
+  const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const selectedNode = useFlowGraphStore((state) =>
+    state.selectedNodeId === null
+      ? null
+      : (state.nodes.find((node) => node.id === state.selectedNodeId) ?? null),
+  );
+  const { lastConnectionError, lastConnectionErrorNote } = useFlowGraphStore(
+    useShallow((state) => ({
+      lastConnectionError: state.lastConnectionError,
+      lastConnectionErrorNote: state.lastConnectionErrorNote,
+    })),
+  );
+  const validationMessages = useFlowGraphStore(
+    useShallow((state) => {
+      if (state.validationErrors.length === 0) return EMPTY_BANNER_MESSAGES;
+      const snapshotGraph = state.toFlowGraph();
+      return state.validationErrors.map((validationError) =>
+        validationErrorText(validationError, snapshotGraph),
+      );
+    }),
+  );
+  const { locale: bannerLocale } = useI18n();
+  const handleUpdateNode = useCallback((updated: FlowNode): void => {
+    useFlowGraphStore.getState().updateNode(updated);
+  }, []);
+  const handleDeleteNode = useCallback((nodeId: string): void => {
+    useFlowGraphStore.getState().removeNode(nodeId);
+  }, []);
+
+  // Re-evaluated whenever locale changes so banner strings immediately follow language switches.
+  const shownConnectionError =
+    lastConnectionError === null
+      ? null
+      : connectionErrorText(lastConnectionError, lastConnectionErrorNote);
+  const bannerMessages = useMemo<readonly string[]>(() => {
+    const messages: string[] = [];
+    if (shownConnectionError !== null && shownConnectionError.length > 0) {
+      messages.push(shownConnectionError);
+    }
+    for (const msg of validationMessages) {
+      messages.push(msg);
+    }
+    for (const apiError of apiErrors) {
+      messages.push(apiError);
+    }
+    return messages;
+  }, [shownConnectionError, validationMessages, apiErrors]);
+
+  const bannerTitle = translate(
+    bannerLocale,
+    lastConnectionError !== null
+      ? 'flowWorkbench.banner.connection'
+      : apiErrors.length > 0
+        ? 'flowWorkbench.banner.api'
+        : 'flowWorkbench.banner.graph',
+  );
+  const canDismissBanner = lastConnectionError !== null || apiErrors.length > 0;
+
+  return (
+    <DedicatedFlowGraphView
+      {...viewProps}
+      rosterAgents={rosterAgents}
+      selectedNode={selectedNode}
+      bannerTitle={bannerTitle}
+      bannerMessages={bannerMessages}
+      canDismissBanner={canDismissBanner}
+      onUpdateNode={handleUpdateNode}
+      onDeleteNode={handleDeleteNode}
+    />
+  );
+}
+
+interface ConnectedNewSessionModalProps
+  extends Omit<NewSessionModalProps, 'projects' | 'agents' | 'flows'> {
+  readonly flowTemplates: readonly FlowGraph[];
+  readonly createdFlows: readonly FlowGraph[];
+}
+
+function OpenNewSessionModal(
+  props: Omit<ConnectedNewSessionModalProps, 'isOpen'>,
+): ReactElement {
+  const { flowTemplates, createdFlows, defaultProjectId, ...modalProps } = props;
+  const workspaceProjects = useProjectStore((state) => state.projects);
+  const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const activeFlowGraph = useActiveFlowGraph();
+  const knownFlows = useMemo(
+    () => mergeKnownFlows(flowTemplates, createdFlows, activeFlowGraph),
+    [flowTemplates, createdFlows, activeFlowGraph],
+  );
+  const projects = useMemo(
+    () =>
+      workspaceProjects.filter(
+        (p) => p.archived_at_utc_ms == null || p.id === defaultProjectId,
+      ),
+    [workspaceProjects, defaultProjectId],
+  );
+  const agents = useMemo(
+    () => rosterAgents.filter((a) => a.ui_meta?.archived !== true),
+    [rosterAgents],
+  );
+  return (
+    <NewSessionModal
+      {...modalProps}
+      isOpen
+      projects={projects}
+      defaultProjectId={defaultProjectId}
+      agents={agents}
+      flows={knownFlows}
+    />
+  );
+}
+
+function ConnectedNewSessionModal(
+  props: ConnectedNewSessionModalProps,
+): ReactElement | null {
+  const { isOpen, ...rest } = props;
+  if (!isOpen) return null;
+  return <OpenNewSessionModal {...rest} />;
+}
+
+interface ConnectedSessionWorkspaceProps
+  extends Omit<
+    SessionWorkspaceProps,
+    'activeTab' | 'agents' | 'flows' | 'onChangeTab' | 'onBackToHome'
+  > {
+  readonly flowTemplates: readonly FlowGraph[];
+  readonly createdFlows: readonly FlowGraph[];
+}
+
+function ConnectedSessionWorkspace(
+  props: ConnectedSessionWorkspaceProps,
+): ReactElement {
+  const { flowTemplates, createdFlows, ...workspaceProps } = props;
+  const activeSessionTab = useNavigationStore((state) => state.activeSessionTab);
+  const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const activeFlowGraph = useActiveFlowGraph();
+  const knownFlows = useMemo(
+    () => mergeKnownFlows(flowTemplates, createdFlows, activeFlowGraph),
+    [flowTemplates, createdFlows, activeFlowGraph],
+  );
+  const handleChangeTab = useCallback(
+    (tab: SessionWorkspaceProps['activeTab']): void => {
+      useNavigationStore.getState().setActiveSessionTab(tab);
+    },
+    [],
+  );
+  const handleBackToHome = useCallback((): void => {
+    useNavigationStore.getState().closeSession();
+  }, []);
+  return (
+    <SessionWorkspace
+      {...workspaceProps}
+      activeTab={activeSessionTab}
+      agents={rosterAgents}
+      flows={knownFlows}
+      onChangeTab={handleChangeTab}
+      onBackToHome={handleBackToHome}
+    />
+  );
+}
+
+interface ConnectedGlobalCommandPaletteProps
+  extends Omit<GlobalCommandPaletteProps, 'needsYou' | 'entries'> {
+  readonly flowTemplates: readonly FlowGraph[];
+  readonly onUseFlowTemplate: (template: FlowGraph) => void;
+}
+
+function ConnectedGlobalCommandPalette(
+  props: ConnectedGlobalCommandPaletteProps,
+): ReactElement {
+  const { flowTemplates, onUseFlowTemplate, onGoTo, ...paletteProps } = props;
+  const needsYou = useAttentionStore((state) => state.items);
+  const rosterHarnesses = useAgentRosterStore((state) => state.harnesses);
+  const { locale } = useI18n();
+  // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
+  const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
+    ...flowTemplates.map((template): PaletteEntry => ({
+      id: `template-${template.id}`,
+      group: translate(locale, 'palette.templates'),
+      label: template.name,
+      keywords: [template.name, 'template'],
+      hint: translate(locale, 'palette.useTemplate'),
+      onSelect: (): void => {
+        onUseFlowTemplate(template);
+        onGoTo('flows');
+      },
+    })),
+    ...rosterHarnesses.map(({ descriptor }): PaletteEntry => ({
+      id: `harness-${descriptor.harness_id}`,
+      group: translate(locale, 'palette.harnessScreens'),
+      label: descriptor.display_name,
+      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'],
+      hint: translate(locale, 'palette.openScreen'),
+      onSelect: (): void => {
+        useNavigationStore.getState().openHarness(descriptor.harness_id);
+      },
+    })),
+    // Each glossary term opens where its hint's Learn more goes.
+    ...Object.values(glossaryTerms(locale)).map((term): PaletteEntry => ({
+      id: `glossary-${term.id}`,
+      group: translate(locale, 'shell.page.glossary'),
+      label: translate(locale, 'palette.glossaryTerm', { term: term.label }),
+      keywords: [term.label, 'glossary'],
+      hint: translate(locale, 'palette.explain'),
+      onSelect: (): void => {
+        openGlossaryTerm(term.id);
+      },
+    })),
+  ], [flowTemplates, rosterHarnesses, onUseFlowTemplate, onGoTo, locale]);
+
+  return (
+    <GlobalCommandPalette
+      {...paletteProps}
+      needsYou={needsYou}
+      onGoTo={onGoTo}
+      entries={paletteEntries}
+    />
+  );
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
@@ -293,49 +632,18 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const activePage = useNavigationStore((state) => state.activePage);
-  const activeSessionTab = useNavigationStore(
-    (state) => state.activeSessionTab,
-  );
   const activeProject = useProjectStore(selectActiveProjectRecord);
   const setActivePage = useNavigationStore((state) => state.setActivePage);
-  const setActiveSessionTab = useNavigationStore(
-    (state) => state.setActiveSessionTab,
-  );
-  const closeSession = useNavigationStore((state) => state.closeSession);
   const openSession = useNavigationStore((state) => state.openSession);
   const activeBackendProjectId = useProjectStore(
     (state) => state.activeProjectId,
   );
-  const workspaceProjects = useProjectStore((state) => state.projects);
-  const rosterAgents = useAgentRosterStore((state) => state.agents);
-  const rosterHarnesses = useAgentRosterStore((state) => state.harnesses);
-  const limitHolds = useRunTelemetryStore((state) => state.limitHolds);
-  // The plan windows the sidebar strip reads (GET /api/plans), at the meter's minute clock, for
-  // node rings, the inspector and the start dialog.
-  const planWindows = usePlanMeterView();
-  const savedCatalog = useCatalogStore((state) => state.saved);
-
+  // Subscribe only to flowId (changes on flow switch, never on 60 Hz node drags/edits/selection).
   const flowId = useFlowGraphStore((state) => state.flowId);
-  const flowName = useFlowGraphStore((state) => state.name);
-  const flowDescription = useFlowGraphStore((state) => state.description);
-  const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
-  const nodes = useFlowGraphStore((state) => state.nodes);
-  const edges = useFlowGraphStore((state) => state.edges);
-  const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
-  const validationErrors = useFlowGraphStore((state) => state.validationErrors);
-  const lastConnectionError = useFlowGraphStore(
-    (state) => state.lastConnectionError,
-  );
-  const lastConnectionErrorNote = useFlowGraphStore(
-    (state) => state.lastConnectionErrorNote,
-  );
-  const { locale: bannerLocale } = useI18n();
   const clearConnectionError = useFlowGraphStore(
     (state) => state.clearConnectionError,
   );
   const loadFlow = useFlowGraphStore((state) => state.loadFlow);
-  const updateNode = useFlowGraphStore((state) => state.updateNode);
-  const removeNode = useFlowGraphStore((state) => state.removeNode);
   const selectNode = useFlowGraphStore((state) => state.selectNode);
 
   const [flowsSubView, setFlowsSubView] = useState<FlowsSubView>('directory');
@@ -1222,65 +1530,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     setApiErrors([]);
   }, [clearConnectionError]);
 
-  const selectedNode: FlowNode | null = useMemo(
-    () =>
-      selectedNodeId !== null
-        ? (nodes.find((node) => node.id === selectedNodeId) ?? null)
-        : null,
-    [nodes, selectedNodeId],
-  );
-
-  const activeFlowGraph: FlowGraph = useMemo(
-    () => ({
-      id: flowId,
-      name: flowName,
-      description: flowDescription,
-      nodes: [...nodes],
-      edges: [...edges],
-      ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
-    }),
-    [flowId, flowName, flowDescription, nodes, edges, flowUiMeta],
-  );
-
-  const knownFlows = useMemo<readonly FlowGraph[]>(() => {
-    const byId = new Map<FlowId, FlowGraph>();
-    for (const flow of flowTemplates) {
-      byId.set(flow.id, flow);
-    }
-    for (const flow of createdFlows) {
-      byId.set(flow.id, flow);
-    }
-    byId.set(activeFlowGraph.id, activeFlowGraph);
-    return [...byId.values()];
-  }, [activeFlowGraph, createdFlows, flowTemplates]);
-
-  // Said again on every render, so a language change shows at once (`bannerLocale` re-renders this screen).
-  const shownConnectionError = lastConnectionError === null ? null : connectionErrorText(lastConnectionError, lastConnectionErrorNote);
-  const bannerMessages = useMemo<readonly string[]>(() => {
-    const messages: string[] = [];
-    if (shownConnectionError !== null && shownConnectionError.length > 0) {
-      messages.push(shownConnectionError);
-    }
-    for (const validationError of validationErrors) {
-      messages.push(validationErrorText(validationError, activeFlowGraph));
-    }
-    for (const apiError of apiErrors) {
-      messages.push(apiError);
-    }
-    return messages;
-  }, [shownConnectionError, validationErrors, apiErrors, activeFlowGraph]);
-
-  const bannerTitle = translate(
-    bannerLocale,
-    lastConnectionError !== null
-      ? 'flowWorkbench.banner.connection'
-      : apiErrors.length > 0
-        ? 'flowWorkbench.banner.api'
-        : 'flowWorkbench.banner.graph',
-  );
-
-  const canDismissBanner = lastConnectionError !== null || apiErrors.length > 0;
-
   const defaultOpenNewSessionModal = useCallback((): void => {
     setIsNewSessionModalOpen(true);
   }, []);
@@ -1302,7 +1551,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   });
   const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const paletteSearch = useCallback((q: string) => searchClient.search({ q }), [searchClient]);
-  const needsYou = useAttentionStore((state) => state.items);
   const settingsSections = useMemo(
     () => resolvedRegistry.listSettingsSections().filter((section) =>
       section.isAvailable?.({ hasDaemon: workerClient != null, activeProjectId: activeBackendProjectId }) ?? true),
@@ -1347,14 +1595,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const defaultRenderSessionWorkspace = useCallback(
     (session: Session): ReactElement => (
-      <SessionWorkspace
+      <ConnectedSessionWorkspace
         session={session}
-        activeTab={activeSessionTab}
-        agents={rosterAgents}
-        flows={knownFlows}
+        flowTemplates={flowTemplates}
+        createdFlows={createdFlows}
         registry={resolvedRegistry}
-        onChangeTab={setActiveSessionTab}
-        onBackToHome={closeSession}
         documentsClient={resolvedIdentityClient}
         estimateClient={estimateClient}
         chatClient={chatClient}
@@ -1362,37 +1607,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       />
     ),
     [
-      activeSessionTab,
       chatClient,
       chatStreamClient,
-      closeSession,
+      createdFlows,
       estimateClient,
-      knownFlows,
+      flowTemplates,
       resolvedIdentityClient,
       resolvedRegistry,
-      rosterAgents,
-      setActiveSessionTab,
     ],
   );
-
-  const { locale } = useI18n();
-  // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
-  const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
-    ...flowTemplates.map((template): PaletteEntry => ({
-      id: `template-${template.id}`, group: translate(locale, 'palette.templates'), label: template.name, keywords: [template.name, 'template'], hint: translate(locale, 'palette.useTemplate'),
-      onSelect: (): void => { handleUseFlowTemplate(template); setActivePage('flows'); },
-    })),
-    ...rosterHarnesses.map(({ descriptor }): PaletteEntry => ({
-      id: `harness-${descriptor.harness_id}`, group: translate(locale, 'palette.harnessScreens'), label: descriptor.display_name,
-      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: translate(locale, 'palette.openScreen'),
-      onSelect: (): void => { useNavigationStore.getState().openHarness(descriptor.harness_id); },
-    })),
-    // Each glossary term opens where its hint's Learn more goes.
-    ...Object.values(glossaryTerms(locale)).map((term): PaletteEntry => ({
-      id: `glossary-${term.id}`, group: translate(locale, 'shell.page.glossary'), label: translate(locale, 'palette.glossaryTerm', { term: term.label }), keywords: [term.label, 'glossary'], hint: translate(locale, 'palette.explain'),
-      onSelect: (): void => { openGlossaryTerm(term.id); },
-    })),
-  ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage, locale]);
 
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
@@ -1411,8 +1634,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       <TooltipProvider>
         <AgentAvatarUrlsContext value={agentAvatarUrls}>
         <GlossaryNavigationProvider onOpenTerm={openGlossaryTerm}>
-        <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
-        <PlanWindowsContext.Provider value={planWindows}>
+        <ConnectedLimitHoldsProvider loadInvocation={invocationsClient?.getInvocation ?? null}>
+        <PlanWindowsProvider>
         <DashboardClientContext.Provider value={consumptionClient}>
         <ShellLayout
           testId="flow-workbench"
@@ -1428,15 +1651,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
-            <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
+            <ConnectedLimitHoldStrip client={limitsClient} />
             {activePage === 'flows' ? (
               <ErrorBoundary key={`flows-${flowsSubView}`} resetKey={flowId} page onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
               {flowsSubView === 'directory' ? (
-                <FlowsOverviewPage
+                <ConnectedFlowsOverviewPage
                   savedFlows={savedFlows}
                   createdFlows={createdFlows}
                   deletedFlowIds={deletedFlowIds}
-                  activeFlowGraph={activeFlowGraph}
                   templates={flowTemplates}
                   onOpenActiveGraph={handleOpenActiveGraph}
                   onCreateNewFlow={handleCreateNewBlankFlow}
@@ -1460,7 +1682,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   startWith={flowsStartWith ?? undefined}
                 />
               ) : (
-                <DedicatedFlowGraphView
+                <ConnectedDedicatedFlowGraphView
                   registry={resolvedRegistry}
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
@@ -1468,7 +1690,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   harnessClient={resolvedHarnessClient}
                   invocationsClient={invocationsClient ?? null}
                   runWorkspace={runWorkspace}
-                  rosterAgents={rosterAgents}
                   savedFlows={savedFlows}
                   edgeMode={edgeMode}
                   edgeInteraction={edgeInteraction}
@@ -1477,10 +1698,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   isSaving={isSaving}
                   isStartingRun={isStartingRun}
                   isCancellingRun={isCancellingRun}
-                  selectedNode={selectedNode}
-                  bannerTitle={bannerTitle}
-                  bannerMessages={bannerMessages}
-                  canDismissBanner={canDismissBanner}
+                  apiErrors={apiErrors}
                   onBackToFlows={handleBackToFlows}
                   onChangeEdgeMode={setEdgeMode}
                   onChangeEdgeInteraction={setEdgeInteraction}
@@ -1496,8 +1714,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onCheckDirectory={handleCheckDirectory}
                   onCreateDirectory={handleCreateDirectory}
                   onCloseInspector={handleCloseInspector}
-                  onUpdateNode={updateNode}
-                  onDeleteNode={removeNode}
                   onDismissBanner={handleDismissBanner}
                 />
               )}
@@ -1537,12 +1753,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           }
           overlays={
             <>
-              <NewSessionModal
+              <ConnectedNewSessionModal
             isOpen={isNewSessionModalOpen}
-            projects={workspaceProjects.filter((p) => p.archived_at_utc_ms == null || p.id === activeBackendProjectId)}
             defaultProjectId={activeBackendProjectId}
-            agents={rosterAgents.filter((a) => a.ui_meta?.archived !== true)}
-            flows={knownFlows}
+            flowTemplates={flowTemplates}
+            createdFlows={createdFlows}
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
             identityClient={resolvedIdentityClient}
@@ -1555,12 +1770,13 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(created.id, 'graph');
             }}
           />
-          <GlobalCommandPalette
+          <ConnectedGlobalCommandPalette
             open={paletteOpen}
             onOpenChange={setPaletteOpen}
             search={paletteSearch}
             settingsSections={settingsSections}
-            needsYou={needsYou}
+            flowTemplates={flowTemplates}
+            onUseFlowTemplate={handleUseFlowTemplate}
             onGoTo={setActivePage}
             onStartSession={effectiveOpenNewSessionModal}
             onOpenSettings={(sectionId): void => { useNavigationStore.getState().openSettings(sectionId); }}
@@ -1570,7 +1786,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             }}
             onOpenHit={openSearchHit}
             onEnterSafeTheme={enterSafeTheme}
-            entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
           <VersionRecoveryOverlay
@@ -1591,8 +1806,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           }
         />
         </DashboardClientContext.Provider>
-        </PlanWindowsContext.Provider>
-        </LimitHoldsProvider>
+        </PlanWindowsProvider>
+        </ConnectedLimitHoldsProvider>
         </GlossaryNavigationProvider>
         </AgentAvatarUrlsContext>
       </TooltipProvider>

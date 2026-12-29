@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LiveLimitKind, LiveWorkerState, SubRunLive, WatchActiveInvocation } from '@prometheon/contracts';
 import { useWatchWallStore } from '@prometheon/domain';
-import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallStream } from '@prometheon/domain';
+import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallState, WatchWallStream } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { LimitRing } from '@prometheon/nodes';
@@ -217,6 +217,20 @@ function useSecondScreen(on: boolean, onExit: () => void): void {
   }, [on]);
 }
 
+const subagentCountCache = new WeakMap<WatchWallState['inside'], number>();
+
+function selectActiveSubagentCount(state: WatchWallState): number {
+  const cached = subagentCountCache.get(state.inside);
+  if (cached !== undefined) return cached;
+  let sum = 0;
+  for (const key in state.inside) {
+    const entry = state.inside[key];
+    if (entry !== undefined) sum += entry.active_subagents;
+  }
+  subagentCountCache.set(state.inside, sum);
+  return sum;
+}
+
 export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const { reader, stream, secondScreen, onSecondScreenChange } = props;
   const { t } = useI18n();
@@ -224,7 +238,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const overflow = useWatchWallStore((s) => s.overflow);
   const loading = useWatchWallStore((s) => s.loading);
   const error = useWatchWallStore((s) => s.error);
-  const subAgents = useWatchWallStore((s) => Object.values(s.inside).reduce((sum, seen) => sum + seen.active_subagents, 0));
+  const subAgents = useWatchWallStore(selectActiveSubagentCount);
   const [inspected, setInspected] = useState<string | null>(null);
   const now = useLiveClock(tiles.length > 0);
   useEffect(() => useWatchWallStore.getState().start(reader, stream), [reader, stream]);
@@ -233,8 +247,12 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const leaveRef = useRef(onSecondScreenChange);
   useEffect(() => { leaveRef.current = onSecondScreenChange; });
   useEffect(() => (): void => { leaveRef.current(false); }, []);
-  const inspectedAgent = useWatchWallStore((s) => (inspected === null ? undefined
-    : [...s.tiles, ...s.overflow].find((a) => a.running.invocation_id === inspected)));
+  const inspectedAgent = useWatchWallStore((s) =>
+    inspected === null
+      ? undefined
+      : (s.tiles.find((a) => a.running.invocation_id === inspected) ??
+         s.overflow.find((a) => a.running.invocation_id === inspected)),
+  );
   const inspectedLive = useWatchWallStore((s) => (inspected === null ? undefined : s.live[inspected]));
 
   const toggle = (

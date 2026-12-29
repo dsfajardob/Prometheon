@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type {
   BrowseDirectoryResponse, PluginCopyFailure, PluginDataUsage, PluginGrantsView, PluginListEntry,
   PluginSettingField, PluginState, PluginUpdatePreview, ProjectId, SettingsSectionProps, Value,
@@ -122,9 +123,19 @@ export interface PluginsSectionViewProps extends SettingsSectionProps {
 /** Settings → Plugins: installed plugins with one switch each, the bundled ones under Available, and install. */
 export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement {
   const { client, focusedEntryId, onBrowseDirectory } = props;
-  const storeProject = useProjectStore((s) => selectActiveProjectRecord(s));
+  const storeProject = useProjectStore((s) =>
+    props.activeProject !== undefined ? null : selectActiveProjectRecord(s),
+  );
   const activeProject = props.activeProject !== undefined ? props.activeProject : storeProject;
-  const { installed, available, loaded, error, copyFailures } = usePluginsStore();
+  const { installed, available, loaded, error, copyFailures } = usePluginsStore(
+    useShallow((s) => ({
+      installed: s.installed,
+      available: s.available,
+      loaded: s.loaded,
+      error: s.error,
+      copyFailures: s.copyFailures,
+    })),
+  );
   const [open, setOpen] = useState<Open | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const { t, locale } = useI18n();
