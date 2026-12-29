@@ -197,6 +197,8 @@ describe('Flow validation UI (1440x900)', () => {
       validateFlowDraft,
     };
 
+    const observeSpy = vi.spyOn(MutationObserver.prototype, 'observe');
+
     render(
       <DedicatedFlowGraphView
         registry={createDefaultPluginRegistry()}
@@ -246,16 +248,26 @@ describe('Flow validation UI (1440x900)', () => {
       expect(warnLoop?.getAttribute('data-validation-severity')).toBe('warning');
     });
 
-    // Edge decoration sync via MutationObserver on ReactFlow edge elements:
+    // Zero canvas-wide MutationObserver attached to validation scope (PERF-007):
+    expect(
+      observeSpy.mock.calls.some(([target]) => target === scope),
+    ).toBe(false);
+    observeSpy.mockRestore();
+
+    // Scoped CSS decorates dynamically mounted/virtualized ReactFlow edges with 0 JS cost:
+    const scopeStyle = scope.querySelector('style')?.textContent ?? '';
+    expect(scopeStyle).toContain(
+      '[data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-id="edge_fanout_bad"] .react-flow__edge-path { stroke: var(--status-error); stroke-width: 2.5px; }',
+    );
     const mockEdgeEl = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     mockEdgeEl.setAttribute('class', 'react-flow__edge');
     mockEdgeEl.setAttribute('data-id', 'edge_fanout_bad');
     act(() => {
       scope.appendChild(mockEdgeEl);
     });
-    await waitFor(() => {
-      expect(mockEdgeEl.getAttribute('data-validation-severity')).toBe('error');
-    });
+    expect(
+      mockEdgeEl.matches('.react-flow__edge[data-id="edge_fanout_bad"]'),
+    ).toBe(true);
 
     // Toggle validation panel from header pill and click-to-focus offending node:
     fireEvent.click(screen.getByTestId('flow-validation-status-pill'));

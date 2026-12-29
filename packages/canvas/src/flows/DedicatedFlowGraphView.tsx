@@ -188,6 +188,50 @@ function folderDisplayName(folderPath: string): string {
   return parts[parts.length - 1] ?? (folderPath.trim() || '/');
 }
 
+const BASE_VALIDATION_DECORATION_CSS = [
+  '[data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="error"] { outline: 2px solid var(--status-error); outline-offset: 2px; }',
+  '[data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="warning"] { outline: 2px solid var(--status-warning); outline-offset: 2px; }',
+  '[data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="error"] .react-flow__edge-path { stroke: var(--status-error); stroke-width: 2.5px; }',
+  '[data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="warning"] .react-flow__edge-path { stroke: var(--status-warning); stroke-width: 2.25px; }',
+].join('\n');
+
+function escapeCssAttrValue(value: string): string {
+  return value
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('\n', '\\a ')
+    .replaceAll('\r', '\\d ')
+    .replaceAll('\f', '\\c ');
+}
+
+function buildValidationDecorationCss(
+  nodeSeverities: ReadonlyMap<string, ValidationSeverity>,
+  edgeSeverities: ReadonlyMap<string, ValidationSeverity>,
+): string {
+  if (nodeSeverities.size === 0 && edgeSeverities.size === 0) {
+    return BASE_VALIDATION_DECORATION_CSS;
+  }
+  const rules: string[] = [BASE_VALIDATION_DECORATION_CSS];
+  for (const [nodeId, severity] of nodeSeverities) {
+    const escaped = escapeCssAttrValue(nodeId);
+    const token =
+      severity === 'error' ? 'var(--status-error)' : 'var(--status-warning)';
+    rules.push(
+      `[data-testid="flow-canvas-validation-scope"] [data-node-id="${escaped}"] { outline: 2px solid ${token}; outline-offset: 2px; }`,
+    );
+  }
+  for (const [edgeId, severity] of edgeSeverities) {
+    const escaped = escapeCssAttrValue(edgeId);
+    const token =
+      severity === 'error' ? 'var(--status-error)' : 'var(--status-warning)';
+    const width = severity === 'error' ? '2.5px' : '2.25px';
+    rules.push(
+      `[data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-id="${escaped}"] .react-flow__edge-path { stroke: ${token}; stroke-width: ${width}; }`,
+    );
+  }
+  return rules.join('\n');
+}
+
 export function DedicatedFlowGraphView(
   props: DedicatedFlowGraphViewProps,
 ): ReactElement {
@@ -742,31 +786,82 @@ export function DedicatedFlowGraphView(
     return (): void => { clearTimeout(timer); };
   }, [flowClient, flowId, currentGraph]);
 
-  useEffect(() => {
-    const root = canvasScopeRef.current;
-    if (root === null) return undefined;
-    const nMap = new Map<string, ValidationSeverity>();
-    const eMap = new Map<string, ValidationSeverity>();
-    const mark = (m: Map<string, ValidationSeverity>, k: string | null | undefined, sev: ValidationSeverity): void => {
-      if (k != null && m.get(k) !== 'error') m.set(k, sev);
+  const markedValidationElementsRef = useRef<Set<Element>>(new Set());
+
+  const validationSeverities = useMemo(() => {
+    const nodeSeverities = new Map<string, ValidationSeverity>();
+    const edgeSeverities = new Map<string, ValidationSeverity>();
+    const mark = (
+      map: Map<string, ValidationSeverity>,
+      key: string | null | undefined,
+      severity: ValidationSeverity,
+    ): void => {
+      if (key != null && map.get(key) !== 'error') {
+        map.set(key, severity);
+      }
     };
-    for (const d of validationDiagnostics) { mark(nMap, d.node_id, d.severity); mark(nMap, d.loop_id, d.severity); mark(eMap, d.edge_id, d.severity); }
-    const sync = (): void => {
-      const apply = (sel: string, attr: string, map: ReadonlyMap<string, ValidationSeverity>): void => {
-        root.querySelectorAll(sel).forEach((el) => {
-          const id = el.getAttribute(attr);
-          const sev = id !== null ? map.get(id) : undefined;
-          if (sev !== undefined) el.setAttribute('data-validation-severity', sev); else el.removeAttribute('data-validation-severity');
-        });
-      };
-      apply('[data-node-id]', 'data-node-id', nMap);
-      apply('.react-flow__edge[data-id]', 'data-id', eMap);
+    for (const diagnostic of validationDiagnostics) {
+      mark(nodeSeverities, diagnostic.node_id, diagnostic.severity);
+      mark(nodeSeverities, diagnostic.loop_id, diagnostic.severity);
+      mark(edgeSeverities, diagnostic.edge_id, diagnostic.severity);
+    }
+    return {
+      nodeSeverities,
+      edgeSeverities,
+      css: buildValidationDecorationCss(nodeSeverities, edgeSeverities),
     };
-    sync();
-    const obs = new MutationObserver(sync);
-    obs.observe(root, { childList: true, subtree: true });
-    return (): void => { obs.disconnect(); };
   }, [validationDiagnostics]);
+
+  useEffect(() => {
+    const prevMarked = markedValidationElementsRef.current;
+    const root = viewMode === 'graph' ? canvasScopeRef.current : null;
+    if (root === null) {
+      for (const el of prevMarked) {
+        el.removeAttribute('data-validation-severity');
+      }
+      prevMarked.clear();
+      return;
+    }
+
+    const { nodeSeverities, edgeSeverities } = validationSeverities;
+    if (nodeSeverities.size === 0 && edgeSeverities.size === 0) {
+      if (prevMarked.size > 0) {
+        for (const el of prevMarked) {
+          el.removeAttribute('data-validation-severity');
+        }
+        prevMarked.clear();
+      }
+      return;
+    }
+
+    const nextMarked = new Set<Element>();
+    for (const [nodeId, severity] of nodeSeverities) {
+      const escaped = escapeCssAttrValue(nodeId);
+      root.querySelectorAll(`[data-node-id="${escaped}"]`).forEach((el) => {
+        el.setAttribute('data-validation-severity', severity);
+        nextMarked.add(el);
+      });
+    }
+    for (const [edgeId, severity] of edgeSeverities) {
+      const escaped = escapeCssAttrValue(edgeId);
+      root
+        .querySelectorAll(`.react-flow__edge[data-id="${escaped}"]`)
+        .forEach((el) => {
+          el.setAttribute('data-validation-severity', severity);
+          nextMarked.add(el);
+        });
+    }
+    for (const el of prevMarked) {
+      if (!nextMarked.has(el)) {
+        el.removeAttribute('data-validation-severity');
+      }
+    }
+    markedValidationElementsRef.current = nextMarked;
+  }, [validationSeverities, viewMode]);
+
+  useEffect(() => (): void => {
+    markedValidationElementsRef.current.clear();
+  }, []);
 
   const handleSelectDiagnostic = useCallback((diag: ValidationDiagnostic): void => {
     const targetNodeId = diag.node_id ?? diag.loop_id ?? null;
@@ -1003,12 +1098,7 @@ export function DedicatedFlowGraphView(
             ) : null}
             {viewMode === 'graph' ? (
               <div ref={canvasScopeRef} data-testid="flow-canvas-validation-scope" className="absolute inset-0">
-                <style>{`
-                [data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="error"] { outline: 2px solid var(--status-error); outline-offset: 2px; }
-                [data-testid="flow-canvas-validation-scope"] [data-node-id][data-validation-severity="warning"] { outline: 2px solid var(--status-warning); outline-offset: 2px; }
-                [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="error"] .react-flow__edge-path { stroke: var(--status-error); stroke-width: 2.5px; }
-                [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="warning"] .react-flow__edge-path { stroke: var(--status-warning); stroke-width: 2.25px; }
-              `}</style>
+                <style>{validationSeverities.css}</style>
                 <SubflowCardContext.Provider value={subflowCard}>
                 <FlowCanvas
                   registry={registry}

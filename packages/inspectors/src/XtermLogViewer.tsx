@@ -112,6 +112,44 @@ function ensureTrailingNewline(text: string): string {
   return `${text}\n`;
 }
 
+function readObjectField(target: unknown, key: string): unknown {
+  if (typeof target !== 'object' || target === null || !(key in target)) {
+    return undefined;
+  }
+  return Reflect.get(target, key);
+}
+
+/**
+ * Workaround for `@xterm/xterm@5.5.0`, where `CoreBrowserService` constructs
+ * `_screenDprMonitor = new ScreenDprMonitor(window)` without registering it
+ * for disposal, leaking one `window` `'resize'` listener and one
+ * `MediaQueryList` listener per `Terminal.open()`/`dispose()` cycle.
+ */
+function disposeXtermTerminal(terminal: Terminal): void {
+  const dprMonitor = readObjectField(
+    readObjectField(readObjectField(terminal, '_core'), '_coreBrowserService'),
+    '_screenDprMonitor',
+  );
+  try {
+    terminal.dispose();
+  } finally {
+    if (
+      typeof dprMonitor === 'object' &&
+      dprMonitor !== null &&
+      readObjectField(dprMonitor, '_isDisposed') !== true
+    ) {
+      const disposeFn = readObjectField(dprMonitor, 'dispose');
+      if (typeof disposeFn === 'function') {
+        try {
+          Reflect.apply(disposeFn, dprMonitor, []);
+        } catch {
+          // Ignore disposal errors if upstream xterm internals change.
+        }
+      }
+    }
+  }
+}
+
 /** Resolves the effective terminal color mode, honouring per-mode `scheme: 'dark'`. */
 export function resolveTerminalScheme(
   theme: ResolvedTheme,
@@ -528,7 +566,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
           terminal = null;
           setTimeout(() => {
             try {
-              failedTerminal.dispose();
+              disposeXtermTerminal(failedTerminal);
             } catch {
               // Ignore disposal errors after failed open.
             }
@@ -570,7 +608,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
         terminal = null;
         setTimeout(() => {
           try {
-            disposable.dispose();
+            disposeXtermTerminal(disposable);
           } catch {
             // Ignore disposal errors during headless teardown.
           }

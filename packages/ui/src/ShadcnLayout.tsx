@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import type { ThemeAnnotationAnchor, ThemePartTone } from '@prometheon/contracts';
 import { cn } from './classNames';
@@ -421,6 +421,12 @@ export function ResizableHandle(props: ResizableHandleProps): ReactElement {
   const { orientation = 'vertical', onDelta, className } = props;
   const [dragging, setDragging] = useState<boolean>(false);
   const lastPosRef = useRef<number>(0);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => (): void => {
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+  }, []);
 
   const handleMouseDown = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>): void => {
@@ -428,6 +434,7 @@ export function ResizableHandle(props: ResizableHandleProps): ReactElement {
         return;
       }
       event.preventDefault();
+      dragCleanupRef.current?.();
       setDragging(true);
       lastPosRef.current =
         orientation === 'vertical' ? event.clientX : event.clientY;
@@ -442,12 +449,20 @@ export function ResizableHandle(props: ResizableHandleProps): ReactElement {
         }
       }
 
-      function onUp(): void {
-        setDragging(false);
+      const stopDrag = (): void => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
+        if (dragCleanupRef.current === stopDrag) {
+          dragCleanupRef.current = null;
+        }
+      };
+
+      function onUp(): void {
+        setDragging(false);
+        stopDrag();
       }
 
+      dragCleanupRef.current = stopDrag;
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
     },

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   ComponentType,
   DragEvent,
@@ -4316,7 +4316,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const [isViewMenuOpen, setIsViewMenuOpen] = useState<boolean>(false);
   // The same problems the editor's header counts: the flow's diagnostics, step rules included.
   const graphValidationErrorCount = useFlowGraphStore(
-    (state) => state.validationDiagnostics.filter((d) => d.severity === 'error').length,
+    (state) => state.validationErrorCount,
   );
 
   const flowId = useFlowGraphStore((state) => state.flowId);
@@ -4342,20 +4342,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const selectNode = useFlowGraphStore((state) => state.selectNode);
   const storeAgents = useAgentRosterStore((state) => state.agents);
 
-  // Serialized running-node-IDs key prevents 30 Hz token/log updates from re-rendering FlowCanvas.
-  const runningNodeIdsKey = useRunTelemetryStore((state) => {
-    const runningIds: string[] = [];
-    for (const [nodeId, runtime] of Object.entries(state.nodesById)) {
-      if (runtime.status === 'Running') {
-        runningIds.push(nodeId);
-      }
-    }
-    if (runningIds.length === 0) {
-      return '';
-    }
-    runningIds.sort();
-    return runningIds.join('\0');
-  });
+  // Precomputed O(1) scalar prevents 30 Hz token/log updates from scanning nodesById or re-rendering FlowCanvas.
+  const runningNodeIdsKey = useRunTelemetryStore(
+    (state) => state.runningNodeIdsKey,
+  );
 
   const runningNodeIds = useMemo<ReadonlySet<NodeId>>(
     () =>
@@ -5892,9 +5882,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [isLiveMode, rfInstance, setQuickAddState],
   );
 
-  // Focus-guarded power-user keyboard shortcuts
-  useEffect(() => {
-    function handleWindowKeyDown(event: globalThis.KeyboardEvent): void {
+  // Focus-guarded power-user keyboard shortcuts (listener attaches once per mount via ref).
+  const handleWindowKeyDown = useCallback(
+    (event: globalThis.KeyboardEvent): void => {
       if (isEditableElementFocused(event.target)) {
         return;
       }
@@ -6013,35 +6003,49 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           deleteSingleWorkingNode(onlyId, activeSelectedInstanceTarget?.logicalNodeId === onlyId ? activeSelectedInstanceTarget.turnId : null);
         }
       }
-    }
+    },
+    [
+      quickAddState,
+      setQuickAddState,
+      selectedNodeId,
+      selectedEdgeId,
+      multiSelectedNodeIds,
+      activeConsultTarget,
+      activeFlowCheckLabel,
+      effectiveTurnFilter,
+      onChangeTurnFilter,
+      flowId,
+      isLiveMode,
+      selectNode,
+      clearMultiSelection,
+      setSelectedEdgeId,
+      openQuickAddAt,
+      handleFitView,
+      onSave,
+      removeEdge,
+      deleteSingleWorkingNode,
+      deleteWorkingNodes,
+      activeSelectedInstanceTarget,
+    ],
+  );
 
-    window.addEventListener('keydown', handleWindowKeyDown);
+  const keyDownHandlerRef = useRef<(event: globalThis.KeyboardEvent) => void>(
+    handleWindowKeyDown,
+  );
+
+  useLayoutEffect(() => {
+    keyDownHandlerRef.current = handleWindowKeyDown;
+  }, [handleWindowKeyDown]);
+
+  useEffect(() => {
+    function onWindowKeyDown(event: globalThis.KeyboardEvent): void {
+      keyDownHandlerRef.current(event);
+    }
+    window.addEventListener('keydown', onWindowKeyDown);
     return (): void => {
-      window.removeEventListener('keydown', handleWindowKeyDown);
+      window.removeEventListener('keydown', onWindowKeyDown);
     };
-  }, [
-    quickAddState,
-    setQuickAddState,
-    selectedNodeId,
-    selectedEdgeId,
-    multiSelectedNodeIds,
-    activeConsultTarget,
-    activeFlowCheckLabel,
-    effectiveTurnFilter,
-    onChangeTurnFilter,
-    flowId,
-    isLiveMode,
-    selectNode,
-    clearMultiSelection,
-    setSelectedEdgeId,
-    openQuickAddAt,
-    handleFitView,
-    onSave,
-    removeEdge,
-    deleteSingleWorkingNode,
-    deleteWorkingNodes,
-    activeSelectedInstanceTarget,
-  ]);
+  }, []);
 
   const handleCanvasDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>): void => {

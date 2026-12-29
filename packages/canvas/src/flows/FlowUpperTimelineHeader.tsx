@@ -6,6 +6,7 @@ import type {
   FlowNode,
   FlowRoundDef,
   FlowTurnDef,
+  NodeId,
   NodeRuntimeState,
   ValidationSeverity,
 } from '@prometheon/contracts';
@@ -17,7 +18,7 @@ import {
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
-import type { TurnContainerTone } from '@prometheon/domain';
+import type { RunTelemetryStoreState, TurnContainerTone } from '@prometheon/domain';
 import { Icon, formatNumber, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import { FlowRepeatDrawer } from './FlowRepeatDrawer';
@@ -82,33 +83,82 @@ function parseTurnShortName(turn: FlowTurnDef): string {
   return stripped.length > 0 ? stripped : trimmed;
 }
 
+interface StepRunMembersEntry {
+  readonly turnId: string;
+  readonly agentMemberIds: readonly NodeId[];
+  readonly otherMemberIds: readonly NodeId[];
+}
+
+const stepRunStateKeyCache = new WeakMap<
+  Readonly<Record<string, NodeRuntimeState>>,
+  WeakMap<readonly StepRunMembersEntry[], string>
+>();
+
 function summarizeStepRunState(
-  members: readonly FlowNode[],
+  entry: StepRunMembersEntry,
   nodesById: Readonly<Record<string, NodeRuntimeState>>,
 ): StepRunState {
-  let agentCount = 0;
+  const { agentMemberIds, otherMemberIds } = entry;
   let finishedCount = 0;
   let isRunning = false;
-  for (const member of members) {
-    const status = nodesById[member.id]?.status;
-    if (status === 'Running') {
-      isRunning = true;
-    }
-    if (!('Agent' in member.kind) && !('Harness' in member.kind)) {
-      continue;
-    }
-    agentCount += 1;
+  for (let idx = 0; idx < agentMemberIds.length; idx += 1) {
+    const id = agentMemberIds[idx];
+    if (id === undefined) continue;
+    const status = nodesById[id]?.status;
     if (status === 'Failed') {
       return 'failed';
     }
-    if (status === 'Succeeded' || status === 'Skipped') {
+    if (status === 'Running') {
+      isRunning = true;
+    } else if (status === 'Succeeded' || status === 'Skipped') {
       finishedCount += 1;
     }
   }
   if (isRunning) {
     return 'running';
   }
-  return agentCount > 0 && finishedCount === agentCount ? 'done' : 'idle';
+  for (let idx = 0; idx < otherMemberIds.length; idx += 1) {
+    const id = otherMemberIds[idx];
+    if (id === undefined) continue;
+    if (nodesById[id]?.status === 'Running') {
+      return 'running';
+    }
+  }
+  return agentMemberIds.length > 0 && finishedCount === agentMemberIds.length
+    ? 'done'
+    : 'idle';
+}
+
+function computeStepRunStateKey(
+  nodesById: Readonly<Record<string, NodeRuntimeState>>,
+  stepRunMembers: readonly StepRunMembersEntry[],
+): string {
+  if (stepRunMembers.length === 0) {
+    return '';
+  }
+  let byMembers = stepRunStateKeyCache.get(nodesById);
+  const cached = byMembers?.get(stepRunMembers);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let key = '';
+  for (let idx = 0; idx < stepRunMembers.length; idx += 1) {
+    const entry = stepRunMembers[idx];
+    if (entry === undefined) continue;
+    const runState = summarizeStepRunState(entry, nodesById);
+    if (runState !== 'idle') {
+      key =
+        key.length === 0
+          ? `${entry.turnId}${RUN_STATE_FIELD_SEPARATOR}${runState}`
+          : `${key}${RUN_STATE_ENTRY_SEPARATOR}${entry.turnId}${RUN_STATE_FIELD_SEPARATOR}${runState}`;
+    }
+  }
+  if (byMembers === undefined) {
+    byMembers = new WeakMap<readonly StepRunMembersEntry[], string>();
+    stepRunStateKeyCache.set(nodesById, byMembers);
+  }
+  byMembers.set(stepRunMembers, key);
+  return key;
 }
 
 function parseStepRunStates(key: string): ReadonlyMap<string, StepRunState> {
@@ -362,21 +412,37 @@ export function FlowUpperTimelineHeader(
     return { errorCount: errors, warningCount: warnings, validationByTurnId: byTurn };
   }, [nodes, validationDiagnostics]);
 
-  // A serialized per-step summary keeps 30 Hz token/log telemetry from re-rendering the rail:
-  // the string only changes when a step actually starts, finishes or fails.
-  const stepRunStateKey = useRunTelemetryStore((state) => {
-    const entries: string[] = [];
-    for (const turn of sortedTurns) {
-      const runState = summarizeStepRunState(
-        membersByTurnId.get(turn.id) ?? [],
-        state.nodesById,
-      );
-      if (runState !== 'idle') {
-        entries.push(`${turn.id}${RUN_STATE_FIELD_SEPARATOR}${runState}`);
-      }
-    }
-    return entries.join(RUN_STATE_ENTRY_SEPARATOR);
-  });
+  const stepRunMembers = useMemo<readonly StepRunMembersEntry[]>(
+    () =>
+      sortedTurns.map((turn) => {
+        const members = membersByTurnId.get(turn.id) ?? [];
+        const agentMemberIds: NodeId[] = [];
+        const otherMemberIds: NodeId[] = [];
+        for (const member of members) {
+          if ('Agent' in member.kind || 'Harness' in member.kind) {
+            agentMemberIds.push(member.id);
+          } else {
+            otherMemberIds.push(member.id);
+          }
+        }
+        return {
+          turnId: turn.id,
+          agentMemberIds,
+          otherMemberIds,
+        };
+      }),
+    [sortedTurns, membersByTurnId],
+  );
+
+  const selectStepRunStateKey = useCallback(
+    (state: RunTelemetryStoreState): string =>
+      computeStepRunStateKey(state.nodesById, stepRunMembers),
+    [stepRunMembers],
+  );
+
+  // WeakMap-memoized by `(nodesById, stepRunMembers)` so 30 Hz log/live-text updates
+  // resolve in O(1) without scanning turns, and the header only re-renders on transitions.
+  const stepRunStateKey = useRunTelemetryStore(selectStepRunStateKey);
 
   const stepRunStateById = useMemo<ReadonlyMap<string, StepRunState>>(
     () => parseStepRunStates(stepRunStateKey),

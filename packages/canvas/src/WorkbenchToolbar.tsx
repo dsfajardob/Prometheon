@@ -204,7 +204,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   const nodeCount = useFlowGraphStore((state) => state.nodes.length);
   const edgeCount = useFlowGraphStore((state) => state.edges.length);
   const validationErrorCount = useFlowGraphStore(
-    (state) => state.validationErrors.length,
+    (state) => state.validationErrorCount,
   );
   const isDirty = useFlowGraphStore((state) => state.isDirty);
   const setMetadata = useFlowGraphStore((state) => state.setMetadata);

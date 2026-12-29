@@ -44,7 +44,7 @@ function rememberAnswer(): void {
 export function NotificationPrompt(props: NotificationPromptProps): ReactElement {
   const { settingsClient, port } = props;
   const notifier = useMemo(() => createDesktopNotifier(port ?? browserNotificationPort()), [port]);
-  const running = useSessionStore((s) => s.sessions.filter((session) => session.status === 'Running').map((session) => session.id).join('\n'));
+  const running = useSessionStore((s) => s.runningSessionsKey);
   const enabled = useAppSettingsStore((s) => resolveNotificationPreferences(s.settings.notifications).enabled);
   // When each running session was first seen running here; a session that stops is forgotten.
   const runningSince = useRef<ReadonlyMap<string, number>>(new Map());
