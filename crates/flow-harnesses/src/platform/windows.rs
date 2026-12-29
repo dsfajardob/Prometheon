@@ -4,6 +4,8 @@
 //! NOT RUN on the machine this was written on.
 
 use std::{
+    fs::File,
+    io::Read as _,
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc,
@@ -77,7 +79,15 @@ fn read_icon_png_bounded(path: &Path) -> ContractResult<Vec<u8>> {
             "theme app icon exceeds {cap} bytes"
         )));
     }
-    Ok(std::fs::read(path)?)
+    let file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() > ico::MAX_ICON_PNG_BYTES {
+        return Err(ContractError::InvalidInput(format!(
+            "theme app icon exceeds {cap} bytes"
+        )));
+    }
+    Ok(bytes)
 }
 
 fn shortcut_update_command(mode: &str, ico_path: Option<&Path>) -> Command {
@@ -107,7 +117,7 @@ fn notify_shell_icon_change() {
     // broadcasts a standard Explorer icon-cache refresh with no pointer dereferences.
     unsafe {
         SHChangeNotify(
-            SHCNE_ASSOCCHANGED as i32,
+            SHCNE_ASSOCCHANGED.cast_signed(),
             SHCNF_IDLIST,
             std::ptr::null(),
             std::ptr::null(),

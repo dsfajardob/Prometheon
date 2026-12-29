@@ -70,7 +70,7 @@ pub(crate) fn is_os_icon_sync_disabled(env: &impl Fn(&str) -> Option<std::ffi::O
         })
 }
 
-#[cfg(any(windows, unix))]
+#[cfg(unix)]
 pub(crate) fn touch_modified(path: &std::path::Path) {
     if let Ok(file) = std::fs::File::open(path) {
         let _ = file.set_modified(std::time::SystemTime::now());

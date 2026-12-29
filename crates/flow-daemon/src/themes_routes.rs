@@ -86,6 +86,10 @@ pub enum ActiveThemeIcon {
 pub struct ThemeIconWatch {
     tx: tokio::sync::watch::Sender<ActiveThemeIcon>,
     last_applied: Mutex<Option<(ActiveThemeIcon, Option<Blake3Hash>)>>,
+    /// Serializes end-to-end icon resolution, `last_applied`/`tx` updates, and OS icon queueing so
+    /// concurrent settings writes and theme installs/removals cannot apply icons out of order.
+    /// Lock order: `AppState::settings_writes` -> `sync_lock` -> `last_applied` / `PlatformHub::icon_sync`.
+    sync_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for ThemeIconWatch {
@@ -94,6 +98,7 @@ impl Default for ThemeIconWatch {
         Self {
             tx,
             last_applied: Mutex::new(None),
+            sync_lock: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -119,14 +124,13 @@ impl ThemeIconWatch {
         content_hash: Option<Blake3Hash>,
     ) -> Option<ActiveThemeIcon> {
         let next = (icon.clone(), content_hash);
-        {
-            let mut guard = crate::lock::lock_mutex(&self.last_applied);
-            if guard.as_ref() == Some(&next) {
-                return None;
-            }
-            *guard = Some(next);
+        let mut guard = crate::lock::lock_mutex(&self.last_applied);
+        if guard.as_ref() == Some(&next) {
+            return None;
         }
+        *guard = Some(next);
         let _ = self.tx.send_replace(icon.clone());
+        drop(guard);
         Some(icon)
     }
 }
@@ -352,18 +356,28 @@ fn resolve_active_theme_icon_with_hash(
 /// Resolves the active theme icon from persisted user settings and dispatches OS/watcher updates
 /// whenever the effective icon or its PNG bytes changed.
 pub(crate) async fn sync_active_theme_icon(state: &AppState) {
+    let sync_guard = state.theme_icon.sync_lock.lock().await;
     let chosen_pack = read_user_settings(&state.data_dir)
         .await
         .ok()
         .and_then(|s| s.appearance)
         .and_then(|a| a.theme_pack);
-    sync_active_theme_icon_for_choice(state, chosen_pack).await;
+    sync_active_theme_icon_locked(state, chosen_pack, &sync_guard).await;
 }
 
 /// Same as [`sync_active_theme_icon`] using an already-validated `appearance.theme_pack` choice.
 pub(crate) async fn sync_active_theme_icon_for_choice(
     state: &AppState,
     chosen_pack: Option<ThemePackId>,
+) {
+    let sync_guard = state.theme_icon.sync_lock.lock().await;
+    sync_active_theme_icon_locked(state, chosen_pack, &sync_guard).await;
+}
+
+async fn sync_active_theme_icon_locked(
+    state: &AppState,
+    chosen_pack: Option<ThemePackId>,
+    _sync_guard: &tokio::sync::MutexGuard<'_, ()>,
 ) {
     let data_dir = state.data_dir.clone();
     let resolved = tokio::task::spawn_blocking(move || {
