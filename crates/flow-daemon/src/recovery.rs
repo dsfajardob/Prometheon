@@ -84,7 +84,7 @@ impl CutRunProbe for CasCutProbe {
             match put.await {
                 Ok(handle) => patch_asset_hash = Some(handle.hash),
                 Err(err) => {
-                    tracing::warn!(node = %node.node_id, error = %err, "cut patch not kept")
+                    tracing::warn!(node = %node.node_id, error = %err, "cut patch not kept");
                 }
             }
         }

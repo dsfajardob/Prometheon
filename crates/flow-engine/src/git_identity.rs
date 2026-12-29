@@ -298,7 +298,7 @@ mod tests {
     fn flags_missing_identity_with_placeholder_commands() {
         let missing = missing_git_identity("f1", Path::new("/r"), None, false);
         assert_eq!(
-            missing.map(|m| m.commands).unwrap_or_default(),
+            missing.map_or_default(|m| m.commands),
             [
                 "git -C '/r' config user.name '<your name>'",
                 "git -C '/r' config user.email '<your email>'"

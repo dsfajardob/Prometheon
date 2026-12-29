@@ -182,13 +182,13 @@ fn both_templates_keep_the_standard_team_mark_one_step_and_match_their_golden_fi
     let drifts: [Drift; 5] = [
         ("a step", |f| f["turns"][3]["max_parallel_cards"] = json!(3)),
         ("an agent", |f| {
-            f["agents"][7]["agent_id"] = json!("agt_starter_reviewer")
+            f["agents"][7]["agent_id"] = json!("agt_starter_reviewer");
         }),
         ("a loop", |f| {
-            f["loops"][0]["policy"]["max_iterations"] = json!(5)
+            f["loops"][0]["policy"]["max_iterations"] = json!(5);
         }),
         ("a router", |f| {
-            f["routers"][0]["routes"][1]["when"] = json!("tag == 'web'")
+            f["routers"][0]["routes"][1]["when"] = json!("tag == 'web'");
         }),
         ("an inner connection", |f| {
             if let Some(c) = f["connections"].as_array_mut() {

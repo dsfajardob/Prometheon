@@ -223,15 +223,15 @@ async fn fold_line(
                 let _ = es.append(NewEvent::run(rid.clone(), None, ev)).await;
             }
             HarnessStreamEvent::Conversation { conversation_id } => {
-                acc.conv = Some(conversation_id)
+                acc.conv = Some(conversation_id);
             }
             HarnessStreamEvent::SessionStarted { session_id, .. } if acc.conv.is_none() => {
-                acc.conv = Some(session_id)
+                acc.conv = Some(session_id);
             }
             HarnessStreamEvent::Result { text, .. } | HarnessStreamEvent::Final { text, .. }
                 if acc.res.is_empty() && !text.is_empty() =>
             {
-                acc.res = text
+                acc.res = text;
             }
             HarnessStreamEvent::Error { message } => acc.err = Some(message),
             HarnessStreamEvent::Result { .. }

@@ -1068,7 +1068,7 @@ pub async fn seed_preconfigured_agents_from_dir(
                     continue;
                 }
                 Err(err) => {
-                    tracing::warn!(agent_id = %row.id, error = %err, "failed to remove legacy seeded agent copy")
+                    tracing::warn!(agent_id = %row.id, error = %err, "failed to remove legacy seeded agent copy");
                 }
             }
         }
@@ -1089,7 +1089,7 @@ pub async fn seed_preconfigured_agents_from_dir(
                 .await
                 .map_err(db_err)?,
             Err(err) => {
-                tracing::warn!(agent_id = %row.id, error = %err, "leaving legacy agent row unexported")
+                tracing::warn!(agent_id = %row.id, error = %err, "leaving legacy agent row unexported");
             }
         }
     }

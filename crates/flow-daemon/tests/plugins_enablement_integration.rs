@@ -408,7 +408,7 @@ fn files_under(dir: &Path) -> BTreeSet<(PathBuf, u64, Option<SystemTime>)> {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let meta = e.metadata().ok();
         let (len, modified) = (
-            meta.as_ref().map_or(0, |m| m.len()),
+            meta.as_ref().map_or(0, std::fs::Metadata::len),
             meta.and_then(|m| m.modified().ok()),
         );
         out.insert((e.path(), len, modified));
@@ -978,8 +978,7 @@ async fn the_plugin_environment_is_the_same_through_mcp_wiring_the_helper_an_act
     .await;
     let part = (pinned.get(&node_id))
         .and_then(|p| p.parts.first())
-        .map(|(_, t)| t.clone())
-        .unwrap_or_default();
+        .map_or_default(|(_, t)| t.clone());
     let context = env_answer(&json!(part)).ok_or_else(|| format!("context: {part}"))?;
 
     // An action, outside any run.

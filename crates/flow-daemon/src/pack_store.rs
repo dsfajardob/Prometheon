@@ -436,7 +436,14 @@ impl Folder {
                     }
                     match self.open_child(&name) {
                         Ok(child) => {
-                            child.walk_into(&rel, depth + 1, limits, skip_root, total_bytes, out)?
+                            child.walk_into(
+                                &rel,
+                                depth + 1,
+                                limits,
+                                skip_root,
+                                total_bytes,
+                                out,
+                            )?;
                         }
                         Err(ReadProblem::Link) => {
                             // Swapped for a link between list and open: record as a link.

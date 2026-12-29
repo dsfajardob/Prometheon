@@ -1112,8 +1112,7 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
         exe_dir.join("prometheon-tool"),
         exe_dir
             .parent()
-            .map(|p| p.join("prometheon-tool"))
-            .unwrap_or_default(),
+            .map_or_default(|p| p.join("prometheon-tool")),
     ]
     .into_iter()
     .find(|p| p.is_file());

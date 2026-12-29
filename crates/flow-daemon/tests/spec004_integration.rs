@@ -1305,8 +1305,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
     );
 
     let warn_text =
-        String::from_utf8_lossy(&capture.0.lock().map(|g| g.clone()).unwrap_or_default())
-            .into_owned();
+        String::from_utf8_lossy(&capture.0.lock().map_or_default(|g| g.clone())).into_owned();
     let raw_fname = format!("{}.json", raw_agent.id);
     assert_eq!(
         warn_text.lines().filter(|l| l.contains(&raw_fname)).count(),

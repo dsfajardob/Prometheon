@@ -519,7 +519,7 @@ mod tests {
 
         let left = session("ses_a", Some("flw_1"), vec![], Some(&l))?;
         let right = session("ses_b", Some("flw_1"), vec![], Some(&r))?;
-        let cmp = compare_sessions(&left, &right).map_err(|e| e.message())?;
+        let cmp = compare_sessions(&left, &right).map_err(CompareRefusal::message)?;
         assert!(!cmp.settings_unknown);
         assert_eq!(cmp.setting_differences, diffs);
         Ok(())
@@ -547,7 +547,7 @@ mod tests {
             ],
             None,
         )?;
-        let r = compare_sessions(&left, &right).map_err(|e| e.message())?;
+        let r = compare_sessions(&left, &right).map_err(CompareRefusal::message)?;
         let rows: Vec<(&str, u32, bool, bool, bool)> = r
             .turns
             .iter()

@@ -204,10 +204,7 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
         assert!(ui_meta.is_template);
         assert!(!ui_meta.turns.is_empty());
         assert!(
-            ui_meta
-                .rounds
-                .as_ref()
-                .is_none_or(|rounds| rounds.is_empty()),
+            ui_meta.rounds.as_ref().is_none_or(Vec::is_empty),
             "template '{}' outer flow is a Step DAG with empty outer rounds",
             template.id
         );
@@ -248,7 +245,7 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     // Spec runs PM then Architect once each, checked by its QA node and locked.
     assert_eq!(doc.config.turns[0].conversation_turns, None);
     assert_eq!(
-        doc.config.turns[0].check_by.as_ref().map(|n| n.as_str()),
+        doc.config.turns[0].check_by.as_ref().map(NodeId::as_str),
         Some("agent-qa-spec")
     );
     assert_eq!(doc.config.turns[1].output_name.as_deref(), Some("cards"));
@@ -1348,7 +1345,7 @@ fn the_team_templates_breaker_is_off_by_default_and_a_clean_bypass() -> TestResu
         .find(|a| a.node_id.as_str() == "agent-breaker")
         .ok_or("no Breaker node")?;
     assert_eq!(
-        breaker.agent_id.as_ref().map(|id| id.as_str()),
+        breaker.agent_id.as_ref().map(AgentId::as_str),
         Some("agt_starter_breaker")
     );
     assert_eq!(breaker.enabled, Some(false));

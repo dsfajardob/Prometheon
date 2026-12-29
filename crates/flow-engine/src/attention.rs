@@ -1427,7 +1427,7 @@ mod tests {
             (
                 |w| {
                     w.add_turn("trn_1", TurnStatus::WaitingForYou).spec_checks =
-                        Some(vec![check(3, "Missing\n tests")])
+                        Some(vec![check(3, "Missing\n tests")]);
                 },
                 first_turn,
                 (

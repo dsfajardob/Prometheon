@@ -128,7 +128,7 @@ fn load_source_items(src: &LibrarySourceRecord, dir: &Path) -> Vec<LibraryInject
                 LibraryItemKind::McpServer => {
                     mcp_def = fmap
                         .get(item.rel_path.as_str())
-                        .and_then(|r| extract_mcp_spec(r, &item.name))
+                        .and_then(|r| extract_mcp_spec(r, &item.name));
                 }
                 LibraryItemKind::AgentTemplate | LibraryItemKind::CustomAgent => return None,
             }
@@ -1352,7 +1352,7 @@ async fn apply_workspace_library_injection(
         .collect();
     for id in candidates {
         if let Some(hold) = ctx.tools.inflight.hold(&id) {
-            holds.push((id, hold))
+            holds.push((id, hold));
         } else {
             let text = format!("Plugin {id} is being uninstalled, so this run goes without it.");
             notes.extend(agent_nodes.iter().map(|n| ((*n).clone(), text.clone())));

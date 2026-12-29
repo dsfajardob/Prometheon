@@ -116,7 +116,7 @@ async fn state_db_lock_refuses_every_alias_untouched_and_releases_cleanly() -> T
                 assert_eq!(db_path, db.canonicalize()?, "{case}");
             }
             Err(DaemonError::Unprocessable(why)) if !locked => {
-                assert!(why.contains("state.db"), "{case}: {why}")
+                assert!(why.contains("state.db"), "{case}: {why}");
             }
             Err(other) => return Err(format!("{case}: expected DataDirLocked, got {other}").into()),
             Ok(daemon) => {

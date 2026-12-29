@@ -735,7 +735,7 @@ impl WorkspaceStores {
                 }
                 WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
                 WorkspaceLookup::Outdated(paths) => {
-                    unavailable.push(WorkspaceUnavailable::outdated(&paths.workspace_root))
+                    unavailable.push(WorkspaceUnavailable::outdated(&paths.workspace_root));
                 }
                 WorkspaceLookup::Uninitialized(_) => {}
             }

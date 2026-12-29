@@ -413,7 +413,7 @@ async fn limits_answer_400_and_a_message_event_is_committed_before_it_is_broadca
     assert_eq!(message, posted.message);
     assert!(message.seq.is_some());
     assert_eq!(
-        event.session_id.as_ref().map(|s| s.as_str()),
+        event.session_id.as_ref().map(SessionId::as_str),
         Some(sid.as_str())
     );
     d.shutdown().await;

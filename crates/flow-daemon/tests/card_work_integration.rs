@@ -389,14 +389,7 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
         // The column read after the moves is the last move's; the round is the card's last.
         assert_eq!(Some(card.column), want.last().map(|m| m.1), "{}", card.code);
         let rounds = if card.code == "B" { (2, 3) } else { (1, 3) };
-        if card.code != "C" {
-            assert_eq!(
-                (card.iteration, card.max_iterations),
-                rounds,
-                "{}",
-                card.code
-            );
-        } else {
+        if card.code == "C" {
             let why = moves.last().and_then(|m| m.3.clone()).unwrap_or_default();
             // The comment is one plain sentence (WORK-06); the failed attempt's error keeps the
             // failed node's own words.
@@ -411,6 +404,13 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
             assert!(
                 error.contains("agent-backend-dev exited with status 1"),
                 "{error}"
+            );
+        } else {
+            assert_eq!(
+                (card.iteration, card.max_iterations),
+                rounds,
+                "{}",
+                card.code
             );
         }
     }
@@ -561,8 +561,7 @@ async fn a_card_whose_checker_is_off_runs_once_unchecked_and_yolo_leaves_it() ->
         use CardMoveReason::{PassedChecks, Started};
         let all = moves_of(&d, &b.ws, &s).await?;
         let chain: Vec<_> = (all.iter().find(|(k, _)| k == "A"))
-            .map(|(_, m)| m.iter().map(|m| (m.0, m.1, m.2)).collect())
-            .unwrap_or_default();
+            .map_or_default(|(_, m)| m.iter().map(|m| (m.0, m.1, m.2)).collect());
         let want = [
             (Backlog, InProgress, Some(Started)),
             (InProgress, HumanReview, Some(PassedChecks)),
@@ -822,8 +821,7 @@ async fn a_failed_checkpoint_whose_card_stayed_in_progress_moves_once_after_a_re
         let c_moves = all
             .into_iter()
             .find(|(k, _)| k == "C")
-            .map(|(_, m)| m)
-            .unwrap_or_default();
+            .map_or_default(|(_, m)| m);
         assert_eq!(c_moves, want_c);
 
         let on = json!({"yolo": {"auto_resolve_gates": ["approve_card"]}});
@@ -855,8 +853,7 @@ async fn a_failed_checkpoint_whose_card_stayed_in_progress_moves_once_after_a_re
         let c_moves = all
             .into_iter()
             .find(|(k, _)| k == "C")
-            .map(|(_, m)| m)
-            .unwrap_or_default();
+            .map_or_default(|(_, m)| m);
         assert_eq!(c_moves, want_c);
         Ok(())
     }
@@ -894,8 +891,7 @@ async fn a_rebuild_during_a_cards_second_loop_round_repeats_no_move() -> TestRes
         let chain_of = |all: Vec<(String, Vec<Move>)>| -> Vec<_> {
             all.into_iter()
                 .find(|(k, _)| k == "B")
-                .map(|(_, m)| m.into_iter().map(|m| (m.0, m.1, m.2)).collect())
-                .unwrap_or_default()
+                .map_or_default(|(_, m)| m.into_iter().map(|m| (m.0, m.1, m.2)).collect())
         };
         assert_eq!(
             chain_of(moves_of(&d, &b.ws, &s).await?),

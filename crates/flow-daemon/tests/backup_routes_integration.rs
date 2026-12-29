@@ -54,7 +54,7 @@ async fn send(
     if let Some(o) = origin {
         b = b.header(header::ORIGIN, o);
     }
-    let req = b.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))?;
+    let req = b.body(Body::from(body.map_or_default(|v| v.to_string())))?;
     let resp = d.router().oneshot(req).await?;
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 4 << 20).await?;
@@ -290,7 +290,10 @@ async fn daily_backup_scheduler_defaults_off_persists_and_runs_once_per_24h() ->
         .coordinator
         .as_ref()
         .and_then(|c| c.agent_id.as_ref());
-    assert_eq!(coordinator.map(|id| id.as_str()), Some("agt_lead"));
+    assert_eq!(
+        coordinator.map(flow_contracts::AgentId::as_str),
+        Some("agt_lead")
+    );
 
     for (label, now, ran, cnt) in [
         ("initial_due", t0, true, 1_usize),

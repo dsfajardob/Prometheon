@@ -1248,14 +1248,12 @@ mod tests {
                 "case {raw:?} from {sources:?} brief={brief:?}"
             );
             // What the CLI is given holds the brief and the handed text at most once each.
-            let handed = (sources.last())
-                .map(|src| match *src {
-                    "arch" => "ARCH-1",
-                    "authored" => "Launch value",
-                    "start" => "start",
-                    _ => "Ship it",
-                })
-                .unwrap_or_default();
+            let handed = (sources.last()).map_or_default(|src| match *src {
+                "arch" => "ARCH-1",
+                "authored" => "Launch value",
+                "start" => "start",
+                _ => "Ship it",
+            });
             let inputs = (!sources.is_empty()).then(|| {
                 (
                     PortId::from(ports::HARNESS_IN_PROMPT),
@@ -1612,9 +1610,8 @@ mod tests {
                 expected_port,
                 "case {label}"
             );
-            let static_vars = brief
-                .map(|b| BTreeMap::from([("brief".to_owned(), b.to_owned())]))
-                .unwrap_or_default();
+            let static_vars =
+                brief.map_or_default(|b| BTreeMap::from([("brief".to_owned(), b.to_owned())]));
             let Ok(bound) =
                 bind_agent_nodes(&graph, &agents, &registry, &binaries, None, &static_vars)
             else {
@@ -2282,7 +2279,7 @@ mod tests {
                 .ui_meta
                 .as_ref()
                 .and_then(|m| m.turn_id.as_ref())
-                .map(|id| id.as_str()),
+                .map(flow_contracts::StepId::as_str),
             Some("turn_1")
         );
     }

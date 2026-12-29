@@ -63,7 +63,7 @@ async fn get_flow_used_by(
         match graph.and_then(|g| Ok(TurnRoundFlowEngine.extract_config_file(&g, false)?)) {
             Ok(config) => flows.push(config),
             Err(err) => {
-                tracing::warn!(flow = %id, error = %err, "unreadable flow left out of Used by")
+                tracing::warn!(flow = %id, error = %err, "unreadable flow left out of Used by");
             }
         }
     }

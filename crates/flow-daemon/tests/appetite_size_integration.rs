@@ -249,12 +249,15 @@ async fn auto_takes_the_spec_size_and_a_plan_past_it_is_refused_once() -> TestRe
             repaired,
             "{prompts}"
         );
-        let activity = s
-            .turns
-            .iter()
-            .flat_map(|t| &t.activity)
-            .map(|a| format!("{a:?}"))
-            .collect::<String>();
+        let activity =
+            s.turns
+                .iter()
+                .flat_map(|t| &t.activity)
+                .fold(String::new(), |mut out, a| {
+                    use std::fmt::Write as _;
+                    let _ = write!(out, "{a:?}");
+                    out
+                });
         assert_eq!(
             activity.contains("Cards K-2, K-3 did not fit the appetite"),
             noted,

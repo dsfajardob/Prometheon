@@ -221,7 +221,7 @@ async fn a_bundle_exports_its_tree_and_imports_all_or_nothing() -> TestResult {
     );
     assert_eq!(ids(&bundle["flows"]), ["flw_leaf", "flw_mid", "flw_top"]);
 
-    let flow_count = || std::fs::read_dir(tmp.path().join("data/flows")).map(|d| d.count());
+    let flow_count = || std::fs::read_dir(tmp.path().join("data/flows")).map(Iterator::count);
     let before = flow_count()?;
     let raw_node = json!([{ "id": "raw", "kind": { "Harness": {} } }]);
     for (about, change, says) in [

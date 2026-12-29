@@ -349,12 +349,7 @@ async fn one_read_lists_every_workspace_in_one_order_leaves_out_only_an_unreadab
         (want.as_slice(), &snapshot)
     );
 
-    let turn = |s: &Session| {
-        s.turns
-            .first()
-            .map(|t| t.id.to_string())
-            .unwrap_or_default()
-    };
+    let turn = |s: &Session| s.turns.first().map_or_default(|t| t.id.to_string());
     let ids: BTreeSet<&str> = snapshot.items.iter().map(|i| i.id.as_str()).collect();
     let want = BTreeSet::from([
         format!("att_turn_{}", turn(&waits)),

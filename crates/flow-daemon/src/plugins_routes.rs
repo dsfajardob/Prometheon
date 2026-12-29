@@ -1533,7 +1533,7 @@ pub(crate) async fn sync_copies_for_new_project(st: &AppState, root: &Path) {
                 }
             }
             Err(e) => {
-                tracing::warn!(plugin = %record.plugin_id, error = %e.0.detail, "plugin copies not synced")
+                tracing::warn!(plugin = %record.plugin_id, error = %e.0.detail, "plugin copies not synced");
             }
         }
     }

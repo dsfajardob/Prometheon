@@ -88,12 +88,11 @@ async fn ok<T: serde::de::DeserializeOwned>(
 /// A session of a project on `ws` (made on the first call) with one card.
 async fn new_session(d: &RunningDaemon, ws: &Path) -> TestResult<(Arc<WorkspaceStore>, Session)> {
     let projects: Vec<Value> = ok(d, Method::GET, "/api/projects", Value::Null).await?;
-    let project = match projects.into_iter().next() {
-        Some(project) => project,
-        None => {
-            let body = json!({ "name": "P", "description": "", "root_path": ws });
-            ok(d, Method::POST, "/api/projects", body).await?
-        }
+    let project = if let Some(project) = projects.into_iter().next() {
+        project
+    } else {
+        let body = json!({ "name": "P", "description": "", "root_path": ws });
+        ok(d, Method::POST, "/api/projects", body).await?
     };
     let body = json!({ "project_id": project["id"], "title": "S", "brief": "B",
         "yolo_enabled": false, "turns": [] });

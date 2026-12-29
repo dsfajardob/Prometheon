@@ -678,7 +678,7 @@ mod slot_tests {
         drop(queue);
         drop(slot);
         let answered = tokio::time::timeout(Duration::from_secs(5), answer).await;
-        let answered = answered.map(|a| a.map(|a| a.err()).ok().flatten());
+        let answered = answered.map(|a| a.map(Result::err).ok().flatten());
         assert_eq!(answered.ok(), Some(Some(DRIVER_STOPPED.to_owned())));
         assert!(!drivers.driving(&sid));
         assert!(!drivers.lock_registry().sessions.contains_key(&sid));

@@ -1550,7 +1550,7 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
                 match export_res {
                     Ok(hash) => db.set_flow_content_hash(&flow_id, &hash).await?,
                     Err(err) => {
-                        tracing::warn!(flow_id = %flow_id, error = %err, "leaving legacy flow row unexported")
+                        tracing::warn!(flow_id = %flow_id, error = %err, "leaving legacy flow row unexported");
                     }
                 }
             }

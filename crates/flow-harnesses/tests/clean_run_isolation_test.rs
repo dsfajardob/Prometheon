@@ -32,13 +32,13 @@ const CLEAN_VARS: [&str; 3] = [
     "OPENCODE_CONFIG_DIR",
 ];
 /// The child: writes its arguments and, per name, an FNV-1a fingerprint of the value or `null`.
-const PROBE_JS: &str = r#"import fs from 'node:fs';
+const PROBE_JS: &str = r"import fs from 'node:fs';
 const fnv = (t) => { let h = 0x811c9dc5; for (const b of Buffer.from(t)) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; } return h; };
 try { fs.readFileSync(0); } catch {}
 const names = ['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'FLOW_RUN_ID', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_CONFIG_DIR'];
 const env = Object.fromEntries(names.map((n) => [n, process.env[n] === undefined ? null : fnv(process.env[n])]));
 fs.writeFileSync('probe.json', JSON.stringify({ args: process.argv.slice(2), env }));
-"#;
+";
 /// Stands for the run's scratch folder in [`CLEAN_RUNS`].
 const SCRATCH: &str = "<scratch>";
 type Strs = &'static [&'static str];

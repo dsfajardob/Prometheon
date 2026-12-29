@@ -272,8 +272,7 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
     );
     let old_keys: Vec<_> = all[2]
         .as_object()
-        .map(|o| o.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|o| o.keys().cloned().collect());
     assert_eq!(
         old_keys,
         ["revision", "saved_at_utc_ms", "summary"],

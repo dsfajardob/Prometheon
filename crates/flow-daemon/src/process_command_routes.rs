@@ -443,7 +443,7 @@ mod tests {
             0,
         );
         let reply = service.issue_coordinator(ctx(), scope, ttl);
-        let reply = reply.map(|t| t.expose().to_owned()).unwrap_or_default();
+        let reply = reply.map_or_default(|t| t.expose().to_owned());
         let worker = service.issue(ctx(), ttl);
         let spent = service.issue(ctx(), ttl);
         let spent_raw = spent.expose().to_owned();

@@ -1038,8 +1038,7 @@ mod tests {
         let defaults = serde_json::to_value(flow_contracts::preference_app_defaults())?;
         let mut covered: BTreeSet<&str> = defaults
             .as_object()
-            .map(|o| o.keys().map(String::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|o| o.keys().map(String::as_str).collect());
         covered.extend([
             "profile",
             "default_cli",
@@ -1087,7 +1086,11 @@ mod tests {
                 .ok()
                 .and_then(|s| s.locale)
                 .and_then(|l| l.language);
-            assert_eq!(language.as_ref().map(|t| t.as_str()), Some(tag), "{tag}");
+            assert_eq!(
+                language.as_ref().map(flow_contracts::LanguageTag::as_str),
+                Some(tag),
+                "{tag}"
+            );
         }
         for tag in ["", "ES", "../es", "es_ES", "nul", "english"] {
             let patch = serde_json::json!({"locale": {"language": tag}});

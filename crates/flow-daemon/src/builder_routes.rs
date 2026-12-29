@@ -48,6 +48,10 @@ struct CreateReq {
 struct UpdateReq {
     title: Option<String>,
     archived: Option<bool>,
+    #[expect(
+        clippy::option_option,
+        reason = "tri-state JSON PATCH: omitted vs null vs value"
+    )]
     #[serde(default, deserialize_with = "dbl")]
     orchestrator_agent_id: Option<Option<AgentId>>,
     project_id: Option<ProjectId>,
@@ -57,9 +61,17 @@ struct MsgReq {
     content: String,
     project_id: Option<ProjectId>,
     /// An agent for this message; `null` clears the chat's picked agent (the default CLI runs).
+    #[expect(
+        clippy::option_option,
+        reason = "tri-state JSON PATCH: omitted vs null vs value"
+    )]
     #[serde(default, deserialize_with = "dbl")]
     orchestrator_agent_id: Option<Option<AgentId>>,
 }
+#[expect(
+    clippy::option_option,
+    reason = "tri-state JSON PATCH deserializer: omitted vs null vs value"
+)]
 fn dbl<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     de: D,
 ) -> Result<Option<Option<T>>, D::Error> {

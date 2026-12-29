@@ -2531,7 +2531,10 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         .ok_or("missing execution snapshot for 'impl-router'")?;
     let route = |port: &str| router.outputs.get(&flow_contracts::PortId::from(port));
     assert!(route("backend").is_some_and(|v| !v.is_skip()), "{router:?}");
-    assert!(route("frontend").is_none_or(|v| v.is_skip()), "{router:?}");
+    assert!(
+        route("frontend").is_none_or(flow_contracts::FlowValue::is_skip),
+        "{router:?}"
+    );
     // The run ends in Integration's QA, which carries all the work; the Spec checker, which a
     // whole-flow run runs as a node of its own with no node after it, publishes its own branch.
     let published = details

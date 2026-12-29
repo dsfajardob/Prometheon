@@ -143,7 +143,7 @@ pub(crate) async fn record_change_set(
             match write_diff(paths, sid, &record.id, &diff).await {
                 Ok(file) => written = Some(file),
                 Err(err) => {
-                    tracing::warn!(session = %sid, error = %err, "a change's diff not kept")
+                    tracing::warn!(session = %sid, error = %err, "a change's diff not kept");
                 }
             }
             written.is_none().then_some("could not be made")
@@ -175,7 +175,7 @@ pub(crate) async fn record_change_set(
     match tokio::time::timeout(limit, reanchored).await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
-            tracing::warn!(session = %sid, error = %err, "step comments not re-anchored")
+            tracing::warn!(session = %sid, error = %err, "step comments not re-anchored");
         }
         Err(_) => tracing::warn!(session = %sid, "re-anchoring step comments took too long"),
     }
@@ -574,7 +574,11 @@ mod tests {
     async fn large_changes_are_cut_and_a_diff_that_cannot_be_made_is_unavailable() -> Res {
         let f = fixture().await?;
         let c0 = commit(&f.repo, &[])?;
-        let big: String = (0..6_000).map(|n| format!("line {n}\n")).collect();
+        let big = (0..6_000).fold(String::new(), |mut s, n| {
+            use std::fmt::Write as _;
+            let _ = writeln!(s, "line {n}");
+            s
+        });
         let mut files = vec![("a_big.txt".to_owned(), big)];
         files.extend((0..399).map(|n| (format!("f{n:03}.txt"), format!("{n}\n"))));
         let c1 = commit(&f.repo, &files)?;

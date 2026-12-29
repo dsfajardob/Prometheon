@@ -1426,7 +1426,7 @@ impl Driver {
                     round,
                 };
                 self.edit_turn(&turn_id, |t, now| {
-                    apply_turn_status_transition(t, TurnStatus::Running, now)
+                    apply_turn_status_transition(t, TurnStatus::Running, now);
                 })
                 .await?;
                 // An advisory card-gate step (no loop of its own) never writes `qa_passed`, so
@@ -1537,7 +1537,7 @@ impl Driver {
                             .iter_mut()
                             .filter(|t| stopped && t.status == TurnStatus::WaitingForYou);
                         waiting.for_each(|t| {
-                            apply_turn_status_transition(t, TurnStatus::Pending, now)
+                            apply_turn_status_transition(t, TurnStatus::Pending, now);
                         });
                     })
                     .await?;
@@ -1770,7 +1770,7 @@ impl Driver {
         }
         let status = TurnStatus::Done;
         self.edit_turn(turn_id, |t, now| {
-            apply_turn_status_transition(t, status, now)
+            apply_turn_status_transition(t, status, now);
         })
         .await?;
         let turn_id = turn_id.clone();
@@ -2677,11 +2677,7 @@ mod kept_attempts_tests {
             // What each run handed on, keyed by its step's node: every card's run writes the
             // same node; a later write wins.
             let write = |values: &mut BTreeMap<String, String>, cp: &SessionCheckpoint| {
-                let run = cp
-                    .run_id
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
+                let run = cp.run_id.as_ref().map_or_default(ToString::to_string);
                 values.insert(cp.turn_id.to_string(), run);
             };
             let (mut every, mut latest) = (BTreeMap::new(), BTreeMap::new());

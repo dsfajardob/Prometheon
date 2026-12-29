@@ -1912,7 +1912,7 @@ mod tests {
             serde_json::from_str(r#"{"unknown_future_key":true}"#)?;
         assert_eq!(with_unknown, crate::AppSettings::default());
 
-        let empty: crate::AppSettings = serde_json::from_str(r#"{}"#)?;
+        let empty: crate::AppSettings = serde_json::from_str(r"{}")?;
         assert_eq!(empty, crate::AppSettings::default());
 
         let legacy_custom_program: AgentRuntimeConfig = serde_json::from_str(

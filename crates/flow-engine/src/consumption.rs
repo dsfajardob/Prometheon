@@ -453,7 +453,7 @@ mod tests {
         );
         let last = window(DashboardTimePreset::LastMonth);
         assert_eq!(iso(last.range), ("2026-11-01".into(), "2026-11-30".into()));
-        assert_eq!(last.prior.map(|p| p.days()), Some(30));
+        assert_eq!(last.prior.map(DayRange::days), Some(30));
         assert_eq!(window(DashboardTimePreset::AllTime).prior, None);
         // 90 days are 90 daily bars; 91 days are 13 weekly bars.
         let ninety = window(DashboardTimePreset::Last90Days);

@@ -84,9 +84,7 @@ impl CliHarnessBackend for Fake {
         }
     }
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-        serde_json::from_str(line)
-            .map(|e| vec![e])
-            .unwrap_or_default()
+        serde_json::from_str(line).map_or_default(|e| vec![e])
     }
 }
 
@@ -150,7 +148,7 @@ impl HarnessAdapter for Scripted {
         cancel: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         let step = self.steps.lock().map_or(None, |mut s| s.pop_front());
-        let harness = req.harness_id.map(|h| h.0).unwrap_or_default();
+        let harness = req.harness_id.map_or_default(|h| h.0);
         let prompt = req.command_line.args.join(" ");
         if let Ok(mut seen) = self.seen.lock() {
             seen.push((harness, prompt));
@@ -377,11 +375,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
 }
 
 fn seen(fx: &Fx) -> Vec<(String, String)> {
-    fx.adapter
-        .seen
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default()
+    fx.adapter.seen.lock().map_or_default(|s| s.clone())
 }
 
 #[tokio::test]

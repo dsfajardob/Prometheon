@@ -72,9 +72,7 @@ impl CliHarnessBackend for FakeBackend {
         }
     }
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-        serde_json::from_str(line)
-            .map(|e| vec![e])
-            .unwrap_or_default()
+        serde_json::from_str(line).map_or_default(|e| vec![e])
     }
 }
 
@@ -126,7 +124,7 @@ impl HarnessAdapter for Scripted {
         let step = self.steps.lock().map_or(None, |mut s| s.pop_front());
         let ticket = req.tool_access.as_ref().map(|a| a.ticket.clone());
         let ctx = ticket.as_ref().and_then(|t| self.tools.context(t.expose()));
-        let grants = ctx.map(|c| c.grants.tools.clone()).unwrap_or_default();
+        let grants = ctx.map_or_default(|c| c.grants.tools.clone());
         if let Ok(mut seen) = self.seen.lock() {
             seen.push((req.command_line.args.clone(), grants));
         }
@@ -315,11 +313,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, cancel: CancellationToken) -> Invoca
 }
 
 fn seen(fx: &Fx) -> Vec<(Vec<String>, Vec<AgentToolName>)> {
-    fx.adapter
-        .seen
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default()
+    fx.adapter.seen.lock().map_or_default(|s| s.clone())
 }
 
 fn budgets(timeout_secs: u32, max_consults: Option<u32>) -> serde_json::Value {
@@ -538,24 +532,18 @@ async fn an_invocation_runs_its_cli_from_the_detected_path_or_not_at_all() -> Te
         )
         .await;
         stop.cancel();
-        let programs = fx
-            .adapter
-            .programs
-            .lock()
-            .map(|p| p.clone())
-            .unwrap_or_default();
-        match detection.flatten() {
+        let programs = fx.adapter.programs.lock().map_or_default(|p| p.clone());
+        if let Some(path) = detection.flatten() {
             // Never the bare binary name, which the OS would look up on the daemon's PATH.
-            Some(path) => assert_eq!(programs, [path.to_string_lossy()], "{kind:?}"),
+            assert_eq!(programs, [path.to_string_lossy()], "{kind:?}");
+        } else {
             // Not detected, or no detection at all: nothing runs.
-            None => {
-                assert!(
-                    programs.is_empty(),
-                    "a CLI detection did not find ran: {programs:?}"
-                );
-                let class = result.error_class;
-                assert_eq!(class, Some(AdapterErrorClass::ProviderNotSupported));
-            }
+            assert!(
+                programs.is_empty(),
+                "a CLI detection did not find ran: {programs:?}"
+            );
+            let class = result.error_class;
+            assert_eq!(class, Some(AdapterErrorClass::ProviderNotSupported));
         }
     }
     Ok(())

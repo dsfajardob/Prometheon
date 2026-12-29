@@ -1000,10 +1000,7 @@ mod tests {
             rng,
         };
         let sides = pen.sides([0.0, 10.0, 300.0, 40.0], None);
-        let top = sides
-            .first()
-            .map(|Line(pts, _)| pts.clone())
-            .unwrap_or_default();
+        let top = sides.first().map_or_default(|Line(pts, _)| pts.clone());
         let most = top
             .iter()
             .map(|[_, y]| (y - 10.0).abs())

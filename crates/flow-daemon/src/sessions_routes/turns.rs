@@ -379,13 +379,12 @@ pub(super) async fn revise_checked_step(
     let comment = body.and_then(|Json(b)| b?.comment());
     let (_, session) = find_session_store_for_write(&state, &sid).await?;
     let bare = comment.is_none();
-    let comment = match comment {
-        Some(comment) => comment,
-        None => {
-            let turn = session.turns.iter().find(|t| t.id == turn_id);
-            let last = turn.and_then(|t| t.spec_checks.as_ref()?.last());
-            last.map_or_default(findings_note)
-        }
+    let comment = if let Some(comment) = comment {
+        comment
+    } else {
+        let turn = session.turns.iter().find(|t| t.id == turn_id);
+        let last = turn.and_then(|t| t.spec_checks.as_ref()?.last());
+        last.map_or_default(findings_note)
     };
     answer_check_as(&state, &sid, &turn_id, Some(comment), bare).await
 }

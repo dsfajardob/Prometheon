@@ -519,8 +519,13 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
         .ok_or("no card")?
         .to_owned();
     git(repo, &["branch", &session_branch_name(&sid)])?;
-    let lines =
-        |n: usize, width: usize| -> String { (0..n).map(|i| format!("{i:0width$}\n")).collect() };
+    let lines = |n: usize, width: usize| -> String {
+        (0..n).fold(String::new(), |mut s, i| {
+            use std::fmt::Write as _;
+            let _ = writeln!(s, "{i:0width$}");
+            s
+        })
+    };
     let (big, huge) = (lines(1_500, 8), lines(60_000, 80));
     let files: [(&str, &[u8]); 4] = [
         ("big.txt", big.as_bytes()),

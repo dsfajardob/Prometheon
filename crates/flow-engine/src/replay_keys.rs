@@ -932,11 +932,7 @@ mod tests {
                 cancel,
                 None,
             );
-            let executed = executor
-                .execute(req)
-                .await
-                .map(|r| r.outputs)
-                .unwrap_or_default();
+            let executed = executor.execute(req).await.map_or_default(|r| r.outputs);
             // `x` was handed what the executor gives, so it is taken only if the plan gives it too.
             let value = executed.get(&PortId::from("out")).cloned();
             let handed = map(&[(node.id.as_str(), value.unwrap_or(FlowValue::Skip))]);
@@ -1003,10 +999,7 @@ mod tests {
             "",
             &long,
         ] {
-            let stem = name(id)
-                .strip_suffix(".md")
-                .map(str::to_owned)
-                .unwrap_or_default();
+            let stem = name(id).strip_suffix(".md").map_or_default(str::to_owned);
             let plain = stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             assert!(
                 stem.starts_with('_') && plain && stem.len() <= 60,

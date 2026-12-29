@@ -269,9 +269,7 @@ impl CliHarnessBackend for InprocFakeBackend {
         }
     }
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-        serde_json::from_str(line)
-            .map(|e| vec![e])
-            .unwrap_or_default()
+        serde_json::from_str(line).map_or_default(|e| vec![e])
     }
 }
 
@@ -372,11 +370,7 @@ impl HarnessAdapter for HybridAdapter {
             return self.headless.execute(req, log_tx, cancel).await;
         }
 
-        let mode = self
-            .mode
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or(InprocMode::Idle);
+        let mode = self.mode.lock().map_or(InprocMode::Idle, |g| g.clone());
         match mode {
             InprocMode::Idle => Ok(HarnessOutcome {
                 exit_code: 0,

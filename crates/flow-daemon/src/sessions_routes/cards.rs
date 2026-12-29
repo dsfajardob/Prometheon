@@ -1737,7 +1737,11 @@ pub(crate) async fn add_requested_card_drafts(
         }
         let mut deduped = Vec::with_capacity(drafts.len());
         for mut d in drafts.clone() {
-            d.title = d.title.trim().to_owned();
+            let leading = d.title.len() - d.title.trim_start().len();
+            if leading > 0 {
+                d.title.drain(..leading);
+            }
+            d.title.truncate(d.title.trim_end().len());
             if d.title.is_empty() {
                 continue;
             }

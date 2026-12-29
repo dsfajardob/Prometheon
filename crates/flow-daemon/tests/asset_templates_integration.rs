@@ -109,7 +109,7 @@ async fn shipped_templates_are_listed_and_a_persons_file_wins_is_added_or_is_ski
     write_icon(&dir, "icon", |t| t["name"] = "My icon".into())?;
     write_icon(&dir, "badge", |t| t["sort_index"] = 60.into())?;
     write_icon(&dir, "big", |t| {
-        t["description"] = "x".repeat(70_000).into()
+        t["description"] = "x".repeat(70_000).into();
     })?;
     write_icon(&dir, "bad", |t| t["script"] = "alert(1)".into())?;
     let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";

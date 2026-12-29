@@ -2412,7 +2412,7 @@ mod inside_06c {
             .await;
         assert_eq!(res_nosw.error_class, None);
         assert_eq!(
-            seen_noswitch.lock().map(|v| v.clone()).unwrap_or_default(),
+            seen_noswitch.lock().map_or_default(|v| v.clone()),
             vec![None, None]
         );
         let consult_inside = inside(&router, &daemon, "inv_nosw_consult").await?;
@@ -2464,7 +2464,7 @@ mod inside_06c {
             assert_eq!(ans.started_while_off, warns, "{id}");
         }
         assert_eq!(
-            seen_switch.lock().map(|v| v.clone()).unwrap_or_default(),
+            seen_switch.lock().map_or_default(|v| v.clone()),
             vec![Some(false), None, Some(true), Some(false)]
         );
 
@@ -3718,7 +3718,7 @@ async fn a_running_process_command_is_read_masked_answered_and_kept_nowhere() ->
 
     let _ = child.kill();
     let _ = child.wait();
-    let logged = log.0.lock().map(|l| l.clone()).unwrap_or_default();
+    let logged = log.0.lock().map_or_default(|l| l.clone());
     assert!(
         String::from_utf8_lossy(&logged).contains("processes/command"),
         "the log was read"
@@ -3918,8 +3918,7 @@ async fn a_session_with_nothing_inside_to_name_gives_the_summary_it_gave_before(
     let body: Value = serde_json::from_slice(&after)?;
     let mut fields: Vec<&str> = body
         .as_object()
-        .map(|o| o.keys().map(String::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|o| o.keys().map(String::as_str).collect());
     fields.sort_unstable();
     assert_eq!(fields, ["markdown", "report"], "{body}");
     assert!(!html.contains("Sub-agents and processes"), "{html}");

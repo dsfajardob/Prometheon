@@ -951,8 +951,7 @@ mod tests {
                 .env
                 .set
                 .get("PROMETHEON_PLUGIN_SETTINGS_JSON")
-                .map(String::as_str)
-                .unwrap_or("{}"),
+                .map_or("{}", String::as_str),
         )
         .unwrap_or(Value::Null);
         assert_eq!(settings_val["note_limit"], 25);

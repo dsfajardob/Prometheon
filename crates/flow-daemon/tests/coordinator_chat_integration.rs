@@ -1398,7 +1398,8 @@ async fn session_conversations(
 ) -> TestResult<ConversationsResponse> {
     let mut uri = format!("/api/conversations?session_id={}", f.sid);
     if let Some(cid) = card_id {
-        uri.push_str(&format!("&card_id={cid}"));
+        use std::fmt::Write as _;
+        let _ = write!(uri, "&card_id={cid}");
     }
     Ok(serde_json::from_value(
         api(&f.d, Method::GET, &uri, Value::Null).await?,

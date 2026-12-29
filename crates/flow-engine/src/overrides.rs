@@ -756,7 +756,10 @@ mod tests {
         let (harnesses, installed) = (test_harnesses(), BTreeSet::new());
         for (profile, layers, wanted, layer) in cases {
             let resolved = resolve_agent_settings(profile, &layers, &harnesses, &installed);
-            let got = resolved.asset_output_path.as_ref().map(|p| p.as_str());
+            let got = resolved
+                .asset_output_path
+                .as_ref()
+                .map(flow_contracts::AssetFolder::as_str);
             assert_eq!(got, wanted);
             let origin = resolved
                 .provenance

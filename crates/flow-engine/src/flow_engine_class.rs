@@ -1441,7 +1441,7 @@ mod tests {
         let config: FlowConfigFile = serde_json::from_str(&legacy_json)?;
         assert_eq!(config.agents.len(), 1);
         assert_eq!(
-            config.agents[0].agent_id.as_ref().map(|id| id.as_str()),
+            config.agents[0].agent_id.as_ref().map(AgentId::as_str),
             Some("agt_starter_backend")
         );
         assert_eq!(config.agents[0].output_kind, Some(OutputKind::Code));

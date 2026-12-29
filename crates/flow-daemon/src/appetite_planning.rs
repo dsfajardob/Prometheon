@@ -270,7 +270,7 @@ pub(crate) async fn size_in_documents(
                 match collect_output_globs(&root, std::slice::from_ref(glob), FOLDER_GLOB_FILES) {
                     Ok(paths) => found.extend(paths),
                     Err(why) => {
-                        tracing::warn!(glob, error = %why, "an output glob was skipped")
+                        tracing::warn!(glob, error = %why, "an output glob was skipped");
                     }
                 }
             }

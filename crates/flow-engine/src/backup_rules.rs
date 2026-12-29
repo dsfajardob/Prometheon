@@ -412,7 +412,7 @@ mod tests {
                 with(|m| {
                     m.payload_blake3 = Blake3Hash::new(
                         "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-                    )
+                    );
                 }),
                 BackupValidationError::InvalidPayloadHash,
             ),
@@ -464,7 +464,7 @@ mod tests {
                     m.entries = vec![BackupArchiveEntry {
                         blake3_hash: Blake3Hash::new(""),
                         ..entry("store.db", 300)
-                    }]
+                    }];
                 }),
                 BackupValidationError::InvalidEntryHash {
                     path: "store.db".into(),
@@ -478,7 +478,7 @@ mod tests {
                             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
                         ),
                         ..entry("store.db", 300)
-                    }]
+                    }];
                 }),
                 BackupValidationError::InvalidEntryHash {
                     path: "store.db".into(),

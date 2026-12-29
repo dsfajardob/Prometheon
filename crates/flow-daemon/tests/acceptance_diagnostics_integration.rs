@@ -383,7 +383,6 @@ async fn diagnostics_report_names_each_prerequisite_and_its_fix() -> TestResult 
         );
         let fix = item["remediation"].as_str();
         match (rank, fix) {
-            (0, None) => {}
             (0, Some(_)) => return Err(format!("an ok item carries a fix: {item}").into()),
             (1, Some(fix)) => warnings.push(fix.to_owned()),
             (_, Some(fix)) => errors.push(fix.to_owned()),

@@ -448,7 +448,7 @@ fn check_shapes(
             }
             TemplateShape::Text { text, .. } => match text {
                 TemplateText::Literal(words) => {
-                    plain_text(words, TEMPLATE_TEXT_MAX_CHARS, text_at)?
+                    plain_text(words, TEMPLATE_TEXT_MAX_CHARS, text_at)?;
                 }
                 TemplateText::Param(name) => names_param(kinds, name, "text", text_at)?,
             },
@@ -762,7 +762,7 @@ mod tests {
             (
                 Box::new(|t| {
                     t["shapes"] =
-                        vec![json!({ "shape": "circle", "cx": 1, "cy": 1, "r": 1 }); 501].into()
+                        vec![json!({ "shape": "circle", "cx": 1, "cy": 1, "r": 1 }); 501].into();
                 }),
                 TemplateError::TooManyShapes,
             ),
@@ -814,7 +814,7 @@ mod tests {
             (
                 Box::new(|t| {
                     t["params"][1] =
-                        json!({ "kind": "size", "name": "h", "default": 20, "min": 16, "max": 40 })
+                        json!({ "kind": "size", "name": "h", "default": 20, "min": 16, "max": 40 });
                 }),
                 TemplateError::TwoSizes,
             ),

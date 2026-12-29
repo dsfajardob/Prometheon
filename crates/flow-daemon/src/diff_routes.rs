@@ -232,10 +232,10 @@ pub(crate) async fn keep_card_diffs(
     match tokio::time::timeout(limit, kept).await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
-            tracing::warn!(session = %sid, card = %card_id, error = ?err, "a card's diff not kept")
+            tracing::warn!(session = %sid, card = %card_id, error = ?err, "a card's diff not kept");
         }
         Err(_) => {
-            tracing::warn!(session = %sid, card = %card_id, "a card's diff took too long to make")
+            tracing::warn!(session = %sid, card = %card_id, "a card's diff took too long to make");
         }
     }
 }

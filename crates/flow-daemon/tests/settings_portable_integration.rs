@@ -37,7 +37,7 @@ async fn send(
         .header(header::HOST, daemon.addr().to_string())
         .header(header::ORIGIN, daemon.origin())
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))?;
+        .body(Body::from(body.map_or_default(|v| v.to_string())))?;
     let resp = router.oneshot(req).await?;
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await?;

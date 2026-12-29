@@ -1019,7 +1019,7 @@ impl InvocationRunner {
                             .iter()
                             .for_each(LimitHoldScheduler::plans_changed),
                         Err(err) => {
-                            tracing::warn!(error = %err, "limit hit not kept for the Plans page")
+                            tracing::warn!(error = %err, "limit hit not kept for the Plans page");
                         }
                     }
                 }
@@ -2209,7 +2209,7 @@ async fn persist(
                             SessionEvent::ArtifactCreated { artifact: s.record },
                         ),
                     )
-                    .await?
+                    .await?;
                 }
                 Err(err) => tracing::warn!(error = %err, "text output artifact not stored"),
             }

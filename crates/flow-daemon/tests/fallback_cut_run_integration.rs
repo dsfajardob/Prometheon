@@ -166,10 +166,7 @@ impl HarnessAdapter for Scripted {
         _: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         let step = self.steps.lock().map_or(None, |mut s| s.pop_front());
-        let harness = req
-            .harness_id
-            .map(|h| h.as_str().to_owned())
-            .unwrap_or_default();
+        let harness = req.harness_id.map_or_default(|h| h.as_str().to_owned());
         if let Ok(mut seen) = self.seen.lock() {
             seen.push((harness.clone(), req.command_line.args.clone()));
         }
@@ -332,11 +329,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, publish: bool) -> InvocationResult {
 }
 
 fn seen(fx: &Fx) -> Vec<(String, Vec<String>)> {
-    fx.adapter
-        .seen
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default()
+    fx.adapter.seen.lock().map_or_default(|s| s.clone())
 }
 
 fn harnesses(fx: &Fx) -> Vec<String> {

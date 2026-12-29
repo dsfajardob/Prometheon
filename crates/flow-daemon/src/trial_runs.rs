@@ -376,7 +376,7 @@ async fn start_custom_program_trial(
                             );
                         }
                         Err(e) => {
-                            err_msg = Some(format!("invalid custom program stdout JSON: {e}"))
+                            err_msg = Some(format!("invalid custom program stdout JSON: {e}"));
                         }
                     }
                 }

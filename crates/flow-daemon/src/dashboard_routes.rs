@@ -653,9 +653,9 @@ async fn get_home_strip(
             "succeeded" => {
                 strip.sessions += 1;
                 if r.value > 0.5 {
-                    strip.succeeded += 1
+                    strip.succeeded += 1;
                 } else {
-                    strip.failed += 1
+                    strip.failed += 1;
                 }
                 if let Some(slot) = slot {
                     slot.sessions += 1;

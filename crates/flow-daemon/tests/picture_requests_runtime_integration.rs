@@ -43,7 +43,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Stands in for the `prometheon-tool` helper (not built for the daemon's tests): the same call
 /// on `/mcp` with the run's ticket. Prints the answer, or the error code of a refusal.
-const HELPER: &str = r#"#!/usr/bin/env node
+const HELPER: &str = r"#!/usr/bin/env node
 const [command, args = '{}'] = process.argv.slice(2);
 const params = { name: command.replaceAll('-', '_'), arguments: JSON.parse(args) };
 const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
@@ -53,7 +53,7 @@ const headers = { authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET}`, 
   const reply = await res.json();
   console.log(JSON.stringify(res.status !== 200 ? reply.code : reply.error ?? reply.result.structuredContent));
 })();
-"#;
+";
 
 /// A 1x1 PNG.
 const PNG: &[u8] = &[

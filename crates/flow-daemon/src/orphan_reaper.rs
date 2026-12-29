@@ -355,7 +355,7 @@ impl OrphanReaper {
             {
                 Ok(r) => total.add(r),
                 Err(e) => {
-                    tracing::warn!(workspace = %paths.workspace_root.display(), error = %e, "orphan sweep failed")
+                    tracing::warn!(workspace = %paths.workspace_root.display(), error = %e, "orphan sweep failed");
                 }
             }
         }
@@ -580,7 +580,7 @@ async fn sweep_workspace_db_with_source(
                         if let Some(rid) = &record.run_id {
                             failed_terminate_runs.insert(rid.clone());
                         }
-                        tracing::warn!(process_id = %record.id, pid, error = %e, "failed to terminate orphan process group")
+                        tracing::warn!(process_id = %record.id, pid, error = %e, "failed to terminate orphan process group");
                     }
                 }
             }

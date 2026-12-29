@@ -76,7 +76,7 @@ fn logs() -> String {
             .try_init();
         capture
     });
-    let bytes = capture.0.lock().map(|b| b.clone()).unwrap_or_default();
+    let bytes = capture.0.lock().map_or_default(|b| b.clone());
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

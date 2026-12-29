@@ -42,7 +42,7 @@ doc_markdown = "allow"
 float_cmp = "allow"
 implicit_hasher = "allow"
 items_after_statements = "allow"
-large_futures = "allow" # tests only; flow-daemon/src/lib.rs keeps #![warn(clippy::large_futures)]
+large_futures = "allow" # disabled workspace-wide (18 integration tests exceed threshold); flow-daemon/src/lib.rs keeps #![warn(clippy::large_futures)]
 manual_let_else = "allow"
 many_single_char_names = "allow"
 missing_errors_doc = "allow"
@@ -57,26 +57,13 @@ trivially_copy_pass_by_ref = "allow"
 unreadable_literal = "allow"
 unused_self = "allow"
 used_underscore_binding = "allow"
-# Temporary baseline allows for pre-existing bulk hits owned by parallel refactor workers
-# (tighten in final verification wave once workers land):
-assert_is_empty = "allow"                       # 306 pre-existing test/src hits
-assigning_clones = "allow"                      # 89 pre-existing hits (workers)
-case_sensitive_file_extension_comparisons = "allow" # 31 pre-existing hits
-format_collect = "allow"                        # 21 pre-existing hits
-format_push_string = "allow"                    # 34 pre-existing hits
-if_not_else = "allow"                           # 21 pre-existing hits
-map_unwrap_or = "allow"                         # 474 pre-existing hits
-match_same_arms = "allow"                       # 45 pre-existing hits
-needless_for_each = "allow"                     # 19 pre-existing hits
-needless_pass_by_value = "allow"                # 123 pre-existing hits (96 src, 27 tests — workers)
-needless_raw_string_hashes = "allow"            # 25 pre-existing hits
-option_option = "allow"                         # 14 pre-existing hits
-redundant_closure_for_method_calls = "allow"    # 69 pre-existing hits
-semicolon_if_nothing_returned = "allow"         # 115 pre-existing hits
-single_match_else = "allow"                     # 97 pre-existing hits
-struct_excessive_bools = "allow"                # 24 pre-existing hits (Specta wire structs + preflight facts)
-unnecessary_wraps = "allow"                     # 201 pre-existing hits (186 in tests)
-wildcard_imports = "allow"                      # 56 pre-existing hits (export.rs + tests)
+# Narrowly justified remaining allows (exact counts post-swarm):
+assert_is_empty = "allow"                           # 304 test-assertion style hits
+case_sensitive_file_extension_comparisons = "allow" # 27 intentional canonical lowercase extension checks
+needless_pass_by_value = "allow"                    # 69 hits (mostly test helpers & frozen pub APIs; down from 123)
+struct_excessive_bools = "allow"                    # 24 hits (frozen Specta wire structs + preflight fact structs)
+unnecessary_wraps = "allow"                         # 198 hits (185 in tests using uniform TestResult `?` ergonomics)
+wildcard_imports = "allow"                          # 56 hits (export.rs + `use super::*` test modules)
 
 [workspace.dependencies]
 async-trait = "0.1.92"

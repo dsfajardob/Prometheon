@@ -219,10 +219,10 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
 
     // Ruling 1 and fix 5: unknown capability or schema 3 previews as incompatible, refused at install.
     let odd = fixture_copy(&tmp.path().join("odd"), "fixture-odd", |m| {
-        m["capabilities"] = json!(["hooks"])
+        m["capabilities"] = json!(["hooks"]);
     })?;
     let v3 = fixture_copy(&tmp.path().join("v3"), "fixture-v3", |m| {
-        m["schema_version"] = json!(3)
+        m["schema_version"] = json!(3);
     })?;
     for source in [odd, v3] {
         let (status, shown) = preview(&d, &source).await?;
@@ -300,7 +300,7 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
     std::fs::write(notes.join("server.mjs"), "// changed after the install\n")?;
     std::fs::remove_dir_all(&gone)?;
     fixture_copy(&v3_later, "fixture-v3-later", |m| {
-        m["schema_version"] = json!(3)
+        m["schema_version"] = json!(3);
     })?;
     let listed = list(&d).await?;
     let changed = Some((

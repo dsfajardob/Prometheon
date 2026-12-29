@@ -198,9 +198,9 @@ async fn gets_start_nothing(
     // cleanup starts in the background (the shim log stays as it is for a while).
     let mut quiet = 0;
     for _ in 0..200 {
-        let before = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
+        let before = std::fs::metadata(log).map_or(0, |m| m.len());
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let after = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
+        let after = std::fs::metadata(log).map_or(0, |m| m.len());
         let idle = !d.state().session_drivers.driving(sid) && before == after;
         quiet = if idle { quiet + 1 } else { 0 };
         if quiet >= 6 {
@@ -516,8 +516,7 @@ async fn session_and_delivery_gets_start_no_process_and_read_stored_card_git() -
     let id_of = |s: &Value, code: &str| {
         (s["cards"].as_array().into_iter().flatten())
             .find(|c| c["code"] == code)
-            .map(|c| c["id"].clone())
-            .unwrap_or_default()
+            .map_or_default(|c| c["id"].clone())
     };
     let (k1_id, k2_id) = (id_of(&done, "K-1"), id_of(&done, "K-2"));
     // Stored by the driver as the cards were merged: both branches there, nothing left out,

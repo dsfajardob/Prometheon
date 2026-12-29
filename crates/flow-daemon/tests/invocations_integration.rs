@@ -91,9 +91,7 @@ impl CliHarnessBackend for FakeBackend {
         }
     }
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-        serde_json::from_str(line)
-            .map(|e| vec![e])
-            .unwrap_or_default()
+        serde_json::from_str(line).map_or_default(|e| vec![e])
     }
 }
 
@@ -164,11 +162,7 @@ impl HarnessAdapter for ScriptedAdapter {
         log_tx: mpsc::Sender<RawLogChunk>,
         _: CancellationToken,
     ) -> flow_contracts::ContractResult<HarnessOutcome> {
-        let mode = self
-            .mode
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or(ScriptMode::Plain);
+        let mode = self.mode.lock().map_or(ScriptMode::Plain, |g| g.clone());
         let ticket = req.tool_access.as_ref().map(|a| a.ticket.clone());
         let is_consult = req
             .command_line

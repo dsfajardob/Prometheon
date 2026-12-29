@@ -89,10 +89,7 @@ impl HarnessAdapter for Scripted {
         _: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         let quota = self.0.fetch_add(1, Ordering::SeqCst) == 0;
-        let harness = req
-            .harness_id
-            .map(|h| h.as_str().to_owned())
-            .unwrap_or_default();
+        let harness = req.harness_id.map_or_default(|h| h.as_str().to_owned());
         if let Ok(mut seen) = self.1.lock() {
             seen.push(harness.clone());
         }
@@ -364,7 +361,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
     assert_eq!(result.meant_harness_id, Some(HarnessId::new("ClaudeCode")));
     assert_eq!(result.meant_model.as_deref(), Some("m1"));
     assert_eq!(result.moved_reason, Some(AdapterErrorClass::RateLimit));
-    let seen = adapter.1.lock().map(|s| s.clone()).unwrap_or_default();
+    let seen = adapter.1.lock().map_or_default(|s| s.clone());
     assert_eq!(seen, ["ClaudeCode", "Codex"]);
     // The stored record says where it moved: the node badge reads it.
     let (status, body) = call(
@@ -555,7 +552,7 @@ async fn the_probe_runs_read_only_and_typed_fallbacks_are_checked_on_save() -> T
         .probe(&HarnessId::new("Codex"), &WorkspacePaths::of(&root))
         .await;
     assert!(matches!(held, ProbeResult::Held { .. }));
-    let args = adapter.3.lock().map(|a| a.concat()).unwrap_or_default();
+    let args = adapter.3.lock().map_or_default(|a| a.concat());
     let read_only = ["--sandbox".to_owned(), "read-only".to_owned()];
     assert!(args.windows(2).any(|w| w == read_only), "{args:?}");
 

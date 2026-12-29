@@ -335,31 +335,29 @@ async fn update_session_once(
                 auto_answer_questions: s.auto_answer_questions,
             })
         });
-        session.yolo = match logged {
-            Some(yolo) => Some(yolo),
-            None => {
-                let snap = session.launch_snapshot.as_ref();
-                // The switches resolved at launch (in the snapshot, else on a session without
-                // one); a session from before they were stored resolves them now, without the
-                // user's settings, as it always did (D-066).
-                let resolved = snap.and_then(|s| s.resolved_yolo.clone());
-                let yolo = if let Some(resolved) = resolved.or_else(|| session.launch_yolo.clone())
-                {
-                    resolved
-                } else {
-                    let record = store.db().get_workspace_project().await?;
-                    let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
-                    let flow_id = session.flow_id.as_ref();
-                    let chosen = snap.and_then(|s| s.yolo.as_ref());
-                    let flow = snap.map(|s| &s.flow);
-                    launch_yolo(state, chosen, project.as_ref(), flow_id, flow, None).await
-                };
-                let yolo = yolo_in_force(&yolo);
-                if yolo.is_some() {
-                    log_yolo(events, &session, yolo.as_ref()).await?;
-                }
-                yolo
+        session.yolo = if let Some(yolo) = logged {
+            Some(yolo)
+        } else {
+            let snap = session.launch_snapshot.as_ref();
+            // The switches resolved at launch (in the snapshot, else on a session without
+            // one); a session from before they were stored resolves them now, without the
+            // user's settings, as it always did (D-066).
+            let resolved = snap.and_then(|s| s.resolved_yolo.clone());
+            let yolo = if let Some(resolved) = resolved.or_else(|| session.launch_yolo.clone()) {
+                resolved
+            } else {
+                let record = store.db().get_workspace_project().await?;
+                let project = record.and_then(|r| r.settings).and_then(|s| s.yolo);
+                let flow_id = session.flow_id.as_ref();
+                let chosen = snap.and_then(|s| s.yolo.as_ref());
+                let flow = snap.map(|s| &s.flow);
+                launch_yolo(state, chosen, project.as_ref(), flow_id, flow, None).await
+            };
+            let yolo = yolo_in_force(&yolo);
+            if yolo.is_some() {
+                log_yolo(events, &session, yolo.as_ref()).await?;
             }
+            yolo
         };
         session.yolo_enabled = session.yolo.is_some();
     } else if yolo_changed {

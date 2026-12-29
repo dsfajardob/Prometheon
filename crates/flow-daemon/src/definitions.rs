@@ -859,10 +859,10 @@ fn load_harness_definitions_from(
                     by_id.insert(stem, (def, merged_map));
                 }
                 Ok(def) => {
-                    tracing::warn!(path = %path.display(), stem = %stem, harness_id = %def.harness_id, "skipping user harness override with mismatched harness_id")
+                    tracing::warn!(path = %path.display(), stem = %stem, harness_id = %def.harness_id, "skipping user harness override with mismatched harness_id");
                 }
                 Err(err) => {
-                    tracing::warn!(path = %path.display(), error = %err, "skipping invalid user harness override")
+                    tracing::warn!(path = %path.display(), error = %err, "skipping invalid user harness override");
                 }
             }
         }
@@ -1664,7 +1664,11 @@ mod tests {
             .ok_or("added model missing")?;
         assert_eq!(added.label, "GPT-9 Preview");
         assert_eq!(
-            added.efforts.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
+            added
+                .efforts
+                .iter()
+                .map(EffortId::as_str)
+                .collect::<Vec<_>>(),
             vec!["low", "xhigh"]
         );
         Ok(())
