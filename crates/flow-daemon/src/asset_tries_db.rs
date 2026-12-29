@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Tries at assets in the workspace store (`asset_tries`, HC8). An asset tool opens a try;
 //! [`WorkspaceDb::finish_asset_try`] is the one write that ends it: the outcome, the taken file's
 //! artifact record and one `AssetSaved` event, together or not at all.

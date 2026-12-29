@@ -251,13 +251,14 @@ pub(crate) async fn run_check_command_captured(
     };
     terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
     let (captured, bytes) = match reader {
-        Some(mut task) => match tokio::time::timeout(DRAIN_TIMEOUT, &mut task).await {
-            Ok(res) => res.unwrap_or_default(),
-            Err(_) => {
+        Some(mut task) => {
+            if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, &mut task).await {
+                res.unwrap_or_default()
+            } else {
                 task.abort();
                 (Vec::new(), Vec::new())
             }
-        },
+        }
         None => (Vec::new(), Vec::new()),
     };
     let ev = CheckCommandEvidence {

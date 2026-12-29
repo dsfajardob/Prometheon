@@ -485,7 +485,7 @@ impl CustomProgramRunner {
         } else {
             std::env::current_dir()?.join(source_path)
         };
-        if !abs_source.is_file() {
+        if !fs::metadata(&abs_source).await.is_ok_and(|m| m.is_file()) {
             return Err(CustomProgramError::SourceNotFound { path: abs_source });
         }
 
@@ -502,7 +502,7 @@ impl CustomProgramRunner {
             steps.push(step);
         }
         let req_txt = working_dir.join("requirements.txt");
-        if req_txt.is_file() {
+        if fs::metadata(&req_txt).await.is_ok_and(|m| m.is_file()) {
             validate_source_path(&req_txt)?;
             let mut step = os_vec(&["run", "--no-project", "--with-requirements"]);
             step.push(req_txt.into_os_string());

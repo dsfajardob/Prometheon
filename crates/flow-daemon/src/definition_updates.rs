@@ -72,12 +72,34 @@ impl ShippedKind {
     }
 }
 
-/// The `definition_version` of a definition file's text: `None` when the text is not a JSON
-/// object or its version is not valid (such a file is skipped), `Some(None)` when it has none.
-fn file_version(text: &str) -> Option<Option<NonZeroU32>> {
-    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let version = value.as_object_mut()?.remove("definition_version");
-    flow_contracts::deserialize_definition_version(version.unwrap_or_default()).ok()
+enum FileVersion {
+    Invalid,
+    Version(Option<NonZeroU32>),
+}
+
+impl FileVersion {
+    fn into_version(self) -> Option<NonZeroU32> {
+        match self {
+            Self::Invalid => None,
+            Self::Version(ver) => ver,
+        }
+    }
+}
+
+/// The `definition_version` of a definition file's text: `Invalid` when the text is not a JSON
+/// object or its version is not valid (such a file is skipped), `Version(None)` when it has none.
+fn file_version(text: &str) -> FileVersion {
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return FileVersion::Invalid;
+    };
+    let Some(map) = value.as_object_mut() else {
+        return FileVersion::Invalid;
+    };
+    let version = map.remove("definition_version");
+    match flow_contracts::deserialize_definition_version(version.unwrap_or_default()) {
+        Ok(ver) => FileVersion::Version(ver),
+        Err(_) => FileVersion::Invalid,
+    }
 }
 
 /// The text of the shipped definition `id` of `kind` (from `root`, or the daemon's own
@@ -99,9 +121,10 @@ fn shipped_definition_version(
     id: &str,
     root: Option<&Path>,
 ) -> Option<NonZeroU32> {
-    shipped_definition(kind, id, root)
-        .and_then(|(_, body)| file_version(&body))
-        .flatten()
+    match shipped_definition(kind, id, root).map(|(_, body)| file_version(&body)) {
+        Some(FileVersion::Version(ver)) => ver,
+        Some(FileVersion::Invalid) | None => None,
+    }
 }
 
 /// The `definition_version` a write of the definition `id` of `kind` carries
@@ -136,7 +159,12 @@ pub(crate) fn offered_version(
 /// file that does not parse is skipped.
 fn updates_of(kind: ShippedKind, data_dir: &Path, root: Option<&Path>) -> Vec<DefinitionUpdate> {
     let shipped: HashMap<String, Option<NonZeroU32>> = (kind.shipped_entries(root).into_iter())
-        .filter_map(|(name, body)| Some((json_stem(&name)?.to_owned(), file_version(&body)?)))
+        .filter_map(|(name, body)| {
+            let FileVersion::Version(ver) = file_version(&body) else {
+                return None;
+            };
+            Some((json_stem(&name)?.to_owned(), ver))
+        })
         .collect();
     let Ok(entries) = std::fs::read_dir(kind.user_dir(data_dir)) else {
         return Vec::new();
@@ -147,7 +175,11 @@ fn updates_of(kind: ShippedKind, data_dir: &Path, root: Option<&Path>) -> Vec<De
             let name = entry.file_name();
             let id = json_stem(name.to_str()?)?.to_owned();
             let shipped_version = *shipped.get(&id)?;
-            let installed = file_version(&std::fs::read_to_string(entry.path()).ok()?)?;
+            let FileVersion::Version(installed) =
+                file_version(&std::fs::read_to_string(entry.path()).ok()?)
+            else {
+                return None;
+            };
             let available_version = definition_update_available(installed, shipped_version)?;
             Some(DefinitionUpdate {
                 id,
@@ -232,7 +264,7 @@ fn offered_shipped(
     let installed = stored_definition_version(Some(current));
     (shipped_definition(kind, id, root))
         .filter(|(_, body)| {
-            definition_update_available(installed, file_version(body).flatten()).is_some()
+            definition_update_available(installed, file_version(body).into_version()).is_some()
         })
         .ok_or_else(|| {
             let msg = format!("No newer shipped version of '{id}' to install");

@@ -27,7 +27,11 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{classes::build_usage_event, parser::first_non_empty_str, runner::system_chunk};
+use crate::{
+    classes::{UsageFields, build_usage_event, first_f64, first_u64},
+    parser::first_non_empty_str,
+    runner::system_chunk,
+};
 
 /// The time between two reads of the record, and so the shortest time between two notes.
 const POLL_INTERVAL: Duration = Duration::from_millis(INVOCATION_PROGRESS_MIN_INTERVAL_MS);
@@ -175,12 +179,11 @@ pub(crate) async fn last_record_read(
     mut task: JoinHandle<Vec<HarnessStreamEvent>>,
 ) -> Vec<HarnessStreamEvent> {
     stop.cancel();
-    match tokio::time::timeout(LAST_READ_TIMEOUT, &mut task).await {
-        Ok(Ok(events)) => events,
-        Ok(Err(_)) | Err(_) => {
-            task.abort();
-            Vec::new()
-        }
+    if let Ok(Ok(events)) = tokio::time::timeout(LAST_READ_TIMEOUT, &mut task).await {
+        events
+    } else {
+        task.abort();
+        Vec::new()
     }
 }
 
@@ -345,22 +348,22 @@ fn walk(
 }
 
 fn codex_cache_write(u: &Map<String, Value>) -> Option<u64> {
-    u.get("cache_write_input_tokens")
-        .or_else(|| u.get("cache_creation_input_tokens"))
-        .or_else(|| u.get("cache_write_tokens"))
-        .and_then(Value::as_u64)
+    first_u64(
+        u,
+        &[
+            "cache_write_input_tokens",
+            "cache_creation_input_tokens",
+            "cache_write_tokens",
+        ],
+    )
 }
 
 fn codex_reasoning(u: &Map<String, Value>) -> Option<u64> {
-    u.get("reasoning_tokens")
-        .or_else(|| u.get("reasoning_output_tokens"))
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            u.get("output_tokens_details")
-                .and_then(Value::as_object)
-                .and_then(|d| d.get("reasoning_tokens"))
-                .and_then(Value::as_u64)
-        })
+    first_u64(u, &["reasoning_tokens", "reasoning_output_tokens"]).or_else(|| {
+        u.get("output_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| first_u64(d, &["reasoning_tokens"]))
+    })
 }
 
 fn clean_line(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -380,19 +383,19 @@ pub(crate) fn codex_usage_event_from_obj(
     model: Option<String>,
     scope: UsageScope,
 ) -> Option<HarnessStreamEvent> {
-    let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
-    let fresh_input = u
-        .get("input_tokens")
-        .and_then(Value::as_u64)
-        .map(|raw| raw.saturating_sub(cached.unwrap_or(0)));
+    let cached = first_u64(u, &["cached_input_tokens"]);
+    let fresh_input =
+        first_u64(u, &["input_tokens"]).map(|raw| raw.saturating_sub(cached.unwrap_or(0)));
     build_usage_event(
-        fresh_input,
-        u.get("output_tokens").and_then(Value::as_u64),
-        codex_cache_write(u),
-        cached,
-        codex_reasoning(u),
-        u.get("cost_usd").and_then(Value::as_f64),
-        model,
+        UsageFields {
+            fresh_input,
+            output_tokens: first_u64(u, &["output_tokens"]),
+            cache_write_tokens: codex_cache_write(u),
+            cached_input_tokens: cached,
+            reasoning_tokens: codex_reasoning(u),
+            cost_usd: first_f64(u, &["cost_usd"]),
+            model,
+        },
         scope,
     )
 }
@@ -549,13 +552,12 @@ fn parse_child_item(cli_ref: &str, item: &Map<String, Value>) -> Vec<SubAgentStr
                 || {
                     item.get("command")
                         .and_then(Value::as_array)
-                        .map(|a| {
+                        .map_or_else(String::new, |a| {
                             a.iter()
                                 .filter_map(Value::as_str)
                                 .collect::<Vec<_>>()
                                 .join(" ")
                         })
-                        .unwrap_or_default()
                 },
                 str::to_owned,
             );

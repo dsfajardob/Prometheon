@@ -398,10 +398,9 @@ async fn stop_now_cuts_the_run_and_resume_reruns_it() -> TestResult {
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(calls(&dirs), before);
-    let states: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
-        .map(|c| c.state)
-        .collect();
-    assert!(!states.contains(&CardExecutionState::Running));
+    let any_running = (store.db().list_checkpoints(&s.id).await?.into_iter())
+        .any(|c| c.state == CardExecutionState::Running);
+    assert!(!any_running);
     std::fs::remove_file(dirs.2.path().join("slow"))?;
     assert_eq!(control(&d, &s.id, "resume").await?.0, StatusCode::ACCEPTED);
     let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;

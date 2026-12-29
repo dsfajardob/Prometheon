@@ -162,6 +162,22 @@ pub fn apply_snapshot_patches(
     n
 }
 
+fn draft_with_state(
+    d: &BuilderDraft,
+    current: BuilderDraftSnapshot,
+    steps: Option<Vec<BuilderDraftStep>>,
+    now: i64,
+) -> BuilderDraft {
+    BuilderDraft {
+        id: d.id.clone(),
+        chat_id: d.chat_id.clone(),
+        current,
+        steps: steps.unwrap_or_else(|| d.steps.clone()),
+        edited_by_hand_pending_note: false,
+        updated_at_utc_ms: now,
+    }
+}
+
 #[must_use]
 pub fn apply_draft_patches(
     d: &BuilderDraft,
@@ -180,13 +196,7 @@ pub fn apply_draft_patches(
         snapshot: cur.clone(),
         created_at_utc_ms: now,
     });
-    BuilderDraft {
-        current: cur,
-        steps,
-        edited_by_hand_pending_note: false,
-        updated_at_utc_ms: now,
-        ..d.clone()
-    }
+    draft_with_state(d, cur, Some(steps), now)
 }
 
 pub fn undo_draft_to_step(
@@ -199,12 +209,7 @@ pub fn undo_draft_to_step(
         .iter()
         .find(|s| &s.step_id == sid)
         .ok_or_else(|| BuilderDraftError::StepNotFound(sid.clone()))?;
-    Ok(BuilderDraft {
-        current: s.snapshot.clone(),
-        edited_by_hand_pending_note: false,
-        updated_at_utc_ms: now,
-        ..d.clone()
-    })
+    Ok(draft_with_state(d, s.snapshot.clone(), None, now))
 }
 
 pub fn revert_before_message(
@@ -225,12 +230,7 @@ pub fn revert_before_message(
     } else {
         d.steps[i - 1].snapshot.clone()
     };
-    Ok(BuilderDraft {
-        current,
-        edited_by_hand_pending_note: false,
-        updated_at_utc_ms: now,
-        ..d.clone()
-    })
+    Ok(draft_with_state(d, current, None, now))
 }
 
 #[must_use]
@@ -384,14 +384,23 @@ pub fn validate_builder_draft(
     };
     // The flows of the draft, each under the id it is saved as, so a flow step finds a flow of
     // the same draft before any is saved.
-    let drafts: Vec<FlowConfigFile> = (snapshot.flows.iter())
-        .map(|df| FlowConfigFile {
-            flow_id: df.flow_id.clone(),
-            ..df.config.clone()
+    let drafts: Vec<std::borrow::Cow<'_, FlowConfigFile>> = snapshot
+        .flows
+        .iter()
+        .map(|df| {
+            if df.config.flow_id == df.flow_id {
+                std::borrow::Cow::Borrowed(&df.config)
+            } else {
+                std::borrow::Cow::Owned(FlowConfigFile {
+                    flow_id: df.flow_id.clone(),
+                    ..df.config.clone()
+                })
+            }
         })
         .collect();
-    let load =
-        |id: &FlowId, _: Option<std::num::NonZeroU32>| drafts.iter().find(|f| &f.flow_id == id);
+    let load = |id: &FlowId, _: Option<std::num::NonZeroU32>| {
+        drafts.iter().map(AsRef::as_ref).find(|f| &f.flow_id == id)
+    };
     for (df, flow) in snapshot.flows.iter().zip(&drafts) {
         match TurnRoundFlowEngine.compile_config_to_graph(&df.config) {
             Ok(g) => {
@@ -405,9 +414,9 @@ pub fn validate_builder_draft(
             )),
         }
         // A flow outside the draft is a saved one, checked when the draft is saved.
-        let tree = validate_subflow_tree(flow, &load).into_iter();
+        let tree = validate_subflow_tree(flow.as_ref(), &load).into_iter();
         errors.extend(tree.filter(|d| d.code != "subflow_target_missing"));
-        warnings.extend(subflow_given_warnings(flow, &load));
+        warnings.extend(subflow_given_warnings(flow.as_ref(), &load));
     }
     ValidateFlowResponse {
         valid: errors.is_empty(),
@@ -448,7 +457,7 @@ fn disable_plugin_switches(
     if let Some(map) = plugins {
         for (pid, ov) in map.iter_mut() {
             if let Some(switches) = &mut ov.switches {
-                for (sid, v) in switches.0.iter_mut() {
+                for (sid, v) in &mut switches.0 {
                     if *v && crate::plugin_enablement::switch_may_write(pid, sid, declared) {
                         *v = false;
                     }
@@ -547,55 +556,71 @@ fn extract_perms(
     out
 }
 
-type NameRow = (String, String, u32, String);
+struct NameRow<'a> {
+    id: &'a str,
+    name: &'a str,
+    revision: u32,
+    scope: &'a str,
+}
 
-#[allow(clippy::too_many_arguments)]
-fn collect_target_conflicts<T>(
-    kind: &str,
-    id: &str,
-    name: &str,
+struct ConflictTarget<'a, T> {
+    kind: &'a str,
+    id: &'a str,
+    name: &'a str,
     is_new: bool,
     base: Option<u32>,
-    ex: Option<&ExistingTargetMeta<T>>,
-    names: &[NameRow],
+    existing: Option<&'a ExistingTargetMeta<T>>,
+}
+
+fn collect_target_conflicts<T>(
+    target: &ConflictTarget<'_, T>,
+    names: &[NameRow<'_>],
     out: &mut Vec<BuilderSaveConflict>,
 ) {
     let mut push = |reason: String, exp, cur| {
         out.push(BuilderSaveConflict {
-            target_kind: kind.into(),
-            target_id: id.into(),
-            target_name: name.into(),
+            target_kind: target.kind.into(),
+            target_id: target.id.into(),
+            target_name: target.name.into(),
             reason,
             expected_revision: exp,
             current_revision: cur,
-        })
+        });
     };
-    if let Some(e) = ex {
-        if is_new {
+    if let Some(e) = target.existing {
+        if target.is_new {
             push(
-                format!("{kind} ID '{id}' exists ({})", e.scope),
+                format!("{} ID '{}' exists ({})", target.kind, target.id, e.scope),
                 None,
                 Some(e.revision),
             );
-        } else if let Some(b) = base
+        } else if let Some(b) = target.base
             && b != e.revision
         {
             push(
-                format!("{kind} '{name}' changed ({b} -> {})", e.revision),
+                format!(
+                    "{} '{}' changed ({b} -> {})",
+                    target.kind, target.name, e.revision
+                ),
                 Some(b),
                 Some(e.revision),
             );
         }
     }
-    let norm = name.trim().to_ascii_lowercase();
-    for (_, onm, rev, sc) in names.iter().filter(|(oid, onm, _, _)| {
-        !norm.is_empty() && oid != id && onm.trim().to_ascii_lowercase() == norm
-    }) {
-        push(
-            format!("Name '{name}' collides with {sc} '{onm}'"),
-            base,
-            (*rev > 0).then_some(*rev),
-        );
+    let norm = target.name.trim().to_ascii_lowercase();
+    if !norm.is_empty() {
+        for row in names {
+            if row.id != target.id && row.name.trim().to_ascii_lowercase() == norm {
+                push(
+                    format!(
+                        "Name '{}' collides with {} '{}'",
+                        target.name, row.scope, row.name
+                    ),
+                    target.base,
+                    (row.revision > 0).then_some(row.revision),
+                );
+            }
+        }
     }
 }
 
@@ -610,18 +635,78 @@ fn diff_json<T: Serialize>(
     diff_definitions(&b, &serde_json::to_value(cfg).unwrap_or(Value::Null))
 }
 
-fn agent_names(ctx: &BuilderPreviewContext<'_>) -> Vec<NameRow> {
-    let mut out: Vec<_> = ctx
+fn agent_names<'a>(ctx: &'a BuilderPreviewContext<'a>) -> Vec<NameRow<'a>> {
+    let mut out: Vec<NameRow<'a>> = ctx
         .existing_agent_configs
         .iter()
-        .map(|(k, v)| (k.to_string(), v.name.clone(), v.revision, v.scope.clone()))
+        .map(|(k, v)| NameRow {
+            id: k.as_str(),
+            name: v.name.as_str(),
+            revision: v.revision,
+            scope: v.scope.as_str(),
+        })
         .collect();
     for (k, p) in ctx.validation.existing_agents {
         if !ctx.existing_agent_configs.contains_key(k) {
-            out.push((k.to_string(), p.name.clone(), 0, "library".into()));
+            out.push(NameRow {
+                id: k.as_str(),
+                name: p.name.as_str(),
+                revision: 0,
+                scope: "library",
+            });
         }
     }
     out
+}
+
+fn flow_names<'a>(ctx: &'a BuilderPreviewContext<'a>) -> Vec<NameRow<'a>> {
+    ctx.existing_flow_configs
+        .iter()
+        .map(|(k, v)| NameRow {
+            id: k.as_str(),
+            name: v.name.as_str(),
+            revision: v.revision,
+            scope: v.scope.as_str(),
+        })
+        .collect()
+}
+
+fn collect_draft_conflicts(
+    snap: &BuilderDraftSnapshot,
+    ctx: &BuilderPreviewContext<'_>,
+    anames: &[NameRow<'_>],
+    fnames: &[NameRow<'_>],
+) -> Vec<BuilderSaveConflict> {
+    let mut conflicts = Vec::new();
+    for a in &snap.agents {
+        collect_target_conflicts(
+            &ConflictTarget {
+                kind: "agent",
+                id: a.agent_id.as_str(),
+                name: &a.config.name,
+                is_new: a.is_new,
+                base: a.base_revision,
+                existing: ctx.existing_agent_configs.get(&a.agent_id),
+            },
+            anames,
+            &mut conflicts,
+        );
+    }
+    for f in &snap.flows {
+        collect_target_conflicts(
+            &ConflictTarget {
+                kind: "flow",
+                id: f.flow_id.as_str(),
+                name: &f.config.name,
+                is_new: f.is_new,
+                base: f.base_revision,
+                existing: ctx.existing_flow_configs.get(&f.flow_id),
+            },
+            fnames,
+            &mut conflicts,
+        );
+    }
+    conflicts
 }
 
 #[must_use]
@@ -630,26 +715,11 @@ pub fn compute_draft_preview(
     ctx: &BuilderPreviewContext<'_>,
 ) -> BuilderSavePreview {
     let val = validate_builder_draft(&draft.current, &ctx.validation);
-    let (mut sum, mut da, mut df, mut conflicts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (anames, fnames) = (
-        agent_names(ctx),
-        ctx.existing_flow_configs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.name.clone(), v.revision, v.scope.clone()))
-            .collect::<Vec<_>>(),
-    );
+    let (mut sum, mut da, mut df) = (Vec::new(), Vec::new(), Vec::new());
+    let (anames, fnames) = (agent_names(ctx), flow_names(ctx));
+    let conflicts = collect_draft_conflicts(&draft.current, ctx, &anames, &fnames);
     for a in &draft.current.agents {
         let ex = ctx.existing_agent_configs.get(&a.agent_id);
-        collect_target_conflicts(
-            "agent",
-            a.agent_id.as_str(),
-            &a.config.name,
-            a.is_new,
-            a.base_revision,
-            ex,
-            &anames,
-            &mut conflicts,
-        );
         let e = diff_json(&a.config, ex);
         sum.push(if a.is_new || ex.is_none() {
             format!(
@@ -667,16 +737,6 @@ pub fn compute_draft_preview(
     }
     for f in &draft.current.flows {
         let ex = ctx.existing_flow_configs.get(&f.flow_id);
-        collect_target_conflicts(
-            "flow",
-            f.flow_id.as_str(),
-            &f.config.name,
-            f.is_new,
-            f.base_revision,
-            ex,
-            &fnames,
-            &mut conflicts,
-        );
         let e = diff_json(&f.config, ex);
         sum.push(if f.is_new || ex.is_none() {
             format!(
@@ -707,14 +767,14 @@ pub fn compute_draft_preview(
     }
 }
 
-fn strip_tools(t: &mut ToolPermissions, pfx: &str, ok: &BTreeSet<&str>) {
-    if !ok.contains(format!("{pfx}:shell").as_str()) {
+fn strip_tools(t: &mut ToolPermissions, pfx: &str, ok: &BTreeSet<(&str, &str)>) {
+    if !ok.contains(&(pfx, "shell")) {
         t.shell = false;
     }
-    if !ok.contains(format!("{pfx}:edit").as_str()) {
+    if !ok.contains(&(pfx, "edit")) {
         t.edit = false;
     }
-    if !ok.contains(format!("{pfx}:web").as_str()) {
+    if !ok.contains(&(pfx, "web")) {
         t.web = false;
     }
 }
@@ -749,12 +809,10 @@ pub fn build_atomic_save_plan(
     ctx: &BuilderPreviewContext<'_>,
     now: i64,
 ) -> Result<BuilderAtomicSavePlan, BuilderDraftError> {
-    let (val, prev) = (
-        validate_builder_draft(&draft.current, &ctx.validation),
-        compute_draft_preview(draft, ctx),
-    );
-    let unresolved: Vec<_> = prev
-        .conflicts
+    let val = validate_builder_draft(&draft.current, &ctx.validation);
+    let (anames, fnames) = (agent_names(ctx), flow_names(ctx));
+    let conflicts = collect_draft_conflicts(&draft.current, ctx, &anames, &fnames);
+    let unresolved: Vec<_> = conflicts
         .into_iter()
         .filter(|c| choice(&req.conflict_resolutions, &c.target_kind, &c.target_id).is_none())
         .collect();
@@ -764,19 +822,18 @@ pub fn build_atomic_save_plan(
             unresolved_conflicts: unresolved,
         });
     }
-    let ok: BTreeSet<&str> = req
+    let ok: BTreeSet<(&str, &str)> = req
         .approved_permission_ids
         .iter()
-        .map(String::as_str)
+        .filter_map(|id| id.rsplit_once(':'))
         .collect();
-    let mut ta: BTreeSet<_> = agent_names(ctx)
-        .into_iter()
-        .map(|(_, n, _, _)| n.trim().to_ascii_lowercase())
+    let mut ta: BTreeSet<_> = anames
+        .iter()
+        .map(|row| row.name.trim().to_ascii_lowercase())
         .collect();
-    let mut tf: BTreeSet<_> = ctx
-        .existing_flow_configs
-        .values()
-        .map(|m| m.name.trim().to_ascii_lowercase())
+    let mut tf: BTreeSet<_> = fnames
+        .iter()
+        .map(|row| row.name.trim().to_ascii_lowercase())
         .collect();
     let (mut copied, mut skipped, mut agents, mut flows) =
         (BTreeMap::new(), Vec::new(), Vec::new(), Vec::new());
@@ -793,7 +850,7 @@ pub fn build_atomic_save_plan(
             cfg.plugins.as_ref(),
             &cfg.extra,
             ctx.declared_plugin_switches,
-        ) && !ok.contains(format!("{pfx}:plugin_write_switch").as_str())
+        ) && !ok.contains(&(pfx.as_str(), "plugin_write_switch"))
         {
             disable_plugin_switches(
                 cfg.plugins.as_mut(),
@@ -801,7 +858,7 @@ pub fn build_atomic_save_plan(
                 ctx.declared_plugin_switches,
             );
         }
-        if !ok.contains(format!("{pfx}:code_node").as_str()) {
+        if !ok.contains(&(pfx.as_str(), "code_node")) {
             if let OutputContract::Code { check_command } = &mut cfg.output_contract {
                 *check_command = None;
             }
@@ -809,7 +866,7 @@ pub fn build_atomic_save_plan(
                 cfg.runtime_kind = None;
             }
         }
-        if !ok.contains(format!("{pfx}:custom_program").as_str())
+        if !ok.contains(&(pfx.as_str(), "custom_program"))
             && (cfg.runtime_kind.as_deref() == Some("custom_program")
                 || cfg.custom_program_enabled == Some(true))
         {
@@ -817,12 +874,12 @@ pub fn build_atomic_save_plan(
         }
         let is_new = if res == Some(BuilderConflictChoice::SaveAsCopy) {
             let nid = AgentId::generate();
-            copied.insert(da.agent_id.clone(), nid.clone());
+            copied.insert(&da.agent_id, nid.clone());
             cfg.agent_id = nid;
             cfg.name = copy_name(cfg.name.trim(), &mut ta);
             true
         } else {
-            cfg.agent_id = da.agent_id.clone();
+            cfg.agent_id.clone_from(&da.agent_id);
             da.is_new
         };
         agents.push(BuilderSavedAgentPayload {
@@ -843,7 +900,7 @@ pub fn build_atomic_save_plan(
             if let Some(aid) = &mut node.agent_id
                 && let Some(nid) = copied.get(aid)
             {
-                *aid = nid.clone();
+                aid.clone_from(nid);
             }
             let pfx = format!("flow:{}:{}", df.flow_id, node.node_id);
             for ov in [&mut node.overrides, &mut node.override_patch]
@@ -857,7 +914,7 @@ pub fn build_atomic_save_plan(
                     ov.plugins.as_ref(),
                     &ov.legacy_fields,
                     ctx.declared_plugin_switches,
-                ) && !ok.contains(format!("{pfx}:plugin_write_switch").as_str())
+                ) && !ok.contains(&(pfx.as_str(), "plugin_write_switch"))
                 {
                     disable_plugin_switches(
                         ov.plugins.as_mut(),
@@ -872,7 +929,7 @@ pub fn build_atomic_save_plan(
             cfg.name = copy_name(cfg.name.trim(), &mut tf);
             true
         } else {
-            cfg.flow_id = df.flow_id.clone();
+            cfg.flow_id.clone_from(&df.flow_id);
             df.is_new
         };
         let graph = TurnRoundFlowEngine

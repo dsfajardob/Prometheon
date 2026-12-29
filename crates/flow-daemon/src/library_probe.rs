@@ -143,9 +143,8 @@ fn program_found(program: &str) -> bool {
     } else {
         vec![program.to_owned()]
     };
-    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|raw| std::env::split_paths(&raw).collect())
-        .unwrap_or_default();
+    let dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map_or_default(|raw| std::env::split_paths(&raw).collect());
     (dirs.iter().filter(|d| d.is_absolute()))
         .any(|dir| names.iter().any(|n| is_executable_file(&dir.join(n))))
 }

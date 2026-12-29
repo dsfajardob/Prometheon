@@ -315,8 +315,8 @@ async fn prices_are_written_to_the_users_files_and_limits_are_checked() -> TestR
         .ok_or("no session")?;
     let paused = Session {
         status: SessionStatus::Paused,
-        pause_reason: Some(session_runtime::PauseReason::Limit {
-            kind: session_runtime::LimitKind::BilledCost,
+        pause_reason: Some(PauseReason::Limit {
+            kind: LimitKind::BilledCost,
         }),
         ..session.clone()
     };

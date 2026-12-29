@@ -35,7 +35,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Stands in for the `prometheon-tool` helper: the same call on `/mcp` with the run's ticket.
-const HELPER: &str = r#"#!/usr/bin/env node
+const HELPER: &str = r"#!/usr/bin/env node
 const [command, args = '{}'] = process.argv.slice(2);
 const params = { name: command.replaceAll('-', '_'), arguments: JSON.parse(args) };
 const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
@@ -45,7 +45,7 @@ const headers = { authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET}`, 
   const reply = await res.json();
   console.log(JSON.stringify(res.status !== 200 ? reply.code : reply.error ?? reply.result.structuredContent));
 })();
-"#;
+";
 const KEY: &str = "ghp_123456789012345678901234567890123456";
 /// A line an agent wrote for its file, with markup in it.
 const MARKUP: &str = "<b>Poster</b> with ```code``` and **bold**";
@@ -277,9 +277,9 @@ async fn run(d: &RunningDaemon, launch: RunLaunch) -> TestResult<(RunId, Value)>
 fn graph(ws: &Path, flow: FlowGraph, session: Option<SessionRunContext>) -> RunLaunch {
     let workspace_root = Some(ws.to_path_buf());
     RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root,
-        session,
+        session: session.map(Box::new),
     }
 }
 
@@ -299,7 +299,11 @@ fn wav(data: u32) -> String {
         0x80,
         usize::try_from(data).unwrap_or(0),
     ));
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 fn calls(rec: &Path, node: &str, calls: &[Value]) -> TestResult {
@@ -406,7 +410,7 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
     // (10) The event is in the store when it is heard.
     let store = d.state().workspaces.open(&ws).await?;
     let (log, mut rx) = (
-        store.db().event_store().clone(),
+        Arc::clone(store.db().event_store()),
         store.db().event_store().subscribe(),
     );
     let observer = tokio::spawn(async move {

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `/api/themes` (EPC-025, PACK-01; `docs/plan/LINE-C-THEMES.md` §6.5): store, preview, install,
 //! compile and serve installable theme packs.
 //!
@@ -25,7 +18,7 @@ pub(crate) mod pack_io;
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use axum::{
@@ -227,17 +220,11 @@ static COMPILED_CACHE: LazyLock<Mutex<HashMap<CacheKey, Arc<CompiledTheme>>>> =
     LazyLock::new(Default::default);
 
 fn cache_get(key: &CacheKey) -> Option<Arc<CompiledTheme>> {
-    COMPILED_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(key)
-        .cloned()
+    crate::lock::lock_mutex(&COMPILED_CACHE).get(key).cloned()
 }
 
 fn cache_put(key: CacheKey, compiled: Arc<CompiledTheme>) {
-    let mut guard = COMPILED_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut guard = crate::lock::lock_mutex(&COMPILED_CACHE);
     if guard.len() >= MAX_COMPILED_CACHE && !guard.contains_key(&key) {
         guard.clear();
     }
@@ -245,9 +232,7 @@ fn cache_put(key: CacheKey, compiled: Arc<CompiledTheme>) {
 }
 
 fn cache_evict(data_dir: &Path, id: &str) {
-    let mut guard = COMPILED_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut guard = crate::lock::lock_mutex(&COMPILED_CACHE);
     guard.retain(|k, _| !(k.data_dir == data_dir && k.id == id));
 }
 

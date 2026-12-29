@@ -114,9 +114,13 @@ async fn boot(root: &Path, answers: &[(&str, &str)]) -> TestResult<(RunningDaemo
             root.join(format!("{marker}.sh")),
             lines.replace("D/", &format!("{dir}/")),
         )?;
-        cases.push_str(&format!(
-            "*{marker}*) printf '%s\\n' \"$p\" >> '{dir}/{marker}.log'; exec sh '{dir}/{marker}.sh' \"$p\" ;;\n"
-        ));
+        {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                cases,
+                "*{marker}*) printf '%s\\n' \"$p\" >> '{dir}/{marker}.log'; exec sh '{dir}/{marker}.sh' \"$p\" ;;"
+            );
+        }
     }
     let script = format!("#!/bin/sh\np=\"$*\"\ncase \"$p\" in\n{cases}*) echo done ;;\nesac\n");
     std::fs::write(root.join("hermes"), script)?;

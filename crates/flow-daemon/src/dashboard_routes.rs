@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Round Dashboard HTTP routes (nested under `/api`, behind the local boundary middleware):
 //! `GET /api/sessions/{id}/dashboard` (read-only) and `PUT /api/sessions/{id}/pins`.
 
@@ -606,7 +599,6 @@ async fn delete_project_tile(
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn whole(value: f64) -> u64 {
     if value.is_finite() && value > 0.0 {
         value.round() as u64
@@ -661,9 +653,9 @@ async fn get_home_strip(
             "succeeded" => {
                 strip.sessions += 1;
                 if r.value > 0.5 {
-                    strip.succeeded += 1
+                    strip.succeeded += 1;
                 } else {
-                    strip.failed += 1
+                    strip.failed += 1;
                 }
                 if let Some(slot) = slot {
                     slot.sessions += 1;

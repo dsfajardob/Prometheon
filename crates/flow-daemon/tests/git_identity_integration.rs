@@ -170,7 +170,7 @@ async fn identity_routes_and_launch_guard() -> TestResult {
         if st == StatusCode::UNPROCESSABLE_ENTITY {
             let err: ApiErrorEnvelope = serde_json::from_value(body)?;
             let field = err.fields.iter().find(|f| f.code == "missing_git_identity");
-            let message = field.map(|f| f.message.as_str()).unwrap_or_default();
+            let message = field.map_or_default(|f| f.message.as_str());
             // The commands travel as data, never inside the message.
             assert!(
                 !message.contains('\n') && !message.contains("git "),

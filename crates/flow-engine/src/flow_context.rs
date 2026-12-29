@@ -550,15 +550,15 @@ pub fn context_problems(
             } else {
                 trimmed
             });
-            if *output_kind != OutputKind::Data {
-                let message =
-                    format!("The code node '{label}' lists fields but does not return data");
-                report(Error, "code_fields_without_data", message, at, None);
-            } else {
+            if *output_kind == OutputKind::Data {
                 for problem in validate_data_fields(fields) {
                     let message = format!("Code node '{label}': {}", problem.message);
                     report(Error, "code_fields_invalid", message, at, None);
                 }
+            } else {
+                let message =
+                    format!("The code node '{label}' lists fields but does not return data");
+                report(Error, "code_fields_without_data", message, at, None);
             }
         }
         if let Some(agent) = agent_of(node, agents)
@@ -698,9 +698,9 @@ pub fn resolve_context_ref(name: &ContextRef, snapshot: &FlowContextSnapshot) ->
         (ContextNodeValue::Verdict { findings, .. }, "findings") => {
             Some(Value::from(findings.join("\n")))
         }
-        (ContextNodeValue::Text { text }, "text")
-        | (
-            ContextNodeValue::Changes {
+        (
+            ContextNodeValue::Text { text }
+            | ContextNodeValue::Changes {
                 text: Some(text), ..
             },
             "text",

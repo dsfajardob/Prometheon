@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The computer's own services as the daemon uses them (FTR-PLATFORM): what this OS provides,
 //! the keep-awake guard that running sessions share, desktop notifications, and opening a
 //! folder or a local address with the user's apps. The one preference is the
@@ -14,7 +7,7 @@ use std::{
     collections::BTreeSet,
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use axum::{
@@ -91,7 +84,7 @@ impl PlatformHub {
     }
 
     fn lock(&self) -> MutexGuard<'_, HubState> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.inner)
     }
 
     /// Puts the keep-awake and notification preferences of `settings` into effect: turning

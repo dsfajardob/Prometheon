@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     num::NonZeroU32,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use async_trait::async_trait;
@@ -230,20 +230,20 @@ fn holds(
     card: Option<&CardId>,
     node: &NodeId,
 ) -> bool {
-    let node_id = node.clone();
-    let card = card.map(|c| BreakpointTarget::Card { card_id: c.clone() });
     step_mode
-        || targets.contains(&BreakpointTarget::Node { node_id })
-        || card.is_some_and(|c| targets.contains(&c))
+        || targets.iter().any(|t| match t {
+            BreakpointTarget::Node { node_id } => node_id == node,
+            BreakpointTarget::Card { card_id } => card == Some(card_id),
+        })
 }
 
 impl HeldBreakpoints {
     fn lock(&self) -> MutexGuard<'_, BTreeMap<BreakpointId, Held>> {
-        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.now)
     }
 
     fn ended(&self) -> MutexGuard<'_, BTreeMap<BreakpointId, Ended>> {
-        self.ended.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.ended)
     }
 
     /// The hold `id` of `all` (the locked holds) whose run ended under it: kept until the
@@ -262,12 +262,13 @@ impl HeldBreakpoints {
     }
 
     /// Whether a decision sent just before a pause waits for the resumed run of `plan`'s
-    /// session, turn and card at a hold of `target`.
-    fn decided_while_parked(&self, plan: &BreakpointPlan, target: &BreakpointTarget) -> bool {
+    /// session, turn and card at a hold of `card_id`.
+    fn decided_while_parked(&self, plan: &BreakpointPlan, card_id: &CardId) -> bool {
         self.lock().values().any(|h| {
             h.decided.is_some()
                 && (h.state.session_id == plan.session_id && h.state.turn_id == plan.turn_id)
-                && (h.plan.card_id == plan.card_id && &h.state.target == target)
+                && h.plan.card_id == plan.card_id
+                && matches!(&h.state.target, BreakpointTarget::Card { card_id: cid } if cid == card_id)
         })
     }
 
@@ -304,7 +305,7 @@ impl HeldBreakpoints {
             action: action.clone(),
             by: Actor::User,
         };
-        if !(entry.decide.take()).is_some_and(|d| d.send(decision).is_ok()) {
+        if (entry.decide.take()).is_none_or(|d| d.send(decision).is_err()) {
             // The wait ended meanwhile; the hold stays for the run that holds again.
             return Err(waiting());
         }
@@ -508,14 +509,16 @@ async fn release_where(
     match db.event_store().breakpoint_events(sid).await {
         Ok(events) => {
             let still = held.known(sid);
-            let card = |t: &BreakpointTarget| match t {
-                BreakpointTarget::Card { card_id } => Some(card_id.clone()),
-                BreakpointTarget::Node { .. } => None,
-            };
             let open = unresolved(events)
                 .into_iter()
                 .filter(|u| !still.contains(&u.id))
-                .filter(|u| ends(&u.run_id, &u.node_id, card(&u.target).as_ref()));
+                .filter(|u| {
+                    let card = match &u.target {
+                        BreakpointTarget::Card { card_id } => Some(card_id),
+                        BreakpointTarget::Node { .. } => None,
+                    };
+                    ends(&u.run_id, &u.node_id, card)
+                });
             for open in open {
                 gone.entry(open.id).or_insert((open.run_id, open.node_id));
             }
@@ -567,18 +570,21 @@ async fn drop_decided_card(
     plan: &mut BreakpointPlan,
     unit: &HoldUnit<'_>,
 ) {
-    let Some(card_id) = plan.card_id.clone() else {
+    let Some(card_id) = plan.card_id.as_ref() else {
         return;
     };
-    let target = BreakpointTarget::Card {
-        card_id: card_id.clone(),
-    };
-    if !plan.targets.contains(&target) || held.decided_while_parked(plan, &target) {
+    let has_card_target = plan
+        .targets
+        .iter()
+        .any(|t| matches!(t, BreakpointTarget::Card { card_id: cid } if cid == card_id));
+    if !has_card_target || held.decided_while_parked(plan, card_id) {
         return;
     }
     match db.event_store().breakpoint_events(&plan.session_id).await {
-        Ok(events) if card_decided(&events, unit, &card_id) => {
-            plan.targets.retain(|t| t != &target);
+        Ok(events) if card_decided(&events, unit, card_id) => {
+            plan.targets.retain(
+                |t| !matches!(t, BreakpointTarget::Card { card_id: cid } if cid == card_id),
+            );
         }
         Ok(_) => {}
         Err(err) => {
@@ -791,7 +797,7 @@ async fn set_breakpoints(
     }
     let ended = Some(session.status).filter(|s| is_ended(*s));
     edit_session(store.db(), &sid, ended, |s| {
-        s.breakpoints = Some(req.breakpoints.clone()).filter(|b| !b.is_empty());
+        s.breakpoints = (!req.breakpoints.is_empty()).then(|| req.breakpoints.clone());
         if let Some(on) = req.step_mode {
             s.step_mode = on.then_some(true);
         }
@@ -802,13 +808,10 @@ async fn set_breakpoints(
     let saved =
         saved.ok_or_else(|| Spec002ApiError::not_found(format!("Session '{sid}' not found")))?;
     // A hold a pause kept where the session no longer holds is closed, never taken up again.
-    let (targets, step_mode) = (
-        saved.breakpoints.clone().unwrap_or_default(),
-        saved.step_mode,
-    );
-    let ends = |node: &NodeId, card: Option<&CardId>| {
-        !holds(&targets, step_mode == Some(true), card, node)
-    };
+    let targets = saved.breakpoints.as_deref().unwrap_or(&[]);
+    let step_mode = saved.step_mode;
+    let ends =
+        |node: &NodeId, card: Option<&CardId>| !holds(targets, step_mode == Some(true), card, node);
     let removed = (BreakpointRelease::Removed, Actor::User, false);
     let ends = |_: &RunId, node: &NodeId, card: Option<&CardId>| ends(node, card);
     release_where(&state.session_drivers.held, store.db(), &sid, removed, ends).await;
@@ -835,22 +838,23 @@ async fn resolve(
     let (store, session) = find_session_store_for_write(&state, &sid).await?;
     let now = now_utc_ms();
     let held = (state.session_drivers.held).decide(&sid, &bp_id, &action, now)?;
+    let removing = matches!(action, BreakpointActionRequest::ContinueRemovingBreakpoint);
     let resolved = SessionEvent::BreakpointResolved {
         breakpoint_id: bp_id,
         run_id: held.run_id.clone(),
         node_id: held.state.node_id.clone(),
-        action: Some(action.clone()),
+        action: Some(action),
         by: Actor::User,
         override_audit: held.audit.clone(),
         released: None,
     };
-    let event = NewEvent::session(sid.clone(), Some(held.run_id.clone()), resolved);
+    let event = NewEvent::session(sid.clone(), Some(held.run_id), resolved);
     if let Err(err) = store.db().event_store().append(event).await {
         // The decision has already taken effect.
         tracing::warn!(session = %sid, error = %err, "breakpoint decision not logged");
     }
     let ended = Some(session.status).filter(|s| is_ended(*s));
-    record(store.db(), &held.state, &action, held.audit, (ended, now)).await?;
+    record(store.db(), &held.state, removing, held.audit, (ended, now)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -859,17 +863,19 @@ async fn resolve(
 async fn record(
     db: &WorkspaceDb,
     held: &HeldBreakpointState,
-    action: &BreakpointActionRequest,
+    removing: bool,
     audit: Option<RunOverrideAudit>,
     (ended, now): (Option<flow_contracts::SessionStatus>, i64),
 ) -> Result<(), DaemonError> {
-    let removing = matches!(action, BreakpointActionRequest::ContinueRemovingBreakpoint);
     edit_session(db, &held.session_id, ended, |s| {
         if removing {
-            (s.breakpoints.iter_mut()).for_each(|b| b.retain(|t| t != &held.target));
+            if let Some(bps) = &mut s.breakpoints {
+                bps.retain(|t| t != &held.target);
+            }
             s.step_mode = None;
         }
         let (agent_id, label) = node_agent(s, &held.node_id);
+        let agent_id = agent_id.cloned();
         let turn = (s.turns.iter_mut()).find(|t| Some(&t.id) == held.turn_id.as_ref());
         if let (Some(turn), Some(agent_id)) = (turn, agent_id) {
             let agents = turn.agents.iter_mut();
@@ -895,12 +901,15 @@ async fn record(
 }
 
 /// The agent of a node of the session's flow and its label.
-fn node_agent(session: &Session, node: &NodeId) -> (Option<flow_contracts::AgentId>, String) {
+fn node_agent<'a>(
+    session: &'a Session,
+    node: &NodeId,
+) -> (Option<&'a flow_contracts::AgentId>, String) {
     let flow = session.launch_snapshot.as_ref().map(|s| &s.flow);
     let agent = flow.and_then(|f| f.agents.iter().find(|a| &a.node_id == node));
     agent.map_or_else(
         || (None, node.to_string()),
-        |a| (a.agent_id.clone(), a.label.clone()),
+        |a| (a.agent_id.as_ref(), a.label.clone()),
     )
 }
 

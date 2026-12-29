@@ -87,6 +87,10 @@ fn text_of(map: &Map<String, Value>, key: &str, at: &str) -> Read<String> {
         .map_or_else(|| fail(&format!("{at}/{key}"), "not text"), Ok)
 }
 
+fn opt_text_of(map: &Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
 fn flag_of(map: &Map<String, Value>, key: &str) -> bool {
     map.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -317,11 +321,8 @@ impl FieldSpec {
         };
         Ok(Self {
             ty,
-            unit: map.get("unit").and_then(Value::as_str).map(str::to_owned),
-            css_unit: map
-                .get("css_unit")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            unit: opt_text_of(map, "unit"),
+            css_unit: opt_text_of(map, "css_unit"),
             min: bound("min").transpose()?,
             max: bound("max").transpose()?,
             values: map
@@ -334,7 +335,7 @@ impl FieldSpec {
             required: flag_of(map, "required"),
             only_with,
             per_mode: flag_of(map, "per_mode"),
-            flag: map.get("flag").and_then(Value::as_str).map(str::to_owned),
+            flag: opt_text_of(map, "flag"),
             value_flags: match map.get("value_flags") {
                 Some(v) => string_map(v, &format!("{at}/value_flags"))?,
                 None => BTreeMap::new(),
@@ -356,7 +357,7 @@ impl FieldSpec {
             },
             min_items: size("min_items")?,
             max_items: size("max_items")?,
-            asset_kind: map.get("kind").and_then(Value::as_str).map(str::to_owned),
+            asset_kind: opt_text_of(map, "kind"),
             formats: texts_of(map, "formats", at)?,
             max_layers: size("max_layers")?,
             without: texts_of(map, "without", at)?,
@@ -807,10 +808,7 @@ impl ThemeContract {
                     AnchorSpec {
                         key: text_of(anchor, "key", &at)?,
                         guarded: flag_of(anchor, "guarded"),
-                        surface: anchor
-                            .get("surface")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
+                        surface: opt_text_of(anchor, "surface"),
                     },
                 ))
             })
@@ -891,11 +889,11 @@ fn read_value_types(
             ))
         })
         .collect::<Read<_>>()?;
-    let animation_fields = read_fields(
+    let mut animation_fields = read_fields(
         member(animation, "fields", "/value_types/animation")?,
         "/value_types/animation/fields",
     )?;
-    let animation_steps = animation_fields.get("steps").cloned().map_or_else(
+    let animation_steps = animation_fields.remove("steps").map_or_else(
         || fail("/value_types/animation/fields/steps", "missing"),
         Ok,
     )?;
@@ -997,11 +995,7 @@ fn read_part(value: &Value, at: &str) -> Read<PartSpec> {
             .collect::<Read<_>>()?,
     };
     Ok(PartSpec {
-        group: map
-            .get("group")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        group: opt_text_of(map, "group").unwrap_or_default(),
         flags: texts_of(map, "flags", at)?.into_iter().collect(),
         variants: texts_of(map, "variants", at)?,
         sizes: texts_of(map, "sizes", at)?,
@@ -1010,10 +1004,7 @@ fn read_part(value: &Value, at: &str) -> Read<PartSpec> {
         states: texts_of(map, "states", at)?,
         statuses: texts_of(map, "statuses", at)?,
         only,
-        surface: map
-            .get("surface")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        surface: opt_text_of(map, "surface"),
         display_max: map.get("display_max").and_then(Value::as_f64),
     })
 }
@@ -1069,10 +1060,7 @@ fn read_effect(value: &Value, at: &str) -> Read<EffectSpec> {
         flag: text_of(map, "flag", at)?,
         value: spec,
         states: texts_of(map, "states", at)?,
-        or_state: map
-            .get("or_state")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        or_state: opt_text_of(map, "or_state"),
         parts: texts_of(map, "parts", at)?,
         never,
     })
@@ -1082,20 +1070,14 @@ fn read_slot(value: &Value, at: &str) -> Read<SlotSpec> {
     let map = object(value, at)?;
     Ok(SlotSpec {
         value: FieldSpec::read(value, at)?,
-        param_of: map
-            .get("param_of")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        param_of: opt_text_of(map, "param_of"),
         when: map
             .get("when")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default(),
         guarded: flag_of(map, "guarded"),
-        surface: map
-            .get("surface")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        surface: opt_text_of(map, "surface"),
     })
 }
 
@@ -1159,7 +1141,7 @@ fn read_assets(assets: &Map<String, Value>) -> Read<AssetsSpec> {
             ArtSlotSpec {
                 takes: texts_of(s, "takes", "/assets/slots/images")?,
                 guarded: flag_of(s, "guarded"),
-                surface: s.get("surface").and_then(Value::as_str).map(str::to_owned),
+                surface: opt_text_of(s, "surface"),
             },
         ))
     })
@@ -1285,11 +1267,8 @@ fn read_pairs(value: &Value, at: &str) -> Read<Vec<ContrastPairSpec>> {
                 signal,
                 surface: text_of(pair, "surface", at)?,
                 floor: text_of(pair, "floor", at)?,
-                part: pair.get("part").and_then(Value::as_str).map(str::to_owned),
-                display_floor: pair
-                    .get("display_floor")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                part: opt_text_of(pair, "part"),
+                display_floor: opt_text_of(pair, "display_floor"),
             })
         })
         .collect()
@@ -1426,7 +1405,7 @@ mod tests {
         .collect::<Result<_, _>>()?;
         let mut contract = c.touches.clone();
         contract.sort();
-        let mut sorted = wire.clone();
+        let mut sorted = wire;
         sorted.sort();
         assert_eq!(contract, sorted);
         // And every name of the contract reads as a touch of the wire.

@@ -155,8 +155,10 @@ pub const fn start_move(
         BoardColumn::InProgress if verdict_step => Some(CardMoveReason::Checking),
         BoardColumn::ToTest if !verdict_step => Some(CardMoveReason::Started),
         BoardColumn::HumanReview if sent_back => Some(CardMoveReason::SentBack),
-        BoardColumn::InProgress | BoardColumn::ToTest | BoardColumn::HumanReview => None,
-        BoardColumn::Done => None,
+        BoardColumn::InProgress
+        | BoardColumn::ToTest
+        | BoardColumn::HumanReview
+        | BoardColumn::Done => None,
     }
 }
 
@@ -380,7 +382,7 @@ mod tests {
             checkers: ids(&["check"]),
             writers: ids(&["dev"]),
         };
-        let mut column = BoardColumn::ToTest;
+        let mut column = ToTest;
         let mut moves = Vec::new();
         let mut apply = |column: &mut BoardColumn, reason: Option<CardMoveReason>| {
             if let Some(reason) = reason

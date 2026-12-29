@@ -182,7 +182,7 @@ impl MaskedStream {
             let run = Run::new(pos, Class::Shape(s.charset), s.min_length, s.requires_digit);
             (s.prefix.as_bytes(), At::Word(0), At::Run, Some(run))
         });
-        let names = pats.key_variables.iter().map(|name| name.as_bytes());
+        let names = pats.key_variables.iter().map(String::as_bytes);
         let names = names.map(|name| (name, At::Word(0), At::AfterName, None));
         let ident = byte.is_ascii_uppercase() || byte == b'_';
         let ident = ident.then_some((b"".as_slice(), At::Ident, At::AfterName, None));
@@ -745,7 +745,7 @@ mod tests {
             "\n",
         ];
         for _ in 0..3000 {
-            let text: String = (0..1 + g.below(10))
+            let text: String = (0..=g.below(10))
                 .map(|_| atoms[g.below(atoms.len())])
                 .collect();
             let masked = checked(&text);

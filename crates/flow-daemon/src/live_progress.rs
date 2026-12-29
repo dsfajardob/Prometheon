@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The live picture of one running invocation (FTR-LIVE): a pure fold of its CLI's stream, its
 //! adapter's telemetry notes and its agent's `task_progress` calls, sent as a frame at most once
 //! every [`INVOCATION_PROGRESS_MIN_INTERVAL_MS`]. No clock is read and nothing is stored: the
@@ -49,7 +42,7 @@ pub fn refusal(args: &TaskProgressToolArgs) -> Option<&'static str> {
     use LiveWorkerState as S;
     match &args.state {
         None | Some(S::Thinking | S::Writing | S::ToolCall { .. }) => None,
-        Some(S::Starting | S::WaitingAnswer | S::WaitingPlan | S::CheckingOutput | S::Stuck) => {
+        Some(Starting | S::WaitingAnswer | S::WaitingPlan | CheckingOutput | Stuck) => {
             Some("A run can only report that it is thinking, writing or calling a tool.")
         }
     }
@@ -244,14 +237,12 @@ impl LiveProgress {
                 self.told_turns = args.model_turns.or(self.told_turns);
                 self.dirty = true;
             }
-            LiveInput::Report(_) => {}
             LiveInput::AskOpened if !self.fixed => {
                 if self.asks_open == 0 {
                     self.before_ask = self.state.replace(LiveWorkerState::WaitingAnswer);
                 }
                 (self.asks_open, self.dirty) = (self.asks_open.saturating_add(1), true);
             }
-            LiveInput::AskOpened => {}
             LiveInput::AskClosed { counted } => {
                 self.questions = self.questions.saturating_add(u32::from(counted));
                 self.dirty |= counted;
@@ -262,8 +253,8 @@ impl LiveProgress {
                     }
                 }
             }
-            // The inside fold's, never the live picture's: the runner hands it there.
-            LiveInput::SubAgent(_) => {}
+            // Ignored when already fixed, or handled by the inside fold rather than live progress.
+            LiveInput::Report(_) | LiveInput::AskOpened | LiveInput::SubAgent(_) => {}
         }
     }
 
@@ -439,7 +430,7 @@ mod tests {
         let mut live = LiveProgress::default();
         live.begin(1_000, TelemetryReportingState::Unreported);
         let silent = live.frame(1_000, 0, None, 0, &budgets(None, None));
-        assert_eq!(silent.state, Some(S::Starting));
+        assert_eq!(silent.state, Some(Starting));
         assert_eq!(silent.telemetry, Some(TelemetryReportingState::Unreported));
         assert_eq!(
             (silent.reported_tokens, silent.tool_calls_total),
@@ -521,7 +512,7 @@ mod tests {
         let frame = live.frame(3_500, 2_500, Some(tokens(5, 1)), 0, &budgets(None, None));
         assert_eq!(
             (frame.state, frame.telemetry),
-            (Some(S::Stuck), Some(TelemetryReportingState::Incomplete))
+            (Some(Stuck), Some(TelemetryReportingState::Incomplete))
         );
         assert_eq!(frame.reported_tokens, Some(tokens(45, 5)));
         assert!(!live.interim_kept());
@@ -641,11 +632,11 @@ mod tests {
             );
         }
         let daemons = [
-            S::Starting,
+            Starting,
             S::WaitingAnswer,
             S::WaitingPlan,
-            S::CheckingOutput,
-            S::Stuck,
+            CheckingOutput,
+            Stuck,
         ];
         let mut live = LiveProgress::default();
         live.begin(0, TelemetryReportingState::Reported);
@@ -658,7 +649,7 @@ mod tests {
             live.input(LiveInput::Report(args));
             assert_eq!(
                 live.frame(0, 0, None, 0, &budgets(None, None)).state,
-                Some(S::Starting)
+                Some(Starting)
             );
         }
         // What an agent says, and a result in the stream, give way to the next stream state.
@@ -674,14 +665,14 @@ mod tests {
             })
         );
         live.observe(&event(r#"{"type":"result","text":"done"}"#)?);
-        assert_eq!(state(&mut live), Some(S::CheckingOutput));
+        assert_eq!(state(&mut live), Some(CheckingOutput));
         live.observe(&event(r#"{"type":"text_delta","text":"more"}"#)?);
         assert_eq!(state(&mut live), Some(S::Writing));
         // The daemon's check holds against the stream and the agent.
         live.checking();
         live.observe(&event(r#"{"type":"reasoning_delta","text":"hm"}"#)?);
         live.input(report(tool()));
-        assert_eq!(state(&mut live), Some(S::CheckingOutput));
+        assert_eq!(state(&mut live), Some(CheckingOutput));
         Ok(())
     }
 
@@ -720,7 +711,7 @@ mod tests {
         live.input(LiveInput::AskOpened);
         assert_eq!(
             live.frame(2_000, 0, None, 0, &budgets(None, None)).state,
-            Some(S::CheckingOutput)
+            Some(CheckingOutput)
         );
         Ok(())
     }

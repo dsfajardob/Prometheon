@@ -175,11 +175,15 @@ pub fn sketch(spec: &SketchSpec) -> Result<Sketch, ValueError> {
         let mut out = Writer::default();
         match (cell, style) {
             (Some(c), _) => out.pixels(&strokes, [rx, ry, gw, gh], c),
-            (None, Style::Even) => strokes.iter().for_each(|(Line(pts, _), _)| out.open(pts)),
+            (None, Style::Even) => {
+                for (Line(pts, _), _) in &strokes {
+                    out.open(pts);
+                }
+            }
             (None, Style::Pencil | Style::Nib) => {
-                strokes
-                    .iter()
-                    .for_each(|(Line(pts, _), hw)| out.closed(&outline(pts, hw)));
+                for (Line(pts, _), hw) in &strokes {
+                    out.closed(&outline(pts, hw));
+                }
             }
         }
         (out.0.len() <= MAX_PATH_BYTES).then_some(out.0)
@@ -440,7 +444,7 @@ impl Pen {
     fn wave(&mut self, frame: [f64; 4], span: [f64; 2], shape: [f64; 4]) -> Line {
         let ([u0, u1], [cycles, amp, lean, phase]) = (span, shape);
         let [x0, y0, x1, y1] = frame;
-        let (w, mid, half) = (x1 - x0, (y0 + y1) / 2.0, (y1 - y0) / 2.0);
+        let (w, mid, half) = (x1 - x0, f64::midpoint(y0, y1), (y1 - y0) / 2.0);
         let per_cycle = if self.density < 0.5 { 6.0 } else { 8.0 };
         let n = (cycles * per_cycle) as usize;
         let n = self.segments(w * (u1 - u0), 8.0, [6, 48]).max(n);
@@ -528,7 +532,7 @@ fn draw(kind: SketchKind, frame: [f64; 4], width: f64, pen: &mut Pen) -> Vec<Lin
         SketchKind::DoubleUnderline => {
             // One shape for both lines, so that they run side by side.
             let ([(upper, shape), (lower, _)], mid) =
-                ([soft(0.04, 0.94), soft(0.16, 0.92)], (y0 + y1) / 2.0);
+                ([soft(0.04, 0.94), soft(0.16, 0.92)], f64::midpoint(y0, y1));
             let first = pen.wave([x0, y0, x1, mid], upper, shape);
             vec![first, pen.wave([x0, mid, x1, y1], lower, shape)]
         }
@@ -996,10 +1000,7 @@ mod tests {
             rng,
         };
         let sides = pen.sides([0.0, 10.0, 300.0, 40.0], None);
-        let top = sides
-            .first()
-            .map(|Line(pts, _)| pts.clone())
-            .unwrap_or_default();
+        let top = sides.first().map_or_default(|Line(pts, _)| pts.clone());
         let most = top
             .iter()
             .map(|[_, y]| (y - 10.0).abs())

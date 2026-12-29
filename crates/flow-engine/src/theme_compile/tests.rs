@@ -830,13 +830,13 @@ fn vector_art_slots_and_graph_backgrounds_emit_safe_compiled_svg_assets() -> Tes
 
     let single_compiled = fx.compile(&single_files, CompileScope::Root)?;
     for id in ["flame", "owl", "seal", "crosshair"] {
-        let matches: Vec<_> = single_compiled
+        let match_count = single_compiled
             .pack
             .assets
             .iter()
             .filter(|a| a.id == id && a.generated && a.media_type == "image/svg+xml")
-            .collect();
-        assert_eq!(matches.len(), 1, "expected 1 generated SVG for {id}");
+            .count();
+        assert_eq!(match_count, 1, "expected 1 generated SVG for {id}");
     }
     assert_eq!(
         single_compiled
@@ -931,12 +931,12 @@ fn preview_excludes_inline_data_url_excess_but_still_caps_css_rules() -> TestRes
 
     // (b) A pack whose actual CSS rules exceed 256 KiB still fails with `CompileError::TooLarge`
     // in `CompileScope::Preview` (even with the full 262,144-byte contract cap).
-    let mut parts_obj = serde_json::Map::new();
+    let mut parts_obj = Map::new();
     for (part_name, spec) in &fx.contract.parts {
         if spec.flags.contains("protected") {
             continue;
         }
-        let mut block = serde_json::Map::new();
+        let mut block = Map::new();
         block.insert(
             "transition".to_owned(),
             json!({ "duration": 150, "easing": "ease-out" }),
@@ -962,7 +962,7 @@ fn preview_excludes_inline_data_url_excess_but_still_caps_css_rules() -> TestRes
             );
         }
         let style_block = Value::Object(block);
-        let mut entry = serde_json::Map::new();
+        let mut entry = Map::new();
         entry.insert("base".to_owned(), style_block.clone());
         for st in &spec.states {
             entry.insert(st.clone(), style_block.clone());
@@ -977,9 +977,9 @@ fn preview_excludes_inline_data_url_excess_but_still_caps_css_rules() -> TestRes
             if values.is_empty() {
                 continue;
             }
-            let mut dim_map = serde_json::Map::new();
+            let mut dim_map = Map::new();
             for val in values {
-                let mut val_entry = serde_json::Map::new();
+                let mut val_entry = Map::new();
                 val_entry.insert("base".to_owned(), style_block.clone());
                 for st in &spec.states {
                     val_entry.insert(st.clone(), style_block.clone());

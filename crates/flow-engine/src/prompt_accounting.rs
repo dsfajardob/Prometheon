@@ -191,7 +191,7 @@ mod tests {
 
     struct Words;
     impl PromptTokenizer for Words {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "words"
         }
         fn count_tokens(&self, text: &str) -> u64 {

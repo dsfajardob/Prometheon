@@ -49,7 +49,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// Stands in for the `prometheon-tool` helper, which is not built for the daemon's tests: the
 /// same call on `/mcp` with the run's ticket (the helper's own commands are tested in
 /// `flow-harnesses`), plus `tools-list`. Prints the answer, or the error code of a refusal.
-const HELPER: &str = r#"#!/usr/bin/env node
+const HELPER: &str = r"#!/usr/bin/env node
 const [command, args = '{}'] = process.argv.slice(2);
 const list = command === 'tools-list';
 const params = list ? {} : { name: command === 'ask' ? 'ask_agent' : command.replaceAll('-', '_'), arguments: JSON.parse(args) };
@@ -61,7 +61,7 @@ const headers = { authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET}`, 
   const out = res.status !== 200 ? reply.code : reply.error ?? (list ? reply.result.tools.map((t) => t.name) : reply.result.structuredContent);
   console.log(JSON.stringify(out));
 })();
-"#;
+";
 
 /// A person's own template with a text value that has no default.
 const BADGE: &str = r##"{"schema_version":1,"id":"badge","name":"Badge","description":"A caption.",
@@ -312,9 +312,9 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         art_direction: None,
     };
     let launch = RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root: Some(ws.clone()),
-        session: Some(session),
+        session: Some(Box::new(session)),
     };
     let run = d
         .state()

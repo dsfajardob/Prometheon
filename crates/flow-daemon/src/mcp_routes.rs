@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `POST /mcp`: the stateless MCP (JSON-RPC 2.0) endpoint through which a running agent calls
 //! the app's tools, authenticated by its run ticket (`Authorization: Bearer <ticket>`). It is
 //! separate from the builder's `POST /api/builder/mcp`. Also `GET /api/invocations/{id}/tool-calls`,
@@ -58,16 +51,16 @@ pub(crate) fn status_error(status: StatusCode, code: &str, message: &str) -> Res
     (status, Json(json!({ "code": code, "message": message }))).into_response()
 }
 
-pub(crate) fn rpc_ok(id: Value, result: Value) -> Response {
+pub(crate) fn rpc_ok(id: &Value, result: &Value) -> Response {
     Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
 }
 
-pub(crate) fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
+pub(crate) fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
     let error = json!({ "code": code, "message": message.into() });
     Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })).into_response()
 }
 
-pub(crate) fn tool_result(reply: ToolReply) -> Value {
+pub(crate) fn tool_result(reply: &ToolReply) -> Value {
     let text = serde_json::to_string(&reply.payload).unwrap_or_default();
     json!({
         "content": [{ "type": "text", "text": text }],
@@ -343,9 +336,9 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         return unauthorized();
     };
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
-        return rpc_err(Value::Null, -32700, "Parse error");
+        return rpc_err(&Value::Null, -32700, "Parse error");
     };
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let id = req.get("id").unwrap_or(&Value::Null);
     let method = req.get("method").and_then(Value::as_str);
     if req.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_none() {
         return rpc_err(id, -32600, "Invalid Request");
@@ -356,25 +349,25 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     match method.unwrap_or_default() {
         "initialize" => rpc_ok(
             id,
-            json!({
+            &json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "prometheon-tools", "version": env!("CARGO_PKG_VERSION") }
             }),
         ),
-        "ping" => rpc_ok(id, json!({})),
+        "ping" => rpc_ok(id, &json!({})),
         "tools/list" => {
+            let own = std::iter::once(task_progress_def()).chain(task_sub_defs());
             let tools: Vec<Value> = SERVED_TOOLS
                 .iter()
                 .filter(|tool| ctx.grants.tools.contains(tool))
                 .map(|tool| tool_def(*tool))
+                .chain(own)
                 .collect();
-            let own = std::iter::once(task_progress_def()).chain(task_sub_defs());
-            let tools: Vec<Value> = tools.into_iter().chain(own).collect();
-            rpc_ok(id, json!({ "tools": tools }))
+            rpc_ok(id, &json!({ "tools": tools }))
         }
         "tools/call" => {
-            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let params = req.get("params").unwrap_or(&Value::Null);
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return rpc_err(id, -32602, "Invalid params");
             };
@@ -398,7 +391,7 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 Err(_) => return rpc_err(id, -32601, format!("Unknown tool '{name}'")),
             };
             match result {
-                Ok(reply) => rpc_ok(id, tool_result(reply)),
+                Ok(reply) => rpc_ok(id, &tool_result(&reply)),
                 Err(ToolCallError::Unauthorized) => unauthorized(),
                 Err(ToolCallError::Forbidden(_)) => status_error(
                     StatusCode::FORBIDDEN,

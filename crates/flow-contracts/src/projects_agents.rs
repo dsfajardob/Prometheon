@@ -72,75 +72,30 @@ pub fn generate_spec_version_id() -> String {
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS ──────────────────────────────────────
 
-macro_rules! impl_prefixed_id {
-    ($name:ident, $prefix:literal) => {
-        impl $name {
-            #[must_use]
-            pub fn new(value: impl Into<String>) -> Self {
-                Self(value.into())
-            }
-
-            #[must_use]
-            pub fn generate() -> Self {
-                Self(generate_prefixed_ulid($prefix))
-            }
-
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(value: &str) -> Self {
-                Self(value.to_owned())
-            }
-        }
-
-        impl From<String> for $name {
-            fn from(value: String) -> Self {
-                Self(value)
-            }
-        }
-    };
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct ProjectId(pub String); // "prj_01J..."
-impl_prefixed_id!(ProjectId, "prj");
+crate::impl_branded_id!(ProjectId, "prj");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct FlowTemplateId(pub String);
-impl_prefixed_id!(FlowTemplateId, "flw");
+crate::impl_branded_id!(FlowTemplateId, "flw");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct AgentId(pub String); // "agt_01J..."
-impl_prefixed_id!(AgentId, "agt");
+crate::impl_branded_id!(AgentId, "agt");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct SpecId(pub String); // "spc_01J..."
-impl_prefixed_id!(SpecId, "spc");
+crate::impl_branded_id!(SpecId, "spc");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct ContextFileId(pub String); // "ctx_01J..."
-impl_prefixed_id!(ContextFileId, "ctx");
+crate::impl_branded_id!(ContextFileId, "ctx");
 
 // ─── 1. PROJECTS, FOLDERS & SPECS ───────────────────────────────────────────
 
@@ -543,9 +498,7 @@ pub enum OutputKind {
     Cards,
 }
 
-const fn default_true() -> bool {
-    true
-}
+use crate::default_true;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -1455,7 +1408,7 @@ pub struct AgentUsageReference {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct ProjectTileId(pub String); // "tile_01J..."
-impl_prefixed_id!(ProjectTileId, "tile");
+crate::impl_branded_id!(ProjectTileId, "tile");
 
 /// A number the daemon keeps for every finished session of a project, read from the output
 /// contracts and the event log (never from an agent's or a flow's name).
@@ -1792,7 +1745,7 @@ mod tests {
 
         let third_kind = runtime.replace("cli_harness", "asset_worker");
         let refused = serde_json::from_str::<AgentRuntimeConfig>(&third_kind);
-        let refused = refused.err().map(|err| err.to_string()).unwrap_or_default();
+        let refused = refused.err().map_or_default(|err| err.to_string());
         assert!(
             refused.contains("unknown variant `asset_worker`"),
             "{refused}"
@@ -1959,7 +1912,7 @@ mod tests {
             serde_json::from_str(r#"{"unknown_future_key":true}"#)?;
         assert_eq!(with_unknown, crate::AppSettings::default());
 
-        let empty: crate::AppSettings = serde_json::from_str(r#"{}"#)?;
+        let empty: crate::AppSettings = serde_json::from_str(r"{}")?;
         assert_eq!(empty, crate::AppSettings::default());
 
         let legacy_custom_program: AgentRuntimeConfig = serde_json::from_str(

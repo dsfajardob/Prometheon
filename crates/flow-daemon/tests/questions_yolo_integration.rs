@@ -108,7 +108,7 @@ fn install_scripted_claude_shim(bin_dir: &Path, rec_dir: &Path, dispatch_js: &Pa
         std::fs::canonicalize(manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs"))?;
     let wrapper = bin_dir.join("claude-wrapper.mjs");
     let wrapper_src = format!(
-        r#"import {{ spawn }} from 'node:child_process';
+        r"import {{ spawn }} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {{ pathToFileURL }} from 'node:url';
@@ -158,7 +158,7 @@ if (argv.includes('--version') || argv.includes('-V')) {{
     process.exit(code ?? 0);
   }});
 }}
-"#,
+",
         dispatch = dispatch_js.display(),
         fixture = fixture.display(),
         rec = rec_dir.display(),
@@ -209,12 +209,11 @@ async fn send_raw(
         .header(header::HOST, d.addr().to_string())
         .header(header::ORIGIN, d.origin())
         .header(header::CONTENT_TYPE, "application/json");
-    let payload = match body {
-        Some(val) => Body::from(serde_json::to_vec(&val)?),
-        None => {
-            req = req.header(header::CONTENT_LENGTH, "0");
-            Body::empty()
-        }
+    let payload = if let Some(val) = body {
+        Body::from(serde_json::to_vec(&val)?)
+    } else {
+        req = req.header(header::CONTENT_LENGTH, "0");
+        Body::empty()
     };
     let resp = tokio::time::timeout(WAIT, d.router().oneshot(req.body(payload)?)).await??;
     let status = resp.status();
@@ -400,7 +399,7 @@ async fn auto_answer_answers_all_posts_chat_summary_with_attribution_and_fences_
     let dispatch_js = root.join("dispatch.mjs");
     std::fs::write(
         &dispatch_js,
-        r#"export function decide({ nodeId, stdin }) {
+        r"export function decide({ nodeId, stdin }) {
   if (nodeId === '_coordinator') {
     if (stdin.includes('Which database engine?')) {
       return {
@@ -474,7 +473,7 @@ async fn auto_answer_answers_all_posts_chat_summary_with_attribution_and_fences_
     },
   };
 }
-"#,
+",
     )?;
     install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
 
@@ -693,7 +692,7 @@ async fn partial_auto_answer_keeps_answered_items_routes_rest_to_user_and_waits_
     let dispatch_js = root.join("dispatch.mjs");
     std::fs::write(
         &dispatch_js,
-        r#"export function decide({ nodeId, stdin }) {
+        r"export function decide({ nodeId, stdin }) {
   if (nodeId === '_coordinator') {
     return {
       env: {
@@ -733,7 +732,7 @@ async fn partial_auto_answer_keeps_answered_items_routes_rest_to_user_and_waits_
     },
   };
 }
-"#,
+",
     )?;
     install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
 
@@ -949,7 +948,7 @@ async fn fallback_to_defaults_on_error_unparseable_secret_or_unavailable_and_wai
     std::fs::write(
         &dispatch_js,
         format!(
-            r#"export function decide({{ nodeId, stdin, fs }}) {{
+            r"export function decide({{ nodeId, stdin, fs }}) {{
   if (nodeId === '_coordinator') {{
     const mode = fs.readFileSync('{mode_file}', 'utf8').trim();
     if (mode === 'error') {{
@@ -992,7 +991,7 @@ async fn fallback_to_defaults_on_error_unparseable_secret_or_unavailable_and_wai
     }},
   }};
 }}
-"#,
+",
             mode_file = mode_file.display()
         ),
     )?;
@@ -1236,7 +1235,7 @@ async fn pause_and_stop_cut_in_flight_auto_answer_without_fallback_and_orphan_re
     std::fs::write(
         &dispatch_js,
         format!(
-            r#"export function decide({{ nodeId, stdin, fs }}) {{
+            r"export function decide({{ nodeId, stdin, fs }}) {{
   if (nodeId === '_coordinator') {{
     const started = fs.readFileSync('{which_file}', 'utf8').trim();
     return {{
@@ -1268,7 +1267,7 @@ async fn pause_and_stop_cut_in_flight_auto_answer_without_fallback_and_orphan_re
     }},
   }};
 }}
-"#,
+",
             which_file = which_file.display()
         ),
     )?;
@@ -1507,7 +1506,7 @@ async fn turn_level_asking_auto_answers_and_active_plan_limit_hold_falls_back_to
     let dispatch_js = root.join("dispatch.mjs");
     std::fs::write(
         &dispatch_js,
-        r#"export function decide({ nodeId, stdin }) {
+        r"export function decide({ nodeId, stdin }) {
   if (nodeId === '_coordinator') {
     return {
       env: {
@@ -1539,7 +1538,7 @@ async fn turn_level_asking_auto_answers_and_active_plan_limit_hold_falls_back_to
     },
   };
 }
-"#,
+",
     )?;
     install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
 
@@ -1761,7 +1760,7 @@ async fn a_person_answering_mid_run_keeps_the_agents_other_answers() -> TestResu
     std::fs::write(
         &dispatch_js,
         format!(
-            r#"export function decide({{ nodeId, stdin, fs }}) {{
+            r"export function decide({{ nodeId, stdin, fs }}) {{
   if (nodeId === '_coordinator') {{
     fs.writeFileSync('{started}', '1');
     const t0 = Date.now();
@@ -1798,7 +1797,7 @@ async fn a_person_answering_mid_run_keeps_the_agents_other_answers() -> TestResu
     env: {{ FAKE_CLI_DELIVERABLE: 'mid.txt', FAKE_CLI_DELIVERABLE_CONTENT: 'done\n' }},
   }};
 }}
-"#,
+",
             started = started.display(),
             release = release.display(),
         ),

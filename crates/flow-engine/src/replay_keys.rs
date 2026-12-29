@@ -86,7 +86,9 @@ fn put_json(h: &mut blake3::Hasher, json: &Value) {
         Value::String(s) => put(h, b"s", s.as_bytes()),
         Value::Array(items) => {
             put(h, b"a", &len(items.len()));
-            items.iter().for_each(|item| put_json(h, item));
+            for item in items {
+                put_json(h, item);
+            }
         }
         Value::Object(map) => {
             let mut entries: Vec<_> = map.iter().collect();
@@ -700,7 +702,7 @@ mod tests {
         let mut b_was_handed_else = rows.clone();
         b_was_handed_else[1] = row("b", &map(&[("a", text("a0"))]), out("b1"));
         assert_eq!(taken(&slice, &b_was_handed_else), ["a", "spec"]);
-        let mut a_failed = rows.clone();
+        let mut a_failed = rows;
         a_failed[0].node.status = NodeRunStatus::Failed;
         assert!(taken(&slice, &a_failed).is_empty());
     }
@@ -930,11 +932,7 @@ mod tests {
                 cancel,
                 None,
             );
-            let executed = executor
-                .execute(req)
-                .await
-                .map(|r| r.outputs)
-                .unwrap_or_default();
+            let executed = executor.execute(req).await.map_or_default(|r| r.outputs);
             // `x` was handed what the executor gives, so it is taken only if the plan gives it too.
             let value = executed.get(&PortId::from("out")).cloned();
             let handed = map(&[(node.id.as_str(), value.unwrap_or(FlowValue::Skip))]);
@@ -1001,10 +999,7 @@ mod tests {
             "",
             &long,
         ] {
-            let stem = name(id)
-                .strip_suffix(".md")
-                .map(str::to_owned)
-                .unwrap_or_default();
+            let stem = name(id).strip_suffix(".md").map_or_default(str::to_owned);
             let plain = stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             assert!(
                 stem.starts_with('_') && plain && stem.len() <= 60,

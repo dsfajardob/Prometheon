@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::{
     collections::BTreeMap,
     fmt,
@@ -121,8 +114,7 @@ impl HostCliProviderDetector {
         match &self.search_paths {
             Some(paths) => paths.clone(),
             None => std::env::var_os("PATH")
-                .map(|raw| std::env::split_paths(&raw).collect())
-                .unwrap_or_default(),
+                .map_or_else(Vec::new, |raw| std::env::split_paths(&raw).collect()),
         }
     }
 

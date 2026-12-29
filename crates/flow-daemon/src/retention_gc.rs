@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The blob sweep (EPC-018 RETENTION-05). A workspace's asset store keeps a blob while any
 //! record of its store names it, and for [`BLOB_GC_GRACE_MS`] after the blob was written or
 //! stored again (a dedupe hit touches it), so a write that has not recorded its reference yet

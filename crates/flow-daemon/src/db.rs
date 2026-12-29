@@ -183,63 +183,61 @@ fn i64_to_u32(value: i64) -> u32 {
     u32::try_from(value).unwrap_or(0)
 }
 
-/// Pure serialization of [`RunStatus`] to its canonical SQLite text representation.
-#[must_use]
-pub const fn run_status_to_str(status: RunStatus) -> &'static str {
-    match status {
-        RunStatus::Queued => "Queued",
-        RunStatus::Running => "Running",
-        RunStatus::Succeeded => "Succeeded",
-        RunStatus::Failed => "Failed",
-        RunStatus::Cancelled => "Cancelled",
-        RunStatus::Interrupted => "Interrupted",
-    }
-}
+/// Defines a canonical `(to_str, from_str)` SQLite text codec pair for an enum.
+macro_rules! sql_enum_codec {
+    (
+        $vis:vis $ty:ident : $to_fn:ident / $from_fn:ident -> $err_ty:ty,
+        err($other:ident) => $err_expr:expr,
+        { $($variant:ident => $text:literal),+ $(,)? }
+    ) => {
+        #[must_use]
+        $vis const fn $to_fn(value: $ty) -> &'static str {
+            match value {
+                $($ty::$variant => $text,)+
+            }
+        }
 
-/// Pure parser from SQLite text representation to [`RunStatus`].
-pub fn run_status_from_str(raw: &str) -> Result<RunStatus, DaemonError> {
-    match raw {
-        "Queued" => Ok(RunStatus::Queued),
-        "Running" => Ok(RunStatus::Running),
-        "Succeeded" => Ok(RunStatus::Succeeded),
-        "Failed" => Ok(RunStatus::Failed),
-        "Cancelled" => Ok(RunStatus::Cancelled),
-        "Interrupted" => Ok(RunStatus::Interrupted),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized RunStatus in database: '{other}'"
-        ))),
-    }
+        $vis fn $from_fn(raw: &str) -> Result<$ty, $err_ty> {
+            match raw {
+                $($text => Ok($ty::$variant),)+
+                $other => Err($err_expr),
+            }
+        }
+    };
+    (
+        $vis:vis $ty:ident : $to_fn:ident / $from_fn:ident,
+        { $($variant:ident => $text:literal),+ $(,)? }
+    ) => {
+        crate::db::sql_enum_codec!(
+            $vis $ty : $to_fn / $from_fn -> crate::error::DaemonError,
+            err(other) => crate::error::DaemonError::Database(format!(
+                concat!("unrecognized ", stringify!($ty), " in database: '{}'"),
+                other
+            )),
+            { $($variant => $text,)+ }
+        );
+    };
 }
+pub(crate) use sql_enum_codec;
 
-/// Pure serialization of [`NodeRunStatus`] to its canonical SQLite text representation.
-#[must_use]
-pub const fn node_run_status_to_str(status: NodeRunStatus) -> &'static str {
-    match status {
-        NodeRunStatus::Pending => "Pending",
-        NodeRunStatus::Running => "Running",
-        NodeRunStatus::Succeeded => "Succeeded",
-        NodeRunStatus::Skipped => "Skipped",
-        NodeRunStatus::Failed => "Failed",
-        NodeRunStatus::Cancelled => "Cancelled",
-        NodeRunStatus::RolledBack => "RolledBack",
-    }
-}
+sql_enum_codec!(pub RunStatus : run_status_to_str / run_status_from_str, {
+    Queued => "Queued",
+    Running => "Running",
+    Succeeded => "Succeeded",
+    Failed => "Failed",
+    Cancelled => "Cancelled",
+    Interrupted => "Interrupted",
+});
 
-/// Pure parser from SQLite text representation to [`NodeRunStatus`].
-pub fn node_run_status_from_str(raw: &str) -> Result<NodeRunStatus, DaemonError> {
-    match raw {
-        "Pending" => Ok(NodeRunStatus::Pending),
-        "Running" => Ok(NodeRunStatus::Running),
-        "Succeeded" => Ok(NodeRunStatus::Succeeded),
-        "Skipped" => Ok(NodeRunStatus::Skipped),
-        "Failed" => Ok(NodeRunStatus::Failed),
-        "Cancelled" => Ok(NodeRunStatus::Cancelled),
-        "RolledBack" => Ok(NodeRunStatus::RolledBack),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized NodeRunStatus in database: '{other}'"
-        ))),
-    }
-}
+sql_enum_codec!(pub NodeRunStatus : node_run_status_to_str / node_run_status_from_str, {
+    Pending => "Pending",
+    Running => "Running",
+    Succeeded => "Succeeded",
+    Skipped => "Skipped",
+    Failed => "Failed",
+    Cancelled => "Cancelled",
+    RolledBack => "RolledBack",
+});
 
 /// Pure serialization of [`AssetKind`] to its canonical SQLite text representation.
 #[must_use]
@@ -1213,7 +1211,7 @@ impl WorkspaceDb {
             .bind(generate_prefixed_ulid("spn"))
             .bind(session_id.as_str())
             .bind("Project")
-            .bind(session.active_turn_id.as_ref().map(|t| t.as_str()))
+            .bind(session.active_turn_id.as_ref().map(TurnId::as_str))
             .bind(timeline_span_kind_to_str(
                 TimelineSpanKind::InstructionUpdated,
             ))
@@ -1906,7 +1904,7 @@ impl PersistingAssetStore {
         self.with_on_saved(move |h| {
             let (events, s) = (Arc::clone(&events), scope.clone());
             async move {
-                if h.kind == flow_contracts::AssetKind::Log {
+                if h.kind == AssetKind::Log {
                     return Ok(());
                 }
                 let artifact = ArtifactRecord {
@@ -2139,9 +2137,7 @@ pub(crate) async fn read_workspace_snapshot_meta(
 /// A second connection to the store at `path` holding its write lock (`BEGIN IMMEDIATE`) until
 /// it runs `COMMIT`: a writer outside the pool, for tests of what waits for it.
 #[cfg(test)]
-pub(crate) async fn hold_store_write_lock(
-    path: &Path,
-) -> Result<sqlx::SqliteConnection, sqlx::Error> {
+pub(crate) async fn hold_store_write_lock(path: &Path) -> Result<SqliteConnection, sqlx::Error> {
     use sqlx::ConnectOptions as _;
     let mut conn = SqliteConnectOptions::new().filename(path).connect().await?;
     sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await?;
@@ -3588,7 +3584,7 @@ mod tests {
             card_id: None,
             revision: std::num::NonZeroU32::MIN,
         };
-        let node = flow_contracts::NodeId::from("writer");
+        let node = NodeId::from("writer");
         for (run, turn) in [
             ("run_a", "trn_build"),
             ("run_b", "trn_build"),

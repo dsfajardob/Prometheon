@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn a_tree_lists_each_session_once_and_sums_its_own_numbers() {
         let id = |s: &str| SessionId(s.to_owned());
-        let sessions = [
+        let sessions = vec![
             session("c1", Some("top"), 5),
             session("top", None, 1),
             session("g", Some("c1"), 7),

@@ -157,7 +157,6 @@ pub fn round_integrated_trigger(state: &SessionState) -> DeliveryTrigger {
 pub fn decide_delivery(view: &DeliveryView, trigger: DeliveryTrigger) -> DeliveryDecision {
     let undelivered = view.cards.iter().any(|c| !c.delivered) || view.undelivered_changes > 0;
     let deliver = match (view.policy, trigger) {
-        (DeliveryPolicy::Manual, _) => false,
         (DeliveryPolicy::AfterEachCard, DeliveryTrigger::CardMerged { regression }) => {
             !regression && !regression_waits(view)
         }
@@ -166,15 +165,21 @@ pub fn decide_delivery(view: &DeliveryView, trigger: DeliveryTrigger) -> Deliver
             DeliveryTrigger::RoundIntegrated { clean },
         ) => clean && undelivered,
         (DeliveryPolicy::AfterFinalTurn, DeliveryTrigger::SessionCompleted) => undelivered,
-        (_, DeliveryTrigger::TimingChanged) => {
-            delivery_status(view).waiting == Some(DeliveryWait::Due)
-        }
-        (DeliveryPolicy::AfterEachCard, DeliveryTrigger::SessionCompleted)
+        (
+            DeliveryPolicy::AfterEachCard
+            | DeliveryPolicy::AfterEachRoundIntegration
+            | DeliveryPolicy::AfterFinalTurn,
+            DeliveryTrigger::TimingChanged,
+        ) => delivery_status(view).waiting == Some(DeliveryWait::Due),
+        (DeliveryPolicy::Manual, _)
+        | (
+            DeliveryPolicy::AfterEachCard | DeliveryPolicy::AfterEachRoundIntegration,
+            DeliveryTrigger::SessionCompleted,
+        )
         | (
             DeliveryPolicy::AfterEachRoundIntegration | DeliveryPolicy::AfterFinalTurn,
             DeliveryTrigger::CardMerged { .. },
         )
-        | (DeliveryPolicy::AfterEachRoundIntegration, DeliveryTrigger::SessionCompleted)
         | (DeliveryPolicy::AfterFinalTurn, DeliveryTrigger::RoundIntegrated { .. }) => false,
     };
     if deliver && view.review_waits.is_none() {
@@ -218,29 +223,38 @@ fn timing_wait(view: &DeliveryView, verified: bool) -> DeliveryWait {
 pub fn delivery_status(view: &DeliveryView) -> DeliveryStatus {
     let (delivered, undelivered): (Vec<&DeliveryCard>, Vec<&DeliveryCard>) =
         view.cards.iter().partition(|c| c.delivered);
-    let blocked = match &view.last_outcome {
-        Some(DeliveryOutcome::Conflict { files }) => Some(DeliveryWait::Conflict {
+    let changes = (view.undelivered_changes > 0).then(|| timing_wait(view, !view.has_integration));
+    let mut timing: Option<DeliveryWait> = None;
+    for wait in undelivered
+        .iter()
+        .map(|c| timing_wait(view, verified(view, c)))
+        .chain(changes)
+    {
+        if wait == DeliveryWait::Due {
+            timing = Some(wait);
+            break;
+        }
+        if timing.is_none() {
+            timing = Some(wait);
+        }
+    }
+    let waiting = timing.map(|t| match &view.last_outcome {
+        Some(DeliveryOutcome::Conflict { files }) => DeliveryWait::Conflict {
             files: files.clone(),
-        }),
-        Some(DeliveryOutcome::Refused { reason, files }) => Some(DeliveryWait::Refused {
+        },
+        Some(DeliveryOutcome::Refused { reason, files }) => DeliveryWait::Refused {
             reason: reason.clone(),
             files: files.clone().unwrap_or_default(),
-        }),
-        Some(DeliveryOutcome::Delivered { .. }) | None => None,
-    };
-    let review = (view.review_waits.clone()).map(|turn_id| DeliveryWait::Review { turn_id });
-    let changes = (view.undelivered_changes > 0).then(|| timing_wait(view, !view.has_integration));
-    let cards = undelivered
-        .iter()
-        .map(|c| timing_wait(view, verified(view, c)));
-    let waits: Vec<DeliveryWait> = cards.chain(changes).collect();
-    let timing = waits
-        .iter()
-        .find(|w| **w == DeliveryWait::Due)
-        .or_else(|| waits.first())
-        .cloned();
+        },
+        Some(DeliveryOutcome::Delivered { .. }) | None => match &view.review_waits {
+            Some(turn_id) => DeliveryWait::Review {
+                turn_id: turn_id.clone(),
+            },
+            None => t,
+        },
+    });
     DeliveryStatus {
-        waiting: timing.map(|t| blocked.or(review).unwrap_or(t)),
+        waiting,
         undelivered_changes: view.undelivered_changes,
         unverified_by_integration: view.has_integration && delivered.iter().any(|c| !c.verified),
         delivered: delivered.into_iter().map(|c| c.id.clone()).collect(),
@@ -296,17 +310,22 @@ pub fn bring_target_in(
     if !takes_cards {
         return Ok((state, BringTargetStep::SettleByHand { files }));
     }
-    let card = EngineCard {
-        id: card_id.clone(),
-        code,
-        depends_on_codes: Vec::new(),
-        column: BoardColumn::Backlog,
-        selected: true,
-        kind: CardKind::ConflictFix,
-        chat_draft: false,
+    let added = EngineEvent::CardAdded {
+        card: EngineCard {
+            id: card_id,
+            code,
+            depends_on_codes: Vec::new(),
+            column: BoardColumn::Backlog,
+            selected: true,
+            kind: CardKind::ConflictFix,
+            chat_draft: false,
+        },
     };
-    let state = apply(state, &EngineEvent::CardAdded { card })?;
-    let mut state = select_fix_card(state, &card_id)?;
+    let state = apply(state, &added)?;
+    let EngineEvent::CardAdded { card } = added else {
+        return Ok((state, BringTargetStep::DeliverAgain));
+    };
+    let mut state = select_fix_card(state, &card.id)?;
     let turn = (status == SessionStatus::Completed)
         .then(|| selection_turn(&state))
         .flatten();
@@ -800,7 +819,7 @@ mod tests {
                 },
                 DeliveryWait::Refused {
                     reason: "dirty".to_owned(),
-                    files: files.clone(),
+                    files,
                 },
             ),
         ] {
@@ -862,9 +881,7 @@ mod tests {
             (
                 &conflict,
                 SessionStatus::Running,
-                BringTargetStep::SettleByHand {
-                    files: files.clone(),
-                },
+                BringTargetStep::SettleByHand { files },
             ),
             (
                 &MergeOutcome::NothingToMerge,
@@ -1017,7 +1034,7 @@ mod tests {
             gate_id: GateId::new("g2"),
             version: NonZeroU32::MIN,
             decision: GateDecision::Select {
-                item_ids: vec![fix.0.clone()],
+                item_ids: vec![fix.0],
             },
         };
         let s = run(s, &[select])?;
@@ -1122,7 +1139,7 @@ mod tests {
                 requeued_cards: Some(vec![CardId::new("crd_a")]),
             },
         ];
-        let rebuilt = restore_reopen(s.clone(), &log);
+        let rebuilt = restore_reopen(s, &log);
         assert_eq!(
             (rebuilt.reopened.clone(), rebuilt.max_rounds.get()),
             (None, 2)

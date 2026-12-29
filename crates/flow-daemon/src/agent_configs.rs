@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -79,25 +72,24 @@ pub fn validate_safe_agent_id(agent_id: &AgentId) -> std::io::Result<&str> {
 /// characters so path traversal is impossible.
 #[must_use]
 pub fn agent_config_path(data_dir: &Path, agent_id: &AgentId) -> PathBuf {
-    let safe_stem = match validate_safe_agent_id(agent_id) {
-        Ok(valid) => valid.to_owned(),
-        Err(_) => {
-            let sanitized: String = agent_id
-                .as_str()
-                .chars()
-                .map(|ch| {
-                    if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                        ch
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            if sanitized.is_empty() {
-                "invalid_agent".to_owned()
-            } else {
-                sanitized
-            }
+    let safe_stem = if let Ok(valid) = validate_safe_agent_id(agent_id) {
+        valid.to_owned()
+    } else {
+        let sanitized: String = agent_id
+            .as_str()
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if sanitized.is_empty() {
+            "invalid_agent".to_owned()
+        } else {
+            sanitized
         }
     };
     data_dir
@@ -159,9 +151,7 @@ pub fn export_agent_config_file(
         main_prompt: main_prompt.clone(),
         output_contract: profile.output_contract.clone(),
         tools: tools.clone(),
-        fallback_models: ui_meta
-            .map(|meta| meta.fallback_models.clone())
-            .unwrap_or_default(),
+        fallback_models: ui_meta.map_or_default(|meta| meta.fallback_models.clone()),
         fallback_when_judging: ui_meta.is_some_and(|meta| meta.fallback_when_judging),
         fallbacks: ui_meta.and_then(|meta| meta.fallbacks.clone()),
         capabilities,
@@ -587,31 +577,41 @@ pub(crate) async fn write_agent_config_struct(
     Ok((path, hash))
 }
 
+/// Version-history and update options when persisting a global agent config file.
+#[derive(Default)]
+pub(crate) struct PersistAgentOptions {
+    pub is_update: bool,
+    pub restored_from: Option<u32>,
+    pub origin: Option<flow_contracts::VersionOrigin>,
+    pub original_before: Option<Result<serde_json::Value, serde_json::Error>>,
+}
+
 /// Writes `{data_dir}/agents/{id}.json` first, upserts the SQLite global-agent index row
 /// (rolling back on DB error), and records an immutable version in `agents/.history/{id}/`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn persist_global_agent_config_file_first(
     db: &DaemonDb,
     data_dir: &Path,
     profile: &AgentProfile,
     config: &AgentConfigFile,
-    is_update: bool,
-    restored_from: Option<u32>,
-    origin: Option<flow_contracts::VersionOrigin>,
-    original_before: Option<Result<serde_json::Value, serde_json::Error>>,
+    opts: PersistAgentOptions,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
+    let PersistAgentOptions {
+        is_update,
+        restored_from,
+        origin,
+        original_before,
+    } = opts;
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     // A restore writes the restored revision's own version, none included. Otherwise a config
     // without one (one built from a profile) keeps the stored file's, and only a first copy of a
     // shipped agent takes the shipped one.
     let mut config = config.clone();
-    config.definition_version = match restored_from {
-        Some(rev) => crate::definition_history::restored_agent_version(data_dir, &profile.id, rev),
-        None => {
-            let (id, incoming) = (profile.id.as_str(), config.definition_version);
-            version_to_write(ShippedKind::Agents, id, incoming, previous.as_deref(), None)
-        }
+    config.definition_version = if let Some(rev) = restored_from {
+        crate::definition_history::restored_agent_version(data_dir, &profile.id, rev)
+    } else {
+        let (id, incoming) = (profile.id.as_str(), config.definition_version);
+        version_to_write(ShippedKind::Agents, id, incoming, previous.as_deref(), None)
     };
     let config = &config;
     let (_, hash) = write_agent_config_struct(data_dir, config)
@@ -697,26 +697,23 @@ pub async fn persist_global_agent_profile_file_first(
         data_dir,
         profile,
         registry,
-        is_update,
-        restored_from,
-        None,
-        None,
+        PersistAgentOptions {
+            is_update,
+            restored_from,
+            ..PersistAgentOptions::default()
+        },
     )
     .await
 }
 
 /// [`persist_global_agent_profile_file_first`] recording where the save comes from, and optionally
 /// storing `original_before` as the baseline revision only after the save succeeds.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn persist_global_agent_profile_with_origin(
     db: &DaemonDb,
     data_dir: &Path,
     profile: &AgentProfile,
     registry: &dyn HarnessRegistry,
-    is_update: bool,
-    restored_from: Option<u32>,
-    origin: Option<flow_contracts::VersionOrigin>,
-    original_before: Option<Result<serde_json::Value, serde_json::Error>>,
+    opts: PersistAgentOptions,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
         let msg = err.to_string();
@@ -755,17 +752,7 @@ pub(crate) async fn persist_global_agent_profile_with_origin(
             }],
         ));
     };
-    persist_global_agent_config_file_first(
-        db,
-        data_dir,
-        profile,
-        &config,
-        is_update,
-        restored_from,
-        origin,
-        original_before,
-    )
-    .await
+    persist_global_agent_config_file_first(db, data_dir, profile, &config, opts).await
 }
 
 /// Validates and persists a global `CustomProgram` agent to `{data_dir}/agents/{id}.json` first.
@@ -786,10 +773,11 @@ pub async fn persist_global_custom_program_file_first(
         data_dir,
         profile,
         &cfg,
-        is_update,
-        restored_from,
-        None,
-        None,
+        PersistAgentOptions {
+            is_update,
+            restored_from,
+            ..PersistAgentOptions::default()
+        },
     )
     .await
 }
@@ -837,10 +825,7 @@ pub async fn load_agent_config_document(
             let desc = registry.descriptor(provider);
             let harness_class = backend.class_name().to_owned();
             if backing_kind_for_profile(profile) == AgentBackingKind::CliHarnessClass {
-                let commands = desc
-                    .as_ref()
-                    .map(|d| d.commands.clone())
-                    .unwrap_or_default();
+                let commands = desc.as_ref().map_or_default(|d| d.commands.clone());
                 let binary_name = desc
                     .as_ref()
                     .map_or(backend.binary_name(), |d| d.binary_name.as_str());
@@ -1083,7 +1068,7 @@ pub async fn seed_preconfigured_agents_from_dir(
                     continue;
                 }
                 Err(err) => {
-                    tracing::warn!(agent_id = %row.id, error = %err, "failed to remove legacy seeded agent copy")
+                    tracing::warn!(agent_id = %row.id, error = %err, "failed to remove legacy seeded agent copy");
                 }
             }
         }
@@ -1104,7 +1089,7 @@ pub async fn seed_preconfigured_agents_from_dir(
                 .await
                 .map_err(db_err)?,
             Err(err) => {
-                tracing::warn!(agent_id = %row.id, error = %err, "leaving legacy agent row unexported")
+                tracing::warn!(agent_id = %row.id, error = %err, "leaving legacy agent row unexported");
             }
         }
     }
@@ -1433,10 +1418,10 @@ async fn import_agent_config(
         &state.data_dir,
         &profile,
         &normalized_cfg,
-        is_update,
-        None,
-        None,
-        None,
+        PersistAgentOptions {
+            is_update,
+            ..PersistAgentOptions::default()
+        },
     )
     .await?;
 
@@ -1924,7 +1909,7 @@ mod tests {
             .ok_or("expected exportable config")?;
 
         let mut unknown_harness = base_cfg.clone();
-        unknown_harness.provider = flow_contracts::HarnessId::new("MysteryCli");
+        unknown_harness.provider = HarnessId::new("MysteryCli");
         let err_harness = agent_profile_from_config_file(&unknown_harness, registry.as_ref(), 0)
             .err()
             .ok_or("expected unknown harness error")?;
@@ -1997,12 +1982,13 @@ mod tests {
         meta.context_mode = Some(flow_contracts::ContextMode::Resume);
         meta.env_names = Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()]);
         meta.sort_index = Some(7);
-        meta.plugins = Some(std::collections::BTreeMap::from([(
+        meta.plugins = Some(BTreeMap::from([(
             flow_contracts::PluginId::new("notes"),
             flow_contracts::PluginOverride {
-                switches: Some(flow_contracts::PluginAgentSwitchValues(
-                    std::collections::BTreeMap::from([("save_notes".to_owned(), true)]),
-                )),
+                switches: Some(flow_contracts::PluginAgentSwitchValues(BTreeMap::from([(
+                    "save_notes".to_owned(),
+                    true,
+                )]))),
                 ..flow_contracts::PluginOverride::default()
             },
         )]));

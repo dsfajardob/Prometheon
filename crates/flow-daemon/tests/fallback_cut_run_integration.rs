@@ -166,10 +166,7 @@ impl HarnessAdapter for Scripted {
         _: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         let step = self.steps.lock().map_or(None, |mut s| s.pop_front());
-        let harness = req
-            .harness_id
-            .map(|h| h.as_str().to_owned())
-            .unwrap_or_default();
+        let harness = req.harness_id.map_or_default(|h| h.as_str().to_owned());
         if let Ok(mut seen) = self.seen.lock() {
             seen.push((harness.clone(), req.command_line.args.clone()));
         }
@@ -332,11 +329,7 @@ async fn run(fx: &Fx, plan: InvocationPlan, publish: bool) -> InvocationResult {
 }
 
 fn seen(fx: &Fx) -> Vec<(String, Vec<String>)> {
-    fx.adapter
-        .seen
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default()
+    fx.adapter.seen.lock().map_or_default(|s| s.clone())
 }
 
 fn harnesses(fx: &Fx) -> Vec<String> {
@@ -409,11 +402,11 @@ async fn judge_waits_and_held_runs_resume_or_restart_on_the_same_cli() -> TestRe
         };
         let result = run(&fx, plan, true).await;
         assert_eq!(result.error_class, None);
-        let args = seen(&fx)
+        let has_cli_1 = seen(&fx)
             .into_iter()
             .flat_map(|(_, a)| a)
-            .collect::<Vec<_>>();
-        assert_eq!(args.contains(&"cli-1".to_owned()), resume);
+            .any(|arg| arg == "cli-1");
+        assert_eq!(has_cli_1, resume);
         assert_eq!(fx.managed.join("dirty.txt").exists(), resume);
         assert_eq!(result.cut_patch_artifact_id.is_some(), !resume);
     }

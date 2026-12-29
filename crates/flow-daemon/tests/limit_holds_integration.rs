@@ -89,15 +89,12 @@ impl HarnessAdapter for Scripted {
         _: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         let quota = self.0.fetch_add(1, Ordering::SeqCst) == 0;
-        let harness = req
-            .harness_id
-            .map(|h| h.as_str().to_owned())
-            .unwrap_or_default();
+        let harness = req.harness_id.map_or_default(|h| h.as_str().to_owned());
         if let Ok(mut seen) = self.1.lock() {
             seen.push(harness.clone());
         }
         if let Ok(mut args) = self.3.lock() {
-            args.push(req.command_line.args.clone());
+            args.push(req.command_line.args);
         }
         Ok(HarnessOutcome {
             exit_code: i32::from(quota),
@@ -195,7 +192,8 @@ async fn holds_survive_a_restart_and_one_probe_clears_them() -> TestResult {
         .execute(store.db().pool())
         .await?;
     let fake = probe(&[]);
-    let second = LimitHoldScheduler::new(db, Arc::clone(&workspaces), fake.clone());
+    let second =
+        LimitHoldScheduler::new(db, Arc::clone(&workspaces), Arc::<FakeProbe>::clone(&fake));
     second.reload().await;
     second.reload().await;
     // Start-up evicts the stores it read; open the workspace again as a run would.
@@ -294,7 +292,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
     let holds = LimitHoldScheduler::new(
         state.db.clone(),
         Arc::clone(&state.workspaces),
-        fake.clone(),
+        Arc::<FakeProbe>::clone(&fake),
     );
     state.limit_holds = holds.clone();
     let addr = daemon.addr().to_string();
@@ -305,7 +303,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
     let runner = InvocationRunner {
         environment: Arc::clone(&state.environment),
         harnesses: Arc::clone(&state.harness_registry),
-        adapter: adapter.clone(),
+        adapter: Arc::<Scripted>::clone(&adapter),
         tools: state.tool_service.clone(),
         endpoint: ToolEndpoint {
             base_url: "http://127.0.0.1:9".into(),
@@ -363,7 +361,7 @@ async fn try_now_probes_at_once_and_a_waiting_run_moves_to_the_picked_model() ->
     assert_eq!(result.meant_harness_id, Some(HarnessId::new("ClaudeCode")));
     assert_eq!(result.meant_model.as_deref(), Some("m1"));
     assert_eq!(result.moved_reason, Some(AdapterErrorClass::RateLimit));
-    let seen = adapter.1.lock().map(|s| s.clone()).unwrap_or_default();
+    let seen = adapter.1.lock().map_or_default(|s| s.clone());
     assert_eq!(seen, ["ClaudeCode", "Codex"]);
     // The stored record says where it moved: the node badge reads it.
     let (status, body) = call(
@@ -428,7 +426,8 @@ async fn a_dropped_try_now_never_blocks_later_probes() -> TestResult {
     let workspaces = Arc::new(WorkspaceStores::new());
     let store = workspaces.open(&root).await?;
     let gate = Arc::new(GateProbe::default());
-    let holds = LimitHoldScheduler::new(db, Arc::clone(&workspaces), gate.clone());
+    let holds =
+        LimitHoldScheduler::new(db, Arc::clone(&workspaces), Arc::<GateProbe>::clone(&gate));
     let fake_id = HarnessId::new("fake");
     let agent = AgentId::new("agt_a");
     let started = now_utc_ms();
@@ -482,7 +481,7 @@ async fn a_reported_reset_sets_the_next_try_and_a_cancelled_wait_is_cancelled() 
     let runner = InvocationRunner {
         environment: Arc::clone(&state.environment),
         harnesses: Arc::clone(&state.harness_registry),
-        adapter: adapter.clone(),
+        adapter: Arc::<Scripted>::clone(&adapter),
         tools: state.tool_service.clone(),
         endpoint: ToolEndpoint {
             base_url: "http://127.0.0.1:9".into(),
@@ -545,7 +544,7 @@ async fn the_probe_runs_read_only_and_typed_fallbacks_are_checked_on_save() -> T
     let probe = AdapterProbe {
         environment: Arc::clone(&state.environment),
         harnesses: Arc::clone(&state.harness_registry),
-        adapter: adapter.clone(),
+        adapter: Arc::<Scripted>::clone(&adapter),
         detection: state.detection_cache.clone(),
         loose_clis: state.emergency_stop.loose_clis(),
     };
@@ -553,7 +552,7 @@ async fn the_probe_runs_read_only_and_typed_fallbacks_are_checked_on_save() -> T
         .probe(&HarnessId::new("Codex"), &WorkspacePaths::of(&root))
         .await;
     assert!(matches!(held, ProbeResult::Held { .. }));
-    let args = adapter.3.lock().map(|a| a.concat()).unwrap_or_default();
+    let args = adapter.3.lock().map_or_default(|a| a.concat());
     let read_only = ["--sandbox".to_owned(), "read-only".to_owned()];
     assert!(args.windows(2).any(|w| w == read_only), "{args:?}");
 

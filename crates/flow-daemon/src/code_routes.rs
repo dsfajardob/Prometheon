@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! HTTP routes for `NodeKind::Code` test-runs and import-review approval (`CODE-03`).
 
 use std::{

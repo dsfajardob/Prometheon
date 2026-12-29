@@ -194,7 +194,7 @@ mod tests {
                 Some(true),
             ),
             (text("approved"), envelope.clone(), Some(true)),
-            (None, envelope.clone(), None),
+            (None, envelope, None),
             (
                 text(&json!({"type": "result", "result": "approved"}).to_string()),
                 None,

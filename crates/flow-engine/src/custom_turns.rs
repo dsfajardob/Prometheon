@@ -359,7 +359,7 @@ mod tests {
     fn codes(graph: &FlowGraph, off: &[&str]) -> Vec<(String, String)> {
         step_problems(graph, &|n| off.contains(&n.id.as_str()))
             .into_iter()
-            .map(|d| (d.code, d.turn_id.map(|id| id.0).unwrap_or_default()))
+            .map(|d| (d.code, d.turn_id.map_or_default(|id| id.0)))
             .collect()
     }
 
@@ -552,13 +552,7 @@ mod tests {
         }
         let found: Vec<(String, String, String)> = step_problems(&graph, &|_| false)
             .into_iter()
-            .map(|d| {
-                (
-                    d.code,
-                    d.message,
-                    d.turn_id.map(|id| id.0).unwrap_or_default(),
-                )
-            })
+            .map(|d| (d.code, d.message, d.turn_id.map_or_default(|id| id.0)))
             .collect();
         let sentence =
             "Step 'Place order' takes the output of step 'Check risk', which runs after it";
@@ -650,7 +644,7 @@ mod tests {
             let unused: Vec<(String, String)> = step_problems(&graph, &|_| false)
                 .into_iter()
                 .filter(|d| d.code == "step_input_unused")
-                .map(|d| (d.turn_id.map(|id| id.0).unwrap_or_default(), d.message))
+                .map(|d| (d.turn_id.map_or_default(|id| id.0), d.message))
                 .collect();
             assert_eq!(unused, case.unused, "{}", case.name);
         }

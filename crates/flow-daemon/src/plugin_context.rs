@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Opt-in plugin context providers (PLUGHOST-03, D-078): before a session step's work runs, the
 //! host calls each provider an agent or its step opted in to (`PluginOverride::context_providers`)
 //! once, through the bounded plugin runner, with the brief as the query. Its text becomes a
@@ -26,7 +19,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, Mutex, PoisonError,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -85,7 +78,7 @@ pub struct PluginRemoval {
 
 impl PluginInFlight {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PluginId, Slot>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.0)
     }
 
     /// A hold of `id`; `None` while the plugin is being uninstalled.
@@ -167,9 +160,7 @@ impl PartialEq for SavedNodeSwitches {
 
 impl Drop for SavedNodeSwitches {
     fn drop(&mut self) {
-        let mut map = SAVED_NODE_SWITCHES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut map = crate::lock::lock_mutex(&SAVED_NODE_SWITCHES);
         if map.get(&self.0).is_some_and(|(g, _, _)| *g == self.1) {
             map.remove(&self.0);
         }
@@ -182,9 +173,7 @@ fn lookup_saved_switches(
     kind: PluginRunKind,
     plugin_id: &PluginId,
 ) -> Option<(PluginRunKind, BTreeMap<String, bool>)> {
-    SAVED_NODE_SWITCHES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    crate::lock::lock_mutex(&SAVED_NODE_SWITCHES)
         .get(&(run_id.clone(), node_id.clone(), kind))
         .map(|(_, effective_kind, by_plugin)| {
             (
@@ -271,9 +260,7 @@ impl SavedPluginLayers {
     ) -> Self {
         let k = (key.0.clone(), key.1.clone(), key.2);
         let generation = NEXT_SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
-        SAVED_NODE_SWITCHES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&SAVED_NODE_SWITCHES)
             .insert(k.clone(), (generation, effective_kind, switches));
         self.effective_kind = Some(effective_kind);
         self.switches_guard = Some(Arc::new(SavedNodeSwitches(k, generation)));

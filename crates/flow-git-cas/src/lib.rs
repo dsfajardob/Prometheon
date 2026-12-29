@@ -1,9 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 //! Content-addressed storage and native Git worktree isolation driver (Phase B2).
 
@@ -12,6 +7,7 @@ pub mod delivery;
 pub mod diff;
 pub mod documents;
 pub mod export_bundle;
+mod git_cmd;
 mod identity;
 pub mod leases;
 pub mod repo_inspect;

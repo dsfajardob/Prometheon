@@ -258,7 +258,8 @@ pub fn validate_ignored_files_to_copy(paths: &[String]) -> Result<Vec<String>, V
             continue;
         }
         let normalized = segments.join("/");
-        if seen.insert(normalized.clone()) {
+        if !seen.contains(&normalized) {
+            seen.insert(normalized.clone());
             accepted.push(normalized);
         }
     }
@@ -474,19 +475,9 @@ pub fn find_partial_group_selections(
             if selected_card_ids.contains(&card.id) {
                 sel_ids.push(card.id.clone());
                 sel_codes.push(card.code.clone());
-            } else {
-                let is_done = match card.column {
-                    BoardColumn::Done => true,
-                    BoardColumn::Backlog
-                    | BoardColumn::InProgress
-                    | BoardColumn::ToTest
-                    | BoardColumn::HumanReview
-                    | BoardColumn::Blocked => false,
-                };
-                if !is_done {
-                    miss_ids.push(card.id.clone());
-                    miss_codes.push(card.code.clone());
-                }
+            } else if !matches!(card.column, BoardColumn::Done) {
+                miss_ids.push(card.id.clone());
+                miss_codes.push(card.code.clone());
             }
         }
 
@@ -743,7 +734,7 @@ mod tests {
         );
 
         let err = validate_ignored_files_to_copy(&[
-            "".to_owned(),
+            String::new(),
             "../secret.env".to_owned(),
             "/etc/passwd".to_owned(),
             ".git/config".to_owned(),
@@ -753,7 +744,7 @@ mod tests {
         assert_eq!(
             err,
             Err(vec![
-                "".to_owned(),
+                String::new(),
                 "../secret.env".to_owned(),
                 "/etc/passwd".to_owned(),
                 ".git/config".to_owned(),

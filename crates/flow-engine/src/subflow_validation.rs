@@ -593,11 +593,7 @@ mod tests {
         let mut found: Vec<Found> = (diagnostics.into_iter())
             .map(|d| Found {
                 code: d.code.clone(),
-                node_id: d
-                    .node_id
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
+                node_id: d.node_id.as_ref().map_or_default(ToString::to_string),
                 message: d.message.clone(),
             })
             .collect();

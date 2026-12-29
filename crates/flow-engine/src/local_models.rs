@@ -123,12 +123,8 @@ pub fn classify_openai_models_response(body: &str) -> LocalServerProbe {
     }
 }
 
-/// The agents that name a local model the server does not offer right now: every agent on a
-/// local model when the server is not configured or not reachable. A CLI agent needs a chat
-/// model; a custom program accepts any model the server lists.
-#[must_use]
-pub fn find_agents_blocked_by_local_server(
-    agents: &[AgentProfile],
+pub(crate) fn find_agent_refs_blocked_by_local_server<'a>(
+    agents: impl IntoIterator<Item = &'a AgentProfile>,
     probe: &LocalServerProbe,
 ) -> Vec<AgentId> {
     let (chat, embedding): (&[String], &[String]) = match probe {
@@ -142,7 +138,7 @@ pub fn find_agents_blocked_by_local_server(
     };
     let offered = |list: &[String], id: &str| list.iter().any(|m| m == id);
     agents
-        .iter()
+        .into_iter()
         .filter(|agent| match &agent.runtime {
             AgentRuntimeConfig::CliHarness { model, .. } => model
                 .strip_prefix(LOCAL_MODEL_PREFIX)
@@ -154,6 +150,17 @@ pub fn find_agents_blocked_by_local_server(
         })
         .map(|agent| agent.id.clone())
         .collect()
+}
+
+/// The agents that name a local model the server does not offer right now: every agent on a
+/// local model when the server is not configured or not reachable. A CLI agent needs a chat
+/// model; a custom program accepts any model the server lists.
+#[must_use]
+pub fn find_agents_blocked_by_local_server(
+    agents: &[AgentProfile],
+    probe: &LocalServerProbe,
+) -> Vec<AgentId> {
+    find_agent_refs_blocked_by_local_server(agents, probe)
 }
 
 #[cfg(test)]

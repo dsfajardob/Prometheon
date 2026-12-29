@@ -135,7 +135,7 @@ mod tests {
     fn shown(found: &[ValidationDiagnostic]) -> Result<Value, serde_json::Error> {
         let rows: Vec<Value> = (found.iter())
             .map(|d| {
-                let turn_id = d.turn_id.as_ref().map(|t| t.as_str());
+                let turn_id = d.turn_id.as_ref().map(flow_contracts::StepId::as_str);
                 let severity = serde_json::to_value(d.severity)?;
                 Ok(
                     json!({"turn_id": turn_id, "code": d.code, "severity": severity,

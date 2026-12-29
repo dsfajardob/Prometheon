@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use flow_contracts::OutputKind;
-use flow_contracts::session_runtime::InvocationKind;
+use flow_contracts::session_runtime::{GateId, InvocationKind};
 use flow_contracts::{
     AgentId, CardId, DeliveryOutcome, EventPayload, InvocationRecord, NodeId, NodeRunStatus,
-    RunEvent, SessionEvent, SessionTimelineResponse, SessionTimelineSpan, SessionTurn, StoredEvent,
-    TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark, TimelineMarkKind,
+    RunEvent, RunId, SessionEvent, SessionTimelineResponse, SessionTimelineSpan, SessionTurn,
+    StoredEvent, TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark, TimelineMarkKind,
     TimelineSpanKind, TurnId, TurnLineEntry, TurnLineResponse, TurnProgressFigure, TurnStatus,
 };
 
@@ -134,7 +134,7 @@ pub fn project_turn_line(
     agent_names: BTreeMap<NodeId, String>,
 ) -> TurnLineResponse {
     let mut reported: HashMap<&TurnId, TurnProgressFigure> = HashMap::new();
-    let mut open_gates: BTreeMap<String, Option<&TurnId>> = BTreeMap::new();
+    let mut open_gates: BTreeMap<&GateId, Option<&TurnId>> = BTreeMap::new();
     for event in events {
         match session_event(event) {
             Some(SessionEvent::TurnProgress {
@@ -153,10 +153,10 @@ pub fn project_turn_line(
             Some(SessionEvent::GateOpened {
                 gate_id, turn_id, ..
             }) => {
-                open_gates.insert(gate_id.to_string(), turn_id.as_ref());
+                open_gates.insert(gate_id, turn_id.as_ref());
             }
             Some(SessionEvent::GateResolved { gate_id, .. }) => {
-                open_gates.remove(&gate_id.to_string());
+                open_gates.remove(gate_id);
             }
             // Not on the turn line. Named one by one so a new event has to be placed.
             None
@@ -288,20 +288,28 @@ fn invocation_span_kind(record: &InvocationRecord, retried: bool) -> TimelineSpa
     }
 }
 
-/// The lanes, arrows and marks of a session, from its events and invocations alone.
-#[must_use]
-pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineResponse {
-    let mut lanes: BTreeMap<String, Vec<TimelineLaneSpan>> = BTreeMap::new();
-    let mut ended: BTreeSet<&str> = BTreeSet::new();
+type OpenGateInfo<'a> = (i64, Option<&'a TurnId>, Option<&'a CardId>, &'a str);
 
+struct OpenTimelineState<'a> {
+    gates: BTreeMap<&'a GateId, OpenGateInfo<'a>>,
+    code_runs: BTreeMap<(&'a RunId, &'a NodeId), (i64, Option<&'a str>)>,
+    finished: BTreeMap<&'a str, i64>,
+    started: Vec<(&'a StoredEvent, &'a SessionEvent)>,
+}
+
+fn collect_invocation_spans<'a>(
+    src: &'a TimelineSources<'a>,
+    lanes: &mut BTreeMap<String, Vec<TimelineLaneSpan>>,
+) -> BTreeSet<&'a str> {
+    let mut ended: BTreeSet<&'a str> = BTreeSet::new();
     let mut records: Vec<&InvocationRecord> = src.invocations.iter().collect();
     records.sort_by(|a, b| (a.started_at_utc_ms, &a.id).cmp(&(b.started_at_utc_ms, &b.id)));
-    let mut failed_before: BTreeSet<(String, String, Option<String>, u32)> = BTreeSet::new();
+    let mut failed_before: BTreeSet<(&RunId, &NodeId, Option<&CardId>, u32)> = BTreeSet::new();
     for record in records {
         let key = (
-            record.run_id.to_string(),
-            record.node_id.to_string(),
-            record.card_id.as_ref().map(ToString::to_string),
+            &record.run_id,
+            &record.node_id,
+            record.card_id.as_ref(),
             record.iteration,
         );
         let kind = invocation_span_kind(record, failed_before.contains(&key));
@@ -324,14 +332,21 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
             invocation_id: Some(record.id.clone()),
         });
     }
+    ended
+}
 
-    let mut arrows: Vec<TimelineArrow> = Vec::new();
-    let mut marks: Vec<TimelineMark> = Vec::new();
-    let mut gates: BTreeMap<String, (i64, Option<TurnId>, Option<CardId>, String)> =
-        BTreeMap::new();
-    let mut code_runs: BTreeMap<(String, NodeId), (i64, Option<String>)> = BTreeMap::new();
-    let mut finished: BTreeMap<&str, i64> = BTreeMap::new();
-    let mut started: Vec<(&StoredEvent, &SessionEvent)> = Vec::new();
+fn fold_timeline_events<'a>(
+    src: &'a TimelineSources<'a>,
+    lanes: &mut BTreeMap<String, Vec<TimelineLaneSpan>>,
+    arrows: &mut Vec<TimelineArrow>,
+    marks: &mut Vec<TimelineMark>,
+) -> OpenTimelineState<'a> {
+    let mut state = OpenTimelineState {
+        gates: BTreeMap::new(),
+        code_runs: BTreeMap::new(),
+        finished: BTreeMap::new(),
+        started: Vec::new(),
+    };
     for event in src.events {
         let at = event.ts_utc_ms;
         match &event.payload {
@@ -342,10 +357,10 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 invocation_id,
                 ..
             }) if src.code_nodes.contains(node_id) => {
-                let key = (run_id.to_string(), node_id.clone());
+                let key = (run_id, node_id);
                 if *status == NodeRunStatus::Running {
-                    code_runs.insert(key, (at, invocation_id.clone()));
-                } else if let Some((start, invocation)) = code_runs.remove(&key) {
+                    state.code_runs.insert(key, (at, invocation_id.as_deref()));
+                } else if let Some((start, invocation)) = state.code_runs.remove(&key) {
                     lanes
                         .entry(src.lane_of(node_id, None))
                         .or_default()
@@ -358,15 +373,15 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                             turn_id: event.turn_id.clone(),
                             card_id: event.card_id.clone(),
                             card_code: None,
-                            invocation_id: invocation,
+                            invocation_id: invocation.map(str::to_owned),
                         });
                 }
             }
             EventPayload::Run(_) => {}
             EventPayload::Session(session) => match session {
-                SessionEvent::InvocationStarted { .. } => started.push((event, session)),
+                SessionEvent::InvocationStarted { .. } => state.started.push((event, session)),
                 SessionEvent::InvocationFinished { invocation_id, .. } => {
-                    finished.insert(invocation_id.as_str(), at);
+                    state.finished.insert(invocation_id.as_str(), at);
                 }
                 SessionEvent::ConsultAsked {
                     thread_id,
@@ -398,11 +413,12 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                     prompt,
                     ..
                 } => {
-                    let value = (at, turn_id.clone(), card_id.clone(), prompt.clone());
-                    gates.insert(gate_id.to_string(), value);
+                    state
+                        .gates
+                        .insert(gate_id, (at, turn_id.as_ref(), card_id.as_ref(), prompt));
                 }
                 SessionEvent::GateResolved { gate_id, .. } => {
-                    if let Some(gate) = gates.remove(&gate_id.to_string()) {
+                    if let Some(gate) = state.gates.remove(gate_id) {
                         lanes
                             .entry(PERSON_LANE.to_owned())
                             .or_default()
@@ -530,9 +546,17 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
             },
         }
     }
+    state
+}
 
+fn close_open_spans(
+    src: &TimelineSources<'_>,
+    open: OpenTimelineState<'_>,
+    ended: &BTreeSet<&str>,
+    lanes: &mut BTreeMap<String, Vec<TimelineLaneSpan>>,
+) {
     // Invocations that have no record yet: still running, or ended moments ago.
-    for (event, session) in started {
+    for (event, session) in open.started {
         let SessionEvent::InvocationStarted {
             invocation_id,
             kind,
@@ -548,7 +572,7 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
         if ended.contains(invocation_id.as_str()) {
             continue;
         }
-        let end = finished.get(invocation_id.as_str()).copied();
+        let end = open.finished.get(invocation_id.as_str()).copied();
         let kind = match kind {
             InvocationKind::Consult => TimelineSpanKind::QuestionAnswer,
             InvocationKind::Work => TimelineSpanKind::Work,
@@ -568,15 +592,15 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 invocation_id: Some(invocation_id.clone()),
             });
     }
-    for gate in gates.into_values() {
+    for gate in open.gates.into_values() {
         lanes
             .entry(PERSON_LANE.to_owned())
             .or_default()
             .push(gate_span(gate, src.now_utc_ms, true));
     }
-    for ((_, node), (start, invocation)) in code_runs {
+    for ((_, node), (start, invocation)) in open.code_runs {
         lanes
-            .entry(src.lane_of(&node, None))
+            .entry(src.lane_of(node, None))
             .or_default()
             .push(TimelineLaneSpan {
                 kind: TimelineSpanKind::CodeNode,
@@ -587,9 +611,21 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 turn_id: None,
                 card_id: None,
                 card_code: None,
-                invocation_id: invocation,
+                invocation_id: invocation.map(str::to_owned),
             });
     }
+}
+
+/// The lanes, arrows and marks of a session, from its events and invocations alone.
+#[must_use]
+pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineResponse {
+    let mut lanes: BTreeMap<String, Vec<TimelineLaneSpan>> = BTreeMap::new();
+    let ended = collect_invocation_spans(src, &mut lanes);
+    let mut arrows: Vec<TimelineArrow> = Vec::new();
+    let mut marks: Vec<TimelineMark> = Vec::new();
+    let open = fold_timeline_events(src, &mut lanes, &mut arrows, &mut marks);
+    close_open_spans(src, open, &ended, &mut lanes);
+
     for span in src.stored_spans {
         lanes
             .entry(span.agent_name.clone())
@@ -619,18 +655,18 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
 }
 
 fn gate_span(
-    (start, turn_id, card_id, prompt): (i64, Option<TurnId>, Option<CardId>, String),
+    (start, turn_id, card_id, prompt): OpenGateInfo<'_>,
     end: i64,
     open: bool,
 ) -> TimelineLaneSpan {
     TimelineLaneSpan {
         kind: TimelineSpanKind::GateWait,
-        label: prompt,
+        label: prompt.to_owned(),
         start_utc_ms: start,
         end_utc_ms: end,
         open,
-        turn_id,
-        card_id,
+        turn_id: turn_id.cloned(),
+        card_id: card_id.cloned(),
         card_code: None,
         invocation_id: None,
     }

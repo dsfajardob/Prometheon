@@ -77,8 +77,7 @@ pub fn default_polling_tools() -> Vec<String> {
     serde_json::to_value(AgentToolName::StateGet)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
-        .map(|name| vec![format!("*__{name}"), name])
-        .unwrap_or_default()
+        .map_or_else(Vec::new, |name| vec![format!("*__{name}"), name])
 }
 
 fn matches_pattern(pattern: &str, name: &str) -> bool {

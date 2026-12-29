@@ -121,12 +121,14 @@ pub fn check_move_for(
                 ),
                 CardMoveReason::Checking => (from == InProgress, ToTest, Mover::Run),
                 CardMoveReason::FindingsReturned => (from == ToTest, InProgress, Mover::Run),
-                CardMoveReason::PassedChecks => (in_loop, HumanReview, Mover::Run),
-                CardMoveReason::ChecksNotPassed => (in_loop, HumanReview, Mover::Run),
+                CardMoveReason::PassedChecks | CardMoveReason::ChecksNotPassed => {
+                    (in_loop, HumanReview, Mover::Run)
+                }
                 CardMoveReason::NextRound => (in_loop, Backlog, Mover::Run),
-                CardMoveReason::Failed => (not_done_or_blocked, Blocked, Mover::Run),
+                CardMoveReason::Failed | CardMoveReason::PrerequisiteBlocked => {
+                    (not_done_or_blocked, Blocked, Mover::Run)
+                }
                 CardMoveReason::SentBack => (from == HumanReview, InProgress, Mover::Run),
-                CardMoveReason::PrerequisiteBlocked => (not_done_or_blocked, Blocked, Mover::Run),
             }
         }
     };

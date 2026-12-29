@@ -158,7 +158,13 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
             | ContractError::Database(_)
             | ContractError::Cancelled
             | ContractError::Other(_),
-        ) => (
+        )
+        | DaemonError::Database(_)
+        | DaemonError::Io(_)
+        | DaemonError::Serialization(_)
+        | DaemonError::MigrationFailed { .. }
+        | DaemonError::Internal(_)
+        | DaemonError::NonLoopbackBind(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             api_error("INTERNAL_ERROR", err.to_string()),
         ),
@@ -192,15 +198,6 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
         DaemonError::NewerStore(message) => (
             StatusCode::CONFLICT,
             api_error("STORE_NEWER_THAN_APP", message.clone()),
-        ),
-        DaemonError::Database(_)
-        | DaemonError::Io(_)
-        | DaemonError::Serialization(_)
-        | DaemonError::MigrationFailed { .. }
-        | DaemonError::Internal(_)
-        | DaemonError::NonLoopbackBind(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            api_error("INTERNAL_ERROR", err.to_string()),
         ),
     }
 }

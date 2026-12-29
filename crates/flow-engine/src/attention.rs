@@ -496,16 +496,16 @@ fn card_row(s: &Session, c: &SessionCard, taken: &BTreeSet<&CardId>) -> Option<A
 /// Rule 6: the pending questions, one row per card they wait on, else one per turn, waiting
 /// since the earliest of them, whose text is the row's reason.
 fn question_rows(pending: &[(&UserQuestion, &Session)]) -> Vec<AttentionItem> {
-    let mut groups: BTreeMap<String, (usize, &UserQuestion, &Session)> = BTreeMap::new();
+    let mut groups: BTreeMap<&str, (usize, &UserQuestion, &Session)> = BTreeMap::new();
     for &(q, s) in pending {
         let on = find_card(s, q.card_id.as_ref()).map_or(q.turn_id.as_str(), |c| c.id.as_str());
-        let group = groups.entry(on.to_owned()).or_insert((0, q, s));
+        let group = groups.entry(on).or_insert((0, q, s));
         group.0 += 1;
         if (q.asked_at_utc_ms, &q.id) < (group.1.asked_at_utc_ms, &group.1.id) {
             group.1 = q;
         }
     }
-    let item = |(on, (n, first, s)): (String, (usize, &UserQuestion, &Session))| {
+    let item = |(on, (n, first, s)): (&str, (usize, &UserQuestion, &Session))| {
         let card = find_card(s, first.card_id.as_ref());
         let who = match (card, s.turns.iter().find(|t| t.id == first.turn_id)) {
             (Some(card), _) => card_label(card),
@@ -585,7 +585,7 @@ fn hold_row(fact: &LimitHoldFact) -> AttentionItem {
         LimitHoldReason::LoginGone => "is logged out",
     };
     let project = Some(name(&fact.project_name)).filter(|p| !p.is_empty());
-    let place = project.map(|p| format!(" in '{p}'")).unwrap_or_default();
+    let place = project.map_or_default(|p| format!(" in '{p}'"));
     let sentence = format!("{} {what}{place}", name(&fact.harness_name));
     let key =
         (fact.project_id.as_ref()).map_or(fact.hold.workspace_root.as_str(), ProjectId::as_str);
@@ -1427,7 +1427,7 @@ mod tests {
             (
                 |w| {
                     w.add_turn("trn_1", TurnStatus::WaitingForYou).spec_checks =
-                        Some(vec![check(3, "Missing\n tests")])
+                        Some(vec![check(3, "Missing\n tests")]);
                 },
                 first_turn,
                 (

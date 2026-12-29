@@ -45,7 +45,7 @@ pub const WORKSPACE_READ_BOUND: Duration = Duration::from_secs(2);
 /// How many workspaces are read at a time.
 const READS_AT_ONCE: usize = 8;
 /// How long the last whole facts of a project stand in while its reads keep failing.
-pub(crate) const KEEP_FOR: Duration = Duration::from_secs(10 * 60);
+pub(crate) const KEEP_FOR: Duration = Duration::from_mins(10);
 /// Newest delivery events checked per workspace (`session.delivery_started` / `delivery_finished`).
 const DELIVERY_EVENTS_LIMIT: u32 = 200;
 /// Newest events read per feed event kind per workspace.

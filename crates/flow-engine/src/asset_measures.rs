@@ -1294,7 +1294,7 @@ mod tests {
             for mime in MIMES {
                 if let Some(found) = read_measures(mime, head, tail, size) {
                     assert!(found.width_px != Some(0) && found.height_px != Some(0));
-                    assert!(found.duration_ms != Some(0));
+                    assert_ne!(found.duration_ms, Some(0));
                 }
             }
         };

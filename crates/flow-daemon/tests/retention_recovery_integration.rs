@@ -482,7 +482,7 @@ async fn a_purge_leaves_no_row_of_the_session_or_its_runs_and_frees_their_blobs(
             &made,
         )
         .await?;
-    let two_days = std::time::Duration::from_secs(2 * 24 * 3600);
+    let two_days = std::time::Duration::from_hours(48);
     let when = std::time::SystemTime::now() - two_days;
     std::fs::File::open(cas.blob_path(&prompt.hash)?)?.set_modified(when)?;
     let (run, inv) = ("run-purged-1", "inv-purged-1");

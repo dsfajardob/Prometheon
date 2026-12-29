@@ -303,7 +303,7 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
     let agents: Vec<&str> = report
         .incomplete_agents
         .iter()
-        .map(|a| a.as_str())
+        .map(flow_contracts::AgentId::as_str)
         .collect();
     assert_eq!(agents, ["agt_0", "agt_1", "agt_2", "agt_3", "agt_4"]);
     assert_eq!(

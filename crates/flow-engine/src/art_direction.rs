@@ -587,7 +587,7 @@ mod tests {
                                 None,
                             )
                         })
-                        .collect()
+                        .collect();
                 }),
                 &["references|too_many|At most 6 reference pictures. Remove one first."],
             ),

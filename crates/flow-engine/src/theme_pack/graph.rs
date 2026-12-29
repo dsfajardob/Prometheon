@@ -117,7 +117,7 @@ impl Walk<'_> {
                     Some(c.terminal.font_fallbacks.as_slice()).filter(|f| !f.is_empty());
                 let read = self.font(v, &here);
                 self.font_fallbacks = None;
-                read.map(|_| true)?
+                read.map(|()| true)?
             } else if let Some(spec) = c.terminal.fields.get(key) {
                 self.value(spec, v, &here)?
             } else {

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The questions agents ask the person (FTR-QUESTIONS). `GET /api/sessions/{id}/questions` and
 //! `GET /api/sessions/{id}/cards/{card_id}/questions` list a session's or a card's questions,
 //! oldest first, read-only (no lock, nothing started). `POST .../questions/answer` and

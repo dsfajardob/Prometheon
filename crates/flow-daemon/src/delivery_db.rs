@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Delivery history in the workspace store (`<workspace>/.prometheon/store.db`, migration
 //! `epc009_git_delivery.sql`): one [`DeliveryRecord`] per delivery and folder (HC8).
 

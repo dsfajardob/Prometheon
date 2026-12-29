@@ -796,7 +796,7 @@ async fn two_writers_if_match_conflict_and_unconditional_put() -> TestResult {
     assert_eq!(etag_str(&hdrs), Some("\"2\""));
     match still_a.runtime {
         AgentRuntimeConfig::CliHarness { system_prompt, .. } => {
-            assert_eq!(system_prompt, "writer A prompt")
+            assert_eq!(system_prompt, "writer A prompt");
         }
         AgentRuntimeConfig::CustomProgram { .. } => return Err("unexpected runtime".into()),
     }
@@ -1201,7 +1201,7 @@ async fn concurrent_puts_with_same_if_match_serialize_to_one_ok_and_one_conflict
     let (st_a, _, _) = res_a?;
     let (st_b, _, _) = res_b?;
     let mut statuses = vec![st_a, st_b];
-    statuses.sort_by_key(|s| s.as_u16());
+    statuses.sort_by_key(StatusCode::as_u16);
     assert_eq!(statuses, vec![StatusCode::OK, StatusCode::CONFLICT]);
 
     let (_, _, versions): (_, _, Vec<EntityVersionSummary>) = send_json(
@@ -1243,7 +1243,7 @@ async fn concurrent_puts_with_same_if_match_serialize_to_one_ok_and_one_conflict
     let (fst_a, _, _) = f_a?;
     let (fst_b, _, _) = f_b?;
     let mut flow_statuses = vec![fst_a, fst_b];
-    flow_statuses.sort_by_key(|s| s.as_u16());
+    flow_statuses.sort_by_key(StatusCode::as_u16);
     assert_eq!(flow_statuses, vec![StatusCode::OK, StatusCode::CONFLICT]);
 
     let (_, _, flow_versions): (_, _, Vec<EntityVersionSummary>) = send_json(

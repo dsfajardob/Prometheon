@@ -362,17 +362,17 @@ pub fn compute_spec_version_diff(
         .iter()
         .map(|d| (normalize_spec_doc_path(&d.path), d.content.as_str()))
         .collect();
-    let all_paths: BTreeMap<&str, ()> = map_a
+    let all_paths: std::collections::BTreeSet<&str> = map_a
         .keys()
         .chain(map_b.keys())
-        .map(|k| (k.as_str(), ()))
+        .map(String::as_str)
         .collect();
 
     let mut documents = Vec::new();
     let (mut total_added, mut total_removed) = (0u32, 0u32);
 
-    for path in all_paths.keys() {
-        let change = match (map_a.get(*path).copied(), map_b.get(*path).copied()) {
+    for path in all_paths {
+        let change = match (map_a.get(path).copied(), map_b.get(path).copied()) {
             (None, Some(b)) => Some((DiffFileStatus::Added, "", b)),
             (Some(a), None) => Some((DiffFileStatus::Deleted, a, "")),
             (Some(a), Some(b)) if a != b => Some((DiffFileStatus::Modified, a, b)),
@@ -551,7 +551,7 @@ fn match_flow_turn<'a>(
         let agent_ids: HashSet<&str> = turn
             .agents
             .iter()
-            .filter_map(|a| a.agent_id.as_ref().map(|id| id.as_str()))
+            .filter_map(|a| a.agent_id.as_ref().map(flow_contracts::AgentId::as_str))
             .collect();
         for node in &graph.nodes {
             if let Some(aid) = node_agent_id(&node.kind)

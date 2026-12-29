@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `POST /api/sessions/{id}/export` (EPC-012 FTR-EXPORT): one zip that holds a session as a
 //! portable, redacted record. It is a POST because writing the scoped Git bundle runs `git`, and
 //! a GET never starts a process; it reads the workspace store read-only and changes nothing.

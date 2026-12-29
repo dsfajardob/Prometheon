@@ -475,13 +475,12 @@ async fn a_flow_step_hands_back_the_head_of_each_folder_its_child_changed() -> T
     let details = run(&d, runs.first().ok_or("no run")?).await?;
     let site_id = folder_id(&project, "site")?;
     let heads = (details.nodes.iter())
-        .filter_map(
+        .find_map(
             |n| match n.outputs.get(&flow_contracts::PortId::from("workspace")) {
                 Some(flow_contracts::FlowValue::Workspace(snap)) => snap.folder_heads.clone(),
                 Some(_) | None => None,
             },
         )
-        .next()
         .ok_or("the step handed back no folder heads")?;
     let site_head = git(&site, &["rev-parse", &branch])?;
     assert_eq!(heads.get(&site_id), Some(&site_head), "{heads:?}");

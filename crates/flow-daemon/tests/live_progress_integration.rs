@@ -82,9 +82,7 @@ impl CliHarnessBackend for FakeBackend {
         }
     }
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-        serde_json::from_str(line)
-            .map(|e| vec![e])
-            .unwrap_or_default()
+        serde_json::from_str(line).map_or_default(|e| vec![e])
     }
 }
 
@@ -711,7 +709,7 @@ async fn task_progress_over_mcp_updates_the_picture_and_never_sets_a_daemon_stat
     let action = picture.last_action.unwrap_or_default();
     assert!(action.starts_with("drafted y") && action.chars().count() == LIVE_LINE_MAX_CHARS);
 
-    let replies = agent.replies.lock().map(|r| r.clone()).unwrap_or_default();
+    let replies = agent.replies.lock().map_or_default(|r| r.clone());
     let [listed, stuck, accepted, _asked, _turns] = replies.as_slice() else {
         return Err(format!("replies: {replies:?}").into());
     };
@@ -883,7 +881,10 @@ async fn a_run_that_panics_leaves_no_entry_in_the_running_list() -> TestResult {
     assert_eq!(named, ["inv_panic"]);
     go.notify_one();
     let ended = run.await;
-    assert!(ended.as_ref().is_err_and(|e| e.is_panic()), "{ended:?}");
+    assert!(
+        ended.as_ref().is_err_and(tokio::task::JoinError::is_panic),
+        "{ended:?}"
+    );
     assert_eq!(events.running_invocations(&session), []);
     Ok(())
 }

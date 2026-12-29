@@ -7,7 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -339,7 +339,7 @@ pub struct TriggerService {
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::lock::lock_mutex(m)
 }
 
 impl TriggerService {
@@ -1141,7 +1141,7 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
             if n % PURGE_EVERY_TICKS == 0 {
                 let now = state.triggers.now_utc_ms();
                 Box::pin(crate::retention::purge_expired(&state, now)).await;
-                let real_now = flow_contracts::now_utc_ms();
+                let real_now = now_utc_ms();
                 Box::pin(crate::retention_gc::sweep_known_workspaces(
                     &state, real_now,
                 ))
@@ -1266,7 +1266,7 @@ mod tests {
             language_refusal: None,
             theme_refusal: None,
         };
-        let detail = super::failure_detail(&err);
+        let detail = failure_detail(&err);
         assert!(
             detail.contains("folder_bindings.0.target_branch"),
             "{detail}"
@@ -1279,10 +1279,7 @@ mod tests {
             fields: Vec::new(),
             ..err
         };
-        assert_eq!(
-            super::failure_detail(&bare),
-            "Session folder validation failed"
-        );
+        assert_eq!(failure_detail(&bare), "Session folder validation failed");
     }
 
     #[tokio::test]

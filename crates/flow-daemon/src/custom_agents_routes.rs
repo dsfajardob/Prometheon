@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! HTTP routes for local Python custom-program agents (`CustomProgram`).
 
 use std::{
@@ -104,25 +97,40 @@ pub(crate) async fn verify_approved_custom(
     Ok((source_path.clone(), model_hint.clone(), decl))
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct CustomProfileSpec<'a> {
+    pub id: AgentId,
+    pub project_id: Option<ProjectId>,
+    pub source_path: PathBuf,
+    pub code: &'a str,
+    pub approved_hash: Option<String>,
+    pub enabled: bool,
+    pub library_item_id: Option<LibraryItemId>,
+    pub entry_rel_path: Option<String>,
+    pub ts: i64,
+}
+
 pub(crate) fn build_custom_profile(
-    id: AgentId,
-    project_id: Option<ProjectId>,
-    source_path: PathBuf,
-    code: &str,
-    approved_hash: Option<String>,
-    enabled: bool,
-    library_item_id: Option<LibraryItemId>,
-    entry_rel_path: Option<String>,
-    ts: i64,
+    spec: CustomProfileSpec<'_>,
 ) -> Result<AgentProfile, Spec002ApiError> {
+    let CustomProfileSpec {
+        id,
+        project_id,
+        source_path,
+        code,
+        approved_hash,
+        enabled,
+        library_item_id,
+        entry_rel_path,
+        ts,
+    } = spec;
     let d = parse_python_agent_declaration(code)
         .map_err(|m| bad("source_path", "invalid_agent_declaration", m))?;
     let timeout = NonZeroU32::new(d.timeout_secs.unwrap_or(300).max(1)).unwrap_or(NonZeroU32::MIN);
     let envs = (!d.env_names.is_empty()).then_some(d.env_names);
+    let config_file_path = project_id.is_none().then(|| format!("agents/{id}.json"));
     let profile = AgentProfile {
-        id: id.clone(),
-        project_id: project_id.clone(),
+        id,
+        project_id,
         name: d.name,
         role: d.role,
         avatar_cas_hash: None,
@@ -151,7 +159,7 @@ pub(crate) fn build_custom_profile(
             stop_on_repeat: true,
             backing_kind: Some(AgentBackingKind::ConfigFile),
             harness_class: Some("CustomProgram".into()),
-            config_file_path: project_id.is_none().then(|| format!("agents/{id}.json")),
+            config_file_path,
             env_names: envs,
             ..AgentUiMetadata::default()
         }),
@@ -253,17 +261,17 @@ async fn import_custom_agent(
         ),
         None => None,
     };
-    let profile = build_custom_profile(
-        AgentId::generate(),
-        req.project_id,
-        path,
-        &code,
-        Some(hash),
-        true,
-        req.library_item_id,
-        None,
-        now_utc_ms(),
-    )?;
+    let profile = build_custom_profile(CustomProfileSpec {
+        id: AgentId::generate(),
+        project_id: req.project_id,
+        source_path: path,
+        code: &code,
+        approved_hash: Some(hash),
+        enabled: true,
+        library_item_id: req.library_item_id,
+        entry_rel_path: None,
+        ts: now_utc_ms(),
+    })?;
     Ok((
         StatusCode::CREATED,
         Json(save_custom_agent(&st, entry.as_ref(), &profile, false).await?),
@@ -349,17 +357,17 @@ async fn enable_custom_agent(
                 )],
             ));
         }
-        let r = build_custom_profile(
-            existing.id.clone(),
-            existing.project_id.clone(),
+        let r = build_custom_profile(CustomProfileSpec {
+            id: existing.id.clone(),
+            project_id: existing.project_id.clone(),
             source_path,
-            &code,
-            Some(cur),
-            true,
+            code: &code,
+            approved_hash: Some(cur),
+            enabled: true,
             library_item_id,
             entry_rel_path,
-            existing.created_at_utc_ms,
-        )?;
+            ts: existing.created_at_utc_ms,
+        })?;
         (
             existing.name,
             existing.role,

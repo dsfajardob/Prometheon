@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET /api/artifacts` (filtered listing) and `GET /api/artifacts/{id}/content` (sandboxed
 //! download). Both read every known workspace store read-only and change nothing.
 

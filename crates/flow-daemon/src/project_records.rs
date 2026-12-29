@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A removed project's records, deleted only when the person asks for it in Recently Deleted
 //! (`PurgeRequest::delete_records`, FIX-018-RECORDS). The 7-day purge never comes here.
 //!

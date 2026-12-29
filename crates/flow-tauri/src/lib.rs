@@ -1,9 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 //! Thin Tauri v2 desktop shell for Prometheon (Phase C2).
 //!
@@ -297,39 +292,49 @@ pub fn resolve_download_destination(
     candidate
 }
 
-/// Determines the initial WebView URL for the main window:
-/// - When `has_static_dir` is `true`, loads the built SPA directly from the embedded
-///   daemon's ephemeral HTTP origin (`WebviewUrl::External`).
-/// - When `has_static_dir` is `false`, loads `index.html` via Tauri (`devUrl` in dev mode
-///   or the bundled `web-shell/index.html` fallback), with the daemon origin injected via
-///   initialization script.
-pub fn resolve_initial_webview_url(
-    origin: &str,
-    has_static_dir: bool,
-) -> Result<WebviewUrl, String> {
-    resolve_initial_webview_url_with_safe_theme(origin, has_static_dir, false)
+/// Where the main WebView loads its HTML shell from on launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialWebviewSource {
+    /// Load the built SPA directly from the embedded daemon's ephemeral HTTP origin.
+    StaticDaemon,
+    /// Load `index.html` via Tauri (`devUrl` in dev mode or the bundled fallback).
+    BundledApp,
 }
 
-/// Same as [`resolve_initial_webview_url`], appending `?theme=safe` when `safe_theme` is `true`
-/// so the window starts on the built-in theme with no pack stylesheet or raw CSS.
-pub fn resolve_initial_webview_url_with_safe_theme(
+/// Theme launch mode selected for the main WebView window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeLaunchMode {
+    /// Use the user's saved theme configuration.
+    Default,
+    /// Start on the built-in safe theme (`?theme=safe`) with no pack stylesheet or raw CSS.
+    Safe,
+}
+
+/// Determines the initial WebView URL for the main window from the chosen [`InitialWebviewSource`]
+/// and [`ThemeLaunchMode`].
+pub fn resolve_initial_webview_url(
     origin: &str,
-    has_static_dir: bool,
-    safe_theme: bool,
+    source: InitialWebviewSource,
+    theme: ThemeLaunchMode,
 ) -> Result<WebviewUrl, String> {
-    if has_static_dir {
-        let mut parsed = Url::parse(origin)
-            .map_err(|err| format!("invalid embedded daemon origin '{origin}': {err}"))?;
-        if safe_theme {
-            parsed.set_query(Some(SAFE_THEME_QUERY));
+    let safe_theme = matches!(theme, ThemeLaunchMode::Safe);
+    match source {
+        InitialWebviewSource::StaticDaemon => {
+            let mut parsed = Url::parse(origin)
+                .map_err(|err| format!("invalid embedded daemon origin '{origin}': {err}"))?;
+            if safe_theme {
+                parsed.set_query(Some(SAFE_THEME_QUERY));
+            }
+            Ok(WebviewUrl::External(parsed))
         }
-        Ok(WebviewUrl::External(parsed))
-    } else if safe_theme {
-        Ok(WebviewUrl::App(PathBuf::from(format!(
-            "index.html?{SAFE_THEME_QUERY}"
-        ))))
-    } else {
-        Ok(WebviewUrl::App(PathBuf::from("index.html")))
+        InitialWebviewSource::BundledApp => {
+            let path = if safe_theme {
+                PathBuf::from(format!("index.html?{SAFE_THEME_QUERY}"))
+            } else {
+                PathBuf::from("index.html")
+            };
+            Ok(WebviewUrl::App(path))
+        }
     }
 }
 
@@ -532,7 +537,12 @@ fn shutdown_managed_daemon<R: Runtime>(app_handle: &AppHandle<R>) {
 
     let daemon = match state.0.lock() {
         Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
+        Err(poisoned) => {
+            tracing::error!(
+                "managed daemon mutex poisoned during shutdown; recovering handle to clean up"
+            );
+            poisoned.into_inner().take()
+        }
     };
 
     if let Some(running) = daemon {
@@ -646,11 +656,17 @@ pub fn run() {
         };
         let origin = daemon.origin();
 
-        let initial_url = match resolve_initial_webview_url_with_safe_theme(
-            &origin,
-            has_static_dir,
-            safe_theme,
-        ) {
+        let webview_source = if has_static_dir {
+            InitialWebviewSource::StaticDaemon
+        } else {
+            InitialWebviewSource::BundledApp
+        };
+        let theme_mode = if safe_theme {
+            ThemeLaunchMode::Safe
+        } else {
+            ThemeLaunchMode::Default
+        };
+        let initial_url = match resolve_initial_webview_url(&origin, webview_source, theme_mode) {
             Ok(url) => url,
             Err(err) => {
                 tracing::error!(error = %err, "failed to resolve initial WebView URL; shutting down embedded flow-daemon");
@@ -666,7 +682,6 @@ pub fn run() {
             .resizable(true)
             .initialization_script(&init_script)
             .on_download(|webview, event| {
-                #[allow(clippy::wildcard_enum_match_arm)]
                 match event {
                     DownloadEvent::Requested { url, destination } => {
                         if !is_allowed_download_url(&url) {
@@ -752,11 +767,11 @@ mod tests {
     use tauri::WebviewUrl;
 
     use super::{
-        DAEMON_ORIGIN_GLOBAL, LockRefusalMessage, build_daemon_config, build_origin_init_script,
-        has_safe_theme_flag, is_allowed_download_url, lock_refusal_message,
-        render_lock_refusal_html, resolve_data_dir, resolve_download_destination,
-        resolve_initial_webview_url, resolve_initial_webview_url_with_safe_theme,
-        resolve_static_dir, startup_failure_message, static_dir_candidates,
+        DAEMON_ORIGIN_GLOBAL, InitialWebviewSource, LockRefusalMessage, ThemeLaunchMode,
+        build_daemon_config, build_origin_init_script, has_safe_theme_flag,
+        is_allowed_download_url, lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
+        resolve_download_destination, resolve_initial_webview_url, resolve_static_dir,
+        startup_failure_message, static_dir_candidates,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -900,13 +915,21 @@ mod tests {
         let discovered = static_dir_candidates(None, None, Some(sandbox.path()));
         assert_eq!(resolve_static_dir(&discovered), Some(valid_dir));
 
-        let external = resolve_initial_webview_url("http://127.0.0.1:41234", true)?;
+        let external = resolve_initial_webview_url(
+            "http://127.0.0.1:41234",
+            InitialWebviewSource::StaticDaemon,
+            ThemeLaunchMode::Default,
+        )?;
         let WebviewUrl::External(url) = external else {
             return Err("expected WebviewUrl::External when static_dir is present".into());
         };
         assert_eq!(url.as_str(), "http://127.0.0.1:41234/");
 
-        let app_url = resolve_initial_webview_url("http://127.0.0.1:41234", false)?;
+        let app_url = resolve_initial_webview_url(
+            "http://127.0.0.1:41234",
+            InitialWebviewSource::BundledApp,
+            ThemeLaunchMode::Default,
+        )?;
         let WebviewUrl::App(path) = app_url else {
             return Err("expected WebviewUrl::App when static_dir is absent".into());
         };
@@ -924,7 +947,7 @@ mod tests {
         // the developer's.
         let git_home = IsolatedTestDir::new("ephemeral-daemon-git")?;
         let gitconfig = git_home.path().join(".gitconfig");
-        std::fs::write(
+        fs::write(
             &gitconfig,
             "[user]\n\tname = Test Shell\n\temail = shell@example.invalid\n",
         )?;
@@ -960,7 +983,11 @@ mod tests {
             format!(r#"window.{DAEMON_ORIGIN_GLOBAL} = "{origin}";"#)
         );
 
-        let external = resolve_initial_webview_url(&origin, true)?;
+        let external = resolve_initial_webview_url(
+            &origin,
+            InitialWebviewSource::StaticDaemon,
+            ThemeLaunchMode::Default,
+        )?;
         let WebviewUrl::External(url) = external else {
             return Err("expected WebviewUrl::External for live daemon origin".into());
         };
@@ -1176,15 +1203,21 @@ mod tests {
         assert!(!has_safe_theme_flag(["--safe-theme"]));
         assert!(!has_safe_theme_flag(["prometheon", "--safe-theme=1"]));
 
-        let external =
-            resolve_initial_webview_url_with_safe_theme("http://127.0.0.1:41234", true, true)?;
+        let external = resolve_initial_webview_url(
+            "http://127.0.0.1:41234",
+            InitialWebviewSource::StaticDaemon,
+            ThemeLaunchMode::Safe,
+        )?;
         let WebviewUrl::External(url) = external else {
             return Err("expected WebviewUrl::External for safe theme with static_dir".into());
         };
         assert_eq!(url.as_str(), "http://127.0.0.1:41234/?theme=safe");
 
-        let app_url =
-            resolve_initial_webview_url_with_safe_theme("http://127.0.0.1:41234", false, true)?;
+        let app_url = resolve_initial_webview_url(
+            "http://127.0.0.1:41234",
+            InitialWebviewSource::BundledApp,
+            ThemeLaunchMode::Safe,
+        )?;
         let WebviewUrl::App(path) = app_url else {
             return Err("expected WebviewUrl::App for safe theme without static_dir".into());
         };

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! HTTP/WS routes for Builder chats, drafts, save previews, and atomic definition saves.
 
 use std::{collections::*, path::PathBuf, sync::Arc};
@@ -55,6 +48,10 @@ struct CreateReq {
 struct UpdateReq {
     title: Option<String>,
     archived: Option<bool>,
+    #[expect(
+        clippy::option_option,
+        reason = "tri-state JSON PATCH: omitted vs null vs value"
+    )]
     #[serde(default, deserialize_with = "dbl")]
     orchestrator_agent_id: Option<Option<AgentId>>,
     project_id: Option<ProjectId>,
@@ -64,9 +61,17 @@ struct MsgReq {
     content: String,
     project_id: Option<ProjectId>,
     /// An agent for this message; `null` clears the chat's picked agent (the default CLI runs).
+    #[expect(
+        clippy::option_option,
+        reason = "tri-state JSON PATCH: omitted vs null vs value"
+    )]
     #[serde(default, deserialize_with = "dbl")]
     orchestrator_agent_id: Option<Option<AgentId>>,
 }
+#[expect(
+    clippy::option_option,
+    reason = "tri-state JSON PATCH deserializer: omitted vs null vs value"
+)]
 fn dbl<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     de: D,
 ) -> Result<Option<Option<T>>, D::Error> {
@@ -216,23 +221,21 @@ async fn create_chat(
     if req.title.trim().is_empty() {
         return Err(err422("title", "required", "Chat title is required"));
     }
-    let entry = match req.project_id.or_else(|| opt_pid(q.project_id.as_deref())) {
-        Some(id) => st
-            .db
+    let entry = if let Some(id) = req.project_id.or_else(|| opt_pid(q.project_id.as_deref())) {
+        st.db
             .get_workspace(&id)
             .await?
-            .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{id}' not found")))?,
-        None => {
-            let mut ws = st.db.list_workspaces().await?;
-            if ws.len() == 1 {
-                ws.remove(0)
-            } else {
-                return Err(err422(
-                    "project_id",
-                    "required",
-                    "Builder chat requires a project workspace",
-                ));
-            }
+            .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{id}' not found")))?
+    } else {
+        let mut ws = st.db.list_workspaces().await?;
+        if ws.len() == 1 {
+            ws.remove(0)
+        } else {
+            return Err(err422(
+                "project_id",
+                "required",
+                "Builder chat requires a project workspace",
+            ));
         }
     };
     let s = open_project_store_for_write(&st, &entry.root_path).await?;
@@ -324,7 +327,7 @@ async fn ws_chat(
                 inc = wrx.next() => if matches!(inc, None | Some(Ok(Message::Close(_)) | Err(_))) { break; },
                 msg = rx.recv() => match msg {
                     Ok(f) => if tx.send(Message::Text(f.into())).await.is_err() { break; },
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -414,17 +417,14 @@ async fn send_message(
         .set_chat_conversation_id(&chat.id, conv.as_deref(), Some(&cli.harness_id))
         .await?;
     let latest = s.db().get_draft(&draft.id).await?;
-    let changed = latest
-        .as_ref()
-        .map(|d| {
-            d.steps
-                .get(old_n..)
-                .unwrap_or(&[])
-                .iter()
-                .map(|x| x.label.clone())
-                .collect()
-        })
-        .unwrap_or_default();
+    let changed = latest.as_ref().map_or_default(|d| {
+        d.steps
+            .get(old_n..)
+            .unwrap_or(&[])
+            .iter()
+            .map(|x| x.label.clone())
+            .collect()
+    });
     let am_p = AppendBuilderMessageParams {
         chat_id: chat.id.clone(),
         role: BuilderMessageRole::Assistant,
@@ -604,8 +604,7 @@ async fn with_ctx<R, F: FnOnce(&BuilderPreviewContext<'_>) -> R>(
     for p in list_agents_for_scope(st, Some(&entry.id)).await? {
         let ip = p.project_id.is_some();
         let rev = agent_history_dir_for(&st.data_dir, ip.then_some(entry), &p.id)
-            .map(|d| current_revision(&d))
-            .unwrap_or(0);
+            .map_or(0, |d| current_revision(&d));
         let cfg =
             export_agent_config_file(&p, reg).or_else(|| export_custom_program_config_file(&p));
         let sc = if ip { "project" } else { "global" }.to_owned();
@@ -622,14 +621,12 @@ async fn with_ctx<R, F: FnOnce(&BuilderPreviewContext<'_>) -> R>(
     }
     for s in st.db.list_flows().await? {
         if let Some(g) = st.db.get_flow(&s.id).await? {
-            let rev = flow_history_dir(&st.data_dir, &s.id)
-                .map(|d| current_revision(&d))
-                .unwrap_or(0);
+            let rev = flow_history_dir(&st.data_dir, &s.id).map_or(0, |d| current_revision(&d));
             let cfg = TurnRoundFlowEngine.extract_config_file(&g, false).ok();
             f_m.insert(
                 s.id.clone(),
                 ExistingTargetMeta {
-                    name: g.name.clone(),
+                    name: g.name,
                     revision: rev,
                     scope: "global".into(),
                     config: cfg,
@@ -661,10 +658,7 @@ async fn with_ctx<R, F: FnOnce(&BuilderPreviewContext<'_>) -> R>(
         disabled_nodes: &dis,
     };
     let declared_switches = crate::plugin_context::installed_plugin_switches(&st.data_dir);
-    let declared_refs: Vec<(
-        &flow_contracts::PluginId,
-        &[flow_contracts::PluginAgentSwitchDef],
-    )> = declared_switches
+    let declared_refs: Vec<(&PluginId, &[PluginAgentSwitchDef])> = declared_switches
         .iter()
         .map(|(id, defs)| (id, defs.as_slice()))
         .collect();
@@ -804,7 +798,7 @@ async fn save_draft(
             &config,
             stored.as_deref(),
             &format!("agent '{}'", p.id),
-            flow_contracts::AGENT_FILE_SCHEMA_VERSION,
+            AGENT_FILE_SCHEMA_VERSION,
         )?;
         let hash = content_hash(&body);
         agents.push(SavedAgentWrite {
@@ -838,7 +832,7 @@ async fn save_draft(
         });
     }
     let cfgs: Vec<FlowConfigFile> = flows.iter().map(|x| x.config.clone()).collect();
-    crate::flow_configs::refuse_broken_flow_trees(&st.db, &st.data_dir, &cfgs, Vec::new()).await?;
+    refuse_broken_flow_trees(&st.db, &st.data_dir, &cfgs, Vec::new()).await?;
     let mut written = Vec::new();
     for (path, body) in agents
         .iter()

@@ -100,9 +100,8 @@ pub fn test_git_config() -> Option<PathBuf> {
 )]
 pub fn accepted(config: DaemonConfig) -> DaemonConfig {
     let shipped = include_str!("../../../../definitions/disclaimer.json");
-    let version = flow_engine::parse_disclaimer_definition(shipped)
-        .map(|file| file.text_version.get())
-        .unwrap_or(1);
+    let version =
+        flow_engine::parse_disclaimer_definition(shipped).map_or(1, |file| file.text_version.get());
     let path = config.data_dir.join("settings.json");
     let mut settings = std::fs::read_to_string(&path)
         .ok()
@@ -143,7 +142,7 @@ pub async fn set_card_column(
         let card = session.cards.iter_mut().find(|c| &c.id == card_id);
         card.ok_or("no card")?.column = column;
         match db.update_session(&session, read).await {
-            Err(flow_daemon::DaemonError::Conflict { .. }) => {}
+            Err(DaemonError::Conflict { .. }) => {}
             written => return written.map(drop).map_err(Into::into),
         }
     }

@@ -50,7 +50,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const WAIT: Duration = Duration::from_secs(90);
-const HELPER: &str = r#"#!/usr/bin/env node
+const HELPER: &str = r"#!/usr/bin/env node
 const [command, args = '{}'] = process.argv.slice(2);
 const params = { name: command.replaceAll('-', '_'), arguments: JSON.parse(args) };
 const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
@@ -60,7 +60,7 @@ const headers = { authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET}`, 
   const reply = await res.json();
   console.log(JSON.stringify(res.status !== 200 ? reply.code : reply.error ?? reply.result.structuredContent));
 })();
-"#;
+";
 
 struct FakeCodex(PathBuf);
 
@@ -658,12 +658,12 @@ async fn readonly_diff_pair_report_manifest_used_by_tree_and_range_content() -> 
 
         let store = d.state().workspaces.open(&ws).await?;
         let put = |bytes: &[u8], name: &str, kind: AssetKind, mime: &str| {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             let (bytes, name, mime) = (bytes.to_vec(), name.to_owned(), mime.to_owned());
             async move { store.asset_store().put_bytes(&bytes, &name, kind, &mime, &NodeId::new("w")).await }
         };
         let keep_one = |s: &SessionId, card: Option<&CardId>, turn: Option<&str>, path: &str, h: flow_contracts::AssetHandle| {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             let run = CollectedNodeRun {
                 session_id: Some(s.clone()), turn_id: turn.map(TurnId::new), card_id: card.cloned(),
                 run_id: RunId::new("run_1"), node_id: NodeId::new("w"), iteration: 1,
@@ -1181,9 +1181,9 @@ async fn vision_source_path_preview_file_and_run_media_lifecycle() -> TestResult
                 .state()
                 .run_manager
                 .start_run(flow_daemon::run_manager::RunLaunch::Graph {
-                    flow: rev_flow,
+                    flow: Box::new(rev_flow),
                     workspace_root: Some(ws.clone()),
-                    session: Some(ctx),
+                    session: Some(Box::new(ctx)),
                 })
                 .await
                 .map_err(|e| format!("start_run {label}: {e:?}"))?;

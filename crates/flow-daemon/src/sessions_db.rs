@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     num::NonZeroU32,
@@ -34,98 +27,35 @@ use crate::{
     projects_db::project_spec_status_to_str,
 };
 
-/// Pure serialization of [`SessionStatus`] to its canonical SQLite text representation.
-#[must_use]
-pub const fn session_status_to_str(status: SessionStatus) -> &'static str {
-    match status {
-        SessionStatus::Running => "Running",
-        SessionStatus::NeedsYou => "NeedsYou",
-        SessionStatus::Paused => "Paused",
-        SessionStatus::BetweenRounds => "BetweenRounds",
-        SessionStatus::Completed => "Completed",
-        SessionStatus::Failed => "Failed",
-        SessionStatus::Stopped => "Stopped",
-        SessionStatus::StoppedAtLimit => "StoppedAtLimit",
-        SessionStatus::Pausing => "Pausing",
-        SessionStatus::Cancelled => "Cancelled",
-        SessionStatus::BlockedNeedsYou => "BlockedNeedsYou",
-    }
-}
+crate::db::sql_enum_codec!(pub SessionStatus : session_status_to_str / session_status_from_str, {
+    Running => "Running",
+    NeedsYou => "NeedsYou",
+    Paused => "Paused",
+    BetweenRounds => "BetweenRounds",
+    Completed => "Completed",
+    Failed => "Failed",
+    Stopped => "Stopped",
+    StoppedAtLimit => "StoppedAtLimit",
+    Pausing => "Pausing",
+    Cancelled => "Cancelled",
+    BlockedNeedsYou => "BlockedNeedsYou",
+});
 
-/// Pure parser from SQLite text representation to [`SessionStatus`].
-pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> {
-    match raw {
-        "Running" => Ok(SessionStatus::Running),
-        "NeedsYou" => Ok(SessionStatus::NeedsYou),
-        "Paused" => Ok(SessionStatus::Paused),
-        "BetweenRounds" => Ok(SessionStatus::BetweenRounds),
-        "Completed" => Ok(SessionStatus::Completed),
-        "Failed" => Ok(SessionStatus::Failed),
-        "Stopped" => Ok(SessionStatus::Stopped),
-        "StoppedAtLimit" => Ok(SessionStatus::StoppedAtLimit),
-        "Pausing" => Ok(SessionStatus::Pausing),
-        "Cancelled" => Ok(SessionStatus::Cancelled),
-        "BlockedNeedsYou" => Ok(SessionStatus::BlockedNeedsYou),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized SessionStatus in database: '{other}'"
-        ))),
-    }
-}
+crate::db::sql_enum_codec!(ReviewCommentSide : review_comment_side_to_str / review_comment_side_from_str, {
+    Old => "Old",
+    New => "New",
+});
 
-const fn review_comment_side_to_str(side: ReviewCommentSide) -> &'static str {
-    match side {
-        ReviewCommentSide::Old => "Old",
-        ReviewCommentSide::New => "New",
-    }
-}
+crate::db::sql_enum_codec!(ReviewCommentState : review_comment_state_to_str / review_comment_state_from_str, {
+    Draft => "Draft",
+    Open => "Open",
+    Resolved => "Resolved",
+});
 
-fn review_comment_side_from_str(raw: &str) -> Result<ReviewCommentSide, DaemonError> {
-    match raw {
-        "Old" => Ok(ReviewCommentSide::Old),
-        "New" => Ok(ReviewCommentSide::New),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized ReviewCommentSide in database: '{other}'"
-        ))),
-    }
-}
-
-const fn review_comment_state_to_str(state: ReviewCommentState) -> &'static str {
-    match state {
-        ReviewCommentState::Draft => "Draft",
-        ReviewCommentState::Open => "Open",
-        ReviewCommentState::Resolved => "Resolved",
-    }
-}
-
-fn review_comment_state_from_str(raw: &str) -> Result<ReviewCommentState, DaemonError> {
-    match raw {
-        "Draft" => Ok(ReviewCommentState::Draft),
-        "Open" => Ok(ReviewCommentState::Open),
-        "Resolved" => Ok(ReviewCommentState::Resolved),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized ReviewCommentState in database: '{other}'"
-        ))),
-    }
-}
-
-const fn review_comment_anchor_status_to_str(status: ReviewCommentAnchorStatus) -> &'static str {
-    match status {
-        ReviewCommentAnchorStatus::Anchored => "Anchored",
-        ReviewCommentAnchorStatus::LineChanged => "LineChanged",
-    }
-}
-
-fn review_comment_anchor_status_from_str(
-    raw: &str,
-) -> Result<ReviewCommentAnchorStatus, DaemonError> {
-    match raw {
-        "Anchored" => Ok(ReviewCommentAnchorStatus::Anchored),
-        "LineChanged" => Ok(ReviewCommentAnchorStatus::LineChanged),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized ReviewCommentAnchorStatus in database: '{other}'"
-        ))),
-    }
-}
+crate::db::sql_enum_codec!(ReviewCommentAnchorStatus : review_comment_anchor_status_to_str / review_comment_anchor_status_from_str, {
+    Anchored => "Anchored",
+    LineChanged => "LineChanged",
+});
 
 fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> {
     let start_line_raw: i64 = row.try_get("start_line")?;
@@ -588,7 +518,7 @@ fn row_to_session(
     }
     if let Some((pid, pname)) = project_override {
         session.project_id = Some(pid.clone());
-        session.project_name = pname.to_owned();
+        pname.clone_into(&mut session.project_name);
     }
     Ok(session)
 }
@@ -1418,7 +1348,9 @@ impl WorkspaceDb {
         }
         delete_removed_card_rows(&mut tx, &session).await?;
         tx.commit().await?;
-        stored.iter().for_each(|event| log.announce(event));
+        for event in &stored {
+            log.announce(event);
+        }
         Ok(Some(session))
     }
 
@@ -2598,7 +2530,7 @@ mod tests {
             SessionStatus::Paused
         );
         assert_eq!(
-            compute_session_status(&[t_done.clone(), t_skip.clone()], &[]),
+            compute_session_status(&[t_done.clone(), t_skip], &[]),
             SessionStatus::Completed
         );
         assert_eq!(
@@ -2606,7 +2538,7 @@ mod tests {
             SessionStatus::Running
         );
         assert_eq!(
-            compute_session_status(&[t_run.clone(), t_fail.clone()], &[]),
+            compute_session_status(&[t_run, t_fail.clone()], &[]),
             SessionStatus::Failed
         );
         assert_eq!(
@@ -2767,7 +2699,7 @@ mod tests {
         // What a read derives is never stored, whoever writes the filled copy back.
         let mut filled = shrunk.clone();
         filled.active_nodes = Some(vec![flow_contracts::ActiveNodeState {
-            node_id: flow_contracts::NodeId("dev".to_owned()),
+            node_id: NodeId("dev".to_owned()),
             card_ids: shrunk.cards.iter().map(|c| c.id.clone()).collect(),
             active_count: 1,
         }]);
@@ -3014,7 +2946,7 @@ mod tests {
         let open_card_gate = |gid: &str| OpenGate {
             gate_id: GateId::new(gid),
             session_id: sid.clone(),
-            kind: flow_contracts::GateKind::ApproveCard,
+            kind: GateKind::ApproveCard,
             version: NonZeroU32::MIN,
             prompt: "Review".to_owned(),
             turn_id: None,
@@ -3312,7 +3244,7 @@ mod tests {
                 gate_id: GateId::new(format!("gat_{sid}")),
                 session_id: sid.clone(),
                 kind: GateKind::ApproveCard,
-                version: std::num::NonZeroU32::MIN,
+                version: NonZeroU32::MIN,
                 prompt: "Review C-1".to_owned(),
                 turn_id: Some(turn.id.clone()),
                 card_id: Some(card.id.clone()),

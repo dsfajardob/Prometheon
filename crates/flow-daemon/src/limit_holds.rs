@@ -1,17 +1,10 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! CLI limit holds, kept as `limit_events` rows in the workspace stores (HC8) and rebuilt at
 //! start. One probe per held CLI at its next try; a pass clears the hold and wakes its waiters.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -381,7 +374,7 @@ impl LimitHoldScheduler {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.state)
     }
 
     /// The active holds of every known workspace, read-only, optionally of one CLI.

@@ -13,7 +13,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     sync::{
-        Arc, PoisonError,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -430,10 +430,7 @@ impl WorkspaceEventStore {
                 }
             }
         }
-        let mut guard = self
-            .active_streams
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut guard = crate::lock::lock_mutex(&self.active_streams);
         let key = event.invocation_id.clone();
         let e = if open {
             guard.entry(key).or_insert_with(|| ActiveInvocationStream {
@@ -514,10 +511,7 @@ impl WorkspaceEventStore {
         Option<InvocationDeltaSnapshot>,
         broadcast::Receiver<EphemeralEvent>,
     ) {
-        let guard = self
-            .active_streams
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = crate::lock::lock_mutex(&self.active_streams);
         let rx = self.ephemeral_tx.subscribe();
         let snap = guard.get(invocation_id).map(|e| InvocationDeltaSnapshot {
             invocation_id: invocation_id.to_owned(),
@@ -544,10 +538,7 @@ impl WorkspaceEventStore {
     ) -> ContractResult<Option<CompletedInvocationStream>> {
         self.forget_running(invocation_id);
         let s = {
-            let mut guard = self
-                .active_streams
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut guard = crate::lock::lock_mutex(&self.active_streams);
             let Some(mut s) = guard.remove(invocation_id) else {
                 return Ok(None);
             };
@@ -961,7 +952,7 @@ impl WorkspaceEventStore {
         else {
             return;
         };
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut running = crate::lock::lock_mutex(&self.running);
         if let SessionEvent::InvocationStarted {
             invocation_id,
             kind,
@@ -990,17 +981,14 @@ impl WorkspaceEventStore {
     /// Takes the invocation out of the running list. For an end that never reaches
     /// [`Self::finish_invocation_stream`] (a panic, an early return): the list names no run that ended.
     pub fn forget_running(&self, invocation_id: &str) {
-        self.running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(invocation_id);
+        crate::lock::lock_mutex(&self.running).remove(invocation_id);
     }
 
     /// The invocations of `session` that run now, the oldest first: started in this store and
     /// not finished. Held in memory only, so a store opened after a restart names none.
     #[must_use]
     pub fn running_invocations(&self, session: &SessionId) -> Vec<LiveRunningInvocation> {
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let running = crate::lock::lock_mutex(&self.running);
         let mut out: Vec<LiveRunningInvocation> = (running.values())
             .filter(|(sid, _)| sid == session)
             .map(|(_, entry)| entry.clone())
@@ -1015,9 +1003,7 @@ impl WorkspaceEventStore {
     /// Whether the invocation runs now in this store (memory only, as [`Self::running_invocations`]).
     #[must_use]
     pub fn is_running(&self, invocation_id: &str) -> bool {
-        (self.running.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(invocation_id)
+        crate::lock::lock_mutex(&self.running).contains_key(invocation_id)
     }
 
     /// Every invocation that runs now in this store, whatever its session, with its last live
@@ -1030,15 +1016,16 @@ impl WorkspaceEventStore {
         LiveRunningInvocation,
         Option<InvocationProgressEvent>,
     )> {
-        let running: Vec<(SessionId, LiveRunningInvocation)> = (self.running.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
-        let streams = self
-            .active_streams
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        #[expect(
+            clippy::needless_collect,
+            reason = "snapshot running lock before acquiring active_streams lock"
+        )]
+        let running: Vec<(SessionId, LiveRunningInvocation)> =
+            crate::lock::lock_mutex(&self.running)
+                .values()
+                .cloned()
+                .collect();
+        let streams = crate::lock::lock_mutex(&self.active_streams);
         running
             .into_iter()
             .map(|(sid, entry)| {
@@ -1193,7 +1180,7 @@ mod tests {
         let tmp = TempDir::new()?;
         let store_path = WorkspacePaths::of(tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         assert_eq!(store.last_seq().await?, 0);
 
         let reader_pool = SqlitePool::connect_with(
@@ -1322,7 +1309,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         let frame = InvocationProgressEvent {
             last_action: Some("Bash npm test".to_owned()),
             ..InvocationProgressEvent::at(1_000)
@@ -1358,7 +1345,7 @@ mod tests {
 
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         for (id, top, path) in [
             ("ses_top", None, None),
             ("ses_kid", Some("ses_top"), Some(r#"["ses_top"]"#)),
@@ -1452,7 +1439,7 @@ mod tests {
 
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         let picture = |active: u32, action: &str| {
             EphemeralPayload::InsideChanged(InsideChangedEvent {
                 active_subagents: active,
@@ -1508,7 +1495,7 @@ mod tests {
 
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         let session_id = SessionId::from("ses-rounds");
         let cases = [
             (

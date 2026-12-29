@@ -329,7 +329,7 @@ fn read_check(
     checked_at_utc_ms: i64,
 ) -> SpecCheckAttempt {
     let (passed, mut findings) = match read_verdict(verdict) {
-        Ok(passed) => (passed, verdict.map(parse_findings).unwrap_or_default()),
+        Ok(passed) => (passed, verdict.map_or_default(parse_findings)),
         Err(finding) => (false, vec![finding]),
     };
     if !passed && findings.is_empty() {
@@ -789,7 +789,7 @@ mod tests {
         (revised.content_hash, revised.locked_at_utc_ms) = (Blake3Hash::new("b".repeat(64)), 2);
         for locked in [
             vec![snap(DOC, "spec"), revised.clone()],
-            vec![revised.clone(), snap(DOC, "spec")],
+            vec![revised, snap(DOC, "spec")],
         ] {
             assert!(refused_protected_edits(&steps, &locked, &build, &hashes("b")).is_empty());
             assert_eq!(

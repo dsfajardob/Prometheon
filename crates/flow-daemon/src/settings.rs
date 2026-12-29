@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak},
+    sync::{Arc, Mutex, OnceLock, RwLock, Weak},
 };
 
 use axum::{Json, Router, extract::State, routing::get};
@@ -86,15 +86,12 @@ pub async fn load_live_process_watch_settings(
 ) -> Arc<RwLock<ProcessWatchSettings>> {
     let initial = read_user_settings(data_dir)
         .await
-        .map(|s| clamp_process_watch(s.process_watch_or_default()))
-        .unwrap_or_default();
+        .map_or_default(|s| clamp_process_watch(s.process_watch_or_default()));
     let key = canonical_data_dir_key(data_dir);
-    let mut slots = process_watch_slots()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut slots = crate::lock::lock_mutex(process_watch_slots());
     slots.retain(|_, weak| weak.strong_count() > 0);
     if let Some(existing) = slots.get(&key).and_then(Weak::upgrade) {
-        *existing.write().unwrap_or_else(PoisonError::into_inner) = initial;
+        *crate::lock::write_rwlock(&existing) = initial;
         return existing;
     }
     let handle = Arc::new(RwLock::new(initial));
@@ -104,13 +101,11 @@ pub async fn load_live_process_watch_settings(
 
 fn update_live_process_watch_settings(data_dir: &Path, settings: ProcessWatchSettings) {
     let key = canonical_data_dir_key(data_dir);
-    let existing = process_watch_slots()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    let existing = crate::lock::lock_mutex(process_watch_slots())
         .get(&key)
         .and_then(Weak::upgrade);
     if let Some(handle) = existing {
-        *handle.write().unwrap_or_else(PoisonError::into_inner) = clamp_process_watch(settings);
+        *crate::lock::write_rwlock(&handle) = clamp_process_watch(settings);
     }
 }
 
@@ -469,10 +464,13 @@ fn set_aside_unparsed(
         })
         .map(|(key, _)| key.clone())
         .collect();
-    unparsed
-        .into_iter()
-        .filter_map(|key| stored.remove(&key).map(|value| (key, value)))
-        .collect()
+    let mut out = Map::with_capacity(unparsed.len());
+    for key in unparsed {
+        if let Some(value) = stored.remove(&key) {
+            out.insert(key, value);
+        }
+    }
+    out
 }
 
 /// Applies `patch` to `target` as a JSON merge patch (RFC 7396): objects merge key by key, a
@@ -1040,8 +1038,7 @@ mod tests {
         let defaults = serde_json::to_value(flow_contracts::preference_app_defaults())?;
         let mut covered: BTreeSet<&str> = defaults
             .as_object()
-            .map(|o| o.keys().map(String::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|o| o.keys().map(String::as_str).collect());
         covered.extend([
             "profile",
             "default_cli",
@@ -1089,7 +1086,11 @@ mod tests {
                 .ok()
                 .and_then(|s| s.locale)
                 .and_then(|l| l.language);
-            assert_eq!(language.as_ref().map(|t| t.as_str()), Some(tag), "{tag}");
+            assert_eq!(
+                language.as_ref().map(flow_contracts::LanguageTag::as_str),
+                Some(tag),
+                "{tag}"
+            );
         }
         for tag in ["", "ES", "../es", "es_ES", "nul", "english"] {
             let patch = serde_json::json!({"locale": {"language": tag}});

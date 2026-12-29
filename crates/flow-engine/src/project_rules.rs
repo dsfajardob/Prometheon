@@ -18,7 +18,7 @@ use flow_contracts::{
 
 use crate::{
     TurnRoundFlowEngine,
-    agent_binding::bind_agent_nodes_under,
+    agent_binding::bind_agent_nodes_with_lookup,
     custom_program::is_valid_env_var_name,
     flow_portability::collect_secret_pattern_hits,
     overrides::RunAgentChanges,
@@ -78,20 +78,12 @@ pub fn estimate_token_count(text: &str) -> usize {
 
 // ─── 2. DETERMINISTIC 4-LAYER SYSTEM PROMPT COMPOSER ────────────────────────
 
-/// Deterministically assembles a worker's system prompt in exact 4-layer order:
-/// 1. `PromptPartOrigin::AgentSystem` — `agent_system_prompt.trim()` (if non-empty)
-/// 2. `PromptPartOrigin::ProjectInstruction` — `project.core_instruction.trim()`
-///    (only when `!is_effectively_empty_instruction(&project.core_instruction)`)
-/// 3. `PromptPartOrigin::ProjectFolders` — deterministic Markdown summary of
-///    `root_path`, `asset_output_subdir`, and `linked_folders`.
-/// 4. `PromptPartOrigin::SkillsAndRules` — non-empty attached library skills/rules
-///    items in order, carrying their `source` label.
-#[must_use]
-pub fn compose_system_prompt_with_skills(
+fn compose_system_prompt_inner(
     agent_system_prompt: &str,
     agent_name: Option<&str>,
     project: &Project,
     skills_and_rules: &[(&str, &str)],
+    root_override: Option<&Path>,
 ) -> ComposedSystemPrompt {
     let mut parts = Vec::with_capacity(3 + skills_and_rules.len());
 
@@ -126,7 +118,7 @@ pub fn compose_system_prompt_with_skills(
     parts.push(ComposedPromptPart {
         origin: PromptPartOrigin::ProjectFolders,
         source: Some(folders_source),
-        content: render_project_folders_summary(project),
+        content: render_project_folders_summary(project, root_override),
     });
 
     for &(source_label, body) in skills_and_rules {
@@ -149,6 +141,30 @@ pub fn compose_system_prompt_with_skills(
         .join("\n\n");
 
     ComposedSystemPrompt { parts, rendered }
+}
+
+/// Deterministically assembles a worker's system prompt in exact 4-layer order:
+/// 1. `PromptPartOrigin::AgentSystem` — `agent_system_prompt.trim()` (if non-empty)
+/// 2. `PromptPartOrigin::ProjectInstruction` — `project.core_instruction.trim()`
+///    (only when `!is_effectively_empty_instruction(&project.core_instruction)`)
+/// 3. `PromptPartOrigin::ProjectFolders` — deterministic Markdown summary of
+///    `root_path`, `asset_output_subdir`, and `linked_folders`.
+/// 4. `PromptPartOrigin::SkillsAndRules` — non-empty attached library skills/rules
+///    items in order, carrying their `source` label.
+#[must_use]
+pub fn compose_system_prompt_with_skills(
+    agent_system_prompt: &str,
+    agent_name: Option<&str>,
+    project: &Project,
+    skills_and_rules: &[(&str, &str)],
+) -> ComposedSystemPrompt {
+    compose_system_prompt_inner(
+        agent_system_prompt,
+        agent_name,
+        project,
+        skills_and_rules,
+        None,
+    )
 }
 
 /// Appended to the system prompt of every agent whose output is code, so a session leaves
@@ -359,10 +375,11 @@ pub fn compose_origin_labeled_prompts(
     }
 }
 
-fn render_project_folders_summary(project: &Project) -> String {
+fn render_project_folders_summary(project: &Project, root_override: Option<&Path>) -> String {
+    let display_root = root_override.unwrap_or(&project.root_path);
     let mut out = String::new();
     let _ = writeln!(out, "## Project Folders");
-    let _ = writeln!(out, "- Root path: `{}`", project.root_path.display());
+    let _ = writeln!(out, "- Root path: `{}`", display_root.display());
     let subdir = project.asset_output_subdir.trim();
     let display_subdir = if subdir.is_empty() { "." } else { subdir };
     let _ = write!(out, "- Asset output subdir: `{display_subdir}`");
@@ -370,18 +387,22 @@ fn render_project_folders_summary(project: &Project) -> String {
     if !project.linked_folders.is_empty() {
         let _ = write!(out, "\n- Linked folders:");
         for folder in &project.linked_folders {
+            let folder_path = match root_override {
+                Some(placeholder) if folder.path == project.root_path => placeholder,
+                Some(_) | None => &folder.path,
+            };
             let access_str = match folder.access {
                 FolderAccessMode::ReadWrite => "ReadWrite",
                 FolderAccessMode::ReadOnly => "ReadOnly",
             };
             let label = folder.label.trim();
             if label.is_empty() {
-                let _ = write!(out, "\n  - `{}` [{access_str}]", folder.path.display());
+                let _ = write!(out, "\n  - `{}` [{access_str}]", folder_path.display());
             } else {
                 let _ = write!(
                     out,
                     "\n  - **{label}** (`{}`) [{access_str}]",
-                    folder.path.display()
+                    folder_path.display()
                 );
             }
             if folder.is_primary_output {
@@ -573,11 +594,13 @@ pub fn render_node_prompt(template: &str, vars: &HashMap<&str, String>) -> Strin
             vars.get(key).map(String::as_str)
         }
     });
-    let rendered = rendered.trim_matches(['\r', '\n']).to_owned();
-    match vars.get(ports::HARNESS_IN_PROMPT) {
-        Some(prompt) if rendered.is_empty() => prompt.clone(),
-        Some(_) | None => rendered,
+    let trimmed = rendered.trim_matches(['\r', '\n']);
+    if trimmed.is_empty()
+        && let Some(prompt) = vars.get(ports::HARNESS_IN_PROMPT)
+    {
+        return prompt.clone();
     }
+    trimmed.to_owned()
 }
 
 pub(crate) fn render_template_with_lookup<'a>(
@@ -689,6 +712,18 @@ fn provider_not_installed_message(
     }
 }
 
+fn field_err(
+    field: impl Into<String>,
+    code: &str,
+    message: impl Into<String>,
+) -> FieldValidationError {
+    FieldValidationError {
+        field: field.into(),
+        code: code.to_owned(),
+        message: message.into(),
+    }
+}
+
 /// Pure field-level validator for creating or updating an [`AgentProfile`].
 ///
 /// Collects all validation failures deterministically in a single pass.
@@ -703,19 +738,11 @@ pub fn validate_agent_profile_fields(
     let mut errors = Vec::new();
 
     if name.trim().is_empty() {
-        errors.push(FieldValidationError {
-            field: "name".to_owned(),
-            code: "required".to_owned(),
-            message: "Agent name is required".to_owned(),
-        });
+        errors.push(field_err("name", "required", "Agent name is required"));
     }
 
     if role.trim().is_empty() {
-        errors.push(FieldValidationError {
-            field: "role".to_owned(),
-            code: "required".to_owned(),
-            message: "Agent role is required".to_owned(),
-        });
+        errors.push(field_err("role", "required", "Agent role is required"));
     }
 
     match runtime {
@@ -745,62 +772,57 @@ pub fn validate_agent_profile_fields(
                         .iter()
                         .map(|h| h.descriptor.harness_id.as_str())
                         .collect();
-                    errors.push(FieldValidationError {
-                        field: "runtime.provider".to_owned(),
-                        code: "unknown_harness".to_owned(),
-                        message: format!(
+                    errors.push(field_err(
+                        "runtime.provider",
+                        "unknown_harness",
+                        format!(
                             "Unknown CLI harness '{}' (known harnesses: {})",
                             provider,
                             known.join(", ")
                         ),
-                    });
+                    ));
                 }
                 Some(h) if !h.detection.installed => {
-                    errors.push(FieldValidationError {
-                        field: "runtime.provider".to_owned(),
-                        code: "provider_not_installed".to_owned(),
-                        message: provider_not_installed_message(None, provider, harnesses),
-                    });
+                    errors.push(field_err(
+                        "runtime.provider",
+                        "provider_not_installed",
+                        provider_not_installed_message(None, provider, harnesses),
+                    ));
                 }
                 Some(_) => {}
             }
 
             let trimmed_model = model.trim();
             if trimmed_model.is_empty() {
-                errors.push(FieldValidationError {
-                    field: "runtime.model".to_owned(),
-                    code: "required".to_owned(),
-                    message: "Model is required".to_owned(),
-                });
+                errors.push(field_err("runtime.model", "required", "Model is required"));
             } else {
-                let catalog_models: &[HarnessModelDef] = matched
-                    .map(|h| h.descriptor.models.as_slice())
-                    .unwrap_or(&[]);
+                let catalog_models: &[HarnessModelDef] =
+                    matched.map_or(&[], |h| h.descriptor.models.as_slice());
 
                 if let Some(catalog_model) = catalog_models.iter().find(|m| m.id == trimmed_model)
                     && let Some(requested_effort) = effort
                 {
                     if catalog_model.efforts.is_empty() {
-                        errors.push(FieldValidationError {
-                            field: "runtime.effort".to_owned(),
-                            code: "unsupported_effort".to_owned(),
-                            message: format!(
+                        errors.push(field_err(
+                            "runtime.effort",
+                            "unsupported_effort",
+                            format!(
                                 "Model '{}' does not support effort level selection",
                                 catalog_model.id
                             ),
-                        });
+                        ));
                     } else if !catalog_model.efforts.contains(requested_effort) {
                         let accepted: Vec<&str> =
                             catalog_model.efforts.iter().map(EffortId::as_str).collect();
-                        errors.push(FieldValidationError {
-                            field: "runtime.effort".to_owned(),
-                            code: "unsupported_effort".to_owned(),
-                            message: format!(
+                        errors.push(field_err(
+                            "runtime.effort",
+                            "unsupported_effort",
+                            format!(
                                 "Effort level '{requested_effort}' is not supported by model '{}' (accepted efforts: {})",
                                 catalog_model.id,
                                 accepted.join(", ")
                             ),
-                        });
+                        ));
                     }
                 }
             }
@@ -813,33 +835,33 @@ pub fn validate_agent_profile_fields(
             ..
         } => {
             if source_path.as_os_str().is_empty() {
-                errors.push(FieldValidationError {
-                    field: "runtime.source_path".to_owned(),
-                    code: "required".to_owned(),
-                    message: "Custom program source_path is required".to_owned(),
-                });
+                errors.push(field_err(
+                    "runtime.source_path",
+                    "required",
+                    "Custom program source_path is required",
+                ));
             }
             if *enabled
                 && approved_hash
                     .as_deref()
                     .is_none_or(|hash| hash.trim().is_empty())
             {
-                errors.push(FieldValidationError {
-                    field: "runtime.approved_hash".to_owned(),
-                    code: "missing_approved_hash".to_owned(),
-                    message: "Enabled custom program requires a non-empty approved_hash".to_owned(),
-                });
+                errors.push(field_err(
+                    "runtime.approved_hash",
+                    "missing_approved_hash",
+                    "Enabled custom program requires a non-empty approved_hash",
+                ));
             }
             if let Some(names) = declared_env_names {
                 for name in names {
-                    if !crate::custom_program::is_valid_env_var_name(name) {
-                        errors.push(FieldValidationError {
-                            field: "runtime.declared_env_names".to_owned(),
-                            code: "invalid_env_name".to_owned(),
-                            message: format!(
+                    if !is_valid_env_var_name(name) {
+                        errors.push(field_err(
+                            "runtime.declared_env_names",
+                            "invalid_env_name",
+                            format!(
                                 "Environment variable name '{name}' must be a bare ASCII identifier without '='"
                             ),
-                        });
+                        ));
                     }
                 }
             }
@@ -850,24 +872,24 @@ pub fn validate_agent_profile_fields(
         OutputContract::Text { expected_files } => {
             for path in expected_files {
                 if !is_safe_relative_path(path) {
-                    errors.push(FieldValidationError {
-                        field: "output_contract.expected_files".to_owned(),
-                        code: "invalid_relative_path".to_owned(),
-                        message: format!(
+                    errors.push(field_err(
+                        "output_contract.expected_files",
+                        "invalid_relative_path",
+                        format!(
                             "Expected file '{path}' must be a safe relative path without '..' or absolute prefixes"
                         ),
-                    });
+                    ));
                 }
             }
         }
         OutputContract::Asset { accepted_mimes } => {
             for mime in accepted_mimes {
                 if mime.trim().is_empty() {
-                    errors.push(FieldValidationError {
-                        field: "output_contract.accepted_mimes".to_owned(),
-                        code: "invalid_mime".to_owned(),
-                        message: "Accepted MIME types must not be empty".to_owned(),
-                    });
+                    errors.push(field_err(
+                        "output_contract.accepted_mimes",
+                        "invalid_mime",
+                        "Accepted MIME types must not be empty",
+                    ));
                 }
             }
         }
@@ -919,14 +941,14 @@ pub fn evaluate_flow_binding(
     unknown_keys.sort_unstable();
 
     for key in unknown_keys {
-        validation_errors.push(FieldValidationError {
-            field: format!("slot_assignments.{key}"),
-            code: "unknown_slot".to_owned(),
-            message: format!(
+        validation_errors.push(field_err(
+            format!("slot_assignments.{key}"),
+            "unknown_slot",
+            format!(
                 "Slot '{key}' does not exist in flow template '{}'",
                 template.id
             ),
-        });
+        ));
     }
 
     let mut slot_readiness = Vec::with_capacity(template.role_slots.len());
@@ -935,11 +957,11 @@ pub fn evaluate_flow_binding(
         let field = format!("slot_assignments.{}", slot.slot_key);
         let Some(agent_id) = slot_assignments.get(&slot.slot_key) else {
             let issues = if slot.required {
-                vec![FieldValidationError {
+                vec![field_err(
                     field,
-                    code: "unassigned_slot".to_owned(),
-                    message: format!("Required role slot '{}' has no assigned agent", slot.label),
-                }]
+                    "unassigned_slot",
+                    format!("Required role slot '{}' has no assigned agent", slot.label),
+                )]
             } else {
                 Vec::new()
             };
@@ -954,11 +976,11 @@ pub fn evaluate_flow_binding(
 
         let mut issues = Vec::new();
         let Some(agent) = agents.get(agent_id) else {
-            let err = FieldValidationError {
+            let err = field_err(
                 field,
-                code: "agent_not_found".to_owned(),
-                message: format!("Assigned agent '{agent_id}' does not exist"),
-            };
+                "agent_not_found",
+                format!("Assigned agent '{agent_id}' does not exist"),
+            );
             validation_errors.push(err.clone());
             issues.push(err);
             slot_readiness.push(SlotReadiness {
@@ -973,14 +995,14 @@ pub fn evaluate_flow_binding(
         if let Some(required_kind) = slot.required_output {
             let actual_kind = agent.output_contract.kind();
             if actual_kind != required_kind && actual_kind != OutputKind::Any {
-                let err = FieldValidationError {
-                    field: field.clone(),
-                    code: "incompatible_output_contract".to_owned(),
-                    message: format!(
+                let err = field_err(
+                    field.clone(),
+                    "incompatible_output_contract",
+                    format!(
                         "Slot '{}' requires output kind '{required_kind:?}', but agent '{}' outputs '{actual_kind:?}'",
                         slot.slot_key, agent.name
                     ),
-                };
+                );
                 validation_errors.push(err.clone());
                 issues.push(err);
             }
@@ -992,15 +1014,11 @@ pub fn evaluate_flow_binding(
                     .iter()
                     .find(|h| h.descriptor.harness_id == *provider);
                 if matched.is_none_or(|h| !h.detection.installed) {
-                    let err = FieldValidationError {
+                    let err = field_err(
                         field,
-                        code: "provider_not_installed".to_owned(),
-                        message: provider_not_installed_message(
-                            Some(&agent.name),
-                            provider,
-                            harnesses,
-                        ),
-                    };
+                        "provider_not_installed",
+                        provider_not_installed_message(Some(&agent.name), provider, harnesses),
+                    );
                     if strict_provider_installed {
                         validation_errors.push(err.clone());
                     }
@@ -1016,14 +1034,14 @@ pub fn evaluate_flow_binding(
                     .as_deref()
                     .is_some_and(|hash| !hash.trim().is_empty());
                 if !*enabled || !has_approved_hash {
-                    let err = FieldValidationError {
+                    let err = field_err(
                         field,
-                        code: "custom_program_not_enabled".to_owned(),
-                        message: format!(
+                        "custom_program_not_enabled",
+                        format!(
                             "Custom program agent '{}' must be enabled and approved before running",
                             agent.name
                         ),
-                    };
+                    );
                     validation_errors.push(err.clone());
                     issues.push(err);
                 }
@@ -1051,8 +1069,8 @@ pub fn evaluate_flow_binding(
 /// Projects a declarative [`FlowConfigFile`] into a [`FlowTemplate`] view whose role slots,
 /// forward handoff edges, and loop-backs derive strictly from the definition.
 #[must_use]
-pub fn flow_template_from_config(
-    config: &FlowConfigFile,
+pub fn flow_template_from_config<'a>(
+    config: &'a FlowConfigFile,
     agents: &HashMap<AgentId, AgentProfile>,
 ) -> FlowTemplate {
     let turn_meta: HashMap<&str, (&str, &str, Option<OutputKind>)> = config
@@ -1123,9 +1141,9 @@ pub fn flow_template_from_config(
 
     let loop_ids: HashSet<&str> = config.loops.iter().map(|lp| lp.node_id.as_str()).collect();
     let mut slot_edges: Vec<FlowSlotEdge> = Vec::new();
-    let mut seen_edges: HashSet<(String, String)> = HashSet::new();
-    let mut push_slot_edge = |from: &str, to: &str| {
-        if from != to && seen_edges.insert((from.to_owned(), to.to_owned())) {
+    let mut seen_edges: HashSet<(&str, &str)> = HashSet::new();
+    let mut push_slot_edge = |from: &'a str, to: &'a str| {
+        if from != to && seen_edges.insert((from, to)) {
             slot_edges.push(FlowSlotEdge {
                 from_slot_key: from.to_owned(),
                 to_slot_key: to.to_owned(),
@@ -1201,15 +1219,14 @@ pub fn flow_template_from_config(
 }
 
 fn compose_run_project_system_prompt(project: &Project) -> String {
-    let mut run_project = project.clone();
-    let placeholder = PathBuf::from("{{project.root_path}}");
-    for folder in &mut run_project.linked_folders {
-        if folder.path == project.root_path {
-            folder.path.clone_from(&placeholder);
-        }
-    }
-    run_project.root_path = placeholder;
-    compose_system_prompt("", &run_project).rendered
+    compose_system_prompt_inner(
+        "",
+        None,
+        project,
+        &[],
+        Some(Path::new("{{project.root_path}}")),
+    )
+    .rendered
 }
 
 /// Puts on each agent node of `graph` the agent its project's binding for `graph`'s flow (the
@@ -1231,23 +1248,25 @@ pub fn apply_slot_assignments<'a>(
     Some(binding)
 }
 
-/// Shared pure binder applying optional project slot assignments, project system prompt (naming the
-/// node's runtime working directory rather than the user's checkout), static variables, and cached
-/// CLI provider binaries to an authored [`FlowGraph`] in one [`bind_agent_nodes_under`] pass, each
-/// agent under the run's project and session `changes`.
-#[allow(clippy::too_many_arguments)]
-pub fn bind_flow_graph(
+struct BindGraphEnv<'a, F> {
+    workspace_root: &'a Path,
+    project: Option<&'a Project>,
+    binding: Option<&'a ProjectFlowBinding>,
+    agent_lookup: F,
+    binaries: &'a BTreeMap<HarnessId, PathBuf>,
+    registry: &'a dyn HarnessRegistry,
+    brief: Option<&'a str>,
+    changes: RunAgentChanges<'a>,
+}
+
+fn bind_flow_graph_with_lookup<'a, F>(
     mut graph: FlowGraph,
-    workspace_root: &Path,
-    project: Option<&Project>,
-    binding: Option<&ProjectFlowBinding>,
-    agents: &BTreeMap<AgentId, AgentProfile>,
-    detections: &[HarnessDetection],
-    registry: &dyn HarnessRegistry,
-    brief: Option<&str>,
-    changes: RunAgentChanges<'_>,
-) -> Result<FlowGraph, Vec<ValidationError>> {
-    if let Some(b) = binding {
+    env: BindGraphEnv<'a, F>,
+) -> Result<FlowGraph, Vec<ValidationError>>
+where
+    F: Fn(&AgentId) -> Option<&'a AgentProfile>,
+{
+    if let Some(b) = env.binding {
         for node in &mut graph.nodes {
             let NodeKind::Agent {
                 agent_id,
@@ -1260,7 +1279,7 @@ pub fn bind_flow_graph(
             if let Some(assigned_id) = b.slot_assignments.get(node.id.as_str()) {
                 *agent_id = Some(assigned_id.clone());
             }
-            if let Some(profile) = agent_id.as_ref().and_then(|id| agents.get(id)) {
+            if let Some(profile) = agent_id.as_ref().and_then(&env.agent_lookup) {
                 if b.slot_assignments.contains_key(node.id.as_str()) {
                     node.label.clone_from(&profile.name);
                 }
@@ -1278,12 +1297,11 @@ pub fn bind_flow_graph(
         }
     }
 
-    let binaries = crate::agent_binding::detected_binaries(detections);
-
     let mut static_vars = BTreeMap::new();
-    if let Some(proj) = project {
+    if let Some(proj) = env.project {
         static_vars.insert("project.name".to_owned(), proj.name.clone());
-    } else if let Some(name) = workspace_root
+    } else if let Some(name) = env
+        .workspace_root
         .file_name()
         .and_then(|s| s.to_str())
         .filter(|n| !n.is_empty())
@@ -1291,39 +1309,70 @@ pub fn bind_flow_graph(
         static_vars.insert("project.name".to_owned(), name.to_owned());
     }
 
-    let resolved_brief = match brief {
-        Some(explicit) => Some(explicit.to_owned()),
-        None => {
-            let mut text_inputs = graph.nodes.iter().filter_map(|node| {
-                if let NodeKind::Input {
-                    value: FlowValue::Text(text),
-                } = &node.kind
-                {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            });
-            match (text_inputs.next(), text_inputs.next()) {
-                (Some(single), None) => Some(single.to_owned()),
-                _ => None,
+    let resolved_brief = if let Some(explicit) = env.brief {
+        Some(explicit)
+    } else {
+        let mut text_inputs = graph.nodes.iter().filter_map(|node| {
+            if let NodeKind::Input {
+                value: FlowValue::Text(text),
+            } = &node.kind
+            {
+                Some(text.as_str())
+            } else {
+                None
             }
+        });
+        match (text_inputs.next(), text_inputs.next()) {
+            (Some(single), None) => Some(single),
+            _ => None,
         }
     };
     if let Some(b) = resolved_brief {
-        static_vars.insert("brief".to_owned(), b.clone());
-        static_vars.insert("requirement".to_owned(), b);
+        static_vars.insert("brief".to_owned(), b.to_owned());
+        static_vars.insert("requirement".to_owned(), b.to_owned());
     }
 
-    let project_sys = project.map(compose_run_project_system_prompt);
-    bind_agent_nodes_under(
+    let project_sys = env.project.map(compose_run_project_system_prompt);
+    bind_agent_nodes_with_lookup(
         &graph,
-        agents,
-        registry,
-        &binaries,
+        env.agent_lookup,
+        env.registry,
+        env.binaries,
         project_sys.as_deref(),
         &static_vars,
-        changes,
+        env.changes,
+    )
+}
+
+/// Shared pure binder applying optional project slot assignments, project system prompt (naming the
+/// node's runtime working directory rather than the user's checkout), static variables, and cached
+/// CLI provider binaries to an authored [`FlowGraph`] in one [`bind_agent_nodes_under`] pass, each
+/// agent under the run's project and session `changes`.
+#[allow(clippy::too_many_arguments)]
+pub fn bind_flow_graph(
+    graph: FlowGraph,
+    workspace_root: &Path,
+    project: Option<&Project>,
+    binding: Option<&ProjectFlowBinding>,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    detections: &[HarnessDetection],
+    registry: &dyn HarnessRegistry,
+    brief: Option<&str>,
+    changes: RunAgentChanges<'_>,
+) -> Result<FlowGraph, Vec<ValidationError>> {
+    let binaries = crate::agent_binding::detected_binaries(detections);
+    bind_flow_graph_with_lookup(
+        graph,
+        BindGraphEnv {
+            workspace_root,
+            project,
+            binding,
+            agent_lookup: |id: &AgentId| agents.get(id),
+            binaries: &binaries,
+            registry,
+            brief,
+            changes,
+        },
     )
 }
 
@@ -1370,7 +1419,7 @@ pub fn bind_flow_config(
     for input in &mut staged.inputs {
         match &mut input.value {
             FlowValue::Text(text) => {
-                *text = brief.to_owned();
+                brief.clone_into(text);
             }
             FlowValue::Workspace(snap) => {
                 if project_has_git {
@@ -1400,20 +1449,29 @@ pub fn bind_flow_config(
             }]
         })?;
 
-    let agents_btree: BTreeMap<AgentId, AgentProfile> =
-        agents.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-
-    let detections: Vec<HarnessDetection> = harnesses.iter().map(|h| h.detection.clone()).collect();
-    bind_flow_graph(
+    let binaries: BTreeMap<HarnessId, PathBuf> = harnesses
+        .iter()
+        .filter_map(|h| {
+            let path = h
+                .detection
+                .resolved_path
+                .as_ref()
+                .filter(|p| h.detection.installed && p.is_absolute())?;
+            Some((h.detection.harness_id.clone(), path.clone()))
+        })
+        .collect();
+    bind_flow_graph_with_lookup(
         authored,
-        &project.root_path,
-        Some(project),
-        Some(binding),
-        &agents_btree,
-        &detections,
-        registry,
-        Some(brief),
-        changes,
+        BindGraphEnv {
+            workspace_root: &project.root_path,
+            project: Some(project),
+            binding: Some(binding),
+            agent_lookup: |id: &AgentId| agents.get(id),
+            binaries: &binaries,
+            registry,
+            brief: Some(brief),
+            changes,
+        },
     )
     .map_err(|errs| {
         errs.into_iter()
@@ -1488,17 +1546,17 @@ pub fn bind_flow_config(
 
 const MAX_PROJECT_NOTE_LIMIT: u32 = 100_000;
 
-fn push_secret_hit_error(field: String, value: &str, errors: &mut Vec<FieldValidationError>) {
+fn push_secret_hit_error(field: &str, value: &str, errors: &mut Vec<FieldValidationError>) {
     let hits = collect_secret_pattern_hits(value);
     if !hits.is_empty() {
-        errors.push(FieldValidationError {
+        errors.push(field_err(
             field,
-            code: "forbidden_secret".to_owned(),
-            message: format!(
+            "forbidden_secret",
+            format!(
                 "Field must not contain credentials or secret patterns ({})",
                 hits.join(", ")
             ),
-        });
+        ));
     }
 }
 
@@ -1511,50 +1569,50 @@ pub fn validate_project_settings(
 
     if let Some(folder) = &settings.documents_folder {
         if !is_safe_relative_path(folder) {
-            errors.push(FieldValidationError {
-                field: "documents_folder".to_owned(),
-                code: "invalid_relative_path".to_owned(),
-                message: "Documents folder must be a safe relative path without '..' or absolute prefixes".to_owned(),
-            });
+            errors.push(field_err(
+                "documents_folder",
+                "invalid_relative_path",
+                "Documents folder must be a safe relative path without '..' or absolute prefixes",
+            ));
         }
-        push_secret_hit_error("documents_folder".to_owned(), folder, &mut errors);
+        push_secret_hit_error("documents_folder", folder, &mut errors);
     }
 
     if let Some(limit) = settings.note_limit
         && (limit == 0 || limit > MAX_PROJECT_NOTE_LIMIT)
     {
-        errors.push(FieldValidationError {
-            field: "note_limit".to_owned(),
-            code: "invalid_note_limit".to_owned(),
-            message: format!("Note limit must be between 1 and {MAX_PROJECT_NOTE_LIMIT}"),
-        });
+        errors.push(field_err(
+            "note_limit",
+            "invalid_note_limit",
+            format!("Note limit must be between 1 and {MAX_PROJECT_NOTE_LIMIT}"),
+        ));
     }
 
     if let Some(env_names) = &settings.env_names {
         for (idx, name) in env_names.iter().enumerate() {
             let field = format!("env_names[{idx}]");
             if !is_valid_env_var_name(name) {
-                errors.push(FieldValidationError {
-                    field: field.clone(),
-                    code: "invalid_env_name".to_owned(),
-                    message: format!(
+                errors.push(field_err(
+                    field.as_str(),
+                    "invalid_env_name",
+                    format!(
                         "Environment variable name '{name}' must be a bare ASCII identifier without '=' or whitespace"
                     ),
-                });
+                ));
             }
-            push_secret_hit_error(field, name, &mut errors);
+            push_secret_hit_error(&field, name, &mut errors);
         }
     }
 
     if let Some(git_name) = &settings.git_name {
-        push_secret_hit_error("git_name".to_owned(), git_name, &mut errors);
+        push_secret_hit_error("git_name", git_name, &mut errors);
     }
     if let Some(git_email) = &settings.git_email {
-        push_secret_hit_error("git_email".to_owned(), git_email, &mut errors);
+        push_secret_hit_error("git_email", git_email, &mut errors);
     }
     if let Some(patterns) = &settings.clean_code_patterns {
         for (idx, pattern) in patterns.iter().enumerate() {
-            push_secret_hit_error(format!("clean_code_patterns[{idx}]"), pattern, &mut errors);
+            push_secret_hit_error(&format!("clean_code_patterns[{idx}]"), pattern, &mut errors);
         }
     }
 
@@ -1714,21 +1772,22 @@ pub fn resolve_agent_fallbacks(
     layers: &[(OverrideLayer, &AgentOverride)],
 ) -> ResolvedFallbacks {
     let ui = profile.ui_meta.as_ref();
-    let mut out = ResolvedFallbacks {
-        fallbacks: ui.and_then(|m| m.fallbacks.clone()).unwrap_or_default(),
-        fallback_when_judging: ui.is_some_and(|m| m.fallback_when_judging),
-    };
+    let mut fallbacks = ui.and_then(|m| m.fallbacks.as_ref());
+    let mut fallback_when_judging = ui.is_some_and(|m| m.fallback_when_judging);
     let mut sorted = layers.to_vec();
     sorted.sort_by_key(|(layer, _)| *layer);
     for (_, ov) in sorted {
         if let Some(list) = &ov.fallbacks {
-            out.fallbacks = list.clone();
+            fallbacks = Some(list);
         }
         if let Some(judging) = ov.fallback_when_judging {
-            out.fallback_when_judging = judging;
+            fallback_when_judging = judging;
         }
     }
-    out
+    ResolvedFallbacks {
+        fallbacks: fallbacks.cloned().unwrap_or_default(),
+        fallback_when_judging,
+    }
 }
 
 #[cfg(test)]
@@ -2810,7 +2869,7 @@ mod tests {
 
         // 2. Fully valid multi-slot binding has all slots valid and ready_to_run = true.
         let mut good_team = HashMap::new();
-        good_team.insert("spec_writer".to_owned(), text_agent.id.clone());
+        good_team.insert("spec_writer".to_owned(), text_agent.id);
         good_team.insert("developer".to_owned(), code_agent.id.clone());
 
         let eval_good_team = evaluate_flow_binding(
@@ -2891,7 +2950,7 @@ mod tests {
         assert!(eval_optional.slot_readiness[1].issues.is_empty());
 
         // 6. Disabled/unapproved CustomProgram agent reports custom_program_not_enabled; enabled + approved is ready.
-        let mut custom_agent = code_agent.clone();
+        let mut custom_agent = code_agent;
         custom_agent.id = AgentId::from("agt_custom_py");
         custom_agent.runtime = AgentRuntimeConfig::CustomProgram {
             source_path: PathBuf::from("agent.py"),
@@ -3022,8 +3081,8 @@ mod tests {
             project_id: git_project.id.clone(),
             flow_template_id: FlowTemplateId::new("flw_two_step_handoff"),
             slot_assignments: HashMap::from([
-                ("builder".to_owned(), builder_agent.id.clone()),
-                ("verifier".to_owned(), verifier_agent.id.clone()),
+                ("builder".to_owned(), builder_agent.id),
+                ("verifier".to_owned(), verifier_agent.id),
             ]),
             updated_at_utc_ms: 1_700_000_000_000,
         };

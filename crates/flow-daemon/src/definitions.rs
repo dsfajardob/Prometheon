@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -866,10 +859,10 @@ fn load_harness_definitions_from(
                     by_id.insert(stem, (def, merged_map));
                 }
                 Ok(def) => {
-                    tracing::warn!(path = %path.display(), stem = %stem, harness_id = %def.harness_id, "skipping user harness override with mismatched harness_id")
+                    tracing::warn!(path = %path.display(), stem = %stem, harness_id = %def.harness_id, "skipping user harness override with mismatched harness_id");
                 }
                 Err(err) => {
-                    tracing::warn!(path = %path.display(), error = %err, "skipping invalid user harness override")
+                    tracing::warn!(path = %path.display(), error = %err, "skipping invalid user harness override");
                 }
             }
         }
@@ -1137,9 +1130,7 @@ pub fn typed_fallback_harness_errors(
             Some(FallbackHarnessFacts {
                 harness_id: e.harness_id.clone(),
                 capabilities: backend.harness_capabilities(),
-                models: (registry.descriptor(&e.harness_id))
-                    .map(|d| d.models)
-                    .unwrap_or_default(),
+                models: (registry.descriptor(&e.harness_id)).map_or_default(|d| d.models),
                 installed: true,
                 login: LoginProbeStatus::Unknown,
                 held: None,
@@ -1510,10 +1501,7 @@ mod tests {
             for model in &entry.definition.models {
                 let expected_default_effort: Option<&str> = None;
                 assert_eq!(
-                    model
-                        .default_effort
-                        .as_ref()
-                        .map(flow_contracts::EffortId::as_str),
+                    model.default_effort.as_ref().map(EffortId::as_str),
                     expected_default_effort,
                     "{id}/{} unexpected default_effort",
                     model.id
@@ -1676,7 +1664,11 @@ mod tests {
             .ok_or("added model missing")?;
         assert_eq!(added.label, "GPT-9 Preview");
         assert_eq!(
-            added.efforts.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
+            added
+                .efforts
+                .iter()
+                .map(EffortId::as_str)
+                .collect::<Vec<_>>(),
             vec!["low", "xhigh"]
         );
         Ok(())
@@ -1768,7 +1760,7 @@ mod tests {
     #[tokio::test]
     async fn atomic_write_bytes_removes_temp_file_on_failure()
     -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = tempfile::TempDir::new()?;
+        let tmp = TempDir::new()?;
         let blocking_dir = tmp.path().join("target_dir");
         std::fs::create_dir(&blocking_dir)?;
         let res = atomic_write_bytes(&blocking_dir, b"payload").await;

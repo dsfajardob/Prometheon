@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Picture requests in the workspace store (`picture_requests`, HC8): "the person makes this
 //! picture". A request is asked once for its step (the card, or the turn without one), node and
 //! name, with its open try; it is fulfilled once. Each write commits its row and its one event

@@ -11,7 +11,7 @@ use std::{
 use flow_contracts::{ContractError, ContractResult, GitIdentityReading};
 use flow_engine::{parse_config_listing, resolve_git_identity};
 
-use crate::delivery::git_raw_env;
+use crate::git_cmd::git_raw_env;
 
 const IDENTITY_KEYS: &str = r"^(user|committer)\.(name|email)$";
 
@@ -149,13 +149,19 @@ async fn probe(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::type_complexity)]
 mod tests {
     use std::path::PathBuf;
 
     use flow_contracts::{GitIdentity, GitIdentitySource};
 
     use super::*;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    type IdentityCase<'a> = (
+        &'a Path,
+        Vec<(&'a str, Option<&'a OsStr>)>,
+        Option<GitIdentityReading>,
+    );
 
     /// A temporary HOME and global config; no system config, no inherited identity variables.
     struct Sandbox {
@@ -172,15 +178,15 @@ mod tests {
     }
 
     impl Sandbox {
-        fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
+        fn new() -> TestResult<Self> {
+            let dir = tempfile::tempdir()?;
             #[cfg(not(windows))]
-            let root = dir.path().canonicalize().unwrap();
+            let root = dir.path().canonicalize()?;
             #[cfg(windows)]
             let root = dir.path().to_path_buf();
             let home = root.join("home");
-            std::fs::create_dir_all(&home).unwrap();
-            Self {
+            std::fs::create_dir_all(&home)?;
+            Ok(Self {
                 _dir: dir,
                 env: IdentityEnv::Sandbox {
                     global_config: home.join(".gitconfig"),
@@ -188,14 +194,14 @@ mod tests {
                 gitconfig: home.join(".gitconfig"),
                 root,
                 home,
-            }
+            })
         }
 
         fn envs(&self) -> Vec<(&str, Option<&OsStr>)> {
             self.env.vars()
         }
 
-        fn git(&self, cwd: &Path, args: &[&str]) {
+        fn git(&self, cwd: &Path, args: &[&str]) -> TestResult {
             let mut cmd = std::process::Command::new("git");
             cmd.arg("-C").arg(cwd).args(args);
             for (key, value) in self.envs() {
@@ -204,15 +210,16 @@ mod tests {
                     None => cmd.env_remove(key),
                 };
             }
-            let status = cmd.stdin(std::process::Stdio::null()).status().unwrap();
+            let status = cmd.stdin(std::process::Stdio::null()).status()?;
             assert!(status.success(), "git {args:?}");
+            Ok(())
         }
 
-        fn repo(&self, rel: &str) -> PathBuf {
+        fn repo(&self, rel: &str) -> TestResult<PathBuf> {
             let path = self.root.join(rel);
-            std::fs::create_dir_all(&path).unwrap();
-            self.git(&path, &["init", "-q"]);
-            path
+            std::fs::create_dir_all(&path)?;
+            self.git(&path, &["init", "-q"])?;
+            Ok(path)
         }
     }
 
@@ -221,86 +228,81 @@ mod tests {
         email: &str,
         source: GitIdentitySource,
         origin: Option<String>,
-    ) -> Option<GitIdentityReading> {
-        Some(GitIdentityReading {
+    ) -> GitIdentityReading {
+        GitIdentityReading {
             identity: GitIdentity {
                 name: name.to_owned(),
                 email: email.to_owned(),
             },
             source,
             origin,
-        })
+        }
     }
 
     #[tokio::test]
-    async fn reads_identity_from_temp_repositories() {
-        let sb = Sandbox::new();
-        let plain = sb.repo("plain");
+    async fn reads_identity_from_temp_repositories() -> TestResult {
+        let sb = Sandbox::new()?;
+        let plain = sb.repo("plain")?;
         // Missing everywhere: no repository nor global identity.
-        assert_eq!(probe(&plain, false, &sb.envs()).await.unwrap(), None);
-        assert_eq!(probe(&sb.root, true, &sb.envs()).await.unwrap(), None);
+        assert_eq!(probe(&plain, false, &sb.envs()).await?, None);
+        assert_eq!(probe(&sb.root, true, &sb.envs()).await?, None);
 
         let inc = slashed(&sb.root.join("work.inc"));
-        std::fs::write(&inc, "[user]\n\temail = work@example.invalid\n").unwrap();
+        std::fs::write(&inc, "[user]\n\temail = work@example.invalid\n")?;
         let global = format!(
             "[user]\n\tname = Global Ada\n\temail = ada@example.invalid\n\
              [includeIf \"gitdir:{}/work/\"]\n\tpath = {inc}\n",
             slashed(&sb.root)
         );
-        std::fs::write(&sb.gitconfig, global).unwrap();
+        std::fs::write(&sb.gitconfig, global)?;
         let committer_cfg = sb.home.join("committer.gitconfig");
         std::fs::write(
             &committer_cfg,
             "[user]\n\tname = Global Ada\n\temail = ada@example.invalid\n\
              [committer]\n\tname = Committer Ada\n",
-        )
-        .unwrap();
+        )?;
         let global_origin = Some(format!("file:{}", sb.gitconfig.display()));
-        let work = sb.repo("work/repo");
-        let local = sb.repo("local");
-        sb.git(&local, &["config", "user.name", "Local Ada"]);
-        sb.git(&local, &["config", "user.email", "local@example.invalid"]);
-        let empty = sb.repo("empty");
-        sb.git(&empty, &["config", "user.name", ""]);
+        let work = sb.repo("work/repo")?;
+        let local = sb.repo("local")?;
+        sb.git(&local, &["config", "user.name", "Local Ada"])?;
+        sb.git(&local, &["config", "user.email", "local@example.invalid"])?;
+        let empty = sb.repo("empty")?;
+        sb.git(&empty, &["config", "user.name", ""])?;
         let local_origin = Some("file:.git/config".to_owned());
         let env_name = OsStr::new("Env Ada");
 
-        let cases: [(
-            &Path,
-            Vec<(&str, Option<&OsStr>)>,
-            Option<GitIdentityReading>,
-        ); 6] = [
+        let cases: [IdentityCase<'_>; 6] = [
             (
                 &plain,
                 vec![],
-                reading(
+                Some(reading(
                     "Global Ada",
                     "ada@example.invalid",
                     GitIdentitySource::Global,
                     global_origin.clone(),
-                ),
+                )),
             ),
             // includeIf: the address comes from the included file, under the global scope.
             (
                 &work,
                 vec![],
-                reading(
+                Some(reading(
                     "Global Ada",
                     "work@example.invalid",
                     GitIdentitySource::Global,
                     Some(format!("file:{inc}")),
-                ),
+                )),
             ),
             // One source wins although global defines both fields too.
             (
                 &local,
                 vec![],
-                reading(
+                Some(reading(
                     "Local Ada",
                     "local@example.invalid",
                     GitIdentitySource::Local,
                     local_origin.clone(),
-                ),
+                )),
             ),
             // Identity variables are ignored, as every commit of the app removes them.
             (
@@ -310,43 +312,40 @@ mod tests {
                     ("GIT_AUTHOR_NAME", Some(env_name)),
                     ("EMAIL", Some(OsStr::new("env@example.invalid"))),
                 ],
-                reading(
+                Some(reading(
                     "Local Ada",
                     "local@example.invalid",
                     GitIdentitySource::Local,
                     local_origin,
-                ),
+                )),
             ),
             // A global committer.name beats a local user.name.
             (
                 &local,
                 vec![("GIT_CONFIG_GLOBAL", Some(committer_cfg.as_os_str()))],
-                reading(
+                Some(reading(
                     "Committer Ada",
                     "local@example.invalid",
                     GitIdentitySource::Global,
                     Some(format!("file:{}", committer_cfg.display())),
-                ),
+                )),
             ),
             // An empty local user.name is what Git uses, and it cannot commit with it.
             (&empty, vec![], None),
         ];
         for (index, (repo, extra, want)) in cases.into_iter().enumerate() {
             let envs = [sb.envs(), extra].concat();
-            assert_eq!(
-                probe(repo, false, &envs).await.unwrap(),
-                want,
-                "case {index}"
-            );
+            assert_eq!(probe(repo, false, &envs).await?, want, "case {index}");
         }
         assert_eq!(
-            probe(&sb.root, true, &sb.envs()).await.unwrap(),
-            reading(
+            probe(&sb.root, true, &sb.envs()).await?,
+            Some(reading(
                 "Global Ada",
                 "ada@example.invalid",
                 GitIdentitySource::Global,
                 global_origin
-            )
+            ))
         );
+        Ok(())
     }
 }

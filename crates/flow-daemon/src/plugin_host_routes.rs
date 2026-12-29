@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `/api/plugins/{id}/actions|data|traces` (PLUGHOST-02, D-078): the host runs a plugin's declared
 //! action on an explicit POST through the bounded runner and logs it, and reads the JSON files its
 //! manifest declares. Every route answers only for a plugin effective in the named project, found
@@ -132,7 +125,7 @@ pub(crate) struct OnHere {
 /// a plugin whose manifest names another id out), then the resolver with the scope's layers.
 /// `None` unless it is on.
 pub(crate) async fn effective_for(
-    app_data_dir: &std::path::Path,
+    app_data_dir: &Path,
     scope: PluginScope<'_>,
     id: &str,
 ) -> Option<OnHere> {
@@ -207,7 +200,7 @@ fn resolve_outside_run(
 
 /// [`effective`] for a workspace folder, with the app's data folder.
 pub(crate) async fn effective_at(
-    app_data_dir: &std::path::Path,
+    app_data_dir: &Path,
     root_path: PathBuf,
     id: &str,
 ) -> Res<Effective> {
@@ -469,7 +462,7 @@ pub(crate) enum ReadErr {
 
 /// The bytes of `data_rel/<segments>` below `root`, at most 2 MiB, through no symlink.
 pub(crate) fn read_capped(
-    root: &std::path::Path,
+    root: &Path,
     data_rel: &[String],
     segments: &[&str],
 ) -> Result<Vec<u8>, ReadErr> {
@@ -644,7 +637,7 @@ fn redact(v: &mut Value) {
     match v {
         Value::String(s) => {
             if is_secret(s) {
-                *s = REDACTED.to_owned();
+                REDACTED.clone_into(s);
             }
         }
         Value::Array(items) => items.iter_mut().for_each(redact),

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Bounded RFC 4648 base64 decoding and container-level picture metadata / trailing-byte
 //! stripping (PNG, JPEG, WebP, AVIF) for installable theme packs (PACK-01).
 
@@ -22,10 +15,8 @@ pub(super) fn decode_base64_bounded(raw: &str, max_bytes: usize) -> Option<Vec<u
     }
     let pad = if bytes.ends_with(b"==") {
         2
-    } else if bytes.ends_with(b"=") {
-        1
     } else {
-        0
+        usize::from(bytes.ends_with(b"="))
     };
     let expected = (bytes.len() / 4).checked_mul(3)?.checked_sub(pad)?;
     if expected > max_bytes {

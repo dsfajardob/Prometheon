@@ -51,7 +51,7 @@ const KEY: &str = "sk-ant-api03-a1b2c3d4e5f6a7b8c9d0e1f2";
 /// Counts words: the tokenizer the `counted-model` names.
 struct Words;
 impl PromptTokenizer for Words {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "words"
     }
     fn count_tokens(&self, text: &str) -> u64 {

@@ -61,8 +61,7 @@ fn holds(term: &Value, raw_manifest: &Value, manifest: &ThemePackManifest, theme
         let except: Vec<Vec<String>> = term
             .get("except")
             .and_then(Value::as_array)
-            .map(|e| e.iter().filter_map(Value::as_str).map(segments).collect())
-            .unwrap_or_default();
+            .map_or_default(|e| e.iter().filter_map(Value::as_str).map(segments).collect());
         return reaches(theme, &segments(pointer), &mut Vec::new(), &except);
     }
     if let Some(field) = term.get("manifest").and_then(Value::as_str) {

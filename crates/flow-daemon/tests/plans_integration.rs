@@ -66,7 +66,7 @@ impl HarnessAdapter for Printed {
         _: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         self.2.fetch_add(1, Ordering::SeqCst);
-        let lines = self.0.lock().map(|l| l.clone()).unwrap_or_default();
+        let lines = self.0.lock().map_or_default(|l| l.clone());
         for line in lines {
             let chunk = RawLogChunk {
                 node_id: req.node_id.clone(),

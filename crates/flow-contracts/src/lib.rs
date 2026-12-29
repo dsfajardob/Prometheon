@@ -1,9 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 pub mod agent_cards;
 pub mod art_direction;
@@ -306,12 +301,12 @@ pub use tools::{
     ToolEndpoint, ToolGrantSet, ToolWiring,
 };
 pub use traits::{
-    AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
-    ContextTextExtractor, ContractError, ContractResult, DeliveryDriver, EventStore,
-    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
-    KeepAwakeGuard, NodeExecutionFailure, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
-    NodeExecutorRegistry, OutputCheck, PlatformServices, ProcessTree, ProcessWatchPolicy,
-    RunEventSink, SessionCommandRunner, WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
+    AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector, ContextTextExtractor,
+    ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
+    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
+    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
+    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
+    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{
@@ -371,6 +366,16 @@ macro_rules! impl_branded_id {
             }
         }
     };
+    ($name:ident, $prefix:literal) => {
+        $crate::impl_branded_id!($name);
+
+        impl $name {
+            #[must_use]
+            pub fn generate() -> Self {
+                Self($crate::generate_prefixed_ulid($prefix))
+            }
+        }
+    };
 }
 pub(crate) use impl_branded_id;
 
@@ -414,8 +419,8 @@ impl PortDataType {
     #[must_use]
     pub const fn is_compatible_with(self, target: Self) -> bool {
         match (self, target) {
-            (_, Self::Any) => true,
-            (Self::Text, Self::Text)
+            (_, Self::Any)
+            | (Self::Text, Self::Text)
             | (Self::Json, Self::Json)
             | (Self::Asset, Self::Asset)
             | (Self::Workspace, Self::Workspace) => true,
@@ -706,7 +711,7 @@ impl FlowValue {
     }
 }
 
-const fn default_true() -> bool {
+pub(crate) const fn default_true() -> bool {
     true
 }
 
@@ -1509,7 +1514,7 @@ pub struct FlowConfigFile {
         deserialize_with = "deserialize_definition_extra"
     )]
     #[specta(skip)]
-    pub extra: crate::storage::UnknownKeys,
+    pub extra: UnknownKeys,
 }
 
 /// `definition_version` of a flow or agent file: when present, an integer of 1 or more (the
@@ -1542,8 +1547,8 @@ pub fn deserialize_definition_version<'de, D: serde::Deserializer<'de>>(
 /// Only what reading the keys as a map fails on.
 pub fn deserialize_definition_extra<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<crate::storage::UnknownKeys, D::Error> {
-    let mut keys = crate::storage::UnknownKeys::deserialize(deserializer)?;
+) -> Result<UnknownKeys, D::Error> {
+    let mut keys = UnknownKeys::deserialize(deserializer)?;
     let _ = keys.remove("update_available_version");
     Ok(keys)
 }
@@ -2114,32 +2119,30 @@ pub mod ports {
     pub const ROUTER_OUT: &str = "out";
 }
 
+fn port(id: impl Into<PortId>, label: impl Into<String>, data_type: PortDataType) -> PortSpec {
+    PortSpec {
+        id: id.into(),
+        label: label.into(),
+        data_type,
+        required: false,
+        is_loop_feedback: false,
+    }
+}
+
 /// Constructs canonical default input/output port specifications for a given `NodeKind`.
 #[must_use]
 pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>) {
     match kind {
         NodeKind::Start {} => (
             Vec::new(),
-            vec![PortSpec {
-                id: PortId::from(ports::START_OUT),
-                label: "Start".to_owned(),
-                data_type: PortDataType::Text,
-                required: false,
-                is_loop_feedback: false,
-            }],
+            vec![port(ports::START_OUT, "Start", PortDataType::Text)],
         ),
         NodeKind::End {} => (Vec::new(), Vec::new()),
         NodeKind::Input { value } => {
             let data_type = value.data_type().unwrap_or(PortDataType::Any);
             (
                 Vec::new(),
-                vec![PortSpec {
-                    id: PortId::from(ports::INPUT_OUT),
-                    label: "Output".to_owned(),
-                    data_type,
-                    required: false,
-                    is_loop_feedback: false,
-                }],
+                vec![port(ports::INPUT_OUT, "Output", data_type)],
             )
         }
         NodeKind::Agent { .. }
@@ -2147,116 +2150,47 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
         | NodeKind::Harness { .. }
         | NodeKind::SubFlow { .. } => (
             vec![
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_IN_WORKSPACE),
-                    label: "Workspace".to_owned(),
-                    data_type: PortDataType::Workspace,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_IN_PROMPT),
-                    label: "Prompt".to_owned(),
-                    data_type: PortDataType::Text,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_IN_ASSET),
-                    label: "Asset".to_owned(),
-                    data_type: PortDataType::Asset,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_IN_FEEDBACK),
-                    label: "Feedback".to_owned(),
-                    data_type: PortDataType::Any,
-                    required: false,
-                    is_loop_feedback: false,
-                },
+                port(
+                    ports::HARNESS_IN_WORKSPACE,
+                    "Workspace",
+                    PortDataType::Workspace,
+                ),
+                port(ports::HARNESS_IN_PROMPT, "Prompt", PortDataType::Text),
+                port(ports::HARNESS_IN_ASSET, "Asset", PortDataType::Asset),
+                port(ports::HARNESS_IN_FEEDBACK, "Feedback", PortDataType::Any),
             ],
             vec![
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_OUT_WORKSPACE),
-                    label: "Workspace".to_owned(),
-                    data_type: PortDataType::Workspace,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_OUT_RESULT),
-                    label: "Result JSON".to_owned(),
-                    data_type: PortDataType::Json,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_OUT_TEXT),
-                    label: "Stdout Text".to_owned(),
-                    data_type: PortDataType::Text,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::HARNESS_OUT_ASSET),
-                    label: "Output Asset".to_owned(),
-                    data_type: PortDataType::Asset,
-                    required: false,
-                    is_loop_feedback: false,
-                },
+                port(
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "Workspace",
+                    PortDataType::Workspace,
+                ),
+                port(ports::HARNESS_OUT_RESULT, "Result JSON", PortDataType::Json),
+                port(ports::HARNESS_OUT_TEXT, "Stdout Text", PortDataType::Text),
+                port(
+                    ports::HARNESS_OUT_ASSET,
+                    "Output Asset",
+                    PortDataType::Asset,
+                ),
             ],
         ),
         NodeKind::LoopController { .. } => (
             vec![
+                port(ports::LOOP_IN, "Entry", PortDataType::Any),
                 PortSpec {
-                    id: PortId::from(ports::LOOP_IN),
-                    label: "Entry".to_owned(),
-                    data_type: PortDataType::Any,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::LOOP_FEEDBACK),
-                    label: "Loop Feedback".to_owned(),
-                    data_type: PortDataType::Any,
-                    required: false,
                     is_loop_feedback: true,
+                    ..port(ports::LOOP_FEEDBACK, "Loop Feedback", PortDataType::Any)
                 },
             ],
             vec![
-                PortSpec {
-                    id: PortId::from(ports::LOOP_CONTINUE),
-                    label: "Continue".to_owned(),
-                    data_type: PortDataType::Any,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::LOOP_EXIT),
-                    label: "Exit".to_owned(),
-                    data_type: PortDataType::Any,
-                    required: false,
-                    is_loop_feedback: false,
-                },
-                PortSpec {
-                    id: PortId::from(ports::LOOP_BREAK_REASON),
-                    label: "Break Reason".to_owned(),
-                    data_type: PortDataType::Json,
-                    required: false,
-                    is_loop_feedback: false,
-                },
+                port(ports::LOOP_CONTINUE, "Continue", PortDataType::Any),
+                port(ports::LOOP_EXIT, "Exit", PortDataType::Any),
+                port(ports::LOOP_BREAK_REASON, "Break Reason", PortDataType::Json),
             ],
         ),
         NodeKind::Router { routes, .. } => {
             let outputs = if routes.is_empty() {
-                vec![PortSpec {
-                    id: PortId::from(ports::ROUTER_OUT),
-                    label: "Out".to_owned(),
-                    data_type: PortDataType::Any,
-                    required: false,
-                    is_loop_feedback: false,
-                }]
+                vec![port(ports::ROUTER_OUT, "Out", PortDataType::Any)]
             } else {
                 routes
                     .iter()
@@ -2272,23 +2206,14 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                                 rule.id.clone()
                             }
                         });
-                        PortSpec {
-                            id,
-                            label,
-                            data_type: PortDataType::Any,
-                            required: false,
-                            is_loop_feedback: false,
-                        }
+                        port(id, label, PortDataType::Any)
                     })
                     .collect()
             };
             (
                 vec![PortSpec {
-                    id: PortId::from(ports::ROUTER_IN),
-                    label: "In".to_owned(),
-                    data_type: PortDataType::Any,
                     required: true,
-                    is_loop_feedback: false,
+                    ..port(ports::ROUTER_IN, "In", PortDataType::Any)
                 }],
                 outputs,
             )
@@ -2759,7 +2684,7 @@ mod tests {
             include_str!("../../../definitions/flows/tpl_parallel_fanout.json"),
             |c| c.definition_version,
         )?;
-        check::<crate::AgentConfigFile>(
+        check::<AgentConfigFile>(
             include_str!("../../../definitions/agents/agt_cli_claude.json"),
             |c| c.definition_version,
         )?;

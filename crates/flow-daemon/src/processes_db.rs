@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Workspace-scoped SQLite persistence for tracked work processes and crashed-run interruption
 //! (`<workspace>/.prometheon/store.db`, EPC-018, HC8).
 

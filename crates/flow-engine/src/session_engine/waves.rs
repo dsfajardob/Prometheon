@@ -249,7 +249,7 @@ fn find_cycle(
     }
     *mark.get_mut(i)? = 1;
     path.push(i);
-    for p in g.prerequisites(i).collect::<Vec<_>>() {
+    for p in g.prerequisites(i) {
         if let Some(cycle) = find_cycle(g, p, mark, path) {
             return Some(cycle);
         }
@@ -573,7 +573,7 @@ mod tests {
                 .collect()
         };
         for (cards, want) in [
-            (cards.clone(), YoloPick::Cards(ids(&["B", "C", "G"]))),
+            (cards, YoloPick::Cards(ids(&["B", "C", "G"]))),
             (
                 only_later,
                 YoloPick::OnlyLaterLeft {
@@ -774,8 +774,7 @@ mod tests {
         let first = plan(&cards)?
             .waves
             .first()
-            .map(|w| w.card_codes.clone())
-            .unwrap_or_default();
+            .map_or_default(|w| w.card_codes.clone());
         let want: Vec<String> = first.iter().map(|c| format!("trn_impl/crd_{c}")).collect();
         assert_eq!(
             (started, preselected_codes(&cards)),

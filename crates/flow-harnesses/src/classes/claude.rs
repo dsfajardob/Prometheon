@@ -4,7 +4,7 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentInvocation, BillingClass, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
+    AgentInvocation, BillingClass, CliHarnessBackend, ContractError, EnvChanges,
     HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent,
     LoginState, QuotaStatus, StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
     SubRunMode, TelemetryReportingState, UsageScope, live_line,
@@ -13,9 +13,11 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    build_mcp_json_scratch_file, build_usage_event, ev_session_started, ev_unknown_event,
-    finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
-    push_optional_flags, read_only_paths, resolve_resume_id,
+    UsageFields, build_mcp_json_scratch_file, build_usage_event, effective_stdin_prompt,
+    ev_reasoning_delta, ev_session_started, ev_text_delta, ev_unknown_event,
+    finalize_result_events, first_u64, impl_cli_harness_backend, is_fork_requested,
+    parse_structured_or_text_line, parse_sub_agent_object, push_optional_flags, read_only_paths,
+    resolve_resume_id,
 };
 use crate::parser::{first_non_empty_str, parse_generic_json_events, value_summary};
 
@@ -146,8 +148,7 @@ impl_cli_harness_backend! {
             args.extend(read_only.unwrap_or_default());
             args.extend(sub_agent_deny_rules(&tools));
 
-            let is_fork = invocation.fork_session == Some(true)
-                || matches!(invocation.conversation, ConversationMode::Fork { .. });
+            let is_fork = is_fork_requested(invocation);
             if let Some(session_id) = resolve_resume_id(invocation, true) {
                 args.push("--resume".to_owned());
                 args.push(session_id.to_owned());
@@ -176,19 +177,12 @@ impl_cli_harness_backend! {
                 );
             }
 
-            let stdin = Some(
-                invocation
-                    .stdin_prompt
-                    .clone()
-                    .unwrap_or_else(|| invocation.prompt.clone()),
-            );
-
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
                 env,
                 scratch_files,
-                stdin,
+                stdin: Some(effective_stdin_prompt(invocation)),
             }
         }
 
@@ -207,10 +201,7 @@ impl_cli_harness_backend! {
         }
 
         fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
-            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
-                return Vec::new();
-            };
-            claude_sub_agent_events(&map)
+            parse_sub_agent_object(line, claude_sub_agent_events)
         }
 
         fn login_probe(&self) -> Option<HarnessCommandLine> {
@@ -366,13 +357,15 @@ fn claude_usage_from_obj(
     cost_usd: Option<f64>,
 ) -> Option<HarnessStreamEvent> {
     build_usage_event(
-        u.get("input_tokens").and_then(Value::as_u64),
-        u.get("output_tokens").and_then(Value::as_u64),
-        u.get("cache_creation_input_tokens").and_then(Value::as_u64),
-        u.get("cache_read_input_tokens").and_then(Value::as_u64),
-        None,
-        cost_usd,
-        model,
+        UsageFields {
+            fresh_input: first_u64(u, &["input_tokens"]),
+            output_tokens: first_u64(u, &["output_tokens"]),
+            cache_write_tokens: first_u64(u, &["cache_creation_input_tokens"]),
+            cached_input_tokens: first_u64(u, &["cache_read_input_tokens"]),
+            cost_usd,
+            model,
+            ..UsageFields::default()
+        },
         scope,
     )
 }
@@ -481,24 +474,10 @@ fn parse_claude_stream_event(map: &Map<String, Value>) -> Vec<HarnessStreamEvent
                 return Vec::new();
             };
             match delta.get("type").and_then(Value::as_str) {
-                Some("text_delta") => delta
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(|text| {
-                        vec![HarnessStreamEvent::TextDelta {
-                            text: text.to_owned(),
-                        }]
-                    })
-                    .unwrap_or_default(),
-                Some("thinking_delta") => delta
-                    .get("thinking")
-                    .and_then(Value::as_str)
-                    .map(|text| {
-                        vec![HarnessStreamEvent::ReasoningDelta {
-                            text: text.to_owned(),
-                        }]
-                    })
-                    .unwrap_or_default(),
+                Some("text_delta") => ev_text_delta(delta.get("text").and_then(Value::as_str)),
+                Some("thinking_delta") => {
+                    ev_reasoning_delta(delta.get("thinking").and_then(Value::as_str))
+                }
                 Some(_) | None => Vec::new(),
             }
         }
@@ -650,13 +629,15 @@ fn claude_result_usage(map: &Map<String, Value>) -> Option<HarnessStreamEvent> {
         .then(|| models.keys().next().cloned())
         .flatten();
     build_usage_event(
-        sum("inputTokens"),
-        sum("outputTokens"),
-        sum("cacheCreationInputTokens"),
-        sum("cacheReadInputTokens"),
-        sum("thinkingTokens"),
-        cost_usd,
-        model,
+        UsageFields {
+            fresh_input: sum("inputTokens"),
+            output_tokens: sum("outputTokens"),
+            cache_write_tokens: sum("cacheCreationInputTokens"),
+            cached_input_tokens: sum("cacheReadInputTokens"),
+            reasoning_tokens: sum("thinkingTokens"),
+            cost_usd,
+            model,
+        },
         UsageScope::Total,
     )
 }

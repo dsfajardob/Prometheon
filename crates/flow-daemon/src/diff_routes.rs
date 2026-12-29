@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A card's diff for the review screen (DIFF-03): the files of its diff in one linked folder,
 //! a window of a file's lines, a picture's bytes, and the files the user marked viewed.
 //!
@@ -239,10 +232,10 @@ pub(crate) async fn keep_card_diffs(
     match tokio::time::timeout(limit, kept).await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
-            tracing::warn!(session = %sid, card = %card_id, error = ?err, "a card's diff not kept")
+            tracing::warn!(session = %sid, card = %card_id, error = ?err, "a card's diff not kept");
         }
         Err(_) => {
-            tracing::warn!(session = %sid, card = %card_id, "a card's diff took too long to make")
+            tracing::warn!(session = %sid, card = %card_id, "a card's diff took too long to make");
         }
     }
 }

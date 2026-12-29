@@ -69,7 +69,7 @@ async fn send(
     if body.is_some() {
         req = req.header(header::CONTENT_TYPE, "application/json");
     }
-    let payload = body.map(|v| v.to_string()).unwrap_or_default();
+    let payload = body.map_or_default(|v| v.to_string());
     let resp = d.router().oneshot(req.body(Body::from(payload))?).await?;
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 16 << 20).await?;

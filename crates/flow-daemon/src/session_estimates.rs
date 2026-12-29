@@ -476,7 +476,7 @@ pub fn session_estimate(
         return None;
     }
     let snap = session.launch_snapshot.as_ref();
-    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
+    let steps = snap.map_or_default(|s| s.flow.turns.as_slice());
     let default = snap.and_then(|s| s.default_max_parallel_cards);
     let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
     let id_of = |code: &String| (session.cards.iter().find(|c| &c.code == code)).map(|c| &c.id);
@@ -507,7 +507,7 @@ pub(crate) fn estimate_cards<'a>(
     registry: &dyn HarnessRegistry,
 ) -> BTreeMap<CardId, CardEstimate> {
     let snap = session.launch_snapshot.as_ref();
-    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
+    let steps = snap.map_or_default(|s| s.flow.turns.as_slice());
     let graph = snap.and_then(|s| session_run_graph(s).ok()).map(|mut g| {
         apply_slot_assignments(&mut g, bindings);
         g

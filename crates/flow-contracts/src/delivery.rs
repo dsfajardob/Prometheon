@@ -755,7 +755,7 @@ mod tests {
         }
 
         round_trip(&TakeBackPreview {
-            delivery_id: delivery_id.clone(),
+            delivery_id,
             commits: vec!["b2".to_owned()],
             files: Vec::new(),
             cards: vec![CardId::new("crd_1")],
@@ -764,7 +764,7 @@ mod tests {
             }),
         })?;
         round_trip(&TakeBackRequest {
-            record: record.clone(),
+            record,
             session_branch: "prometheon/session-0".to_owned(),
             message: "Take back".to_owned(),
         })?;

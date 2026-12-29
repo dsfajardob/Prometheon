@@ -184,8 +184,7 @@ pub fn check_theme_pack(
     walk.sprites = theme_map
         .get("sprites")
         .and_then(Value::as_object)
-        .map(|s| s.keys().filter(|k| is_pack_name(k)).cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|s| s.keys().filter(|k| is_pack_name(k)).cloned().collect());
     walk.theme(theme_map)?;
     if let Some((name, value)) = documents.get("icons") {
         walk.icons(object(value, &At::root(name))?, name)?;

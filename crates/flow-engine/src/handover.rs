@@ -95,11 +95,12 @@ fn text_of(value: &Value) -> String {
 
 /// `text` in a fenced block on lines of its own.
 fn push_fenced(out: &mut String, text: &str) {
+    use std::fmt::Write as _;
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
     let fence = backtick_fence(text);
-    out.push_str(&format!("{fence}\n{text}\n{fence}\n"));
+    let _ = writeln!(out, "{fence}\n{text}\n{fence}");
 }
 
 /// Each `{name}` of `template` shaped like a name of the flow context: its braces' range, the name.
@@ -168,9 +169,10 @@ pub fn build_default_subflow_input(
         let (node_id, part) = (step.id.clone(), "handover".to_owned());
         let note = resolve_context_ref(&ContextRef::Node { node_id, part }, context);
         if let (NodeKind::SubFlow { .. }, Some(note)) = (&step.kind, note) {
+            use std::fmt::Write as _;
             let label = Some(step.label.as_str()).filter(|l| !l.trim().is_empty());
             let label = one_line(label.unwrap_or(step.id.as_str()));
-            out.push_str(&format!("\n\nFrom {label}:\n"));
+            let _ = writeln!(out, "\n\nFrom {label}:");
             push_fenced(&mut out, &text_of(&note));
         }
     }
@@ -293,8 +295,6 @@ pub fn check_child_handover_output(
         let findings = no_cards.then_some(found).into_iter().collect();
         return OutputCheckResult { findings };
     }
-    let object = Value::Object(returns.values.clone().into_iter().collect());
-    let texts: Vec<&str> = returns.values.values().filter_map(Value::as_str).collect();
     let mut contract = node_output_contract(&OutputContract::Any, Some(output_kind), &[]);
     let value = match output_kind {
         OutputKind::Data => {
@@ -304,14 +304,19 @@ pub fn check_child_handover_output(
                 json_schema,
                 fields,
             };
-            Some(FlowValue::Json(object))
+            Some(FlowValue::Json(Value::Object(
+                returns.values.clone().into_iter().collect(),
+            )))
         }
-        OutputKind::Verdict => Some(FlowValue::Json(object)),
+        OutputKind::Verdict => Some(FlowValue::Json(Value::Object(
+            returns.values.clone().into_iter().collect(),
+        ))),
         OutputKind::Cards => {
             evidence.card_drafts.clone_from(&returns.card_drafts);
             None
         }
         OutputKind::Any | OutputKind::Text | OutputKind::Code | OutputKind::Asset => {
+            let texts: Vec<&str> = returns.values.values().filter_map(Value::as_str).collect();
             Some(FlowValue::Text(texts.join("\n\n")))
         }
     };
@@ -444,12 +449,19 @@ pub fn handover_open_items(input: &HandoverNoteInput<'_>) -> Vec<String> {
 /// back, was delivered where and made, and what is open; fenced, masked, bounded.
 #[must_use]
 pub fn build_deterministic_handover_note(input: &HandoverNoteInput<'_>) -> String {
+    use std::fmt::Write as _;
     let status = match input.status {
         ChildHandoverStatus::Completed => "completed",
         ChildHandoverStatus::Stopped => "stopped",
     };
     let mut note = format!("{} {status}.\n", one_line(input.flow_name));
-    let lines = |items: Vec<String>| items.iter().map(|i| format!("- {i}\n")).collect::<String>();
+    fn bullet_lines(items: impl IntoIterator<Item = String>) -> String {
+        let mut out = String::new();
+        for item in items {
+            let _ = writeln!(out, "- {item}");
+        }
+        out
+    }
     let values = (!input.values.is_empty()).then(|| serde_json::to_string_pretty(input.values));
     let deliveries = (input.deliveries.iter().take(HANDOVER_DELIVERIES_MAX)).map(|d| {
         let (folder, branch, from) = (&d.folder_id, &d.branch, &d.start_commit);
@@ -467,12 +479,12 @@ pub fn build_deterministic_handover_note(input: &HandoverNoteInput<'_>) -> Strin
         ("Why it stopped", why.to_owned()),
         ("What was asked", input.asked.to_owned()),
         ("What came back", values.unwrap_or_default()),
-        ("What was delivered where", lines(deliveries.collect())),
-        ("Assets it made", lines(assets.collect())),
-        ("What is open", lines(handover_open_items(input))),
+        ("What was delivered where", bullet_lines(deliveries)),
+        ("Assets it made", bullet_lines(assets)),
+        ("What is open", bullet_lines(handover_open_items(input))),
     ];
     for (title, body) in sections.iter().filter(|(_, body)| !body.trim().is_empty()) {
-        note.push_str(&format!("\n{title}:\n"));
+        let _ = writeln!(note, "\n{title}:");
         push_fenced(&mut note, body.trim_end());
     }
     cut(mask_secrets(&note).into_owned(), HANDOVER_NOTE_MAX_CHARS)

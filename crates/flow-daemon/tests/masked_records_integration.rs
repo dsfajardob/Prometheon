@@ -269,9 +269,7 @@ impl CliHarnessBackend for InprocFakeBackend {
         }
     }
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-        serde_json::from_str(line)
-            .map(|e| vec![e])
-            .unwrap_or_default()
+        serde_json::from_str(line).map_or_default(|e| vec![e])
     }
 }
 
@@ -372,11 +370,7 @@ impl HarnessAdapter for HybridAdapter {
             return self.headless.execute(req, log_tx, cancel).await;
         }
 
-        let mode = self
-            .mode
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or(InprocMode::Idle);
+        let mode = self.mode.lock().map_or(InprocMode::Idle, |g| g.clone());
         match mode {
             InprocMode::Idle => Ok(HarnessOutcome {
                 exit_code: 0,
@@ -601,7 +595,7 @@ async fn setup_env(claude_script: &str) -> TestResult<TestEnv> {
     );
     let detector = Arc::new(FakeCliDetector { claude_bin });
     let detection = flow_daemon::HarnessDetectionCache::spawn_warmup(
-        detector.clone(),
+        Arc::<FakeCliDetector>::clone(&detector),
         CancellationToken::new(),
     );
     let _ = detection.get().await;
@@ -1026,7 +1020,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
     let ok_started = env
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: ok_flow,
+            flow: Box::new(ok_flow),
             workspace_root: Some(env.ws.clone()),
             session: None,
         })
@@ -1068,7 +1062,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
     let fail_started = env
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: fail_flow,
+            flow: Box::new(fail_flow),
             workspace_root: Some(env.ws.clone()),
             session: None,
         })
@@ -1243,12 +1237,15 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
         .insert_tool_call(
             &env.store.paths().assets,
             &tool_ctx,
-            AgentToolName::GetArtifact,
-            &json!({ "path": format!("arg/{}", secrets.tool_arg_key) }).to_string(),
-            &json!({ "detail": format!("result/{}", secrets.tool_res_key) }).to_string(),
-            false,
-            100,
-            5,
+            flow_daemon::ToolCallLogEntry {
+                tool: AgentToolName::GetArtifact,
+                args_json: &json!({ "path": format!("arg/{}", secrets.tool_arg_key) }).to_string(),
+                result_text: &json!({ "detail": format!("result/{}", secrets.tool_res_key) })
+                    .to_string(),
+                is_error: false,
+                started_at_utc_ms: 100,
+                duration_ms: 5,
+            },
         )
         .await?;
 
@@ -1440,7 +1437,7 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
     let started = env
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root: Some(env.ws.clone()),
             session: None,
         })
@@ -1937,12 +1934,14 @@ async fn cut_patch_and_save_artifact_file_stay_unchanged_and_4k_64k_cuts_mask_fi
                 grants: ToolGrantSet::default(),
                 output_contract: OutputContract::Any,
             },
-            AgentToolName::GetArtifact,
-            &straddle_64k_json,
-            &straddle_64k_json,
-            false,
-            200,
-            3,
+            flow_daemon::ToolCallLogEntry {
+                tool: AgentToolName::GetArtifact,
+                args_json: &straddle_64k_json,
+                result_text: &straddle_64k_json,
+                is_error: false,
+                started_at_utc_ms: 200,
+                duration_ms: 3,
+            },
         )
         .await?;
     let inspected = env

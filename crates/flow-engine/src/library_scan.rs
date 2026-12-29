@@ -1,6 +1,13 @@
 //! Pure URL/path parser, bounded file-tree scanner, and capability-derived CLI support.
 
-use flow_contracts::{LibraryItemKind::*, LibrarySourceKind::*, LibraryWarningKind::*, *};
+use flow_contracts::{
+    LibraryItemKind::{AgentTemplate, Command, CustomAgent, McpServer, Plugin, Rule, Skill},
+    LibrarySourceKind::{GitHub, LocalFolder},
+    LibraryWarningKind::{
+        ContainsScripts, RunsLocalProcess, UnsupportedForeignAdapter, UnsupportedHooks,
+    },
+    *,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -107,13 +114,29 @@ pub fn compute_cli_support(
     c: &HarnessCapabilities,
 ) -> LibraryCliSupport {
     let level = match kind {
-        McpServer | Plugin if c.mcp => Lsl::Native,
-        // A plugin's tools reach a CLI without MCP through the `prometheon-tool plugin` helper.
-        Plugin => Lsl::PromptFallback,
-        McpServer => Lsl::None,
-        Skill | Command | Rule if c.system_prompt => Lsl::Native,
-        Skill | Command | Rule => Lsl::PromptFallback,
         AgentTemplate | CustomAgent => Lsl::Native,
+        McpServer => {
+            if c.mcp {
+                Lsl::Native
+            } else {
+                Lsl::None
+            }
+        }
+        // A plugin's tools reach a CLI without MCP through the `prometheon-tool plugin` helper.
+        Plugin => {
+            if c.mcp {
+                Lsl::Native
+            } else {
+                Lsl::PromptFallback
+            }
+        }
+        Skill | Command | Rule => {
+            if c.system_prompt {
+                Lsl::Native
+            } else {
+                Lsl::PromptFallback
+            }
+        }
     };
     cli_sup(id, level)
 }
@@ -233,10 +256,11 @@ pub fn scan_library_tree(
     }
     let (mut tree_warnings, mut entries) = (BTreeSet::new(), Vec::new());
     for raw in &files[..files.len().min(MAX_LIBRARY_SCAN_FILES)] {
-        let mut norm = raw.rel_path.replace('\\', "/");
-        while let Some(s) = norm.strip_prefix("./") {
-            norm = s.to_owned();
-        }
+        let replaced = raw.rel_path.replace('\\', "/");
+        let norm = match replaced.trim_start_matches("./") {
+            s if s.len() == replaced.len() => replaced,
+            s => s.to_owned(),
+        };
         if !is_safe_relative_path(&norm) {
             continue;
         }
@@ -287,7 +311,7 @@ pub fn scan_library_tree(
             };
             let meta = (m.name.clone(), m.description.clone());
             let mut item = mk(path, None, Plugin, &m.plugin_id, meta);
-            item.env_names = m.env_names.clone();
+            item.env_names.clone_from(&m.env_names);
             item.warnings = m.mcp_server.iter().map(|_| RunsLocalProcess).collect();
             let mcp = m.mcp_server.is_some() || m.capabilities.contains(&Cap::McpTools);
             let sk = m.skill_file.is_some() || m.capabilities.contains(&Cap::Skill);

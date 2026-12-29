@@ -72,8 +72,7 @@ impl fmt::Display for BackupValidationError {
                 "backup archive version {archive_version}{} is newer than Prometheon {app_version} supports (archive version {max_archive_version})",
                 stored_app_version
                     .as_deref()
-                    .map(|v| format!(" (written by Prometheon {v})"))
-                    .unwrap_or_default()
+                    .map_or_default(|v| format!(" (written by Prometheon {v})"))
             ),
             Self::NewerSchemaVersion {
                 stored_schema_version,
@@ -85,8 +84,7 @@ impl fmt::Display for BackupValidationError {
                 "backup schema {stored_schema_version}{} is newer than Prometheon {app_version} supports (schema {app_schema_version})",
                 stored_app_version
                     .as_deref()
-                    .map(|v| format!(" (written by Prometheon {v})"))
-                    .unwrap_or_default()
+                    .map_or_default(|v| format!(" (written by Prometheon {v})"))
             ),
             Self::InvalidPayloadHash => {
                 f.write_str("backup manifest payload_blake3 must be 64 lowercase hex characters")
@@ -414,7 +412,7 @@ mod tests {
                 with(|m| {
                     m.payload_blake3 = Blake3Hash::new(
                         "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-                    )
+                    );
                 }),
                 BackupValidationError::InvalidPayloadHash,
             ),
@@ -466,7 +464,7 @@ mod tests {
                     m.entries = vec![BackupArchiveEntry {
                         blake3_hash: Blake3Hash::new(""),
                         ..entry("store.db", 300)
-                    }]
+                    }];
                 }),
                 BackupValidationError::InvalidEntryHash {
                     path: "store.db".into(),
@@ -480,7 +478,7 @@ mod tests {
                             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
                         ),
                         ..entry("store.db", 300)
-                    }]
+                    }];
                 }),
                 BackupValidationError::InvalidEntryHash {
                     path: "store.db".into(),

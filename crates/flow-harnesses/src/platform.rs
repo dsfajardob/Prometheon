@@ -39,11 +39,15 @@ macro_rules! shared_platform_methods {
     };
 }
 
+#[forbid(unsafe_code)]
 pub mod fake;
+#[forbid(unsafe_code)]
 #[cfg(any(all(unix, not(target_os = "macos")), all(test, unix)))]
 mod linux;
+#[forbid(unsafe_code)]
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos;
+#[forbid(unsafe_code)]
 pub mod paths;
 #[cfg(windows)]
 mod windows;
@@ -240,21 +244,25 @@ fn select_run_rows(
     root: u32,
     pgid: u32,
 ) -> Vec<RunProcess> {
-    let mut keep: Vec<bool> = rows
-        .iter()
-        .map(|(id, _)| id.pid == root || id.pgid == Some(pgid))
-        .collect();
-    let mut parents: Vec<u32> = rows
-        .iter()
-        .zip(&keep)
-        .filter_map(|((id, _), kept)| kept.then_some(id.pid))
-        .chain([root])
-        .collect();
+    let mut children_by_ppid: std::collections::HashMap<u32, Vec<usize>> =
+        std::collections::HashMap::with_capacity(rows.len());
+    let mut keep = vec![false; rows.len()];
+    let mut parents = Vec::new();
+    for (idx, (id, ppid)) in rows.iter().enumerate() {
+        children_by_ppid.entry(*ppid).or_default().push(idx);
+        if id.pid == root || id.pgid == Some(pgid) {
+            keep[idx] = true;
+            parents.push(id.pid);
+        }
+    }
+    parents.push(root);
     while let Some(parent) = parents.pop() {
-        for ((id, ppid), kept) in rows.iter().zip(keep.iter_mut()) {
-            if *ppid == parent && !*kept {
-                *kept = true;
-                parents.push(id.pid);
+        if let Some(child_indices) = children_by_ppid.get(&parent) {
+            for &idx in child_indices {
+                if !keep[idx] {
+                    keep[idx] = true;
+                    parents.push(rows[idx].0.pid);
+                }
             }
         }
     }
@@ -439,11 +447,13 @@ mod imp {
         let mut buf = [0 as libc::pid_t; super::RUN_PROCESSES_SCANNED_MAX];
         let (Ok(of), Ok(size)) = (
             libc::pid_t::try_from(of),
-            libc::c_int::try_from(std::mem::size_of_val(&buf)),
+            libc::c_int::try_from(size_of_val(&buf)),
         ) else {
             return (Vec::new(), false);
         };
-        // SAFETY: `buf` has `size` writable bytes and the call writes pids into it, no more.
+        // SAFETY: `list` is a libproc PID-listing function (`proc_listpgrppids` or
+        // `proc_listchildpids`); `buf` is aligned for `libc::pid_t` with `size` writable bytes,
+        // and the returned count is clamped to `buf.len()`.
         let filled = unsafe { list(of, buf.as_mut_ptr().cast(), size) };
         // libproc gives a count of pids (`libproc.c` divides the kernel's bytes by `sizeof(int)`).
         let filled = usize::try_from(filled).unwrap_or(0).min(buf.len());
@@ -467,8 +477,16 @@ mod imp {
         mut children_of: impl FnMut(u32) -> (Vec<u32>, bool),
         mut read: impl FnMut(u32) -> Option<(flow_contracts::OsProcessIdentity, Option<u32>)>,
     ) -> super::RunProcessList {
-        let mut seen = vec![pgid];
-        seen.extend(group.iter().copied().filter(|&pid| pid != pgid));
+        let group_set: std::collections::HashSet<u32> = group.iter().copied().collect();
+        let mut seen = Vec::with_capacity(group.len() + 1);
+        let mut seen_set = std::collections::HashSet::with_capacity(group.len() + 1);
+        seen.push(pgid);
+        seen_set.insert(pgid);
+        for &pid in &group {
+            if seen_set.insert(pid) {
+                seen.push(pid);
+            }
+        }
         let mut next = 0;
         while let Some(&parent) = seen.get(next) {
             next += 1;
@@ -478,19 +496,26 @@ mod imp {
             let (children, children_full) = children_of(parent);
             full |= children_full;
             for child in children {
-                if !seen.contains(&child) {
+                if seen_set.insert(child) {
                     seen.push(child);
                 }
             }
         }
         let unseen = seen.len().saturating_sub(super::RUN_PROCESSES_SCANNED_MAX);
-        seen.truncate(super::RUN_PROCESSES_SCANNED_MAX);
+        if seen.len() > super::RUN_PROCESSES_SCANNED_MAX {
+            for &dropped in &seen[super::RUN_PROCESSES_SCANNED_MAX..] {
+                seen_set.remove(&dropped);
+            }
+            seen.truncate(super::RUN_PROCESSES_SCANNED_MAX);
+        }
         let processes = seen
             .iter()
             .filter_map(|&pid| {
                 let (identity, parent_pid) = read(pid)?;
-                let in_group = identity.pgid.map_or(group.contains(&pid), |g| g == pgid);
-                let belongs = in_group || parent_pid.is_some_and(|p| seen.contains(&p));
+                let in_group = identity
+                    .pgid
+                    .map_or(group_set.contains(&pid), |g| g == pgid);
+                let belongs = in_group || parent_pid.is_some_and(|p| seen_set.contains(&p));
                 belongs.then(|| super::RunProcess::from_identity(identity, parent_pid, in_group))
             })
             .collect();
@@ -641,7 +666,7 @@ mod imp {
         let pid_t = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)?;
         // SAFETY: `proc_bsdinfo` is a plain C POD struct initialized to zero bytes.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let info_size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+        let info_size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
         // SAFETY: `info` has `info_size` writable bytes; `PROC_PIDTBSDINFO` reads kernel BSD
         // metadata only and never touches `KERN_PROCARGS2`, CLI args, or process env.
         let ret = unsafe {
@@ -660,9 +685,15 @@ mod imp {
         if info.pbi_status == 5 {
             return None;
         }
-        let mut path_buf = [0_u8; 4096];
-        // SAFETY: `path_buf` has 4096 writable bytes; queries executable vnode path only.
-        let path_len = unsafe { libc::proc_pidpath(pid_t, path_buf.as_mut_ptr().cast(), 4096) };
+        const PROC_PIDPATH_BUF_SIZE: usize = 4096;
+        const PROC_PIDPATH_BUF_LEN: u32 = 4096;
+        const _: () = assert!(PROC_PIDPATH_BUF_SIZE == PROC_PIDPATH_BUF_LEN as usize);
+        let mut path_buf = [0_u8; PROC_PIDPATH_BUF_SIZE];
+        // SAFETY: `path_buf` has `PROC_PIDPATH_BUF_LEN` writable bytes; queries executable vnode
+        // path only and `path_len` is clamped to `path_buf.len()`.
+        let path_len = unsafe {
+            libc::proc_pidpath(pid_t, path_buf.as_mut_ptr().cast(), PROC_PIDPATH_BUF_LEN)
+        };
         let executable = usize::try_from(path_len)
             .ok()
             .filter(|&len| len > 0)
@@ -797,6 +828,29 @@ mod imp {
         },
     };
 
+    /// RAII wrapper around a non-null Win32 kernel `HANDLE` closed via `CloseHandle` on drop.
+    struct OwnedHandle(HANDLE);
+
+    impl OwnedHandle {
+        fn new(raw: HANDLE) -> Option<Self> {
+            (!raw.is_null()).then_some(Self(raw))
+        }
+
+        const fn as_raw(&self) -> HANDLE {
+            self.0
+        }
+    }
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid non-null Win32 handle owned exclusively by this wrapper
+            // and closed exactly once on drop.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
     /// OS handle wrapping a Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
     #[derive(Debug)]
     pub struct ProcessTreeGuard {
@@ -858,35 +912,33 @@ mod imp {
                 return Err(err);
             }
 
-            let mut owned_process_handle: Option<HANDLE> = None;
+            let _owned_process_handle;
             let process_handle = if let Some(raw) = raw_handle {
+                _owned_process_handle = None;
                 raw
             } else if let Some(pid) = pid {
-                // SAFETY: Opens the spawned child process handle for Job Object assignment.
+                // SAFETY: Opens the spawned child process handle for Job Object assignment;
+                // wrapped immediately in `OwnedHandle` so it is closed on every exit path.
                 let opened = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
-                if opened.is_null() {
+                let Some(owned) = OwnedHandle::new(opened) else {
                     let err = std::io::Error::last_os_error();
                     guard.close_handle();
                     return Err(err);
-                }
-                owned_process_handle = Some(opened);
-                opened
+                };
+                let raw = owned.as_raw();
+                _owned_process_handle = Some(owned);
+                raw
             } else {
                 guard.close_handle();
                 return Ok(guard);
             };
 
-            // SAFETY: Both `job` and `process_handle` are valid kernel handles.
+            // SAFETY: Both `job` and `process_handle` are valid open kernel handles.
             let assigned = unsafe { AssignProcessToJobObject(job, process_handle) };
-            if let Some(opened) = owned_process_handle {
-                // SAFETY: `opened` was returned by `OpenProcess` above and is closed once.
-                unsafe {
-                    CloseHandle(opened);
-                }
-            }
+            let assign_err = (assigned == 0).then(std::io::Error::last_os_error);
+            drop(_owned_process_handle);
 
-            if assigned == 0 {
-                let err = std::io::Error::last_os_error();
+            if let Some(err) = assign_err {
                 guard.close_handle();
                 return Err(err);
             }
@@ -936,6 +988,9 @@ mod imp {
         /// three reads. A pid may end between the job's list and its read and be skipped.
         #[must_use]
         pub fn list_run_processes(&self) -> super::RunProcessList {
+            // Layout-compatible with Win32 `JOBOBJECT_BASIC_PROCESS_ID_LIST`:
+            // `DWORD NumberOfAssignedProcesses`, `DWORD NumberOfProcessIdsInList`,
+            // followed by a flexible `ULONG_PTR ProcessIdList[N]` array.
             #[repr(C)]
             struct PidList {
                 assigned: u32,
@@ -1027,58 +1082,60 @@ mod imp {
     /// Returns `true` if Windows reports that process `pid` is still active.
     #[must_use]
     pub fn is_process_alive(pid: u32) -> bool {
-        // SAFETY: Queries read-only exit status for `pid` and closes the handle immediately.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle.is_null() {
+        // SAFETY: Queries read-only exit status for `pid`; `OwnedHandle` closes it on drop.
+        let Some(handle) =
+            OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
+        else {
             return false;
-        }
+        };
         let mut exit_code: u32 = 0;
         // SAFETY: `handle` is valid and `exit_code` points to initialized writable stack memory.
-        let ok = unsafe { GetExitCodeProcess(handle, &raw mut exit_code) };
-        // SAFETY: `handle` is closed exactly once.
-        unsafe {
-            CloseHandle(handle);
-        }
+        let ok = unsafe { GetExitCodeProcess(handle.as_raw(), &raw mut exit_code) };
         ok != 0 && exit_code == STILL_ACTIVE.cast_unsigned()
     }
 
     #[must_use]
     pub fn inspect_process_identity(pid: u32) -> Option<flow_contracts::OsProcessIdentity> {
+        const IMAGE_NAME_BUF_LEN: usize = 2048;
+        const IMAGE_NAME_BUF_LEN_U32: u32 = 2048;
+        const _: () = assert!(IMAGE_NAME_BUF_LEN == IMAGE_NAME_BUF_LEN_U32 as usize);
+
         if pid == 0 {
             return None;
         }
-        // SAFETY: Opens read-only limited process query handle and closes it before return.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle.is_null() {
+        // SAFETY: Opens a read-only limited process query handle; `OwnedHandle` closes on drop.
+        let handle =
+            OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
+        let mut exit_code: u32 = 0;
+        // SAFETY: `handle` is valid and `exit_code` points to initialized writable stack memory.
+        let status_ok = unsafe { GetExitCodeProcess(handle.as_raw(), &raw mut exit_code) };
+        if status_ok == 0 || exit_code != STILL_ACTIVE.cast_unsigned() {
             return None;
         }
-        let mut exit_code: u32 = 0;
         let (mut creation, mut exited, mut kernel, mut user) = (
             FILETIME::default(),
             FILETIME::default(),
             FILETIME::default(),
             FILETIME::default(),
         );
-        let (mut name_buf, mut name_len) = ([0_u16; 2048], 2048_u32);
-        // SAFETY: `handle` is valid and all out-pointers reference initialized stack storage.
-        let (status_ok, times_ok, image_ok) = unsafe {
-            (
-                GetExitCodeProcess(handle, &raw mut exit_code),
-                GetProcessTimes(
-                    handle,
-                    &raw mut creation,
-                    &raw mut exited,
-                    &raw mut kernel,
-                    &raw mut user,
-                ),
-                QueryFullProcessImageNameW(handle, 0, name_buf.as_mut_ptr(), &raw mut name_len),
+        // SAFETY: `handle` is valid and all four `FILETIME` out-pointers reference initialized stack storage.
+        let times_ok = unsafe {
+            GetProcessTimes(
+                handle.as_raw(),
+                &raw mut creation,
+                &raw mut exited,
+                &raw mut kernel,
+                &raw mut user,
             )
         };
-        // SAFETY: `handle` is closed exactly once.
-        unsafe { CloseHandle(handle) };
-        if status_ok == 0 || exit_code != STILL_ACTIVE.cast_unsigned() || times_ok == 0 {
+        if times_ok == 0 {
             return None;
         }
+        let (mut name_buf, mut name_len) = ([0_u16; IMAGE_NAME_BUF_LEN], IMAGE_NAME_BUF_LEN_U32);
+        // SAFETY: `handle` is valid and `name_buf` has `name_len` writable `u16` elements.
+        let image_ok = unsafe {
+            QueryFullProcessImageNameW(handle.as_raw(), 0, name_buf.as_mut_ptr(), &raw mut name_len)
+        };
         let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
         let started_at_utc_ms = ticks
             .checked_sub(116_444_736_000_000_000)
@@ -1103,24 +1160,23 @@ mod imp {
                 format!("refusing to terminate process {pid}"),
             ));
         }
-        // SAFETY: Opens target process strictly for termination and closes handle immediately.
-        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
-        if handle.is_null() {
+        // SAFETY: Opens target process strictly for termination; `OwnedHandle` closes on drop.
+        let Some(handle) = OwnedHandle::new(unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) })
+        else {
             return if is_process_alive(pid) {
                 Err(std::io::Error::last_os_error())
             } else {
                 Ok(())
             };
-        }
-        // SAFETY: `handle` is valid and closed exactly once immediately after `TerminateProcess`.
-        let terminated = unsafe {
-            let ok = TerminateProcess(handle, 1);
-            let err = std::io::Error::last_os_error();
-            CloseHandle(handle);
-            (ok, err)
         };
-        if terminated.0 == 0 && is_process_alive(pid) {
-            return Err(terminated.1);
+        // SAFETY: `handle` is an open handle with `PROCESS_TERMINATE` access.
+        let ok = unsafe { TerminateProcess(handle.as_raw(), 1) };
+        let err = (ok == 0).then(std::io::Error::last_os_error);
+        drop(handle);
+        if let Some(err) = err
+            && is_process_alive(pid)
+        {
+            return Err(err);
         }
         Ok(())
     }
@@ -1382,10 +1438,9 @@ fn read_checked(
         return Err(CommandLineUnavailable::Refused);
     }
     let mut same = || match identity(pid).map(|now| now.start_token) {
-        None => Err(CommandLineUnavailable::Ended),
         Some(None) => Err(CommandLineUnavailable::Refused),
         Some(Some(now)) if now == start_token => Ok(()),
-        Some(Some(_)) => Err(CommandLineUnavailable::Ended),
+        None | Some(Some(_)) => Err(CommandLineUnavailable::Ended),
     };
     same()?;
     let line = read(pid);
@@ -1502,8 +1557,8 @@ fn run_host_tool(mut command: std::process::Command, check_exit: bool) -> Contra
     while std::time::Instant::now() < deadline {
         match child.try_wait()? {
             Some(status) if check_exit && !status.success() => {
-                let tool = command.get_program();
-                return Err(other(format!("{tool:?} ended with {status}")));
+                let tool = command.get_program().to_string_lossy();
+                return Err(other(format!("'{tool}' ended with {status}")));
             }
             Some(_) => return Ok(()),
             None => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -2523,7 +2578,10 @@ mod tests {
         let (full, cut, more) = shown(bounded_command_line(full.as_bytes()));
         assert_eq!((full.len(), cut, more), (1, false, 1));
 
-        let many: String = (0..100).map(|i| format!("a{i}\0")).collect();
+        let mut many = String::new();
+        for i in 0..100 {
+            let _ = std::fmt::Write::write_fmt(&mut many, format_args!("a{i}\0"));
+        }
         let (many, cut, more) = shown(bounded_command_line(many.as_bytes()));
         assert_eq!(many.len(), COMMAND_LINE_ARGUMENTS_MAX);
         assert_eq!(many.last().map(String::as_str), Some("a63"));
@@ -2594,7 +2652,7 @@ mod tests {
         let platform = native_platform_services();
         let mut command = std::process::Command::new("sh");
         command.args(["-c", "sleep 30 & wait"]);
-        command.stdin(std::process::Stdio::null());
+        command.stdin(Stdio::null());
         platform.isolate(&mut command);
         let mut child = command.spawn()?;
         let tree = platform.adopt(child.id())?;
@@ -2604,14 +2662,12 @@ mod tests {
         let mut settled = false;
         for _ in 0..50 {
             let mut probe = std::process::Command::new("kill");
-            probe
-                .args(["-0", "--", &pgid])
-                .stderr(std::process::Stdio::null());
+            probe.args(["-0", "--", &pgid]).stderr(Stdio::null());
             settled = !probe.status()?.success();
             if settled {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
         assert!(settled, "the grandchild left the group alive");
         let report = platform.capabilities();

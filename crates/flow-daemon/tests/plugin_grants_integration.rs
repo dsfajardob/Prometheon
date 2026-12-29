@@ -430,7 +430,7 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: mk_single_flow("flw_work", "work_node", &agent_id),
+            flow: Box::new(mk_single_flow("flw_work", "work_node", &agent_id)),
             workspace_root: Some(ws.clone()),
             session: None,
         })
@@ -678,7 +678,7 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: imported.flow,
+            flow: Box::new(imported.flow),
             workspace_root: Some(ws.clone()),
             session: None,
         })
@@ -720,7 +720,7 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: normal_flow,
+            flow: Box::new(normal_flow),
             workspace_root: Some(ws.clone()),
             session: None,
         })
@@ -777,9 +777,9 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: mk_single_flow("flw_sess_prec", "sess_node", &agent_id),
+            flow: Box::new(mk_single_flow("flw_sess_prec", "sess_node", &agent_id)),
             workspace_root: Some(ws.clone()),
-            session: Some(sess_ctx),
+            session: Some(Box::new(sess_ctx)),
         })
         .await
         .map_err(|e| format!("{e:?}"))?
@@ -798,7 +798,7 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: mk_single_flow("flw_plain", "plain_node", &agent_id),
+            flow: Box::new(mk_single_flow("flw_plain", "plain_node", &agent_id)),
             workspace_root: Some(ws.clone()),
             session: None,
         })

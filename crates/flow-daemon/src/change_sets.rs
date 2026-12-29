@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Recording a change set (CHANGES-04): what one run of a step without a card put on the session
 //! branch in one folder, written once, right after the branch moved, by the session driver.
 //!
@@ -150,7 +143,7 @@ pub(crate) async fn record_change_set(
             match write_diff(paths, sid, &record.id, &diff).await {
                 Ok(file) => written = Some(file),
                 Err(err) => {
-                    tracing::warn!(session = %sid, error = %err, "a change's diff not kept")
+                    tracing::warn!(session = %sid, error = %err, "a change's diff not kept");
                 }
             }
             written.is_none().then_some("could not be made")
@@ -182,7 +175,7 @@ pub(crate) async fn record_change_set(
     match tokio::time::timeout(limit, reanchored).await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
-            tracing::warn!(session = %sid, error = %err, "step comments not re-anchored")
+            tracing::warn!(session = %sid, error = %err, "step comments not re-anchored");
         }
         Err(_) => tracing::warn!(session = %sid, "re-anchoring step comments took too long"),
     }
@@ -199,7 +192,8 @@ pub(crate) async fn record_change_set(
 /// Whether `path` is a blob at `commit`, from Git's tree only (no file bytes are read).
 async fn blob_exists_at_commit(repo: &Path, commit: &str, path: &str) -> bool {
     if !is_safe_relative_path(path)
-        || !(matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+        || !matches!(commit.len(), 40 | 64)
+        || !commit.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return false;
     }
@@ -248,12 +242,10 @@ pub(crate) async fn reanchor_and_store(
     let (media, text): (Vec<&ReviewComment>, Vec<&ReviewComment>) =
         ours.iter().partition(|c| c.media_anchor.is_some());
     let mut present = BTreeMap::new();
-    for path in media
-        .iter()
-        .map(|c| c.path.as_str())
-        .collect::<BTreeSet<_>>()
-    {
-        present.insert(path, blob_exists_at_commit(repo, head, path).await);
+    for path in media.iter().map(|c| c.path.as_str()) {
+        if !present.contains_key(path) {
+            present.insert(path, blob_exists_at_commit(repo, head, path).await);
+        }
     }
     let paths: BTreeSet<&str> = text.iter().map(|c| c.path.as_str()).collect();
     let mut files = BTreeMap::new();
@@ -582,7 +574,11 @@ mod tests {
     async fn large_changes_are_cut_and_a_diff_that_cannot_be_made_is_unavailable() -> Res {
         let f = fixture().await?;
         let c0 = commit(&f.repo, &[])?;
-        let big: String = (0..6_000).map(|n| format!("line {n}\n")).collect();
+        let big = (0..6_000).fold(String::new(), |mut s, n| {
+            use std::fmt::Write as _;
+            let _ = writeln!(s, "line {n}");
+            s
+        });
         let mut files = vec![("a_big.txt".to_owned(), big)];
         files.extend((0..399).map(|n| (format!("f{n:03}.txt"), format!("{n}\n"))));
         let c1 = commit(&f.repo, &files)?;
@@ -617,6 +613,89 @@ mod tests {
             "The diff could not be made. The work is on prometheon/session-0a1b2c3d."
         );
         assert!(!f.kept_file(&row.id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn duplicate_media_comments_on_same_path_reanchor_consistently() -> Res {
+        use flow_contracts::{
+            MediaCommentAnchor, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
+            ReviewCommentSide, ReviewCommentState,
+        };
+
+        let f = fixture().await?;
+        std::fs::create_dir_all(f.repo.join("assets"))?;
+        let c1 = commit(
+            &f.repo,
+            &[("assets/hero.png".to_owned(), "png-bytes".to_owned())],
+        )?;
+        let card_id = CardId::new("crd_media");
+        for idx in 0..2_i64 {
+            let comment = ReviewComment {
+                id: ReviewCommentId::generate(),
+                session_id: f.sid.clone(),
+                card_id: Some(card_id.clone()),
+                turn_id: None,
+                round: None,
+                folder_id: "fld_1".to_owned(),
+                commit_sha: c1.clone(),
+                path: "assets/hero.png".to_owned(),
+                side: ReviewCommentSide::New,
+                start_line: 0,
+                end_line: 0,
+                line_text: String::new(),
+                body: format!("Media note {idx}"),
+                state: ReviewCommentState::Open,
+                developer_answer: None,
+                anchor_status: ReviewCommentAnchorStatus::LineChanged,
+                created_at_ms: 100 + idx,
+                updated_at_ms: 100 + idx,
+                asset_id: None,
+                media_anchor: Some(MediaCommentAnchor::ImagePoint {
+                    x_norm: 0.25,
+                    y_norm: 0.5,
+                }),
+            };
+            f.db.insert_review_comment(&comment).await?;
+        }
+
+        super::reanchor_and_store(
+            &f.db,
+            &f.sid,
+            crate::sessions_db::CommentSubject::Card(&card_id),
+            "fld_1",
+            &f.repo,
+            &c1,
+        )
+        .await?;
+        let anchored = f.db.list_review_comments(&f.sid, &card_id).await?;
+        assert_eq!(anchored.len(), 2);
+        assert!(
+            anchored
+                .iter()
+                .all(|c| c.anchor_status == ReviewCommentAnchorStatus::Anchored)
+        );
+
+        std::fs::remove_file(f.repo.join("assets/hero.png"))?;
+        git(&f.repo, &["add", "-A"])?;
+        git(&f.repo, &["commit", "-q", "-m", "remove asset"])?;
+        let c2 = git(&f.repo, &["rev-parse", "HEAD"])?;
+
+        super::reanchor_and_store(
+            &f.db,
+            &f.sid,
+            crate::sessions_db::CommentSubject::Card(&card_id),
+            "fld_1",
+            &f.repo,
+            &c2,
+        )
+        .await?;
+        let detached = f.db.list_review_comments(&f.sid, &card_id).await?;
+        assert!(
+            detached
+                .iter()
+                .all(|c| c.anchor_status == ReviewCommentAnchorStatus::LineChanged)
+        );
         Ok(())
     }
 }

@@ -309,12 +309,15 @@ pub async fn preview_library_source(
 }
 
 fn resolve_git_url(source: &LibrarySourceRecord, git_url_override: Option<&str>) -> String {
-    git_url_override.map(str::to_owned).unwrap_or_else(|| {
-        parse_library_location(&source.location)
-            .ok()
-            .and_then(|p| p.normalized_url)
-            .unwrap_or_else(|| source.location.clone())
-    })
+    git_url_override.map_or_else(
+        || {
+            parse_library_location(&source.location)
+                .ok()
+                .and_then(|p| p.normalized_url)
+                .unwrap_or_else(|| source.location.clone())
+        },
+        str::to_owned,
+    )
 }
 
 /// Fetches a Git source at its pinned commit into `dest`, a folder that must not exist yet: a
@@ -440,9 +443,9 @@ pub async fn compute_source_update_diff(
     drop(temp);
 
     let enabled: HashSet<_> = src.enabled_item_ids.iter().collect();
-    new_items
-        .iter_mut()
-        .for_each(|i| i.enabled = enabled.contains(&i.id));
+    for item in &mut new_items {
+        item.enabled = enabled.contains(&item.id);
+    }
     let (old_ids, new_ids): (HashSet<_>, HashSet<_>) = (
         old_items.iter().map(|i| &i.id).collect(),
         new_items.iter().map(|i| &i.id).collect(),

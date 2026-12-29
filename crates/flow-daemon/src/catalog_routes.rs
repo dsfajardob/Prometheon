@@ -231,8 +231,7 @@ async fn refresh_catalog(
             Refreshed::Models(models) => models,
         };
         let locked: BTreeSet<String> = entry
-            .map(|entry| entry.user_overrides.iter().map(|m| m.id.clone()).collect())
-            .unwrap_or_default();
+            .map_or_default(|entry| entry.user_overrides.iter().map(|m| m.id.clone()).collect());
         diffs.push(compute_harness_catalog_refresh_diff(
             &harness_id,
             &current,

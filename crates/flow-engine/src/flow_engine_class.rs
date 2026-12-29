@@ -90,8 +90,13 @@ fn infer_media_kind(value: &FlowValue) -> FlowInputMediaKind {
     }
 }
 
-fn build_start_node(id: NodeId, label: String, position: NodePosition) -> FlowNode {
-    let kind = NodeKind::Start {};
+fn build_node(
+    id: NodeId,
+    label: String,
+    position: NodePosition,
+    kind: NodeKind,
+    ui_meta: Option<FlowNodeUiMeta>,
+) -> FlowNode {
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {
         id,
@@ -100,21 +105,497 @@ fn build_start_node(id: NodeId, label: String, position: NodePosition) -> FlowNo
         kind,
         inputs,
         outputs,
-        ui_meta: None,
+        ui_meta,
     }
 }
 
-fn build_end_node(id: NodeId, label: String, position: NodePosition) -> FlowNode {
-    let kind = NodeKind::End {};
-    let (inputs, outputs) = default_ports_for_kind(&kind);
-    FlowNode {
-        id,
-        label,
-        position,
-        kind,
+fn build_config_node(
+    id: &NodeId,
+    label: &str,
+    position: NodePosition,
+    kind: NodeKind,
+    ui_meta: FlowNodeUiMeta,
+) -> FlowNode {
+    build_node(id.clone(), label.to_owned(), position, kind, Some(ui_meta))
+}
+
+fn placed_ui_meta(
+    turn_id: Option<&flow_contracts::StepId>,
+    round_id: Option<&String>,
+    parent_loop_id: Option<&NodeId>,
+    enabled: Option<bool>,
+) -> FlowNodeUiMeta {
+    FlowNodeUiMeta {
+        turn_id: turn_id.cloned(),
+        round_id: round_id.cloned(),
+        parent_loop_id: parent_loop_id.cloned(),
+        enabled,
+        ..Default::default()
+    }
+}
+
+fn endpoint_def(node: &FlowNode) -> FlowEndpointNodeDef {
+    FlowEndpointNodeDef {
+        node_id: node.id.clone(),
+        label: node.label.clone(),
+        position: node.position,
+    }
+}
+
+#[derive(Default)]
+struct NodePlacement {
+    turn_id: Option<flow_contracts::StepId>,
+    round_id: Option<String>,
+    parent_loop_id: Option<NodeId>,
+    enabled: Option<bool>,
+}
+
+impl NodePlacement {
+    fn from_meta(ui_meta: Option<&FlowNodeUiMeta>) -> Self {
+        let Some(meta) = ui_meta else {
+            return Self::default();
+        };
+        Self {
+            turn_id: meta.turn_id.clone(),
+            round_id: meta.round_id.clone(),
+            parent_loop_id: meta.parent_loop_id.clone(),
+            enabled: meta.enabled,
+        }
+    }
+}
+
+struct ExtractedNodes<'a> {
+    start_node: FlowEndpointNodeDef,
+    end_node: FlowEndpointNodeDef,
+    end_ids: HashSet<&'a NodeId>,
+    inputs: Vec<FlowInputBindingDef>,
+    agents: Vec<FlowAgentBindingDef>,
+    loops: Vec<FlowLoopBindingDef>,
+    routers: Vec<FlowRouterBindingDef>,
+    code_nodes: Vec<FlowCodeBindingDef>,
+    subflow_nodes: Vec<FlowSubFlowBindingDef>,
+}
+
+fn extract_nodes(nodes: &[FlowNode]) -> ContractResult<ExtractedNodes<'_>> {
+    let mut start_node: Option<FlowEndpointNodeDef> = None;
+    let mut end_node: Option<FlowEndpointNodeDef> = None;
+    let mut end_ids = HashSet::new();
+    let mut inputs = Vec::new();
+    let mut agents = Vec::new();
+    let mut loops = Vec::new();
+    let mut routers = Vec::new();
+    let mut code_nodes = Vec::new();
+    let mut subflow_nodes = Vec::new();
+
+    for node in nodes {
+        let ui_meta = node.ui_meta.as_ref();
+        match &node.kind {
+            NodeKind::Start {} => {
+                start_node.get_or_insert_with(|| endpoint_def(node));
+            }
+            NodeKind::End {} => {
+                end_ids.insert(&node.id);
+                end_node.get_or_insert_with(|| endpoint_def(node));
+            }
+            NodeKind::Input { value } => {
+                let media_kind = ui_meta
+                    .and_then(|meta| meta.input_media_kind)
+                    .unwrap_or_else(|| infer_media_kind(value));
+                inputs.push(FlowInputBindingDef {
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    media_kind,
+                    value: value.clone(),
+                    turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
+                    position: node.position,
+                });
+            }
+            NodeKind::Agent {
+                agent_id,
+                overrides,
+                output_globs,
+                required_output,
+            } => {
+                let place = NodePlacement::from_meta(ui_meta);
+                agents.push(FlowAgentBindingDef {
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    agent_id: agent_id.clone(),
+                    output_kind: *required_output,
+                    turn_id: place.turn_id,
+                    round_id: place.round_id,
+                    parent_loop_id: place.parent_loop_id,
+                    gate_role: ui_meta.and_then(|meta| meta.gate_role),
+                    consult_agent_names: ui_meta.and_then(|meta| meta.consult_agent_names.clone()),
+                    output_globs: (!output_globs.is_empty()).then(|| output_globs.clone()),
+                    position: node.position,
+                    overrides: overrides.clone(),
+                    override_patch: ui_meta.and_then(|meta| meta.override_patch.clone()),
+                    enabled: place.enabled,
+                    owned_paths: ui_meta.and_then(|meta| meta.owned_paths.clone()),
+                    stops_yolo: ui_meta.and_then(|meta| meta.stops_yolo),
+                    turn_tasks: ui_meta.and_then(|meta| meta.turn_tasks.clone()),
+                });
+            }
+            NodeKind::Code {
+                language,
+                script,
+                output_kind,
+                writes_code,
+                timeout_secs,
+                env_names,
+                reviewed,
+                data_fields,
+            } => {
+                let place = NodePlacement::from_meta(ui_meta);
+                code_nodes.push(FlowCodeBindingDef {
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    language: *language,
+                    script: script.clone(),
+                    output_kind: *output_kind,
+                    writes_code: *writes_code,
+                    timeout_secs: *timeout_secs,
+                    env_names: env_names.clone(),
+                    reviewed: *reviewed,
+                    data_fields: data_fields.clone(),
+                    turn_id: place.turn_id,
+                    round_id: place.round_id,
+                    parent_loop_id: place.parent_loop_id,
+                    position: node.position,
+                    enabled: place.enabled,
+                });
+            }
+            NodeKind::Harness { .. } => {
+                return Err(ContractError::InvalidInput(format!(
+                    "cannot extract FlowConfigFile: node '{}' ('{}') is a raw Harness node",
+                    node.id, node.label
+                )));
+            }
+            NodeKind::LoopController { policy } => {
+                loops.push(FlowLoopBindingDef {
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
+                    round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
+                    member_node_ids: ui_meta
+                        .and_then(|meta| meta.loop_member_ids.clone())
+                        .unwrap_or_default(),
+                    policy: policy.clone(),
+                    position: node.position,
+                });
+            }
+            NodeKind::Router {
+                route_field,
+                routes,
+            } => {
+                let place = NodePlacement::from_meta(ui_meta);
+                routers.push(FlowRouterBindingDef {
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    turn_id: place.turn_id,
+                    round_id: place.round_id,
+                    parent_loop_id: place.parent_loop_id,
+                    route_field: route_field.clone(),
+                    routes: routes.clone(),
+                    position: node.position,
+                    enabled: place.enabled,
+                });
+            }
+            NodeKind::SubFlow {
+                flow_id,
+                pinned_version,
+                output_kind,
+                input_template,
+                given_bindings,
+                folder_access,
+                yolo,
+                limits,
+                skip_spec_if_card_is_spec,
+            } => {
+                let place = NodePlacement::from_meta(ui_meta);
+                subflow_nodes.push(FlowSubFlowBindingDef {
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    flow_id: flow_id.clone(),
+                    pinned_version: *pinned_version,
+                    output_kind: *output_kind,
+                    input_template: input_template.clone(),
+                    given_bindings: given_bindings.clone(),
+                    folder_access: folder_access.clone(),
+                    yolo: *yolo,
+                    limits: *limits,
+                    skip_spec_if_card_is_spec: *skip_spec_if_card_is_spec,
+                    turn_id: place.turn_id,
+                    round_id: place.round_id,
+                    parent_loop_id: place.parent_loop_id,
+                    position: node.position,
+                    enabled: place.enabled,
+                });
+            }
+        }
+    }
+
+    let start_node = start_node.unwrap_or_else(|| FlowEndpointNodeDef {
+        node_id: unique_node_id(nodes, DEFAULT_START_NODE_ID),
+        label: "Start".to_owned(),
+        position: DEFAULT_START_POS,
+    });
+    let end_node = end_node.unwrap_or_else(|| FlowEndpointNodeDef {
+        node_id: unique_node_id(nodes, DEFAULT_END_NODE_ID),
+        label: "End".to_owned(),
+        position: NodePosition {
+            x: rightmost_node_x(nodes) + DEFAULT_END_OFFSET_X,
+            y: DEFAULT_END_Y,
+        },
+    });
+
+    Ok(ExtractedNodes {
+        start_node,
+        end_node,
+        end_ids,
         inputs,
-        outputs,
-        ui_meta: None,
+        agents,
+        loops,
+        routers,
+        code_nodes,
+        subflow_nodes,
+    })
+}
+
+fn extract_connections(
+    edges: &[flow_contracts::FlowEdge],
+    end_ids: &HashSet<&NodeId>,
+) -> Vec<FlowConnectionDef> {
+    edges
+        .iter()
+        .filter(|edge| !end_ids.contains(&edge.source_node) && !end_ids.contains(&edge.target_node))
+        .map(|edge| FlowConnectionDef {
+            id: edge.id.clone(),
+            from_node: edge.source_node.clone(),
+            from_port: edge.source_port.clone(),
+            to_node: edge.target_node.clone(),
+            to_port: edge.target_port.clone(),
+            kind: edge.kind,
+            interaction: edge.interaction.unwrap_or_default(),
+            when: edge.when.clone(),
+            is_default: edge.is_default,
+            fan_out: edge.fan_out,
+            handoff_mode: edge.handoff_mode,
+        })
+        .collect()
+}
+
+fn compile_nodes(config: &FlowConfigFile) -> Vec<FlowNode> {
+    let mut nodes = Vec::with_capacity(
+        2 + config.inputs.len()
+            + config.agents.len()
+            + config.loops.len()
+            + config.routers.as_ref().map_or(0, Vec::len)
+            + config.code_nodes.as_ref().map_or(0, Vec::len)
+            + config.subflow_nodes.as_ref().map_or(0, Vec::len),
+    );
+
+    nodes.push(build_node(
+        config.start_node.node_id.clone(),
+        config.start_node.label.clone(),
+        config.start_node.position,
+        NodeKind::Start {},
+        None,
+    ));
+
+    for input in &config.inputs {
+        nodes.push(build_config_node(
+            &input.node_id,
+            &input.label,
+            input.position,
+            NodeKind::Input {
+                value: input.value.clone(),
+            },
+            FlowNodeUiMeta {
+                turn_id: input.turn_id.clone(),
+                input_media_kind: Some(input.media_kind),
+                ..Default::default()
+            },
+        ));
+    }
+
+    for lp in &config.loops {
+        nodes.push(build_config_node(
+            &lp.node_id,
+            &lp.label,
+            lp.position,
+            NodeKind::LoopController {
+                policy: lp.policy.clone(),
+            },
+            FlowNodeUiMeta {
+                turn_id: lp.turn_id.clone(),
+                round_id: lp.round_id.clone(),
+                loop_member_ids: Some(lp.member_node_ids.clone()),
+                ..Default::default()
+            },
+        ));
+    }
+
+    for agent in &config.agents {
+        nodes.push(build_config_node(
+            &agent.node_id,
+            &agent.label,
+            agent.position,
+            NodeKind::Agent {
+                agent_id: agent.agent_id.clone(),
+                overrides: agent.overrides.clone(),
+                output_globs: agent.output_globs.clone().unwrap_or_default(),
+                required_output: agent.output_kind,
+            },
+            FlowNodeUiMeta {
+                turn_id: agent.turn_id.clone(),
+                round_id: agent.round_id.clone(),
+                parent_loop_id: agent.parent_loop_id.clone(),
+                gate_role: agent.gate_role,
+                consult_agent_names: agent.consult_agent_names.clone(),
+                override_patch: agent.override_patch.clone(),
+                enabled: agent.enabled,
+                turn_tasks: agent.turn_tasks.clone(),
+                owned_paths: agent.owned_paths.clone(),
+                stops_yolo: agent.stops_yolo,
+                ..Default::default()
+            },
+        ));
+    }
+
+    for router in config.routers.iter().flatten() {
+        nodes.push(build_config_node(
+            &router.node_id,
+            &router.label,
+            router.position,
+            NodeKind::Router {
+                route_field: router.route_field.clone(),
+                routes: router.routes.clone(),
+            },
+            placed_ui_meta(
+                router.turn_id.as_ref(),
+                router.round_id.as_ref(),
+                router.parent_loop_id.as_ref(),
+                router.enabled,
+            ),
+        ));
+    }
+
+    for code in config.code_nodes.iter().flatten() {
+        nodes.push(build_config_node(
+            &code.node_id,
+            &code.label,
+            code.position,
+            NodeKind::Code {
+                language: code.language,
+                script: code.script.clone(),
+                output_kind: code.output_kind,
+                writes_code: code.writes_code,
+                timeout_secs: code.timeout_secs,
+                env_names: code.env_names.clone(),
+                reviewed: code.reviewed,
+                data_fields: code.data_fields.clone(),
+            },
+            placed_ui_meta(
+                code.turn_id.as_ref(),
+                code.round_id.as_ref(),
+                code.parent_loop_id.as_ref(),
+                code.enabled,
+            ),
+        ));
+    }
+
+    for sub in config.subflow_nodes.iter().flatten() {
+        nodes.push(build_config_node(
+            &sub.node_id,
+            &sub.label,
+            sub.position,
+            NodeKind::SubFlow {
+                flow_id: sub.flow_id.clone(),
+                pinned_version: sub.pinned_version,
+                output_kind: sub.output_kind,
+                input_template: sub.input_template.clone(),
+                given_bindings: sub.given_bindings.clone(),
+                folder_access: sub.folder_access.clone(),
+                yolo: sub.yolo,
+                limits: sub.limits,
+                skip_spec_if_card_is_spec: sub.skip_spec_if_card_is_spec,
+            },
+            placed_ui_meta(
+                sub.turn_id.as_ref(),
+                sub.round_id.as_ref(),
+                sub.parent_loop_id.as_ref(),
+                sub.enabled,
+            ),
+        ));
+    }
+
+    nodes.push(build_node(
+        config.end_node.node_id.clone(),
+        config.end_node.label.clone(),
+        config.end_node.position,
+        NodeKind::End {},
+        None,
+    ));
+
+    nodes
+}
+
+fn compile_edges(config: &FlowConfigFile) -> Vec<flow_contracts::FlowEdge> {
+    config
+        .connections
+        .iter()
+        .filter(|conn| {
+            conn.from_node != config.end_node.node_id && conn.to_node != config.end_node.node_id
+        })
+        .map(|conn| flow_contracts::FlowEdge {
+            id: conn.id.clone(),
+            source_node: conn.from_node.clone(),
+            source_port: conn.from_port.clone(),
+            target_node: conn.to_node.clone(),
+            target_port: conn.to_port.clone(),
+            kind: conn.kind,
+            interaction: Some(conn.interaction),
+            when: conn.when.clone(),
+            is_default: conn.is_default,
+            fan_out: conn.fan_out,
+            handoff_mode: conn.handoff_mode,
+        })
+        .collect()
+}
+
+fn compile_graph_ui_meta(config: &FlowConfigFile) -> FlowGraphUiMeta {
+    let subdir = if config.is_template {
+        "flow-templates"
+    } else {
+        "flows"
+    };
+    let active_round_id = config.rounds.last().map(|round| round.id.clone());
+    let rounds = (!config.rounds.is_empty()).then(|| config.rounds.clone());
+
+    FlowGraphUiMeta {
+        default_yolo: flow_default_yolo(config),
+        unapproved_write_switch_node_ids: None,
+        turns: config.turns.clone(),
+        is_template: config.is_template,
+        template_badge: config.template_badge.clone(),
+        rounds,
+        active_round_id,
+        engine_class: Some(config.engine_class.clone()),
+        config_file_path: Some(format!("{subdir}/{}.json", config.flow_id)),
+        talk_lines: config.talk_lines.clone(),
+        prerequisites: config.prerequisites.clone(),
+        sort_index: config.sort_index,
+        default_pins: config.default_pins.clone(),
+        default_responder_agent_id: config.default_responder_agent_id.clone(),
+        question_policy: config.question_policy,
+        max_questions_per_asking: config.max_questions_per_asking,
+        repeat: config.repeat.clone(),
+        interface: config.interface.clone(),
+        archived_at_utc_ms: config.archived_at_utc_ms,
+        given: None,
+        deleted_at_utc_ms: None,
     }
 }
 
@@ -130,7 +611,13 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             .any(|node| matches!(node.kind, NodeKind::Start {}));
         if !has_start {
             let start_id = unique_node_id(&graph.nodes, DEFAULT_START_NODE_ID);
-            let start_node = build_start_node(start_id, "Start".to_owned(), DEFAULT_START_POS);
+            let start_node = build_node(
+                start_id,
+                "Start".to_owned(),
+                DEFAULT_START_POS,
+                NodeKind::Start {},
+                None,
+            );
             graph.nodes.insert(0, start_node);
         }
 
@@ -141,13 +628,15 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         if !has_end {
             let end_id = unique_node_id(&graph.nodes, DEFAULT_END_NODE_ID);
             let end_x = rightmost_node_x(&graph.nodes) + DEFAULT_END_OFFSET_X;
-            let end_node = build_end_node(
+            let end_node = build_node(
                 end_id,
                 "End".to_owned(),
                 NodePosition {
                     x: end_x,
                     y: DEFAULT_END_Y,
                 },
+                NodeKind::End {},
+                None,
             );
             graph.nodes.push(end_node);
         }
@@ -158,228 +647,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         graph: &FlowGraph,
         is_template: bool,
     ) -> ContractResult<FlowConfigFile> {
-        let mut start_node: Option<FlowEndpointNodeDef> = None;
-        let mut end_node: Option<FlowEndpointNodeDef> = None;
-        let mut inputs = Vec::new();
-        let mut agents = Vec::new();
-        let mut loops = Vec::new();
-        let mut routers = Vec::new();
-        let mut code_nodes = Vec::new();
-        let mut subflow_nodes = Vec::new();
-
-        for node in &graph.nodes {
-            let ui_meta = node.ui_meta.as_ref();
-            match &node.kind {
-                NodeKind::Start {} => {
-                    if start_node.is_none() {
-                        start_node = Some(FlowEndpointNodeDef {
-                            node_id: node.id.clone(),
-                            label: node.label.clone(),
-                            position: node.position,
-                        });
-                    }
-                }
-                NodeKind::End {} => {
-                    if end_node.is_none() {
-                        end_node = Some(FlowEndpointNodeDef {
-                            node_id: node.id.clone(),
-                            label: node.label.clone(),
-                            position: node.position,
-                        });
-                    }
-                }
-                NodeKind::Input { value } => {
-                    let media_kind = ui_meta
-                        .and_then(|meta| meta.input_media_kind)
-                        .unwrap_or_else(|| infer_media_kind(value));
-                    inputs.push(FlowInputBindingDef {
-                        node_id: node.id.clone(),
-                        label: node.label.clone(),
-                        media_kind,
-                        value: value.clone(),
-                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
-                        position: node.position,
-                    });
-                }
-                NodeKind::Agent {
-                    agent_id,
-                    overrides,
-                    output_globs,
-                    required_output,
-                } => {
-                    agents.push(FlowAgentBindingDef {
-                        node_id: node.id.clone(),
-                        label: node.label.clone(),
-                        agent_id: agent_id.clone(),
-                        output_kind: *required_output,
-                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
-                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
-                        parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
-                        gate_role: ui_meta.and_then(|meta| meta.gate_role),
-                        consult_agent_names: ui_meta
-                            .and_then(|meta| meta.consult_agent_names.clone()),
-                        output_globs: if output_globs.is_empty() {
-                            None
-                        } else {
-                            Some(output_globs.clone())
-                        },
-                        position: node.position,
-                        overrides: overrides.clone(),
-                        override_patch: ui_meta.and_then(|meta| meta.override_patch.clone()),
-                        enabled: ui_meta.and_then(|meta| meta.enabled),
-                        owned_paths: ui_meta.and_then(|meta| meta.owned_paths.clone()),
-                        stops_yolo: ui_meta.and_then(|meta| meta.stops_yolo),
-                        turn_tasks: ui_meta.and_then(|meta| meta.turn_tasks.clone()),
-                    });
-                }
-                NodeKind::Code {
-                    language,
-                    script,
-                    output_kind,
-                    writes_code,
-                    timeout_secs,
-                    env_names,
-                    reviewed,
-                    data_fields,
-                } => {
-                    code_nodes.push(FlowCodeBindingDef {
-                        node_id: node.id.clone(),
-                        label: node.label.clone(),
-                        language: *language,
-                        script: script.clone(),
-                        output_kind: *output_kind,
-                        writes_code: *writes_code,
-                        timeout_secs: *timeout_secs,
-                        env_names: env_names.clone(),
-                        reviewed: *reviewed,
-                        data_fields: data_fields.clone(),
-                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
-                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
-                        parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
-                        position: node.position,
-                        enabled: ui_meta.and_then(|meta| meta.enabled),
-                    });
-                }
-                NodeKind::Harness { .. } => {
-                    return Err(ContractError::InvalidInput(format!(
-                        "cannot extract FlowConfigFile: node '{}' ('{}') is a raw Harness node",
-                        node.id, node.label
-                    )));
-                }
-                NodeKind::LoopController { policy } => {
-                    loops.push(FlowLoopBindingDef {
-                        node_id: node.id.clone(),
-                        label: node.label.clone(),
-                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
-                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
-                        member_node_ids: ui_meta
-                            .and_then(|meta| meta.loop_member_ids.clone())
-                            .unwrap_or_default(),
-                        policy: policy.clone(),
-                        position: node.position,
-                    });
-                }
-                NodeKind::Router {
-                    route_field,
-                    routes,
-                } => {
-                    routers.push(FlowRouterBindingDef {
-                        node_id: node.id.clone(),
-                        label: node.label.clone(),
-                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
-                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
-                        parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
-                        route_field: route_field.clone(),
-                        routes: routes.clone(),
-                        position: node.position,
-                        enabled: ui_meta.and_then(|meta| meta.enabled),
-                    });
-                }
-                NodeKind::SubFlow {
-                    flow_id,
-                    pinned_version,
-                    output_kind,
-                    input_template,
-                    given_bindings,
-                    folder_access,
-                    yolo,
-                    limits,
-                    skip_spec_if_card_is_spec,
-                } => {
-                    subflow_nodes.push(FlowSubFlowBindingDef {
-                        node_id: node.id.clone(),
-                        label: node.label.clone(),
-                        flow_id: flow_id.clone(),
-                        pinned_version: *pinned_version,
-                        output_kind: *output_kind,
-                        input_template: input_template.clone(),
-                        given_bindings: given_bindings.clone(),
-                        folder_access: folder_access.clone(),
-                        yolo: *yolo,
-                        limits: *limits,
-                        skip_spec_if_card_is_spec: *skip_spec_if_card_is_spec,
-                        turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
-                        round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
-                        parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
-                        position: node.position,
-                        enabled: ui_meta.and_then(|meta| meta.enabled),
-                    });
-                }
-            }
-        }
-
-        let start_node = start_node.unwrap_or_else(|| FlowEndpointNodeDef {
-            node_id: unique_node_id(&graph.nodes, DEFAULT_START_NODE_ID),
-            label: "Start".to_owned(),
-            position: DEFAULT_START_POS,
-        });
-
-        let end_node = end_node.unwrap_or_else(|| FlowEndpointNodeDef {
-            node_id: unique_node_id(&graph.nodes, DEFAULT_END_NODE_ID),
-            label: "End".to_owned(),
-            position: NodePosition {
-                x: rightmost_node_x(&graph.nodes) + DEFAULT_END_OFFSET_X,
-                y: DEFAULT_END_Y,
-            },
-        });
-
-        let end_ids: HashSet<&NodeId> = graph
-            .nodes
-            .iter()
-            .filter_map(|node| match node.kind {
-                NodeKind::End {} => Some(&node.id),
-                NodeKind::Start {}
-                | NodeKind::Input { .. }
-                | NodeKind::Agent { .. }
-                | NodeKind::Code { .. }
-                | NodeKind::Harness { .. }
-                | NodeKind::LoopController { .. }
-                | NodeKind::Router { .. }
-                | NodeKind::SubFlow { .. } => None,
-            })
-            .collect();
-
-        let connections = graph
-            .edges
-            .iter()
-            .filter(|edge| {
-                !end_ids.contains(&edge.source_node) && !end_ids.contains(&edge.target_node)
-            })
-            .map(|edge| FlowConnectionDef {
-                id: edge.id.clone(),
-                from_node: edge.source_node.clone(),
-                from_port: edge.source_port.clone(),
-                to_node: edge.target_node.clone(),
-                to_port: edge.target_port.clone(),
-                kind: edge.kind,
-                interaction: edge.interaction.unwrap_or_default(),
-                when: edge.when.clone(),
-                is_default: edge.is_default,
-                fan_out: edge.fan_out,
-                handoff_mode: edge.handoff_mode,
-            })
-            .collect();
-
+        let extracted = extract_nodes(&graph.nodes)?;
+        let connections = extract_connections(&graph.edges, &extracted.end_ids);
         let graph_ui = graph.ui_meta.as_ref();
 
         Ok(FlowConfigFile {
@@ -403,26 +672,18 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             is_template,
             template_badge: graph_ui.and_then(|meta| meta.template_badge.clone()),
             engine_class: self.class_name().to_owned(),
-            start_node,
-            end_node,
+            start_node: extracted.start_node,
+            end_node: extracted.end_node,
             rounds: graph_ui
                 .and_then(|meta| meta.rounds.clone())
                 .unwrap_or_default(),
-            turns: graph_ui.map(|meta| meta.turns.clone()).unwrap_or_default(),
-            inputs,
-            agents,
-            loops,
-            routers: if routers.is_empty() {
-                None
-            } else {
-                Some(routers)
-            },
-            code_nodes: if code_nodes.is_empty() {
-                None
-            } else {
-                Some(code_nodes)
-            },
-            subflow_nodes: (!subflow_nodes.is_empty()).then_some(subflow_nodes),
+            turns: graph_ui.map_or_default(|meta| meta.turns.clone()),
+            inputs: extracted.inputs,
+            agents: extracted.agents,
+            loops: extracted.loops,
+            routers: (!extracted.routers.is_empty()).then_some(extracted.routers),
+            code_nodes: (!extracted.code_nodes.is_empty()).then_some(extracted.code_nodes),
+            subflow_nodes: (!extracted.subflow_nodes.is_empty()).then_some(extracted.subflow_nodes),
             connections,
             talk_lines: graph_ui.and_then(|meta| meta.talk_lines.clone()),
             prerequisites: graph_ui.and_then(|meta| meta.prerequisites.clone()),
@@ -440,247 +701,13 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             )));
         }
 
-        let mut nodes = Vec::with_capacity(
-            2 + config.inputs.len()
-                + config.agents.len()
-                + config.loops.len()
-                + config.routers.as_ref().map_or(0, Vec::len)
-                + config.code_nodes.as_ref().map_or(0, Vec::len)
-                + config.subflow_nodes.as_ref().map_or(0, Vec::len),
-        );
-
-        nodes.push(build_start_node(
-            config.start_node.node_id.clone(),
-            config.start_node.label.clone(),
-            config.start_node.position,
-        ));
-
-        for input in &config.inputs {
-            let kind = NodeKind::Input {
-                value: input.value.clone(),
-            };
-            let (inputs, outputs) = default_ports_for_kind(&kind);
-            nodes.push(FlowNode {
-                id: input.node_id.clone(),
-                label: input.label.clone(),
-                position: input.position,
-                kind,
-                inputs,
-                outputs,
-                ui_meta: Some(FlowNodeUiMeta {
-                    turn_id: input.turn_id.clone(),
-                    input_media_kind: Some(input.media_kind),
-                    ..Default::default()
-                }),
-            });
-        }
-
-        for lp in &config.loops {
-            let kind = NodeKind::LoopController {
-                policy: lp.policy.clone(),
-            };
-            let (inputs, outputs) = default_ports_for_kind(&kind);
-            nodes.push(FlowNode {
-                id: lp.node_id.clone(),
-                label: lp.label.clone(),
-                position: lp.position,
-                kind,
-                inputs,
-                outputs,
-                ui_meta: Some(FlowNodeUiMeta {
-                    turn_id: lp.turn_id.clone(),
-                    round_id: lp.round_id.clone(),
-                    loop_member_ids: Some(lp.member_node_ids.clone()),
-                    ..Default::default()
-                }),
-            });
-        }
-
-        for agent in &config.agents {
-            let kind = NodeKind::Agent {
-                agent_id: agent.agent_id.clone(),
-                overrides: agent.overrides.clone(),
-                output_globs: agent.output_globs.clone().unwrap_or_default(),
-                required_output: agent.output_kind,
-            };
-            let (inputs, outputs) = default_ports_for_kind(&kind);
-            nodes.push(FlowNode {
-                id: agent.node_id.clone(),
-                label: agent.label.clone(),
-                position: agent.position,
-                kind,
-                inputs,
-                outputs,
-                ui_meta: Some(FlowNodeUiMeta {
-                    turn_id: agent.turn_id.clone(),
-                    round_id: agent.round_id.clone(),
-                    parent_loop_id: agent.parent_loop_id.clone(),
-                    gate_role: agent.gate_role,
-                    consult_agent_names: agent.consult_agent_names.clone(),
-                    override_patch: agent.override_patch.clone(),
-                    enabled: agent.enabled,
-                    turn_tasks: agent.turn_tasks.clone(),
-                    owned_paths: agent.owned_paths.clone(),
-                    stops_yolo: agent.stops_yolo,
-                    ..Default::default()
-                }),
-            });
-        }
-
-        if let Some(routers) = &config.routers {
-            for router in routers {
-                let kind = NodeKind::Router {
-                    route_field: router.route_field.clone(),
-                    routes: router.routes.clone(),
-                };
-                let (inputs, outputs) = default_ports_for_kind(&kind);
-                nodes.push(FlowNode {
-                    id: router.node_id.clone(),
-                    label: router.label.clone(),
-                    position: router.position,
-                    kind,
-                    inputs,
-                    outputs,
-                    ui_meta: Some(FlowNodeUiMeta {
-                        turn_id: router.turn_id.clone(),
-                        round_id: router.round_id.clone(),
-                        parent_loop_id: router.parent_loop_id.clone(),
-                        enabled: router.enabled,
-                        ..Default::default()
-                    }),
-                });
-            }
-        }
-
-        if let Some(code_nodes) = &config.code_nodes {
-            for code in code_nodes {
-                let kind = NodeKind::Code {
-                    language: code.language,
-                    script: code.script.clone(),
-                    output_kind: code.output_kind,
-                    writes_code: code.writes_code,
-                    timeout_secs: code.timeout_secs,
-                    env_names: code.env_names.clone(),
-                    reviewed: code.reviewed,
-                    data_fields: code.data_fields.clone(),
-                };
-                let (inputs, outputs) = default_ports_for_kind(&kind);
-                nodes.push(FlowNode {
-                    id: code.node_id.clone(),
-                    label: code.label.clone(),
-                    position: code.position,
-                    kind,
-                    inputs,
-                    outputs,
-                    ui_meta: Some(FlowNodeUiMeta {
-                        turn_id: code.turn_id.clone(),
-                        round_id: code.round_id.clone(),
-                        parent_loop_id: code.parent_loop_id.clone(),
-                        enabled: code.enabled,
-                        ..Default::default()
-                    }),
-                });
-            }
-        }
-
-        for sub in config.subflow_nodes.iter().flatten() {
-            let kind = NodeKind::SubFlow {
-                flow_id: sub.flow_id.clone(),
-                pinned_version: sub.pinned_version,
-                output_kind: sub.output_kind,
-                input_template: sub.input_template.clone(),
-                given_bindings: sub.given_bindings.clone(),
-                folder_access: sub.folder_access.clone(),
-                yolo: sub.yolo,
-                limits: sub.limits,
-                skip_spec_if_card_is_spec: sub.skip_spec_if_card_is_spec,
-            };
-            let (inputs, outputs) = default_ports_for_kind(&kind);
-            nodes.push(FlowNode {
-                id: sub.node_id.clone(),
-                label: sub.label.clone(),
-                position: sub.position,
-                kind,
-                inputs,
-                outputs,
-                ui_meta: Some(FlowNodeUiMeta {
-                    turn_id: sub.turn_id.clone(),
-                    round_id: sub.round_id.clone(),
-                    parent_loop_id: sub.parent_loop_id.clone(),
-                    enabled: sub.enabled,
-                    ..Default::default()
-                }),
-            });
-        }
-
-        nodes.push(build_end_node(
-            config.end_node.node_id.clone(),
-            config.end_node.label.clone(),
-            config.end_node.position,
-        ));
-
-        let edges = config
-            .connections
-            .iter()
-            .filter(|conn| {
-                conn.from_node != config.end_node.node_id && conn.to_node != config.end_node.node_id
-            })
-            .map(|conn| flow_contracts::FlowEdge {
-                id: conn.id.clone(),
-                source_node: conn.from_node.clone(),
-                source_port: conn.from_port.clone(),
-                target_node: conn.to_node.clone(),
-                target_port: conn.to_port.clone(),
-                kind: conn.kind,
-                interaction: Some(conn.interaction),
-                when: conn.when.clone(),
-                is_default: conn.is_default,
-                fan_out: conn.fan_out,
-                handoff_mode: conn.handoff_mode,
-            })
-            .collect();
-
-        let subdir = if config.is_template {
-            "flow-templates"
-        } else {
-            "flows"
-        };
-        let active_round_id = config.rounds.last().map(|round| round.id.clone());
-        let rounds = if config.rounds.is_empty() {
-            None
-        } else {
-            Some(config.rounds.clone())
-        };
-
         let graph = FlowGraph {
             id: config.flow_id.clone(),
             name: config.name.clone(),
             description: config.description.clone(),
-            nodes,
-            edges,
-            ui_meta: Some(FlowGraphUiMeta {
-                default_yolo: flow_default_yolo(config),
-                unapproved_write_switch_node_ids: None,
-                turns: config.turns.clone(),
-                is_template: config.is_template,
-                template_badge: config.template_badge.clone(),
-                rounds,
-                active_round_id,
-                engine_class: Some(config.engine_class.clone()),
-                config_file_path: Some(format!("{subdir}/{}.json", config.flow_id)),
-                talk_lines: config.talk_lines.clone(),
-                prerequisites: config.prerequisites.clone(),
-                sort_index: config.sort_index,
-                default_pins: config.default_pins.clone(),
-                default_responder_agent_id: config.default_responder_agent_id.clone(),
-                question_policy: config.question_policy,
-                max_questions_per_asking: config.max_questions_per_asking,
-                repeat: config.repeat.clone(),
-                interface: config.interface.clone(),
-                archived_at_utc_ms: config.archived_at_utc_ms,
-                given: None,
-                deleted_at_utc_ms: None,
-            }),
+            nodes: compile_nodes(config),
+            edges: compile_edges(config),
+            ui_meta: Some(compile_graph_ui_meta(config)),
         };
 
         if let Err(errors) = crate::validate_flow(&graph) {
@@ -1153,7 +1180,7 @@ mod tests {
         ));
 
         // Legacy End connections in either FlowGraph or FlowConfigFile are stripped automatically.
-        let mut legacy_graph = original.clone();
+        let mut legacy_graph = original;
         legacy_graph.edges.push(FlowEdge {
             id: "e_legacy_end".to_owned(),
             source_node: NodeId::from("node_loop"),
@@ -1188,7 +1215,7 @@ mod tests {
         assert_eq!(compiled_legacy.edges.len(), 4);
 
         // Compiling an invalid config (missing node referenced by connection) returns Err(InvalidInput).
-        let mut bad_config = config.clone();
+        let mut bad_config = config;
         bad_config.connections[0].to_node = NodeId::from("nonexistent");
         let err = engine.compile_config_to_graph(&bad_config);
         assert!(matches!(err, Err(ContractError::InvalidInput(_))));
@@ -1414,7 +1441,7 @@ mod tests {
         let config: FlowConfigFile = serde_json::from_str(&legacy_json)?;
         assert_eq!(config.agents.len(), 1);
         assert_eq!(
-            config.agents[0].agent_id.as_ref().map(|id| id.as_str()),
+            config.agents[0].agent_id.as_ref().map(AgentId::as_str),
             Some("agt_starter_backend")
         );
         assert_eq!(config.agents[0].output_kind, Some(OutputKind::Code));
@@ -1470,7 +1497,7 @@ mod tests {
             default_flow_engine()
                 .extract_config_file(&graph, false)?
                 .settings,
-            Some(flow_contracts::FlowSettings {
+            Some(FlowSettings {
                 auto_resolve_gates: Some(gates),
                 ..Default::default()
             })
@@ -1493,7 +1520,7 @@ mod tests {
             "default_responder_agent_id": "agt_lead",
             "question_policy": "when_unclear", "max_questions_per_asking": 3
         }))?;
-        let lead = Some(flow_contracts::AgentId::from("agt_lead"));
+        let lead = Some(AgentId::from("agt_lead"));
         let graph = default_flow_engine().compile_config_to_graph(&config)?;
         let on_graph = graph
             .ui_meta
@@ -1822,7 +1849,7 @@ mod tests {
                 enabled: Some(true),
             }]),
             // A flow step keeps every field of its node, from file to graph to file (NESTED-01).
-            subflow_nodes: Some(vec![flow_contracts::FlowSubFlowBindingDef {
+            subflow_nodes: Some(vec![FlowSubFlowBindingDef {
                 node_id: NodeId::from("sub-1"),
                 label: "Make the art".to_owned(),
                 flow_id: FlowId::from("flw_art"),

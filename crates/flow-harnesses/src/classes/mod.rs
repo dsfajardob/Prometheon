@@ -59,14 +59,13 @@ pub(crate) fn resolve_resume_id(
         return from_field;
     }
     match &invocation.conversation {
-        ConversationMode::Fresh => None,
         ConversationMode::Resume { conversation_id } => {
             safe_cli_id("session_id", Some(conversation_id))
         }
         ConversationMode::Fork { conversation_id } if allow_fork_conversation => {
             safe_cli_id("session_id", Some(conversation_id))
         }
-        ConversationMode::Fork { .. } => None,
+        ConversationMode::Fresh | ConversationMode::Fork { .. } => None,
     }
 }
 
@@ -92,6 +91,28 @@ pub(crate) fn push_optional_flags(
         args.push(flag.to_owned());
         args.push(invocation.system_prompt.clone());
     }
+}
+
+pub(crate) fn is_fork_requested(invocation: &AgentInvocation) -> bool {
+    invocation.fork_session == Some(true)
+        || matches!(invocation.conversation, ConversationMode::Fork { .. })
+}
+
+pub(crate) fn effective_stdin_prompt(invocation: &AgentInvocation) -> String {
+    invocation
+        .stdin_prompt
+        .clone()
+        .unwrap_or_else(|| invocation.prompt.clone())
+}
+
+pub(crate) fn first_u64(map: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| map.get(*key).and_then(Value::as_u64))
+}
+
+pub(crate) fn first_f64(map: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
+    keys.iter()
+        .find_map(|key| map.get(*key).and_then(Value::as_f64))
 }
 
 pub(crate) fn combine_system_and_task(system_prompt: &str, prompt: &str) -> String {
@@ -284,17 +305,30 @@ pub(crate) fn ev_unknown_event(kind: &str, raw_trimmed: &str) -> Vec<HarnessStre
     }]
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Default)]
+pub(crate) struct UsageFields {
+    pub(crate) fresh_input: Option<u64>,
+    pub(crate) output_tokens: Option<u64>,
+    pub(crate) cache_write_tokens: Option<u64>,
+    pub(crate) cached_input_tokens: Option<u64>,
+    pub(crate) reasoning_tokens: Option<u64>,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) model: Option<String>,
+}
+
 pub(crate) fn build_usage_event(
-    fresh_input: Option<u64>,
-    output_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
-    cached_input_tokens: Option<u64>,
-    reasoning_tokens: Option<u64>,
-    cost_usd: Option<f64>,
-    model: Option<String>,
+    fields: UsageFields,
     scope: UsageScope,
 ) -> Option<HarnessStreamEvent> {
+    let UsageFields {
+        fresh_input,
+        output_tokens,
+        cache_write_tokens,
+        cached_input_tokens,
+        reasoning_tokens,
+        cost_usd,
+        model,
+    } = fields;
     if fresh_input.is_none()
         && output_tokens.is_none()
         && cache_write_tokens.is_none()
@@ -324,6 +358,34 @@ pub(crate) fn build_usage_event(
     })
 }
 
+pub(crate) fn ev_init_or_system(
+    kind: &str,
+    map: &Map<String, Value>,
+    trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
+    if let Some(id) = first_non_empty_str(map, &["session_id", "conversation_id"]) {
+        ev_session_started(Some(id), first_non_empty_str(map, &["model"]))
+    } else if kind == "system" {
+        vec![HarnessStreamEvent::LogLine {
+            line: trimmed.to_owned(),
+            source: Some(source),
+        }]
+    } else {
+        ev_unknown_event(kind, trimmed)
+    }
+}
+
+pub(crate) fn ev_result_and_final(text: String, json: Option<Value>) -> Vec<HarnessStreamEvent> {
+    vec![
+        HarnessStreamEvent::Result {
+            text: text.clone(),
+            json: json.clone(),
+        },
+        HarnessStreamEvent::Final { text, json },
+    ]
+}
+
 pub(crate) fn finalize_result_events(
     map: &Map<String, Value>,
     raw_trimmed: &str,
@@ -346,12 +408,7 @@ pub(crate) fn finalize_result_events(
         let text = first_non_empty_str(map, &["result", "response", "text"])
             .unwrap_or_default()
             .to_owned();
-        let json = Some(Value::Object(map.clone()));
-        events.push(HarnessStreamEvent::Result {
-            text: text.clone(),
-            json: json.clone(),
-        });
-        events.push(HarnessStreamEvent::Final { text, json });
+        events.extend(ev_result_and_final(text, Some(Value::Object(map.clone()))));
     }
     events
 }
@@ -364,12 +421,41 @@ pub(crate) fn ev_text(text: Option<&str>) -> Vec<HarnessStreamEvent> {
     .collect()
 }
 
+pub(crate) fn ev_text_delta(text: Option<&str>) -> Vec<HarnessStreamEvent> {
+    text.map(|val| HarnessStreamEvent::TextDelta {
+        text: val.to_owned(),
+    })
+    .into_iter()
+    .collect()
+}
+
 pub(crate) fn ev_reasoning(text: Option<&str>) -> Vec<HarnessStreamEvent> {
     text.map(|val| HarnessStreamEvent::Reasoning {
         text: val.to_owned(),
     })
     .into_iter()
     .collect()
+}
+
+pub(crate) fn ev_reasoning_delta(text: Option<&str>) -> Vec<HarnessStreamEvent> {
+    text.map(|val| HarnessStreamEvent::ReasoningDelta {
+        text: val.to_owned(),
+    })
+    .into_iter()
+    .collect()
+}
+
+pub(crate) fn parse_sub_agent_object<F>(
+    line: &str,
+    parse: F,
+) -> Vec<flow_contracts::SubAgentStreamEvent>
+where
+    F: FnOnce(&Map<String, Value>) -> Vec<flow_contracts::SubAgentStreamEvent>,
+{
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
+        return Vec::new();
+    };
+    parse(&map)
 }
 
 pub(crate) fn parse_structured_or_text_line<F>(

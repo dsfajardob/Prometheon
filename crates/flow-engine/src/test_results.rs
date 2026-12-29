@@ -143,7 +143,10 @@ fn add_line(slot: &mut Option<String>, line: &str) {
     let l = line.trim_end();
     if !l.is_empty() {
         match slot {
-            Some(s) => s.push_str(&format!("\n{l}")),
+            Some(s) => {
+                s.push('\n');
+                s.push_str(l);
+            }
             None => *slot = Some(l.to_owned()),
         }
     }
@@ -433,8 +436,8 @@ fn parse_js_tests(text: &str) -> Option<(TestRunnerFormat, Vec<TestCaseEntry>)> 
     let v_fail = lines
         .iter()
         .any(|l| l.trim().starts_with("FAIL ") && l.contains(" > "));
-    let jest = (jest_ex || lines.iter().any(|l| j_hdr(l.trim())))
-        && (!(has("Test Files|↓ |❯ |→ ") || v_fail) || jest_ex);
+    let jest = jest_ex
+        || (lines.iter().any(|l| j_hdr(l.trim())) && !has("Test Files|↓ |❯ |→ ") && !v_fail);
     let stop =
         "Test Suites:|Test Files|Tests:|Tests |Snapshots:|Time:|Ran all |Start at|Duration|⎯|RUN ";
     let (mut entries, mut msgs, mut cur) = (Vec::<TestCaseEntry>::new(), HashMap::new(), None);

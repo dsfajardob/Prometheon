@@ -147,7 +147,7 @@ impl Env {
 
     /// The scopes answer; with `Ok` status, the one entry of `ID`.
     async fn scopes(&self, project: &str, agent: Option<&str>) -> TestResult<(StatusCode, Value)> {
-        let agent = agent.map(|a| format!("&agent_id={a}")).unwrap_or_default();
+        let agent = agent.map_or_default(|a| format!("&agent_id={a}"));
         let uri = format!("/api/plugins/scopes?project_id={project}{agent}");
         let (status, body) = self.call(Method::GET, &uri, None).await?;
         if status != StatusCode::OK {

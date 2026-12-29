@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! The macOS backend. `caffeinate` keeps the Mac awake, `osascript` shows notifications and
 //! `open` opens files, folders and addresses. All three come with macOS; each is looked up on
 //! `PATH` and, when missing, reported with what the user can do by hand. Nothing is installed.

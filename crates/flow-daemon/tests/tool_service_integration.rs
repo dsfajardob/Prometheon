@@ -583,12 +583,14 @@ async fn tool_calls_are_logged_and_large_results_offloaded_to_the_cas() -> TestR
         .insert_tool_call(
             &store.paths().assets,
             &ctx,
-            AgentToolName::SubmitOutput,
-            "{}",
-            &large,
-            true,
-            0,
-            1,
+            flow_daemon::ToolCallLogEntry {
+                tool: AgentToolName::SubmitOutput,
+                args_json: "{}",
+                result_text: &large,
+                is_error: true,
+                started_at_utc_ms: 0,
+                duration_ms: 1,
+            },
         )
         .await?;
     let calls = store.db().list_tool_calls("inv_1").await?;
@@ -673,9 +675,7 @@ mod scripted_worker {
             HarnessCommandLine::default()
         }
         fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-            serde_json::from_str(line)
-                .map(|e| vec![e])
-                .unwrap_or_default()
+            serde_json::from_str(line).map_or_default(|e| vec![e])
         }
     }
 

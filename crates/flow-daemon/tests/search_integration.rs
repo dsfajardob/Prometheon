@@ -156,11 +156,17 @@ async fn search_finds_every_kind_follows_writes_filters_and_rebuilds() -> TestRe
     assert_eq!(card.title, "Payment form");
     assert_eq!(card.location_label, "Shop › Checkout revamp › C-1");
     assert_eq!(
-        card.target.card_id.as_ref().map(|c| c.as_str()),
+        card.target
+            .card_id
+            .as_ref()
+            .map(flow_contracts::CardId::as_str),
         Some("crd_1")
     );
     assert_eq!(
-        card.target.project_id.as_ref().map(|p| p.as_str()),
+        card.target
+            .project_id
+            .as_ref()
+            .map(flow_contracts::ProjectId::as_str),
         Some(pid_a.as_str())
     );
     let chat = r
@@ -179,7 +185,10 @@ async fn search_finds_every_kind_follows_writes_filters_and_rebuilds() -> TestRe
         .find(|h| h.kind == SearchEntityKind::Document)
         .ok_or("no document")?;
     assert_eq!(
-        doc.target.spec_id.as_ref().map(|s| s.as_str()),
+        doc.target
+            .spec_id
+            .as_ref()
+            .map(flow_contracts::SpecId::as_str),
         Some(spec_id.as_str())
     );
     assert!(!r.index.stale, "{:?}", r.index);

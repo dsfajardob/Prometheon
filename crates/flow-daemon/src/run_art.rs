@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 //! A run's read-only copies of the art direction's reference pictures in
 //! `.prometheon/runs/<run_id>/art/` (ART-04B). Removed when the run ends, and swept on
 //! workspace write-open and orphan reap; never read, written or removed through a link.

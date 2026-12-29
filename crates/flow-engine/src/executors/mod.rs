@@ -149,12 +149,14 @@ pub fn validate_registered_executors(
 /// Formats one or more [`UnregisteredNodeKindError`] diagnostics into a clear validation message.
 #[must_use]
 pub fn format_unregistered_executor_errors(errors: &[UnregisteredNodeKindError]) -> String {
-    let joined = errors
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("; ");
-    format!("flow validation failed: {joined}")
+    let mut out = String::from("flow validation failed: ");
+    for (idx, err) in errors.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("; ");
+        }
+        let _ = fmt::Write::write_fmt(&mut out, format_args!("{err}"));
+    }
+    out
 }
 
 /// Map-backed [`NodeExecutorRegistry`] indexing node executors by [`NodeKindKey`].
@@ -432,15 +434,16 @@ impl LeaseTrackingWorktreeDriver {
     pub async fn release_run(&self, run_id: &RunId) {
         let node_ids: Vec<NodeId> = {
             let mut guard = self.leases.lock().await;
-            let keys: Vec<(RunId, NodeId)> = guard
-                .keys()
-                .filter(|(lease_run_id, _)| lease_run_id == run_id)
-                .cloned()
-                .collect();
-            for key in &keys {
-                guard.remove(key);
-            }
-            keys.into_iter().map(|(_, node_id)| node_id).collect()
+            let mut removed = Vec::new();
+            guard.retain(|(lease_run_id, node_id), _| {
+                if lease_run_id == run_id {
+                    removed.push(node_id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            removed
         };
 
         for node_id in node_ids {
@@ -473,7 +476,7 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
         let mut leases = self.leases.lock().await;
         let key = (run_id.clone(), node_id.clone());
         if exclusive_handoff && let Some(existing) = leases.get_mut(&key) {
-            existing.path = path.clone();
+            path.clone_into(&mut existing.path);
         } else {
             leases.insert(
                 key,

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Workspace-scoped SQLite persistence for Round Dashboard pins, points, and the 20-round
 //! unpinned KPI retention window (`<workspace>/.prometheon/store.db`, HC8). A point's value is
 //! stored with key-shaped values masked (MASKING).
@@ -60,29 +53,17 @@ const SELECT_UNPINNED_SQL: &str = "SELECT session_id, round, kpi_name AS name, v
     value_kind, unit, flow_version_id, recorded_at_utc_ms
     FROM unpinned_kpis WHERE session_id = ?1 ORDER BY round ASC, kpi_name ASC";
 
-#[must_use]
-pub const fn dashboard_value_kind_to_str(kind: DashboardValueKind) -> &'static str {
-    match kind {
-        DashboardValueKind::Number => "number",
-        DashboardValueKind::List => "list",
-        DashboardValueKind::Text => "text",
-        DashboardValueKind::Boolean => "boolean",
-        DashboardValueKind::Json => "json",
+crate::db::sql_enum_codec!(
+    pub DashboardValueKind : dashboard_value_kind_to_str / dashboard_value_kind_from_str -> DaemonError,
+    err(other) => DaemonError::Database(format!("invalid value_kind: '{other}'")),
+    {
+        Number => "number",
+        List => "list",
+        Text => "text",
+        Boolean => "boolean",
+        Json => "json",
     }
-}
-
-pub fn dashboard_value_kind_from_str(raw: &str) -> Result<DashboardValueKind, DaemonError> {
-    match raw {
-        "number" => Ok(DashboardValueKind::Number),
-        "list" => Ok(DashboardValueKind::List),
-        "text" => Ok(DashboardValueKind::Text),
-        "boolean" => Ok(DashboardValueKind::Boolean),
-        "json" => Ok(DashboardValueKind::Json),
-        other => Err(DaemonError::Database(format!(
-            "invalid value_kind: '{other}'"
-        ))),
-    }
-}
+);
 
 /// Guards 1-indexed round persistence and API boundaries against `round == 0`.
 pub fn ensure_valid_round(round: u32) -> Result<(), DaemonError> {

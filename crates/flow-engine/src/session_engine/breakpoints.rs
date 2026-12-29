@@ -67,21 +67,29 @@ impl BreakpointPlan {
         if !matches!(node.kind, NodeKind::Harness { .. } | NodeKind::Code { .. }) {
             return None;
         }
-        let node_target = BreakpointTarget::Node {
-            node_id: node.id.clone(),
-        };
-        let card_target = self
-            .card_id
-            .clone()
-            .map(|card_id| BreakpointTarget::Card { card_id })
-            .filter(|t| self.targets.contains(t));
-        let target = if self.targets.contains(&node_target) {
-            Some(node_target)
-        } else if let Some(card_target) = card_target {
+        let has_node = self
+            .targets
+            .iter()
+            .any(|t| matches!(t, BreakpointTarget::Node { node_id } if node_id == &node.id));
+        let card_pos = self.card_id.as_ref().and_then(|cid| {
+            self.targets
+                .iter()
+                .position(|t| matches!(t, BreakpointTarget::Card { card_id } if card_id == cid))
+        });
+        let target = if has_node {
+            Some(BreakpointTarget::Node {
+                node_id: node.id.clone(),
+            })
+        } else if let Some(pos) = card_pos {
+            let card_target = self.targets.swap_remove(pos);
             self.targets.retain(|t| t != &card_target);
             Some(card_target)
+        } else if self.step_mode || self.pause_next {
+            Some(BreakpointTarget::Node {
+                node_id: node.id.clone(),
+            })
         } else {
-            (self.step_mode || self.pause_next).then_some(node_target)
+            None
         };
         if target.is_some() {
             self.pause_next = false;
@@ -540,7 +548,7 @@ mod tests {
         assert!(plan.hold_target(&harness("b", true)).is_none());
 
         // A and B held together: a Run on B after a Step on A still holds A's successor.
-        let mut both = self::tests::plan(text_contract());
+        let mut both = tests::plan(text_contract());
         both.targets.push(BreakpointTarget::Node {
             node_id: NodeId::from("b"),
         });

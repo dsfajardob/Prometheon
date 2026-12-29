@@ -36,7 +36,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Stands in for the `prometheon-tool` helper: the same call on `/mcp` with the run's ticket.
-const HELPER: &str = r#"#!/usr/bin/env node
+const HELPER: &str = r"#!/usr/bin/env node
 const [command, args = '{}'] = process.argv.slice(2);
 const params = { name: command.replaceAll('-', '_'), arguments: JSON.parse(args) };
 const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
@@ -46,7 +46,7 @@ const headers = { authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET}`, 
   const reply = await res.json();
   console.log(JSON.stringify(res.status !== 200 ? reply.code : reply.error ?? reply.result.structuredContent));
 })();
-"#;
+";
 const LINK: &str = "goes through a link. Choose a folder inside the project.";
 
 fn write_exe(path: &Path, text: &str) -> TestResult {
@@ -184,9 +184,9 @@ async fn run(
     session: Option<SessionRunContext>,
 ) -> TestResult<(String, Value)> {
     let launch = RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root: Some(ws.to_path_buf()),
-        session,
+        session: session.map(Box::new),
     };
     let started = d.state().run_manager.start_run(launch).await;
     let run = started.map_err(|e| format!("{e:?}"))?.run_id.to_string();
@@ -317,7 +317,7 @@ async fn a_run_works_out_each_workers_output_path_and_makes_its_folder_safely() 
     file["asset_worker"]["output_path"] = json!("art/{nope}");
     send(&d, Method::POST, "/api/agents/import", file).await?;
     let launch = RunLaunch::Graph {
-        flow: flow(&[("odd_node", &odd, None)]),
+        flow: Box::new(flow(&[("odd_node", &odd, None)])),
         workspace_root: Some(ws.clone()),
         session: None,
     };

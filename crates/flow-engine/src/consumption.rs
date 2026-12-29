@@ -241,7 +241,7 @@ pub fn compute_kpis(facts: &KpiFacts) -> Vec<DashboardKpi> {
                 waits.get(n / 2 - 1).copied().unwrap_or(0),
                 waits.get(n / 2).copied().unwrap_or(0),
             );
-            (a as f64 + b as f64) / 2.0
+            f64::midpoint(a as f64, b as f64)
         }
     };
     let per_session = if facts.sessions == 0 {
@@ -416,7 +416,7 @@ pub fn dashboard_csv(rows: &[DashboardRow]) -> String {
                 none_priced,
             ),
             m.unpriced_runs.to_string(),
-            r.last_run_at_utc_ms.map(csv_time).unwrap_or_default(),
+            r.last_run_at_utc_ms.map_or_default(csv_time),
         ];
         out.push_str(&fields.join(","));
         out.push_str("\r\n");
@@ -453,7 +453,7 @@ mod tests {
         );
         let last = window(DashboardTimePreset::LastMonth);
         assert_eq!(iso(last.range), ("2026-11-01".into(), "2026-11-30".into()));
-        assert_eq!(last.prior.map(|p| p.days()), Some(30));
+        assert_eq!(last.prior.map(DayRange::days), Some(30));
         assert_eq!(window(DashboardTimePreset::AllTime).prior, None);
         // 90 days are 90 daily bars; 91 days are 13 weekly bars.
         let ninety = window(DashboardTimePreset::Last90Days);

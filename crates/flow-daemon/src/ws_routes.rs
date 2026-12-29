@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET /ws/sessions/{id}`, `GET /ws/global`, and `GET /ws/invocations/{id}`: read-only
 //! WebSocket replay and live event streams with `1013` lag cutoff and invocation follow filtering.
 
@@ -551,7 +544,7 @@ where
     loop {
         tokio::select! {
             incoming = ws_rx.next() => match incoming {
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(Message::Text(t))) if !apply_client_cmd(&mut ws_tx, &mut sub, &mut followed, t.as_str()).await => return,
                 Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
             },
@@ -822,7 +815,7 @@ async fn drive_global_stream<Tx, Rx, E>(
         let mut resync = false;
         tokio::select! {
             incoming = ws_rx.next() => match incoming {
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
             },
             item = mpsc_rx.recv() => match item {

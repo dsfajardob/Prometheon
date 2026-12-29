@@ -89,7 +89,7 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
     let shim = format!(
         "#!/bin/sh\nif [ -n \"$FLOW_NODE_ID\" ]; then\n  for a in \"$@\"; do echo \"ARG $a\"; done > '{o}/args'\n  [ -n \"$PROMETHEON_RUN_TICKET\" ] && node -e '{js}' '{o}/agent.json' >/dev/null && node -e '{wh}' '{o}/where.json' >/dev/null\nfi\nexec node '{f}/fake-cli-provider.mjs' --provider codex \"$@\"\n",
         o = out.display(),
-        js = caller("echo", r#"{x:1}"#),
+        js = caller("echo", r"{x:1}"),
         wh = caller("where", "{}"),
         f = fixtures.display()
     );
@@ -168,7 +168,7 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
     let finish = async |flow: FlowGraph, root: &Path| -> TestResult<RunId> {
         let workspace_root = Some(root.to_path_buf());
         let launch = RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root,
             session: None,
         };
@@ -202,7 +202,7 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
     let script = format!(
         "echo \"$PATH\" | cut -d: -f1 > '{o}/code.path'\nnode -e '{js}' '{o}/code.json'\n",
         o = out.display(),
-        js = caller("echo", r#"{y:2}"#)
+        js = caller("echo", r"{y:2}")
     );
     let code = NodeKind::Code {
         language: CodeLanguage::Shell,

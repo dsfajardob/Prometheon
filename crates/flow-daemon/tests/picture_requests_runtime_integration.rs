@@ -43,7 +43,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Stands in for the `prometheon-tool` helper (not built for the daemon's tests): the same call
 /// on `/mcp` with the run's ticket. Prints the answer, or the error code of a refusal.
-const HELPER: &str = r#"#!/usr/bin/env node
+const HELPER: &str = r"#!/usr/bin/env node
 const [command, args = '{}'] = process.argv.slice(2);
 const params = { name: command.replaceAll('-', '_'), arguments: JSON.parse(args) };
 const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
@@ -53,7 +53,7 @@ const headers = { authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET}`, 
   const reply = await res.json();
   console.log(JSON.stringify(res.status !== 200 ? reply.code : reply.error ?? reply.result.structuredContent));
 })();
-"#;
+";
 
 /// A 1x1 PNG.
 const PNG: &[u8] = &[
@@ -408,12 +408,12 @@ async fn a_run_that_asks_for_a_picture_waits_and_runs_again_with_the_picture_in_
         second.contains("asset_saved") && second.contains("art/hero.png"),
         "{second}"
     );
-    let hero: Vec<_> = requests(&d, &sid)
+    let hero_count = requests(&d, &sid)
         .await?
         .into_iter()
         .filter(|r| r.name == "hero")
-        .collect();
-    assert_eq!(hero.len(), 1);
+        .count();
+    assert_eq!(hero_count, 1);
     // C3's picture, handed in to the session that runs, runs C3 at once.
     let uri = format!("/api/sessions/{sid}/picture-requests/{}/file", logo.id);
     send(&d, Method::POST, &uri, Body::from(PNG)).await?;

@@ -625,7 +625,7 @@ async fn a_conflict_at_approval_retries_once_and_merges_on_second_approval() -> 
         );
         let branch = session_branch_name(&s.id);
         let briefed = std::fs::read_dir(b.root.join("prompts"))?.any(|entry| {
-            entry.ok().is_some_and(|e| {
+            entry.is_ok_and(|e| {
                 std::fs::read_to_string(e.path()).is_ok_and(|t| {
                     !t.contains("You are the QA reviewer")
                         && t.contains(&branch)
@@ -1053,7 +1053,7 @@ async fn yolo_sends_back_once_on_gated_checker_rejection_then_leaves_gate_open_f
         }
         // The checker's finding reached the developer's rework prompt.
         let reached_dev = std::fs::read_dir(b.root.join("prompts"))?.any(|entry| {
-            entry.ok().is_some_and(|e| {
+            entry.is_ok_and(|e| {
                 std::fs::read_to_string(e.path())
                     .is_ok_and(|t| !t.contains("You are the QA reviewer") && t.contains(QA_FINDING))
             })
@@ -1603,7 +1603,7 @@ async fn rework_reason_after_non_conflict_refusal_survives_a_restart() -> TestRe
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let carried = std::fs::read_dir(&prompts)?.any(|entry| {
-            entry.ok().is_some_and(|e| {
+            entry.is_ok_and(|e| {
                 std::fs::read_to_string(e.path()).is_ok_and(|t| {
                     !t.contains("You are the QA reviewer")
                         && t.contains("A was not merged into")

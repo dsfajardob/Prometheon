@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! FTR-TIMELINE read routes: the turn line, the session timeline, a card's timeline and the
 //! replay of a session. Each is computed from the workspace store's rows on every request,
 //! with nothing cached; the store is opened read-only and no route starts a process or writes.

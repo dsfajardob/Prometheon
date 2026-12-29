@@ -253,7 +253,10 @@ async fn a_step_that_commits_a_file_leaves_one_change_set_with_its_masked_diff()
     assert_eq!(row.review_base_sha, row.base_sha);
     assert_eq!(row.base_sha, git(&ws, &["rev-parse", "main"])?);
     assert_eq!(
-        row.node_ids.iter().map(|n| n.as_str()).collect::<Vec<_>>(),
+        row.node_ids
+            .iter()
+            .map(flow_contracts::NodeId::as_str)
+            .collect::<Vec<_>>(),
         ["n_work"]
     );
     let paths: Vec<&str> = row.summary.files.iter().map(|f| f.path.as_str()).collect();
@@ -265,11 +268,12 @@ async fn a_step_that_commits_a_file_leaves_one_change_set_with_its_masked_diff()
         .flat_map(|h| h.lines.iter().map(|l| l.text.as_str()))
         .collect();
     assert_eq!(lines, ["work", &format!("value {SECRET_REMOVED_MARK}")]);
-    assert!(
+    assert_eq!(
         (
             diff.from_saved_artifact,
             diff.base_sha == row.review_base_sha
-        ) == (true, true)
+        ),
+        (true, true)
     );
     assert_eq!(person_view(&ws)?, before);
     // Nothing of the change set is under the data folder.
@@ -386,7 +390,14 @@ async fn reads_then_delete(
         send(d, Method::GET, &format!("{base}/change-sets"), Value::Null).await?,
     )?;
     let got: Vec<_> = (all.change_sets.iter())
-        .map(|e| (&e.record, e.delivery_id.as_ref().map(|i| i.as_str())))
+        .map(|e| {
+            (
+                &e.record,
+                e.delivery_id
+                    .as_ref()
+                    .map(flow_contracts::DeliveryId::as_str),
+            )
+        })
         .collect();
     assert_eq!(got, [(first, Some("dlv_test")), (second, None)]);
     let (turn, round) = (first.turn_id.as_str(), first.round);

@@ -64,9 +64,9 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         let path = entry?.path();
         let target = to.join(path.file_name().unwrap_or_default());
         if path.is_dir() {
-            copy_dir(&path, &target)?
+            copy_dir(&path, &target)?;
         } else {
-            std::fs::copy(&path, &target).map(drop)?
+            std::fs::copy(&path, &target).map(drop)?;
         }
     }
     Ok(())
@@ -92,7 +92,9 @@ fn snapshot(roots: &[&Path]) -> BTreeMap<String, Vec<u8>> {
         }
     }
     let mut out = BTreeMap::new();
-    roots.iter().for_each(|root| walk(root, &mut out));
+    for root in roots {
+        walk(root, &mut out);
+    }
     out
 }
 

@@ -77,10 +77,19 @@ fn filters(p: &DashboardQueryParams, kept: bool) -> (String, Vec<String>) {
     let mut sql = String::new();
     let mut binds = Vec::new();
     let eqs = [
-        ("harness_id", p.harness_id.as_ref().map(|h| h.as_str())),
+        (
+            "harness_id",
+            p.harness_id.as_ref().map(flow_contracts::HarnessId::as_str),
+        ),
         ("model", p.model.as_deref()),
-        ("flow_id", p.flow_id.as_ref().map(|f| f.as_str())),
-        ("agent_id", p.agent_id.as_ref().map(|a| a.as_str())),
+        (
+            "flow_id",
+            p.flow_id.as_ref().map(flow_contracts::FlowId::as_str),
+        ),
+        (
+            "agent_id",
+            p.agent_id.as_ref().map(flow_contracts::AgentId::as_str),
+        ),
         ("trigger_id", p.trigger_id.as_ref().map(|t| t.0.as_str())),
     ];
     let folder = p

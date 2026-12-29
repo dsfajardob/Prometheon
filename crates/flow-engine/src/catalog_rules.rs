@@ -118,59 +118,27 @@ pub fn merge_catalog_layers(
 
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut merged = Vec::new();
-
-    for model in shipped {
-        let id = model.id.as_str();
-        if !seen.insert(id) {
-            continue;
-        }
-        let (chosen, provenance) = match (user_by_id.get(id), cli_by_id.get(id)) {
-            (Some(user_model), _) => ((*user_model).clone(), CatalogEntryProvenance::User),
-            (None, Some(cli_model)) => ((*cli_model).clone(), CatalogEntryProvenance::Cli),
-            (None, None) => (model.clone(), CatalogEntryProvenance::Shipped),
-        };
-        merged.push(CatalogModelEntry {
-            model: chosen,
-            provenance,
-            removed: None,
-        });
-    }
-
-    if let Some(cli) = cli_refreshed {
-        for model in cli {
+    let layers = [
+        (shipped, CatalogEntryProvenance::Shipped),
+        (cli_refreshed.unwrap_or(&[]), CatalogEntryProvenance::Cli),
+        (user_overrides.unwrap_or(&[]), CatalogEntryProvenance::User),
+    ];
+    for (models, default_prov) in layers {
+        for model in models {
             let id = model.id.as_str();
             if !seen.insert(id) {
                 continue;
             }
-            let (chosen, provenance) = match user_by_id.get(id) {
-                Some(user_model) => ((*user_model).clone(), CatalogEntryProvenance::User),
-                None => (
-                    cli_by_id
-                        .get(id)
-                        .map_or_else(|| model.clone(), |latest| (*latest).clone()),
-                    CatalogEntryProvenance::Cli,
-                ),
+            let (chosen, provenance) = if let Some(&user_model) = user_by_id.get(id) {
+                (user_model, CatalogEntryProvenance::User)
+            } else if let Some(&cli_model) = cli_by_id.get(id) {
+                (cli_model, CatalogEntryProvenance::Cli)
+            } else {
+                (model, default_prov)
             };
             merged.push(CatalogModelEntry {
-                model: chosen,
+                model: chosen.clone(),
                 provenance,
-                removed: None,
-            });
-        }
-    }
-
-    if let Some(user) = user_overrides {
-        for model in user {
-            let id = model.id.as_str();
-            if !seen.insert(id) {
-                continue;
-            }
-            let chosen = user_by_id
-                .get(id)
-                .map_or_else(|| model.clone(), |latest| (*latest).clone());
-            merged.push(CatalogModelEntry {
-                model: chosen,
-                provenance: CatalogEntryProvenance::User,
                 removed: None,
             });
         }
@@ -389,20 +357,16 @@ pub fn compute_harness_catalog_refresh_diff(
     diff
 }
 
-/// Inspects agent model references against active per-harness catalogs without
-/// mutating any agent. Ignores empty/unset models and agents without a harness
-/// catalog (such as custom programs).
-#[must_use]
-pub fn find_agents_with_removed_models(
-    agents: &[AgentModelRef],
+fn find_removed_models_iter<'a>(
+    agents: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a HarnessId>, &'a str)>,
     catalogs: &BTreeMap<HarnessId, HarnessCatalogView>,
 ) -> Vec<RemovedModelWarning> {
     let mut warnings = Vec::new();
-    for agent in agents {
-        let Some(harness_id) = agent.harness_id.as_ref() else {
+    for (agent_id, agent_name, harness_id, model) in agents {
+        let Some(harness_id) = harness_id else {
             continue;
         };
-        let missing_model = agent.model.trim();
+        let missing_model = model.trim();
         if missing_model.is_empty() {
             continue;
         }
@@ -411,15 +375,15 @@ pub fn find_agents_with_removed_models(
         };
 
         let active_ids = collect_active_model_ids(&catalog.entries);
-        if active_ids.iter().any(|id| id == missing_model) {
+        if active_ids.contains(&missing_model) {
             continue;
         }
 
         let suggested_replacements =
             order_suggested_replacements(&active_ids, catalog.default_model.as_deref());
         warnings.push(RemovedModelWarning {
-            agent_id: agent.agent_id.clone(),
-            agent_name: agent.agent_name.clone(),
+            agent_id: agent_id.to_owned(),
+            agent_name: agent_name.to_owned(),
             harness_id: harness_id.clone(),
             missing_model: missing_model.to_owned(),
             suggested_replacements,
@@ -428,14 +392,45 @@ pub fn find_agents_with_removed_models(
     warnings
 }
 
+/// Inspects agent model references against active per-harness catalogs without
+/// mutating any agent. Ignores empty/unset models and agents without a harness
+/// catalog (such as custom programs).
+#[must_use]
+pub fn find_agents_with_removed_models(
+    agents: &[AgentModelRef],
+    catalogs: &BTreeMap<HarnessId, HarnessCatalogView>,
+) -> Vec<RemovedModelWarning> {
+    find_removed_models_iter(
+        agents.iter().map(|a| {
+            (
+                a.agent_id.as_str(),
+                a.agent_name.as_str(),
+                a.harness_id.as_ref(),
+                a.model.as_str(),
+            )
+        }),
+        catalogs,
+    )
+}
+
 /// Convenience wrapper over [`find_agents_with_removed_models`] for [`AgentProfile`] slices.
 #[must_use]
 pub fn find_agent_profiles_with_removed_models(
     agents: &[AgentProfile],
     catalogs: &BTreeMap<HarnessId, HarnessCatalogView>,
 ) -> Vec<RemovedModelWarning> {
-    let refs: Vec<AgentModelRef> = agents.iter().map(AgentModelRef::from).collect();
-    find_agents_with_removed_models(&refs, catalogs)
+    find_removed_models_iter(
+        agents.iter().map(|p| {
+            let (harness_id, model) = match &p.runtime {
+                AgentRuntimeConfig::CliHarness {
+                    provider, model, ..
+                } => (Some(provider), model.as_str()),
+                AgentRuntimeConfig::CustomProgram { .. } => (None, ""),
+            };
+            (p.id.as_str(), p.name.as_str(), harness_id, model)
+        }),
+        catalogs,
+    )
 }
 
 /// Convenience wrapper over [`find_agents_with_removed_models`] for [`AgentConfigFile`] slices.
@@ -444,8 +439,21 @@ pub fn find_agent_configs_with_removed_models(
     agents: &[AgentConfigFile],
     catalogs: &BTreeMap<HarnessId, HarnessCatalogView>,
 ) -> Vec<RemovedModelWarning> {
-    let refs: Vec<AgentModelRef> = agents.iter().map(AgentModelRef::from).collect();
-    find_agents_with_removed_models(&refs, catalogs)
+    find_removed_models_iter(
+        agents.iter().map(|c| {
+            let is_non_harness = matches!(
+                c.runtime_kind.as_deref(),
+                Some("custom_program" | "code_node")
+            );
+            (
+                c.agent_id.as_str(),
+                c.name.as_str(),
+                (!is_non_harness).then_some(&c.provider),
+                if is_non_harness { "" } else { c.model.as_str() },
+            )
+        }),
+        catalogs,
+    )
 }
 
 fn index_models_by_id(models: &[HarnessModelDef]) -> BTreeMap<&str, &HarnessModelDef> {
@@ -456,7 +464,7 @@ fn index_models_by_id(models: &[HarnessModelDef]) -> BTreeMap<&str, &HarnessMode
     by_id
 }
 
-fn collect_active_model_ids(entries: &[CatalogModelEntry]) -> Vec<String> {
+fn collect_active_model_ids(entries: &[CatalogModelEntry]) -> Vec<&str> {
     let mut seen = BTreeSet::new();
     let mut active = Vec::new();
     for entry in entries {
@@ -464,26 +472,26 @@ fn collect_active_model_ids(entries: &[CatalogModelEntry]) -> Vec<String> {
             continue;
         }
         let trimmed = entry.model.id.trim();
-        if trimmed.is_empty() || !seen.insert(trimmed.to_owned()) {
+        if trimmed.is_empty() || !seen.insert(trimmed) {
             continue;
         }
-        active.push(trimmed.to_owned());
+        active.push(trimmed);
     }
     active
 }
 
-fn order_suggested_replacements(active_ids: &[String], default_model: Option<&str>) -> Vec<String> {
+fn order_suggested_replacements(active_ids: &[&str], default_model: Option<&str>) -> Vec<String> {
     let Some(default_trimmed) = default_model.map(str::trim).filter(|s| !s.is_empty()) else {
-        return active_ids.to_vec();
+        return active_ids.iter().map(|&id| id.to_owned()).collect();
     };
-    if !active_ids.iter().any(|id| id == default_trimmed) {
-        return active_ids.to_vec();
+    if !active_ids.contains(&default_trimmed) {
+        return active_ids.iter().map(|&id| id.to_owned()).collect();
     }
     let mut ordered = Vec::with_capacity(active_ids.len());
     ordered.push(default_trimmed.to_owned());
-    for id in active_ids {
+    for &id in active_ids {
         if id != default_trimmed {
-            ordered.push(id.clone());
+            ordered.push(id.to_owned());
         }
     }
     ordered
@@ -718,7 +726,7 @@ mod tests {
             ),
         );
         catalogs.insert(
-            codex.clone(),
+            codex,
             HarnessCatalogView::from_shipped_models(
                 &[sample_model("gpt-5.4", "GPT 5.4", &[])],
                 None,

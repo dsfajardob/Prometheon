@@ -497,28 +497,44 @@ pub async fn create_workspace_backup(
     paths: &WorkspacePaths,
     options: CreateBackupOptions,
 ) -> Result<CreatedBackup, DaemonError> {
-    no_symlink(&paths.workspace_root, "workspace root")?;
-    no_symlink(&paths.root, "workspace store")?;
-    let dest = match options.destination {
-        Some(path) => path,
-        None => {
-            no_symlink(&paths.root.join(BACKUPS_DIR_NAME), "backups directory")?;
-            default_backup_path(paths, "backup")
-        }
-    };
-    let parent = validate_backup_destination(paths, &dest)?;
+    let paths_owned = paths.clone();
+    let dest_opt = options.destination;
+    let (dest, snap_dir) = tokio::task::spawn_blocking(move || {
+        no_symlink(&paths_owned.workspace_root, "workspace root")?;
+        no_symlink(&paths_owned.root, "workspace store")?;
+        let dest = if let Some(path) = dest_opt {
+            path
+        } else {
+            no_symlink(
+                &paths_owned.root.join(BACKUPS_DIR_NAME),
+                "backups directory",
+            )?;
+            default_backup_path(&paths_owned, "backup")
+        };
+        let parent = validate_backup_destination(&paths_owned, &dest)?;
+        let snap_dir = match std::fs::symlink_metadata(&paths_owned.store_db) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.file_type().is_file() {
+                    return Err(bad("workspace store.db must be a regular non-symlink file"));
+                }
+                storage_compat::create_private_dirs(&parent)?;
+                let dir = parent.join(format!(".snap-{}", Uuid::new_v4().simple()));
+                storage_compat::create_private_dirs(&dir)?;
+                Some(dir)
+            }
+            Err(_) => None,
+        };
+        Ok::<_, DaemonError>((dest, snap_dir))
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(format!("backup preparation failed: {e}")))??;
+
     let mut entries = Vec::new();
     let mut meta = WorkspaceSnapshotMeta {
         schema_version: u32::try_from(WORKSPACE_SCHEMA_VERSION).unwrap_or(0),
         ..WorkspaceSnapshotMeta::default()
     };
-    if let Ok(m) = std::fs::symlink_metadata(&paths.store_db) {
-        if m.file_type().is_symlink() || !m.file_type().is_file() {
-            return Err(bad("workspace store.db must be a regular non-symlink file"));
-        }
-        storage_compat::create_private_dirs(&parent)?;
-        let snap_dir = parent.join(format!(".snap-{}", Uuid::new_v4().simple()));
-        storage_compat::create_private_dirs(&snap_dir)?;
+    if let Some(snap_dir) = snap_dir {
         let tmp = snap_dir.join("store.sqlite");
         let snap = async {
             snapshot_sqlite_file(&paths.store_db, &tmp).await?;
@@ -526,7 +542,7 @@ pub async fn create_workspace_backup(
             Ok::<_, DaemonError>((sm, tokio::fs::read(&tmp).await?))
         }
         .await;
-        let _ = std::fs::remove_dir_all(&snap_dir);
+        let _ = tokio::fs::remove_dir_all(&snap_dir).await;
         let (sm, bytes) = snap?;
         check_secret_free("store.db", &bytes)?;
         meta = sm;
@@ -536,39 +552,49 @@ pub async fn create_workspace_backup(
             bytes,
         });
     }
-    for (rel, full, _) in walk_regular_files(&paths.root)? {
-        if rel == "store.db" || !is_managed(&rel) {
-            continue;
+
+    let root = paths.root.clone();
+    let dest_write = dest.clone();
+    let project_id = options.project_id;
+    let workspace_name = options.workspace_name;
+    let manifest = tokio::task::spawn_blocking(move || {
+        for (rel, full, _) in walk_regular_files(&root)? {
+            if rel == "store.db" || !is_managed(&rel) {
+                continue;
+            }
+            let bytes = std::fs::read(&full)?;
+            check_secret_free(&rel, &bytes)?;
+            entries.push(ArchiveInputEntry {
+                category: classify_workspace_path(&rel),
+                path: rel,
+                bytes,
+            });
         }
-        let bytes = tokio::fs::read(&full).await?;
-        check_secret_free(&rel, &bytes)?;
-        entries.push(ArchiveInputEntry {
-            category: classify_workspace_path(&rel),
-            path: rel,
-            bytes,
-        });
-    }
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut extra = UnknownKeys::new();
-    if !meta.checkpoints.is_empty() {
-        extra.insert("checkpoints".into(), meta.checkpoints.into());
-    }
-    let m = new_manifest(
-        meta.schema_version,
-        options.project_id,
-        options.workspace_name,
-        meta.counts,
-        extra,
-    );
-    secret_scan::ensure_no_secret(&m).map_err(|e| DaemonError::FieldValidation(vec![e]))?;
-    let manifest = write_archive(&dest, m, &entries)?;
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut extra = UnknownKeys::new();
+        if !meta.checkpoints.is_empty() {
+            extra.insert("checkpoints".into(), meta.checkpoints.into());
+        }
+        let m = new_manifest(
+            meta.schema_version,
+            project_id,
+            workspace_name,
+            meta.counts,
+            extra,
+        );
+        secret_scan::ensure_no_secret(&m).map_err(|e| DaemonError::FieldValidation(vec![e]))?;
+        write_archive(&dest_write, m, &entries)
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(format!("backup archive write failed: {e}")))??;
+
     Ok(CreatedBackup {
         path: dest,
         manifest,
     })
 }
 
-fn map_val_err(err: BackupValidationError) -> DaemonError {
+fn map_val_err(err: &BackupValidationError) -> DaemonError {
     match err {
         BackupValidationError::NewerArchiveVersion { .. }
         | BackupValidationError::NewerSchemaVersion { .. } => {
@@ -588,42 +614,58 @@ async fn validate_for_workspace(
     paths: &WorkspacePaths,
     archive_path: &Path,
 ) -> Result<(VerifiedBackupArchive, RestorePreview, Vec<String>), DaemonError> {
-    no_symlink(&paths.workspace_root, "workspace root")?;
-    no_symlink(&paths.root, "workspace store")?;
-    let arch = read_verified_archive(archive_path)?;
-    let cur: Vec<String> = walk_regular_files(&paths.root)?
-        .into_iter()
-        .map(|(r, _, _)| r)
-        .filter(|r| is_managed(r))
-        .collect();
-    let counts = match std::fs::symlink_metadata(&paths.store_db) {
-        Ok(m) if m.file_type().is_file() => read_workspace_snapshot_meta(&paths.store_db)
+    let paths_owned = paths.clone();
+    let archive_owned = archive_path.to_path_buf();
+    let (arch, cur, has_store_db) = tokio::task::spawn_blocking(move || {
+        no_symlink(&paths_owned.workspace_root, "workspace root")?;
+        no_symlink(&paths_owned.root, "workspace store")?;
+        let arch = read_verified_archive(&archive_owned)?;
+        let cur: Vec<String> = walk_regular_files(&paths_owned.root)?
+            .into_iter()
+            .map(|(r, _, _)| r)
+            .filter(|r| is_managed(r))
+            .collect();
+        let has_store_db =
+            std::fs::symlink_metadata(&paths_owned.store_db).is_ok_and(|m| m.file_type().is_file());
+        Ok::<_, DaemonError>((arch, cur, has_store_db))
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(format!("backup validation failed: {e}")))??;
+
+    let counts = if has_store_db {
+        read_workspace_snapshot_meta(&paths.store_db)
             .await
-            .map(|m| m.counts)
-            .unwrap_or_default(),
-        Ok(_) | Err(_) => BackupContentCounts::default(),
+            .map_or_default(|m| m.counts)
+    } else {
+        BackupContentCounts::default()
     };
-    let target = RestoreTargetContext {
-        max_archive_version: BACKUP_ARCHIVE_VERSION,
-        app_schema_version: u32::try_from(WORKSPACE_SCHEMA_VERSION).unwrap_or(0),
-        app_version: env!("CARGO_PKG_VERSION").into(),
-        current_counts: counts,
-        current_files: cur.clone(),
-    };
-    let preview = validate_backup_manifest(&arch.manifest, &target).map_err(map_val_err)?;
-    secret_scan::ensure_no_secret(&arch.manifest)
-        .map_err(|e| DaemonError::FieldValidation(vec![e]))?;
-    for (rel, bytes) in &arch.files {
-        if !is_managed(rel) {
-            return Err(bad(format!("disallowed workspace path '{rel}'")));
+    let root = paths.root.clone();
+    tokio::task::spawn_blocking(move || {
+        let target = RestoreTargetContext {
+            max_archive_version: BACKUP_ARCHIVE_VERSION,
+            app_schema_version: u32::try_from(WORKSPACE_SCHEMA_VERSION).unwrap_or(0),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            current_counts: counts,
+            current_files: cur.clone(),
+        };
+        let preview =
+            validate_backup_manifest(&arch.manifest, &target).map_err(|e| map_val_err(&e))?;
+        secret_scan::ensure_no_secret(&arch.manifest)
+            .map_err(|e| DaemonError::FieldValidation(vec![e]))?;
+        for (rel, bytes) in &arch.files {
+            if !is_managed(rel) {
+                return Err(bad(format!("disallowed workspace path '{rel}'")));
+            }
+            if rel == "store.db" && !bytes.starts_with(SQLITE_HEADER) {
+                return Err(bad("store.db entry is not a valid SQLite database"));
+            }
+            check_secret_free(rel, bytes)?;
+            let _ = safe_target(&root, rel)?;
         }
-        if rel == "store.db" && !bytes.starts_with(SQLITE_HEADER) {
-            return Err(bad("store.db entry is not a valid SQLite database"));
-        }
-        check_secret_free(rel, bytes)?;
-        let _ = safe_target(&paths.root, rel)?;
-    }
-    Ok((arch, preview, cur))
+        Ok((arch, preview, cur))
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(format!("backup entry verification failed: {e}")))?
 }
 
 /// Side-effect-free preview of restoring `archive_path` into `paths`.
@@ -681,7 +723,18 @@ pub async fn restore_workspace_backup(
     let fallback_backup_path = if cur.is_empty() {
         None
     } else {
-        no_symlink(&paths.root.join(BACKUPS_DIR_NAME), "backups directory")?;
+        let backups_dir = paths.root.join(BACKUPS_DIR_NAME);
+        match tokio::fs::symlink_metadata(&backups_dir).await {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(bad(format!(
+                    "backups directory '{}' is a symlink",
+                    backups_dir.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         let opts = CreateBackupOptions {
             project_id: arch.manifest.project_id.clone(),
             workspace_name: arch.manifest.workspace_name.clone(),
@@ -689,29 +742,35 @@ pub async fn restore_workspace_backup(
         };
         Some(create_workspace_backup(paths, opts).await?.path)
     };
-    let mut written = Vec::new();
-    match apply_files(paths, &arch.files, &cur, &mut written) {
-        Ok(()) => Ok(RestoreResult {
-            preview,
-            fallback_backup_path,
-        }),
-        Err(err) => {
-            if let Some(fb) = &fallback_backup_path {
-                let rb = read_verified_archive(fb)
-                    .and_then(|a| apply_files(paths, &a.files, &written, &mut Vec::new()));
-                let msg = match rb {
-                    Ok(()) => format!(
-                        "restore failed ({err}); rolled back from '{}'",
-                        fb.display()
-                    ),
-                    Err(r) => format!("restore failed ({err}) and rollback failed ({r})"),
-                };
-                return Err(DaemonError::Internal(msg));
+    let paths_owned = paths.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut written = Vec::new();
+        match apply_files(&paths_owned, &arch.files, &cur, &mut written) {
+            Ok(()) => Ok(RestoreResult {
+                preview,
+                fallback_backup_path,
+            }),
+            Err(err) => {
+                if let Some(fb) = &fallback_backup_path {
+                    let rb = read_verified_archive(fb).and_then(|a| {
+                        apply_files(&paths_owned, &a.files, &written, &mut Vec::new())
+                    });
+                    let msg = match rb {
+                        Ok(()) => format!(
+                            "restore failed ({err}); rolled back from '{}'",
+                            fb.display()
+                        ),
+                        Err(r) => format!("restore failed ({err}) and rollback failed ({r})"),
+                    };
+                    return Err(DaemonError::Internal(msg));
+                }
+                for rel in &written {
+                    let _ = std::fs::remove_file(paths_owned.root.join(rel));
+                }
+                Err(err)
             }
-            for rel in &written {
-                let _ = std::fs::remove_file(paths.root.join(rel));
-            }
-            Err(err)
         }
-    }
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(format!("backup restore task failed: {e}")))?
 }

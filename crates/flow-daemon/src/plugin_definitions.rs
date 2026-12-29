@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Agents, flows and session templates a plugin contributes (`contributes.agents`, `flows`,
 //! `session_templates`): a read-only layer of the definitions between the shipped files and the
 //! user's (a user file wins by id), present while the plugin is installed, approved for its files
@@ -367,9 +360,9 @@ fn safe_defaults(
                         }
                     }
                 }
-                if let Ok(parsed) = serde_json::from_value::<flow_contracts::AgentConfigFile>(
-                    Value::Object(o.clone()),
-                ) {
+                if let Ok(parsed) =
+                    serde_json::from_value::<AgentConfigFile>(Value::Object(o.clone()))
+                {
                     for (k, v) in &parsed.extra {
                         if v.as_bool() == Some(true)
                             && flow_engine::plugin_enablement::legacy_switch_may_write(k, declared)

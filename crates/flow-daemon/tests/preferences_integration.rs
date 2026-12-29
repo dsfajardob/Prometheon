@@ -39,7 +39,7 @@ struct FakeDetector(Arc<Mutex<Vec<&'static str>>>);
 #[async_trait]
 impl CliProviderDetector for FakeDetector {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        let installed = self.0.lock().map(|ids| ids.clone()).unwrap_or_default();
+        let installed = self.0.lock().map_or_default(|ids| ids.clone());
         installed
             .into_iter()
             .map(|id| HarnessDetection {
@@ -69,7 +69,7 @@ async fn send(
     if body.is_some() {
         req = req.header(header::CONTENT_TYPE, "application/json");
     }
-    let payload = body.map(|v| v.to_string()).unwrap_or_default();
+    let payload = body.map_or_default(|v| v.to_string());
     let resp = daemon
         .router()
         .oneshot(req.body(Body::from(payload))?)

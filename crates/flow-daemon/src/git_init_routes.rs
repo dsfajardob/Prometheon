@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Guided Git init of a linked folder: a preview that writes nothing, then an init that runs only
 //! with `confirm: true` and writes the accepted `.gitignore` before the initial commit. The
 //! folder-save routes share [`refuse_unless_writable`], [`preview_folder`] and [`init_folder`].

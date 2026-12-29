@@ -344,13 +344,13 @@ mod tests {
             fact("a.md", |f| f.repo_hash = Some("new".to_owned())),
             fact("b.md", |f| f.dirty = true),
             fact("c.md", |f| {
-                f.symlink_target = Some(PathBuf::from("/etc/passwd"))
+                f.symlink_target = Some(PathBuf::from("/etc/passwd"));
             }),
             fact("d.md", |f| {
-                f.symlink_target = Some(PathBuf::from("../../../x.md"))
+                f.symlink_target = Some(PathBuf::from("../../../x.md"));
             }),
             fact("e.md", |f| {
-                f.symlink_target = Some(PathBuf::from("../src/e.md"))
+                f.symlink_target = Some(PathBuf::from("../src/e.md"));
             }),
             fact("f.md", |f| f.session_hash = None),
         ];

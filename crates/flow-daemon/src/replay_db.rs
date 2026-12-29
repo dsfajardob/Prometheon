@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Replay safety in the workspace store (HC8): every agent and code node of a session's unit
 //! runs under its run key, and its row of `node_runs` records the key and the hash of what it
 //! was handed (`run_key`, `handoff_hash`), so a later try of the same work finds what it

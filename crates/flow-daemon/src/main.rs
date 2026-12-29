@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::large_futures)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
 

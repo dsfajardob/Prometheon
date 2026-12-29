@@ -99,7 +99,7 @@ mod tests {
         ];
         for (status, warned) in cases {
             let due = appetite_warning(&pool, &session(status)?).await?;
-            let line = due.map(|(_, line)| line).unwrap_or_default();
+            let line = due.map_or_default(|(_, line)| line);
             assert_eq!(line.starts_with(start), warned, "{status:?}: {line}");
         }
         Ok(())

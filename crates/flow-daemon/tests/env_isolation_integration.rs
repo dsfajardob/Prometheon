@@ -143,7 +143,7 @@ fn logs() -> String {
             .try_init();
         capture
     });
-    let bytes = capture.0.lock().map(|b| b.clone()).unwrap_or_default();
+    let bytes = capture.0.lock().map_or_default(|b| b.clone());
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -570,7 +570,7 @@ async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_r
     };
     let workspace_root = Some(ws.clone());
     let launch = RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root,
         session: None,
     };
@@ -660,9 +660,7 @@ impl CliHarnessBackend for EnvCli {
         }
     }
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
-        serde_json::from_str(line)
-            .map(|e| vec![e])
-            .unwrap_or_default()
+        serde_json::from_str(line).map_or_default(|e| vec![e])
     }
 }
 

@@ -11,7 +11,7 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -20,6 +20,52 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::DaemonError;
+
+/// Locks a [`Mutex`], logging a structured error naming the caller site if a prior panic poisoned
+/// it before recovering the inner guard. Workspace policy denies `expect_used` and `unwrap_used`,
+/// so this centralizes recovery without silently masking poisoned locks.
+#[track_caller]
+pub(crate) fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        let loc = std::panic::Location::caller();
+        tracing::error!(
+            file = loc.file(),
+            line = loc.line(),
+            "mutex poisoned; recovering inner state"
+        );
+        poisoned.into_inner()
+    })
+}
+
+/// Acquires a shared [`RwLock`] read guard, logging the caller location if poisoned before
+/// recovering.
+#[track_caller]
+pub(crate) fn read_rwlock<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| {
+        let loc = std::panic::Location::caller();
+        tracing::error!(
+            file = loc.file(),
+            line = loc.line(),
+            "rwlock read poisoned; recovering inner state"
+        );
+        poisoned.into_inner()
+    })
+}
+
+/// Acquires an exclusive [`RwLock`] write guard, logging the caller location if poisoned before
+/// recovering.
+#[track_caller]
+pub(crate) fn write_rwlock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|poisoned| {
+        let loc = std::panic::Location::caller();
+        tracing::error!(
+            file = loc.file(),
+            line = loc.line(),
+            "rwlock write poisoned; recovering inner state"
+        );
+        poisoned.into_inner()
+    })
+}
 
 /// OS-locked sentinel file inside a locked directory (never unlinked so every opener targets the
 /// same inode and Windows never hits delete-pending errors).
@@ -102,10 +148,7 @@ pub struct DirectoryLock {
 impl DirectoryLock {
     /// Idempotently removes [`LOCK_OWNER_FILE_NAME`] and releases the OS file lock.
     pub fn release(&self) {
-        let mut guard = match self.lock_file.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = lock_mutex(&self.lock_file);
         let Some(file) = guard.take() else {
             return;
         };

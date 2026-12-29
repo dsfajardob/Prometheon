@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The record of each round of a session (`session_rounds`, ROUND-03), in the workspace store
 //! (HC8): a row is opened when the round starts and closed once when it ends, with how it ended
 //! and the tokens its runs used. Every driven session writes them, also one that runs once. The

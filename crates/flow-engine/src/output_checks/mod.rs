@@ -154,10 +154,11 @@ pub fn decide_repair(record: &OutputValidationRecord) -> RepairDecision {
         record.expected_kind
     );
     for f in &record.errors {
+        use std::fmt::Write as _;
         message.push_str("\n- ");
         message.push_str(&f.message);
         if let Some(path) = &f.path {
-            message.push_str(&format!(" ({path})"));
+            let _ = write!(message, " ({path})");
         }
     }
     RepairDecision::Retry { message }
@@ -332,10 +333,9 @@ fn has_field_type(value: &Value, field_type: DataFieldType) -> bool {
         DataFieldType::Number => value.is_number(),
         DataFieldType::Text => value.is_string(),
         DataFieldType::YesNo => value.is_boolean(),
-        DataFieldType::List => value.is_array(),
+        DataFieldType::List | DataFieldType::Assets => value.is_array(),
         DataFieldType::Object => value.is_object(),
         DataFieldType::DateTime => value.as_str().is_some_and(is_rfc3339),
-        DataFieldType::Assets => value.is_array(),
     }
 }
 
@@ -416,9 +416,8 @@ impl OutputCheck for VerdictOutputCheck {
             return one("No verdict value was provided in the output context.", None);
         };
         let ok = match val {
-            FlowValue::Text(s) => !s.trim().is_empty(),
+            FlowValue::Text(s) | FlowValue::Json(Value::String(s)) => !s.trim().is_empty(),
             FlowValue::Json(Value::Bool(_)) => true,
-            FlowValue::Json(Value::String(s)) => !s.trim().is_empty(),
             FlowValue::Json(Value::Object(m)) => {
                 !m.is_empty()
                     && !matches!(m.get("verdict"), Some(Value::Null))
@@ -1220,7 +1219,7 @@ mod tests {
         assert_eq!(
             decide_repair(&second),
             RepairDecision::InvalidOutput {
-                errors: first.errors.clone()
+                errors: first.errors
             }
         );
         let fine = SubmittedOutput::Text { text: "hi".into() };

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Persistence, execution, CAS offload, and read-only HTTP routes for linked-folder
 //! `check_command` test results (EPC-008 FTR-RESULTS).
 
@@ -145,30 +138,30 @@ async fn load_entries<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
         .collect()
 }
 
-struct CheckCtx<'a> {
-    store: &'a WorkspaceStore,
-    session_id: &'a SessionId,
-    run_id: &'a RunId,
-    card_id: Option<&'a CardId>,
-    turn_id: &'a TurnId,
-    node_id: &'a NodeId,
+pub(crate) struct CheckCtx<'a> {
+    pub store: &'a WorkspaceStore,
+    pub session_id: &'a SessionId,
+    pub run_id: &'a RunId,
+    pub card_id: Option<&'a CardId>,
+    pub turn_id: &'a TurnId,
+    pub node_id: &'a NodeId,
 }
 
 /// Runs configured `check_command`s for a completed card or integration unit, parses JUnit XML or
 /// stdout/stderr, offloads unparseable raw output to workspace CAS, and persists `test_runs` /
 /// `test_results` rows inside a `BEGIN IMMEDIATE` transaction.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_unit_folder_checks(
-    store: &WorkspaceStore,
-    session_id: &SessionId,
-    run_id: &RunId,
-    card_id: Option<&CardId>,
-    turn_id: &TurnId,
-    node_id: &NodeId,
+    ctx: &CheckCtx<'_>,
     card_worktree: Option<&Path>,
     branch_repo: Option<&Path>,
     data_dir: Option<&Path>,
 ) -> Result<Option<CheckCommandEvidence>, DaemonError> {
+    let CheckCtx {
+        store,
+        session_id,
+        card_id,
+        ..
+    } = *ctx;
     let Some(session) = store.db().get_session(session_id, None).await? else {
         return Ok(None);
     };
@@ -210,14 +203,6 @@ pub(crate) async fn run_unit_folder_checks(
     let env = crate::env_policy::workspace_hook_env(data_dir, root)
         .await
         .map_err(DaemonError::Unprocessable)?;
-    let ctx = CheckCtx {
-        store,
-        session_id,
-        run_id,
-        card_id,
-        turn_id,
-        node_id,
-    };
     let mut chosen: Option<CheckCommandEvidence> = None;
     for (folder, cmd) in &runnable {
         let folder_wt = card_id
@@ -230,7 +215,7 @@ pub(crate) async fn run_unit_folder_checks(
         } else {
             folder_wt.as_deref().unwrap_or(&folder.path)
         };
-        let ev = execute_and_persist(&ctx, folder, workdir, cmd, &env).await?;
+        let ev = execute_and_persist(ctx, folder, workdir, cmd, &env).await?;
         if chosen.is_none() || (check_failed(&ev) && !chosen.as_ref().is_some_and(check_failed)) {
             chosen = Some(ev);
         }
@@ -624,12 +609,14 @@ mod tests {
             let (store, sid, cid) =
                 setup_store(&ws, vec![folder], Some("fld_1".to_owned())).await?;
             let ev = run_unit_folder_checks(
-                &store,
-                &sid,
-                &RunId::from("run_j1"),
-                Some(&cid),
-                &TurnId::new("trn_1"),
-                &NodeId::from("qa"),
+                &CheckCtx {
+                    store: &store,
+                    session_id: &sid,
+                    run_id: &RunId::from("run_j1"),
+                    card_id: Some(&cid),
+                    turn_id: &TurnId::new("trn_1"),
+                    node_id: &NodeId::from("qa"),
+                },
                 Some(&ws),
                 None,
                 None,
@@ -679,12 +666,14 @@ mod tests {
             );
             let (store, sid, cid) = setup_store(&ws, vec![folder], None).await?;
             run_unit_folder_checks(
-                &store,
-                &sid,
-                &RunId::from("run_1"),
-                Some(&cid),
-                &TurnId::new("trn_1"),
-                &NodeId::from("dev"),
+                &CheckCtx {
+                    store: &store,
+                    session_id: &sid,
+                    run_id: &RunId::from("run_1"),
+                    card_id: Some(&cid),
+                    turn_id: &TurnId::new("trn_1"),
+                    node_id: &NodeId::from("dev"),
+                },
                 Some(&ws),
                 None,
                 None,
@@ -704,12 +693,14 @@ mod tests {
                 ))
                 .await?;
             run_unit_folder_checks(
-                &store,
-                &sid,
-                &RunId::from("run_2"),
-                Some(&cid),
-                &TurnId::new("trn_1"),
-                &NodeId::from("dev"),
+                &CheckCtx {
+                    store: &store,
+                    session_id: &sid,
+                    run_id: &RunId::from("run_2"),
+                    card_id: Some(&cid),
+                    turn_id: &TurnId::new("trn_1"),
+                    node_id: &NodeId::from("dev"),
+                },
                 Some(&ws),
                 None,
                 None,
@@ -728,12 +719,14 @@ mod tests {
                 ))
                 .await?;
             run_unit_folder_checks(
-                &store,
-                &sid,
-                &RunId::from("run_3"),
-                Some(&cid),
-                &TurnId::new("trn_1"),
-                &NodeId::from("dev"),
+                &CheckCtx {
+                    store: &store,
+                    session_id: &sid,
+                    run_id: &RunId::from("run_3"),
+                    card_id: Some(&cid),
+                    turn_id: &TurnId::new("trn_1"),
+                    node_id: &NodeId::from("dev"),
+                },
                 Some(&ws),
                 None,
                 None,
@@ -795,12 +788,14 @@ mod tests {
             for (n, cmd) in [junit, raw].into_iter().enumerate() {
                 store.db().upsert_linked_folder(&folder(cmd)).await?;
                 run_unit_folder_checks(
-                    &store,
-                    &sid,
-                    &RunId::from(format!("run_k{n}")),
-                    Some(&cid),
-                    &TurnId::new("trn_1"),
-                    &NodeId::from("qa"),
+                    &CheckCtx {
+                        store: &store,
+                        session_id: &sid,
+                        run_id: &RunId::from(format!("run_k{n}")),
+                        card_id: Some(&cid),
+                        turn_id: &TurnId::new("trn_1"),
+                        node_id: &NodeId::from("qa"),
+                    },
                     Some(&ws),
                     None,
                     None,
@@ -875,12 +870,14 @@ mod tests {
             );
             let (store, sid, cid) = setup_store(&ws, vec![ro, rw], None).await?;
             run_unit_folder_checks(
-                &store,
-                &sid,
-                &RunId::from("run_i1"),
-                Some(&cid),
-                &TurnId::new("trn_1"),
-                &NodeId::from("qa"),
+                &CheckCtx {
+                    store: &store,
+                    session_id: &sid,
+                    run_id: &RunId::from("run_i1"),
+                    card_id: Some(&cid),
+                    turn_id: &TurnId::new("trn_1"),
+                    node_id: &NodeId::from("qa"),
+                },
                 Some(&ws),
                 None,
                 None,
@@ -899,12 +896,14 @@ mod tests {
                 ))
                 .await?;
             run_unit_folder_checks(
-                &store,
-                &sid,
-                &RunId::from("run_i2"),
-                Some(&cid),
-                &TurnId::new("trn_1"),
-                &NodeId::from("qa"),
+                &CheckCtx {
+                    store: &store,
+                    session_id: &sid,
+                    run_id: &RunId::from("run_i2"),
+                    card_id: Some(&cid),
+                    turn_id: &TurnId::new("trn_1"),
+                    node_id: &NodeId::from("qa"),
+                },
                 Some(&ws),
                 None,
                 None,

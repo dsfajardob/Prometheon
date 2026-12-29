@@ -181,9 +181,12 @@ pub fn compile_turn_slice(
     }
     apply_session_overrides(&mut nodes, overrides)?;
     let mut slice = FlowGraph {
+        id: graph.id.clone(),
+        name: graph.name.clone(),
+        description: graph.description.clone(),
         nodes,
         edges,
-        ..graph.clone()
+        ui_meta: graph.ui_meta.clone(),
     };
     // The slice is a flow of its own: only its step, whose earlier steps are done.
     if let Some(meta) = slice.ui_meta.as_mut() {
@@ -290,8 +293,8 @@ pub fn external_talk_peers(
         merged
     };
     let mut kept_lines = Vec::new();
-    let mut kept_line_ids = BTreeSet::new();
-    let mut peers: BTreeMap<NodeId, AnswerOnlyPeer> = BTreeMap::new();
+    let mut kept_line_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut peers: BTreeMap<&NodeId, AnswerOnlyPeer> = BTreeMap::new();
     for line in source_lines {
         let mut matched_external = false;
         for asker_id in &in_slice {
@@ -325,22 +328,22 @@ pub fn external_talk_peers(
             else {
                 continue;
             };
-            let layered = match (node_ov.as_ref(), ov.as_ref()) {
-                (Some(base), Some(top)) => Some(layer_override(Some(base), top)),
-                (Some(base), None) => Some(base.clone()),
-                (None, Some(top)) => Some(top.clone()),
-                (None, None) => None,
-            };
-            peers
-                .entry(peer_node.id.clone())
-                .or_insert_with(|| AnswerOnlyPeer {
+            peers.entry(&peer_node.id).or_insert_with(|| {
+                let layered = match (node_ov.as_ref(), ov) {
+                    (Some(base), Some(top)) => Some(layer_override(Some(base), &top)),
+                    (Some(base), None) => Some(base.clone()),
+                    (None, Some(top)) => Some(top),
+                    (None, None) => None,
+                };
+                AnswerOnlyPeer {
                     node_id: peer_node.id.clone(),
                     agent_id: agent_id.clone(),
                     overrides: layered,
-                });
+                }
+            });
             matched_external = true;
         }
-        if matched_external && kept_line_ids.insert(line.id.clone()) {
+        if matched_external && kept_line_ids.insert(line.id.as_str()) {
             kept_lines.push(line.clone());
         }
     }
@@ -357,7 +360,9 @@ fn entry_node(id: NodeId, source: &FlowNode, value: &FlowValue, taken: FlowValue
     let kind = NodeKind::Input { value: taken };
     let (inputs, mut outputs) = default_ports_for_kind(&kind);
     let data_type = value.data_type().unwrap_or(PortDataType::Any);
-    outputs.iter_mut().for_each(|p| p.data_type = data_type);
+    for p in &mut outputs {
+        p.data_type = data_type;
+    }
     FlowNode {
         id,
         label: source.label.clone(),
@@ -395,7 +400,7 @@ fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) -> AgentOve
         Ok(serde_json::Value::Object(map)) => map,
         Ok(_) | Err(_) => serde_json::Map::new(),
     };
-    let mut merged = base.map(to_map).unwrap_or_default();
+    let mut merged = base.map_or_default(to_map);
     merged.extend(to_map(top));
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| top.clone())
 }
@@ -595,7 +600,7 @@ mod tests {
                 node_id: NodeId::from("start")
             })
         );
-        let mut bad = graph.clone();
+        let mut bad = graph;
         bad.edges[5].when = Some("shell('ls')".to_owned());
         assert!(matches!(
             compile_turn_slice(&bad, &step("s_build", None)?, &[], &entry, None),
@@ -968,7 +973,7 @@ mod tests {
             Case {
                 label: "peer marked disabled in source graph is dropped",
                 src: {
-                    let mut g = source.clone();
+                    let mut g = source;
                     if let Some(n) = g.nodes.iter_mut().find(|n| n.id.as_str() == "plan") {
                         n.ui_meta
                             .get_or_insert_with(FlowNodeUiMeta::default)

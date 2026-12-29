@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! What runs cost (EPC-013 FTR-PRICING), at the edge: a finished run's cost from the harness
 //! files as they are when it ends, frozen on its usage record; a session's billed spend and the
 //! limit a person set for it, in the workspace store (HC8).
@@ -32,7 +25,7 @@ pub(crate) async fn run_cost(
     env: Option<&EnvAuditSummary>,
 ) -> RunCostSnapshot {
     let (pricing, billing) = run_billing(data_dir, plan, cli_says, env).await;
-    let tokens = result.reported.map(|r| r.tokens).unwrap_or_default();
+    let tokens = result.reported.map_or_default(|r| r.tokens);
     compute_run_cost(
         reported_cost(&result.usage),
         tokens,
@@ -62,7 +55,7 @@ pub(crate) async fn run_cost_by_attempt(
 ) -> RunCostSnapshot {
     let mut priced = Vec::with_capacity(attempts.len());
     for attempt in attempts {
-        let model = Some(attempt.model.clone()).filter(|m| !m.is_empty());
+        let model = (!attempt.model.is_empty()).then(|| attempt.model.clone());
         let pricing = harness_pricing(data_dir.clone(), attempt.harness.clone(), model).await;
         let class = classify_billing(&BillingFacts {
             mode: pricing.mode,
@@ -99,7 +92,7 @@ async fn run_billing(
     env: Option<&EnvAuditSummary>,
 ) -> (crate::definitions::HarnessPricing, BillingClass) {
     let snapshot = &plan.agent_snapshot;
-    let model = Some(snapshot.model.clone()).filter(|m| !m.is_empty());
+    let model = (!snapshot.model.is_empty()).then(|| snapshot.model.clone());
     let pricing = harness_pricing(data_dir, snapshot.provider.clone(), model).await;
     let facts = BillingFacts {
         mode: pricing.mode,

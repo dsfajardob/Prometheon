@@ -471,7 +471,9 @@ async fn custom_agent_import_hash_gate_prepare_trial_and_library_sync() -> TestR
             assert!(!*enabled, "library CustomAgent must start disabled");
             assert_eq!(*approved_hash, None);
             assert_eq!(
-                library_item_id.as_ref().map(|x| x.as_str()),
+                library_item_id
+                    .as_ref()
+                    .map(flow_contracts::LibraryItemId::as_str),
                 Some(item_id.as_str())
             );
         }

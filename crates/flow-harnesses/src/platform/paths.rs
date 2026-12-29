@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Where the app keeps its settings and definitions, and quick checks on folders and programs.
 //! The data folder rule is the one the daemon starts with (FTR-STORE): `--data-dir` or
 //! `FLOW_DATA_DIR`, else the OS data home. Nothing here starts a process.
@@ -296,7 +295,7 @@ mod tests {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
             assert!(is_executable(&file)?);
             let path_var = std::env::join_paths([dir.path().join("none"), dir.path().into()])?;
-            assert_eq!(find_on_path("tool", Some(&path_var)), Some(file.clone()));
+            assert_eq!(find_on_path("tool", Some(&path_var)), Some(file));
         }
         assert!(!is_executable(dir.path())?);
         assert_eq!(find_on_path("absent", Some(dir.path().as_os_str())), None);

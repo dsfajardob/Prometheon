@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The pipeline of a session tree (TREE-01D): `GET /api/sessions/{id}/pipeline` answers the
 //! flows the top session froze when it started and, for each session of the tree, where it
 //! stands now: the step it is in, its nodes running and waiting for the person, one line on
@@ -217,7 +210,8 @@ pub(crate) fn summary_line(session: &Session, waiting: u32) -> String {
         None => format!("{words}."),
     };
     if waiting > 0 {
-        line.push_str(&format!(" {waiting} waiting for you."));
+        use std::fmt::Write as _;
+        let _ = write!(line, " {waiting} waiting for you.");
     }
     line
 }

@@ -1893,7 +1893,13 @@ async fn card_diff_repo() -> TestResult<(TempDir, String, String, String, String
     let dir = TempDir::new()?;
     let repo = dir.path();
     run_git_test(repo, &["init", "-q", "-b", "main"]).await?;
-    let lines = |word: &str, n: usize| (1..=n).map(|i| format!("{word} {i}\n")).collect::<String>();
+    let lines = |word: &str, n: usize| {
+        use std::fmt::Write as _;
+        (1..=n).fold(String::new(), |mut s, i| {
+            let _ = writeln!(s, "{word} {i}");
+            s
+        })
+    };
     let (keep, edit) = (lines("keep", 10), lines("line", 10));
     let base_files: [(&str, &[u8]); 5] = [
         ("modified.txt", b"a\nb\nc\n"),
@@ -2280,7 +2286,13 @@ async fn card_diff_never_refuses_whole_and_enforces_line_budget() -> TestResult 
     let repo = dir.path();
     run_git_test(repo, &["init", "-q", "-b", "main"]).await?;
     let base = commit_files(repo, &[("seed.txt", b"seed\n")], "base").await?;
-    let lines = |p: &str, n: usize| (1..=n).map(|i| format!("{p} {i}\n")).collect::<String>();
+    let lines = |p: &str, n: usize| {
+        use std::fmt::Write as _;
+        (1..=n).fold(String::new(), |mut s, i| {
+            let _ = writeln!(s, "{p} {i}");
+            s
+        })
+    };
 
     // One very large text file beside three small ones: lists 4, shows 3, and the large one loads.
     let big = lines("big", 120);

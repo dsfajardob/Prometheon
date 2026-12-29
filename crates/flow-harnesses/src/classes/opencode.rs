@@ -9,9 +9,10 @@ use flow_contracts::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    build_usage_event, collect_tool_permission_labels, combine_system_and_task, ev_reasoning,
-    ev_session_started, ev_text, ev_unknown_event, finalize_result_events,
-    impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags,
+    UsageFields, build_usage_event, collect_tool_permission_labels, combine_system_and_task,
+    ev_reasoning, ev_result_and_final, ev_session_started, ev_text, ev_unknown_event,
+    finalize_result_events, first_u64, impl_cli_harness_backend, parse_structured_or_text_line,
+    parse_sub_agent_object, push_optional_flags,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
@@ -206,13 +207,7 @@ impl_cli_harness_backend! {
         }
 
         fn parse_sub_agent_line(&self, line: &str, _: StreamSource) -> Vec<SubAgentStreamEvent> {
-            serde_json::from_str::<Value>(line.trim())
-                .ok()
-                .and_then(|v| match v {
-                    Value::Object(m) => Some(opencode_sub_agent_stream_events(&m)),
-                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => None,
-                })
-                .unwrap_or_default()
+            parse_sub_agent_object(line, opencode_sub_agent_stream_events)
         }
 
         fn sub_agent_export_command(&self, sub_agent_ref: &str) -> Option<HarnessCommandLine> {
@@ -615,16 +610,16 @@ fn opencode_usage_from_tokens(
     model: Option<String>,
 ) -> Option<HarnessStreamEvent> {
     let cache = t.get("cache").and_then(Value::as_object);
-    let cached = cache.and_then(|c| c.get("read")).and_then(Value::as_u64);
-    let cache_write = cache.and_then(|c| c.get("write")).and_then(Value::as_u64);
     build_usage_event(
-        t.get("input").and_then(Value::as_u64),
-        t.get("output").and_then(Value::as_u64),
-        cache_write,
-        cached,
-        t.get("reasoning").and_then(Value::as_u64),
-        cost,
-        model,
+        UsageFields {
+            fresh_input: first_u64(t, &["input"]),
+            output_tokens: first_u64(t, &["output"]),
+            cache_write_tokens: cache.and_then(|c| first_u64(c, &["write"])),
+            cached_input_tokens: cache.and_then(|c| first_u64(c, &["read"])),
+            reasoning_tokens: first_u64(t, &["reasoning"]),
+            cost_usd: cost,
+            model,
+        },
         UsageScope::Delta,
     )
 }
@@ -673,11 +668,7 @@ fn parse_opencode_json(
                     .to_owned();
                 // The step's end carries usage and no answer: never the `result` port's value.
                 // Its `Result` says the answer ended well, which clears an error it recovered from.
-                events.push(HarnessStreamEvent::Result {
-                    text: text.clone(),
-                    json: None,
-                });
-                events.push(HarnessStreamEvent::Final { text, json: None });
+                events.extend(ev_result_and_final(text, None));
             }
             events
         }

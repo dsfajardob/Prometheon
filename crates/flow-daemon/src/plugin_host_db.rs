@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The host's own rows for the plugin host API (D-093, ruling 7 of Line C): run batches, their
 //! runs and proposals, in the project's store and in tables that are the same for every plugin.
 //! No table carries a plugin's name: the plugin is a column. They are the project's record of

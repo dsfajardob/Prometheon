@@ -84,9 +84,7 @@ fn request(
 ) -> TestResult<(u16, String)> {
     let mut stream = TcpStream::connect(addr)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let origin = origin
-        .map(|o| format!("Origin: {o}\r\n"))
-        .unwrap_or_default();
+    let origin = origin.map_or_default(|o| format!("Origin: {o}\r\n"));
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{origin}Content-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -373,11 +371,7 @@ fn uninstall_removes_only_what_prometheon_put_there() -> TestResult {
             .stdin(Stdio::null())
             .output()?;
         assert_eq!(out.status.success(), removes_install, "{args:?} {out:?}");
-        for gone in [
-            binary.clone(),
-            install.join("ui"),
-            install.join("prometheon.old"),
-        ] {
+        for gone in [binary, install.join("ui"), install.join("prometheon.old")] {
             assert_eq!(
                 gone.exists(),
                 !removes_install,
@@ -402,7 +396,7 @@ fn uninstall_removes_only_what_prometheon_put_there() -> TestResult {
         assert!(data.join("state.db-archive/2019.sql").is_file(), "{args:?}");
         if removes_data {
             assert!(String::from_utf8(out.stderr.clone())?.contains("photos"));
-            assert!(String::from_utf8(out.stdout.clone())?.contains("Prometheon is uninstalled."));
+            assert!(String::from_utf8(out.stdout)?.contains("Prometheon is uninstalled."));
             // No lock file of this command's own is left behind.
             assert!(!data.join(".writer.lock").exists());
             assert!(!data.join(".writer.lock.owner").exists());

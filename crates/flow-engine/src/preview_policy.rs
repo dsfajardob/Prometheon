@@ -75,31 +75,28 @@ pub fn validate_preview_start(
         return Err(PreviewRefusal::ProposedCommandPending);
     }
 
-    match non_empty_trimmed(folder.preview_command.as_deref()) {
-        Some(cmd) => {
-            if folder.preview_command_read_at_utc_ms.is_none() {
-                return Err(PreviewRefusal::CommandUnread);
-            }
-            let normalized_url_path = normalize_command_url_path(folder.preview_path.as_deref())?;
-            if folder.preview_first_start_warned_at_utc_ms.is_none()
-                && !acknowledged_first_start_warning
-            {
-                return Err(PreviewRefusal::FirstStartWarningRequired {
-                    command: cmd.to_owned(),
-                });
-            }
-            check_active_preview_caps(trimmed_key, active_previews)?;
-            Ok(PreviewStartDecision::Command {
+    if let Some(cmd) = non_empty_trimmed(folder.preview_command.as_deref()) {
+        if folder.preview_command_read_at_utc_ms.is_none() {
+            return Err(PreviewRefusal::CommandUnread);
+        }
+        let normalized_url_path = normalize_command_url_path(folder.preview_path.as_deref())?;
+        if folder.preview_first_start_warned_at_utc_ms.is_none()
+            && !acknowledged_first_start_warning
+        {
+            return Err(PreviewRefusal::FirstStartWarningRequired {
                 command: cmd.to_owned(),
-                normalized_url_path,
-                record_first_start_warning: folder.preview_first_start_warned_at_utc_ms.is_none(),
-            })
+            });
         }
-        None => {
-            let relative_path = normalize_static_relative_path(folder.preview_path.as_deref())?;
-            check_active_preview_caps(trimmed_key, active_previews)?;
-            Ok(PreviewStartDecision::StaticFiles { relative_path })
-        }
+        check_active_preview_caps(trimmed_key, active_previews)?;
+        Ok(PreviewStartDecision::Command {
+            command: cmd.to_owned(),
+            normalized_url_path,
+            record_first_start_warning: folder.preview_first_start_warned_at_utc_ms.is_none(),
+        })
+    } else {
+        let relative_path = normalize_static_relative_path(folder.preview_path.as_deref())?;
+        check_active_preview_caps(trimmed_key, active_previews)?;
+        Ok(PreviewStartDecision::StaticFiles { relative_path })
     }
 }
 

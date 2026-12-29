@@ -632,7 +632,7 @@ fn extract_declaration(
             "timeout_secs" if !matches!(v, PyVal::Null) => match v {
                 PyVal::Int(n) if n > 0 => {
                     timeout_secs =
-                        Some(u32::try_from(n).map_err(|_| "'timeout_secs' overflows u32")?)
+                        Some(u32::try_from(n).map_err(|_| "'timeout_secs' overflows u32")?);
                 }
                 PyVal::Float(f) => return Err(format!("'timeout_secs' must be integer, got {f}")),
                 PyVal::Null
@@ -1070,7 +1070,7 @@ AGENT = {
             r#"AGENT = {"name": "a" + "b"}"#,
             r#"AGENT = {"name": os.environ["NAME"]}"#,
             r#"AGENT = {"name": "x", "inputs": [x for x in items]}"#,
-            r#"def run(): pass"#,
+            r"def run(): pass",
             "AGENT = {\"name\": \"A\"}\nAGENT = {\"name\": \"B\"}\n",
         ] {
             assert!(

@@ -119,7 +119,7 @@ mod tests {
                 "kind": "Image", "filename": "logo.png", "producer_node": "pic"},
             "version": 1, "collected_at_utc_ms": 5});
         let manifest = json!({"top_session_id": "ses_top", "child_session_id": "ses_child",
-            "entries": [{"record": record.clone()},
+            "entries": [{"record": record},
                 {"record": record, "staged_path": ".prometheon/sessions/ses_top/handover/ses_child/logo.png"}],
             "created_at_utc_ms": 9});
         same_wire::<HandoverAssetManifest>(&manifest)?;

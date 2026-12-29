@@ -349,12 +349,7 @@ async fn one_read_lists_every_workspace_in_one_order_leaves_out_only_an_unreadab
         (want.as_slice(), &snapshot)
     );
 
-    let turn = |s: &Session| {
-        s.turns
-            .first()
-            .map(|t| t.id.to_string())
-            .unwrap_or_default()
-    };
+    let turn = |s: &Session| s.turns.first().map_or_default(|t| t.id.to_string());
     let ids: BTreeSet<&str> = snapshot.items.iter().map(|i| i.id.as_str()).collect();
     let want = BTreeSet::from([
         format!("att_turn_{}", turn(&waits)),
@@ -428,7 +423,7 @@ async fn a_node_held_at_a_breakpoint_is_listed_while_it_waits() -> TestResult {
     let store = project(&d, "Alpha", root.path()).await?;
     let s = session(&d, &store, "Held", |_| {}).await?;
     let turn_id = s.turns.first().ok_or("no turn")?.id.clone();
-    let node_id = flow_contracts::NodeId::new("node_a");
+    let node_id = NodeId::new("node_a");
     let mut planned = s.clone();
     planned.breakpoints = Some(vec![BreakpointTarget::Node {
         node_id: node_id.clone(),
@@ -593,7 +588,7 @@ async fn a_cli_limit_hold_lists_since_it_was_first_recorded() -> TestResult {
         if tries > 3 {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // The daemon's own start-up write may still be releasing the folder lock: wait for it, so
     // the two pictures compare only what the GET could change.
@@ -602,7 +597,7 @@ async fn a_cli_limit_hold_lists_since_it_was_first_recorded() -> TestResult {
         if !owner.exists() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let before = files(root.path())?;
     let snapshot = attention(&d).await?;

@@ -46,7 +46,7 @@ const REJECT_ONCE: &str = "QA sends this card back once.";
 const CANNOT_BUILD: &str = "The developer cannot build this card.";
 const REJECT_ALWAYS: &str = "QA rejects this card every round.";
 
-struct FakeTeam(std::path::PathBuf);
+struct FakeTeam(PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for FakeTeam {
@@ -335,7 +335,7 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
         let (_, body) = send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
         let s: Session = serde_json::from_value(body)?;
         let b = s.cards.iter().find(|c| c.code == "B").ok_or("no B")?;
-        if refused.is_none() && b.column == BoardColumn::InProgress {
+        if refused.is_none() && b.column == InProgress {
             let uri = format!("{cards}/{}", b.id);
             let (_, body) = send(d, Method::PATCH, &uri, json!({"title": "x"})).await?;
             refused = (body["detail"]
@@ -343,11 +343,7 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
                 .then_some(());
         }
         // A and B passed their checks and wait for the later review in Human review.
-        let ended = [
-            ("A", BoardColumn::HumanReview),
-            ("B", BoardColumn::HumanReview),
-            ("C", BoardColumn::Blocked),
-        ];
+        let ended = [("A", HumanReview), ("B", HumanReview), ("C", Blocked)];
         if refused.is_some() && ended.iter().all(|(code, at)| column(&s, code) == Some(*at)) {
             break s;
         }
@@ -393,14 +389,7 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
         // The column read after the moves is the last move's; the round is the card's last.
         assert_eq!(Some(card.column), want.last().map(|m| m.1), "{}", card.code);
         let rounds = if card.code == "B" { (2, 3) } else { (1, 3) };
-        if card.code != "C" {
-            assert_eq!(
-                (card.iteration, card.max_iterations),
-                rounds,
-                "{}",
-                card.code
-            );
-        } else {
+        if card.code == "C" {
             let why = moves.last().and_then(|m| m.3.clone()).unwrap_or_default();
             // The comment is one plain sentence (WORK-06); the failed attempt's error keeps the
             // failed node's own words.
@@ -415,6 +404,13 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
             assert!(
                 error.contains("agent-backend-dev exited with status 1"),
                 "{error}"
+            );
+        } else {
+            assert_eq!(
+                (card.iteration, card.max_iterations),
+                rounds,
+                "{}",
+                card.code
             );
         }
     }
@@ -549,8 +545,7 @@ async fn a_card_whose_checker_is_off_runs_once_unchecked_and_yolo_leaves_it() ->
         let (status, body) =
             send(&d, Method::PATCH, &format!("/api/sessions/{sid}/yolo"), on).await?;
         assert!(status.is_success(), "{body}");
-        let in_review =
-            |s: &Session| card(s, "A").is_ok_and(|c| c.column == BoardColumn::HumanReview);
+        let in_review = |s: &Session| card(s, "A").is_ok_and(|c| c.column == HumanReview);
         wait_for(&d, &sid, in_review).await?;
         let s = settled(&d, &b.ws, &sid).await?;
         let a = card(&s, "A")?;
@@ -566,8 +561,7 @@ async fn a_card_whose_checker_is_off_runs_once_unchecked_and_yolo_leaves_it() ->
         use CardMoveReason::{PassedChecks, Started};
         let all = moves_of(&d, &b.ws, &s).await?;
         let chain: Vec<_> = (all.iter().find(|(k, _)| k == "A"))
-            .map(|(_, m)| m.iter().map(|m| (m.0, m.1, m.2)).collect())
-            .unwrap_or_default();
+            .map_or_default(|(_, m)| m.iter().map(|m| (m.0, m.1, m.2)).collect());
         let want = [
             (Backlog, InProgress, Some(Started)),
             (InProgress, HumanReview, Some(PassedChecks)),
@@ -827,8 +821,7 @@ async fn a_failed_checkpoint_whose_card_stayed_in_progress_moves_once_after_a_re
         let c_moves = all
             .into_iter()
             .find(|(k, _)| k == "C")
-            .map(|(_, m)| m)
-            .unwrap_or_default();
+            .map_or_default(|(_, m)| m);
         assert_eq!(c_moves, want_c);
 
         let on = json!({"yolo": {"auto_resolve_gates": ["approve_card"]}});
@@ -860,8 +853,7 @@ async fn a_failed_checkpoint_whose_card_stayed_in_progress_moves_once_after_a_re
         let c_moves = all
             .into_iter()
             .find(|(k, _)| k == "C")
-            .map(|(_, m)| m)
-            .unwrap_or_default();
+            .map_or_default(|(_, m)| m);
         assert_eq!(c_moves, want_c);
         Ok(())
     }
@@ -882,7 +874,7 @@ async fn a_rebuild_during_a_cards_second_loop_round_repeats_no_move() -> TestRes
         let flow = gated_team(|_| {})?;
         let (sid, _) = launch(&d, &b.ws, Some(flow), json!({}), &[("B", REJECT_ONCE)]).await?;
         let s = wait_for(&d, &sid, |s| {
-            card(s, "B").is_ok_and(|c| c.iteration == 2 && c.column == BoardColumn::InProgress)
+            card(s, "B").is_ok_and(|c| c.iteration == 2 && c.column == InProgress)
         })
         .await?;
         let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&b.ws).await? else {
@@ -899,8 +891,7 @@ async fn a_rebuild_during_a_cards_second_loop_round_repeats_no_move() -> TestRes
         let chain_of = |all: Vec<(String, Vec<Move>)>| -> Vec<_> {
             all.into_iter()
                 .find(|(k, _)| k == "B")
-                .map(|(_, m)| m.into_iter().map(|m| (m.0, m.1, m.2)).collect())
-                .unwrap_or_default()
+                .map_or_default(|(_, m)| m.into_iter().map(|m| (m.0, m.1, m.2)).collect())
         };
         assert_eq!(
             chain_of(moves_of(&d, &b.ws, &s).await?),
@@ -914,7 +905,7 @@ async fn a_rebuild_during_a_cards_second_loop_round_repeats_no_move() -> TestRes
         std::fs::write(&hold_r2_qa, "")?;
         std::fs::remove_file(&hold_r2_dev)?;
         wait_for(&d, &sid, |s| {
-            card(s, "B").is_ok_and(|c| c.iteration == 2 && c.column == BoardColumn::ToTest)
+            card(s, "B").is_ok_and(|c| c.iteration == 2 && c.column == ToTest)
         })
         .await?;
         d.state()

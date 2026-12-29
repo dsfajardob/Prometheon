@@ -137,7 +137,7 @@ impl HarnessAdapter for Fake {
         cancel: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         if let Some(access) = &req.tool_access {
-            let args = self.submit.lock().map(|v| v.clone()).unwrap_or(Value::Null);
+            let args = self.submit.lock().map_or(Value::Null, |v| v.clone());
             let tool = AgentToolName::SubmitOutput;
             let called = self
                 .tools
@@ -150,7 +150,7 @@ impl HarnessAdapter for Fake {
             if let Ok(mut seen) = self.consults.lock() {
                 seen.push((req.workdir.clone(), req.command_line.args.clone()));
             }
-            let mode = self.mode.lock().map(|m| m.clone()).unwrap_or(Mode::Answer);
+            let mode = self.mode.lock().map_or(Mode::Answer, |m| m.clone());
             match mode {
                 Mode::Hang => {
                     cancel.cancelled().await;
@@ -395,12 +395,7 @@ async fn a_consult_runs_read_only_in_the_askers_folder() -> TestResult {
     let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 4)], &cancel, None)?;
     let answered = tokio::time::timeout(DEADLINE, caller(&fx, &t, "b")).await?;
     assert!(answered.0, "{answered:?}");
-    let seen = fx
-        .fake
-        .consults
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default();
+    let seen = fx.fake.consults.lock().map_or_default(|s| s.clone());
     let ro = fx.ws.join("ro").display().to_string();
     let want = ["edit=false shell=false".to_owned(), ro];
     let [(dir, args)] = &seen[..] else {

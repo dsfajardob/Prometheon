@@ -376,7 +376,7 @@ async fn start_custom_program_trial(
                             );
                         }
                         Err(e) => {
-                            err_msg = Some(format!("invalid custom program stdout JSON: {e}"))
+                            err_msg = Some(format!("invalid custom program stdout JSON: {e}"));
                         }
                     }
                 }
@@ -868,7 +868,7 @@ mod step_value_tests {
                 map(&[(a, &file), (r, &envelope), (t, &cards)]),
                 Some(cards.clone()),
             ),
-            (OutputKind::Text, loop_out.clone(), Some(empty.clone())),
+            (OutputKind::Text, loop_out, Some(empty.clone())),
             // No JSON anywhere (a CLI whose end event carries none): no Data value; a Cards
             // step takes its answer text, which its check refuses.
             (OutputKind::Data, map(&[(t, &answer)]), None),

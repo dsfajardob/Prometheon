@@ -624,7 +624,7 @@ mod tests {
                 &OpenCodeHarness,
                 StreamSource::Stdout,
                 r#"{"type":"error","sessionID":"ses_01","error":{"name":"APIError","data":{"statusCode":429,"message":"Too Many Requests"}}}"#,
-                cli_exhausted.clone(),
+                cli_exhausted,
             ),
         ];
         for (backend, source, line, expected) in cli_quota_cases {
@@ -751,10 +751,7 @@ mod tests {
             merge_quota_status(healthy.clone(), warning.clone()),
             warning
         );
-        assert_eq!(
-            merge_quota_status(warning.clone(), healthy.clone()),
-            warning
-        );
+        assert_eq!(merge_quota_status(warning.clone(), healthy), warning);
         assert_eq!(
             merge_quota_status(warning.clone(), rich_exhausted.clone()),
             rich_exhausted

@@ -327,7 +327,12 @@ async fn launch_isolation_contracts_and_hc8_in_git_and_plain_workspaces() -> Tes
         (pass_view.run.summary.status, pass_view.run.result_branches),
         (RunStatus::Succeeded, None)
     );
-    assert!(pass_view.output_check.as_ref().is_some_and(|c| c.passed()));
+    assert!(
+        pass_view
+            .output_check
+            .as_ref()
+            .is_some_and(flow_contracts::OutputCheckResult::passed)
+    );
     // A test run spends real tokens: its usage is recorded, marked as a trial (FTR-USAGE).
     let store = daemon.state().workspaces.open(git_ws.path()).await?;
     let sources: Vec<String> =

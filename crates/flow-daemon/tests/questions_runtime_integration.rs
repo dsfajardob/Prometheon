@@ -106,7 +106,7 @@ fn install_scripted_claude_shim(bin_dir: &Path, rec_dir: &Path, dispatch_js: &Pa
         std::fs::canonicalize(manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs"))?;
     let wrapper = bin_dir.join("claude-wrapper.mjs");
     let wrapper_src = format!(
-        r#"import {{ spawnSync }} from 'node:child_process';
+        r"import {{ spawnSync }} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {{ pathToFileURL }} from 'node:url';
@@ -161,7 +161,7 @@ if (r.stdout) process.stdout.write(r.stdout);
 if (r.stderr) process.stderr.write(r.stderr);
 fs.appendFileSync(path.join('{rec}', 'stderr.log'), r.stderr ?? '', 'utf8');
 process.exit(r.status ?? 0);
-"#,
+",
         dispatch = dispatch_js.display(),
         fixture = fixture.display(),
         rec = rec_dir.display(),
@@ -203,12 +203,11 @@ async fn send_raw(
         .header(header::HOST, d.addr().to_string())
         .header(header::ORIGIN, d.origin())
         .header(header::CONTENT_TYPE, "application/json");
-    let payload = match body {
-        Some(val) => Body::from(serde_json::to_vec(&val)?),
-        None => {
-            req = req.header(header::CONTENT_LENGTH, "0");
-            Body::empty()
-        }
+    let payload = if let Some(val) = body {
+        Body::from(serde_json::to_vec(&val)?)
+    } else {
+        req = req.header(header::CONTENT_LENGTH, "0");
+        Body::empty()
     };
     let resp = tokio::time::timeout(WAIT, d.router().oneshot(req.body(payload)?)).await??;
     let status = resp.status();
@@ -359,7 +358,7 @@ async fn card_asking_ends_without_repair_or_downstream_frees_slot_preserves_work
     let dispatch_js = root.join("dispatch.mjs");
     std::fs::write(
         &dispatch_js,
-        r#"export function decide({ nodeId, stdin, cwd, fs, path }) {
+        r"export function decide({ nodeId, stdin, cwd, fs, path }) {
   const isC1 = stdin.includes('CARD_C1_MARKER');
   if (nodeId === 'node_writer' && isC1 && !stdin.includes('## Answers to your questions')) {
     return {
@@ -410,7 +409,7 @@ async fn card_asking_ends_without_repair_or_downstream_frees_slot_preserves_work
     },
   };
 }
-"#,
+",
     )?;
     install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
 
@@ -577,11 +576,8 @@ async fn card_asking_ends_without_repair_or_downstream_frees_slot_preserves_work
     // `node_writer` and `node_downstream` and reaches its `approve_card` gate in `HumanReview`!
     let (s_mid, gates_mid) = wait_session(&d, &ws_dir, &sid, |s, g| {
         let c2_gated = card_by_code(s, "C2")
-            .ok()
-            .is_some_and(|c2| g.iter().any(|gate| gate.card_id.as_ref() == Some(&c2.id)));
-        let c1_waiting = card_by_code(s, "C1")
-            .ok()
-            .is_some_and(|c1| c1.column == BoardColumn::InProgress);
+            .is_ok_and(|c2| g.iter().any(|gate| gate.card_id.as_ref() == Some(&c2.id)));
+        let c1_waiting = card_by_code(s, "C1").is_ok_and(|c1| c1.column == BoardColumn::InProgress);
         c2_gated && c1_waiting
     })
     .await?;
@@ -847,7 +843,7 @@ async fn pending_question_survives_daemon_restart_and_only_known_asking_fails_wi
     let dispatch_js = root.join("dispatch.mjs");
     std::fs::write(
         &dispatch_js,
-        r#"export function decide({ stdin }) {
+        r"export function decide({ stdin }) {
   const isOnlyKnown = stdin.includes('ONLY_KNOWN_CARD');
   const hasAnswers = stdin.includes('## Answers to your questions');
   if (!hasAnswers) {
@@ -889,7 +885,7 @@ async fn pending_question_survives_daemon_restart_and_only_known_asking_fails_wi
     },
   };
 }
-"#,
+",
     )?;
     install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
 
@@ -1164,7 +1160,7 @@ async fn turn_level_questions_respect_paused_sessions_and_gate_second_round_on_a
     std::fs::write(
         &dispatch_js,
         format!(
-            r#"export function decide({{ seq, stdin }}) {{
+            r"export function decide({{ seq, stdin }}) {{
   const hasQ1 = stdin.includes('Which API style?');
   const hasQ2 = stdin.includes('Which pagination cursor?');
   if (!hasQ1) {{
@@ -1208,7 +1204,7 @@ async fn turn_level_questions_respect_paused_sessions_and_gate_second_round_on_a
     }},
   }};
 }}
-"#,
+",
             res_dir = ask_result_dir.display()
         ),
     )?;
@@ -1506,7 +1502,7 @@ async fn step_app_tools_grant_submit_output_so_decisions_are_recorded_and_others
     let dispatch_js = root.join("dispatch.mjs");
     std::fs::write(
         &dispatch_js,
-        r#"export function decide({ nodeId }) {
+        r"export function decide({ nodeId }) {
   const handIn = (text, summary) => JSON.stringify([{
     name: 'submit_output',
     arguments: {
@@ -1527,7 +1523,7 @@ async fn step_app_tools_grant_submit_output_so_decisions_are_recorded_and_others
     FAKE_CLI_RESULT_TEXT: 'Plan written as text.',
   } };
 }
-"#,
+",
     )?;
     install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
 

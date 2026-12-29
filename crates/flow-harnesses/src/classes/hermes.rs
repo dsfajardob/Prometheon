@@ -5,9 +5,9 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    build_usage_event, collect_tool_permission_labels, ev_reasoning, ev_session_started, ev_text,
-    ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
-    parse_structured_or_text_line, push_optional_flags,
+    UsageFields, build_usage_event, collect_tool_permission_labels, ev_init_or_system,
+    ev_reasoning, ev_text, ev_text_delta, ev_unknown_event, finalize_result_events, first_f64,
+    first_u64, impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events};
 
@@ -91,35 +91,26 @@ fn hermes_usage_from_obj(
     model: Option<String>,
     cost_usd: Option<f64>,
 ) -> Option<HarnessStreamEvent> {
-    let fresh_input = u
-        .get("input_tokens")
-        .or_else(|| u.get("prompt_tokens"))
-        .and_then(Value::as_u64);
-    let output_tokens = u
-        .get("output_tokens")
-        .or_else(|| u.get("completion_tokens"))
-        .and_then(Value::as_u64);
-    let cache_write = u
-        .get("cache_write_tokens")
-        .or_else(|| u.get("cache_creation_input_tokens"))
-        .and_then(Value::as_u64);
-    let cache_read = u
-        .get("cached_input_tokens")
-        .or_else(|| u.get("cache_read_input_tokens"))
-        .or_else(|| u.get("cache_read_tokens"))
-        .and_then(Value::as_u64);
-    let reasoning = u
-        .get("reasoning_tokens")
-        .or_else(|| u.get("thinking_tokens"))
-        .and_then(Value::as_u64);
     build_usage_event(
-        fresh_input,
-        output_tokens,
-        cache_write,
-        cache_read,
-        reasoning,
-        cost_usd.or_else(|| u.get("cost_usd").and_then(Value::as_f64)),
-        model,
+        UsageFields {
+            fresh_input: first_u64(u, &["input_tokens", "prompt_tokens"]),
+            output_tokens: first_u64(u, &["output_tokens", "completion_tokens"]),
+            cache_write_tokens: first_u64(
+                u,
+                &["cache_write_tokens", "cache_creation_input_tokens"],
+            ),
+            cached_input_tokens: first_u64(
+                u,
+                &[
+                    "cached_input_tokens",
+                    "cache_read_input_tokens",
+                    "cache_read_tokens",
+                ],
+            ),
+            reasoning_tokens: first_u64(u, &["reasoning_tokens", "thinking_tokens"]),
+            cost_usd: cost_usd.or_else(|| first_f64(u, &["cost_usd"])),
+            model,
+        },
         scope,
     )
 }
@@ -131,25 +122,10 @@ fn parse_hermes_json(
 ) -> Vec<HarnessStreamEvent> {
     match map.get("type").and_then(Value::as_str) {
         Some(kind @ ("init" | "session_start" | "session.started" | "system")) => {
-            if let Some(id) = first_non_empty_str(map, &["session_id", "conversation_id"]) {
-                ev_session_started(Some(id), first_non_empty_str(map, &["model"]))
-            } else if kind == "system" {
-                vec![HarnessStreamEvent::LogLine {
-                    line: trimmed.to_owned(),
-                    source: Some(source),
-                }]
-            } else {
-                ev_unknown_event(kind, trimmed)
-            }
+            ev_init_or_system(kind, map, trimmed, source)
         }
         Some("text") => ev_text(first_non_empty_str(map, &["text", "content"])),
-        Some("text_delta") => first_non_empty_str(map, &["delta", "text"])
-            .map(|text| {
-                vec![HarnessStreamEvent::TextDelta {
-                    text: text.to_owned(),
-                }]
-            })
-            .unwrap_or_default(),
+        Some("text_delta") => ev_text_delta(first_non_empty_str(map, &["delta", "text"])),
         Some("reasoning" | "thinking") => {
             ev_reasoning(first_non_empty_str(map, &["text", "thinking"]))
         }
@@ -166,7 +142,6 @@ fn parse_hermes_json(
                 .into_iter()
                 .collect()
         }
-        Some("quota") => parse_generic_json_events(map, trimmed, source),
         Some("error") => error_events(map, trimmed),
         Some("result" | "final" | "done") => {
             let model = first_non_empty_str(map, &["model"]).map(str::to_owned);
@@ -179,8 +154,8 @@ fn parse_hermes_json(
                 || map.get("error").is_some_and(|v| !v.is_null());
             finalize_result_events(map, trimmed, source, usage, is_error)
         }
+        Some("quota") | None => parse_generic_json_events(map, trimmed, source),
         Some(other) => ev_unknown_event(other, trimmed),
-        None => parse_generic_json_events(map, trimmed, source),
     }
 }
 

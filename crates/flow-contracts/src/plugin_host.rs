@@ -701,7 +701,7 @@ pub enum PluginRunBatchEvent {
 /// current; the app reads the batch again and shows the fresh figures.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ConfirmPluginRunBatchRequest {
-    pub project_id: crate::ProjectId,
+    pub project_id: ProjectId,
     pub confirmed_preflight_hash: Blake3Hash,
 }
 
@@ -709,7 +709,7 @@ pub struct ConfirmPluginRunBatchRequest {
 /// plugin): a project and, optionally, one group.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginRunBatchesQuery {
-    pub project_id: crate::ProjectId,
+    pub project_id: ProjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     /// Only batches that wait for the user or run.
@@ -951,7 +951,7 @@ pub struct PluginProposalView {
 /// `GET /api/plugins/{id}/proposals` (one plugin) and `GET /api/plugin-proposals` (every plugin).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginProposalsQuery {
-    pub project_id: crate::ProjectId,
+    pub project_id: ProjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -972,7 +972,7 @@ pub struct PluginProposalsResponse {
 /// holds the proposal's `applied`. Either way nothing is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AcceptPluginProposalRequest {
-    pub project_id: crate::ProjectId,
+    pub project_id: ProjectId,
     /// The user's edit of the proposed value, written in its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_value: Option<String>,
@@ -981,7 +981,7 @@ pub struct AcceptPluginProposalRequest {
 /// The body of a proposal's `refuse` and `undo`, and of a batch's `decline` and `cancel`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginHostProjectRequest {
-    pub project_id: crate::ProjectId,
+    pub project_id: ProjectId,
 }
 
 // ── The call a plugin makes ─────────────────────────────────────────────────────────────

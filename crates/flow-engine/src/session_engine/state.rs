@@ -669,9 +669,9 @@ impl SessionState {
     /// card on the board has any more (deleted).
     #[must_use]
     pub fn prerequisites_lost(&self) -> Vec<(CardId, String)> {
-        let mut named: Vec<(CardId, String)> = Vec::new();
+        let mut named: Vec<(&CardId, &str)> = Vec::new();
         loop {
-            let is_named = |id: &CardId| named.iter().any(|(n, _)| n == id);
+            let is_named = |id: &CardId| named.iter().any(|(n, _)| *n == id);
             let lost = |code: &String| {
                 let blocked = |d: &EngineCard| self.blocked_out(d) && !self.card_approved(&d.id);
                 let mut holders = self.cards.iter().filter(|d| &d.code == code);
@@ -679,21 +679,24 @@ impl SessionState {
                     && holders
                         .all(|d| blocked(d) || self.returned.contains(&d.id) || is_named(&d.id))
             };
-            let waiting = self
+            let more: Vec<(&CardId, &str)> = self
                 .open_cards()
-                .filter(|c| c.column != BoardColumn::Blocked);
-            let more: Vec<_> = (waiting.filter(|c| !is_named(&c.id)))
-                .filter_map(|c| Some((c.id.clone(), c.depends_on_codes.iter().find(|d| lost(d))?)))
-                .map(|(id, code)| (id, code.clone()))
+                .filter(|c| c.column != BoardColumn::Blocked && !is_named(&c.id))
+                .filter_map(|c| {
+                    let code = c.depends_on_codes.iter().find(|d| lost(d))?;
+                    Some((&c.id, code.as_str()))
+                })
                 .collect();
             if more.is_empty() {
                 break;
             }
             named.extend(more);
         }
-        let at = |id: &CardId| self.cards.iter().position(|c| &c.id == id);
-        named.sort_by_key(|(id, _)| at(id));
+        named.sort_by_key(|(id, _)| self.cards.iter().position(|c| &c.id == *id));
         named
+            .into_iter()
+            .map(|(id, code)| (id.clone(), code.to_owned()))
+            .collect()
     }
 
     /// Whether the card is Blocked and none of its units is asked to run again this round (a
@@ -735,9 +738,6 @@ impl SessionState {
         })
     }
 
-    /// Whether every unit of `turn` passed its output check this round. A per-card turn
-    /// needs cards, and leaves out the cards that go back or wait for the next round.
-    #[must_use]
     /// A select-cards gate of this round was decided with no card chosen.
     fn selected_nothing(&self) -> bool {
         self.gates.iter().any(|g| {
@@ -769,6 +769,9 @@ impl SessionState {
         }
     }
 
+    /// Whether every unit of `turn` passed its output check this round. A per-card turn
+    /// needs cards, and leaves out the cards that go back or wait for the next round.
+    #[must_use]
     pub fn turn_done(&self, turn: &PlannedTurn) -> bool {
         if self.is_integration_turn(turn) {
             self.integration_turn_done(turn)
@@ -800,88 +803,164 @@ impl SessionState {
     }
 }
 
+fn latest_selection(gates: &[EngineGate]) -> Option<&[String]> {
+    gates.iter().rev().find_map(|g| {
+        if let Some(GateDecision::Select { item_ids }) = &g.decision {
+            Some(item_ids.as_slice())
+        } else {
+            None
+        }
+    })
+}
+
+fn card_selected_under(kind: CardKind, id: &CardId, chosen: Option<&[String]>) -> bool {
+    match kind {
+        CardKind::Integration => false,
+        // A FollowUp card is never selected by a round on its own; only an explicit
+        // selection decision that names it selects it.
+        CardKind::FollowUp => chosen.is_some_and(|ids| ids.contains(&id.0)),
+        CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
+            chosen.is_none_or(|ids| ids.contains(&id.0))
+        }
+    }
+}
+
+fn find_card_mut<'a>(
+    cards: &'a mut [EngineCard],
+    card_id: &CardId,
+) -> Result<&'a mut EngineCard, ApplyError> {
+    cards
+        .iter_mut()
+        .find(|c| &c.id == card_id)
+        .ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))
+}
+
+fn apply_card_added(state: &mut SessionState, card: &EngineCard) {
+    // A selection keeps exactly the cards chosen: a card added after it is not in it.
+    let chosen = latest_selection(&state.gates);
+    let mut card = card.clone();
+    if card.chat_draft {
+        card.selected = false;
+    } else if card.kind == CardKind::Integration {
+        card.selected = false;
+        if state.round > 0 {
+            state.integration_cards.insert(state.round, card.id.clone());
+        }
+    } else {
+        card.selected = match card.kind {
+            CardKind::FollowUp => card_selected_under(card.kind, &card.id, chosen),
+            CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
+                card.selected && card_selected_under(card.kind, &card.id, chosen)
+            }
+            CardKind::Integration => false,
+        };
+    }
+    state.cards.push(card);
+}
+
+fn apply_card_returned(state: &mut SessionState, card_id: &CardId) -> Result<(), ApplyError> {
+    find_card_mut(&mut state.cards, card_id)?.column = BoardColumn::Backlog;
+    // Its attempts of this round no longer count in it, as attempts of an earlier round
+    // (the unfinished ones failed): none is retried, checked or waited for, and a later
+    // round starts the next attempt.
+    let round = state.round;
+    for ((_, c), unit) in &mut state.units {
+        if c.as_ref() == Some(card_id) && unit.round == round {
+            if unit.phase != UnitPhase::Succeeded {
+                unit.phase = UnitPhase::Failed;
+            }
+            unit.round = 0;
+        }
+    }
+    state.returned.insert(card_id.clone());
+    Ok(())
+}
+
+fn apply_turn_started(state: &mut SessionState, key: &UnitKey) -> Result<(), ApplyError> {
+    let turn = state
+        .turn(&key.turn_id)
+        .ok_or_else(|| ApplyError::UnknownTurn(key.turn_id.clone()))?;
+    let missing = state.missing_outputs(turn);
+    if !missing.is_empty() {
+        return Err(ApplyError::PrerequisitesMissing {
+            turn_id: key.turn_id.clone(),
+            missing,
+        });
+    }
+    let slot = (key.turn_id.clone(), key.card_id.clone());
+    if state
+        .units
+        .get(&slot)
+        .is_some_and(|u| key.attempt <= u.attempt)
+    {
+        return Err(ApplyError::KeyReused(key.clone()));
+    }
+    let last = state.units.values().map(|u| u.seq).max();
+    let unit = Unit {
+        attempt: key.attempt,
+        round: state.round,
+        checks: 0,
+        phase: UnitPhase::Running,
+        seq: last.map_or(0, |s| s.saturating_add(1)),
+    };
+    state.units.insert(slot, unit);
+    Ok(())
+}
+
+fn apply_gate_decided(
+    state: &mut SessionState,
+    gate_id: &GateId,
+    version: NonZeroU32,
+    decision: &GateDecision,
+) -> Result<(), ApplyError> {
+    apply_gate_decision(state, gate_id, version, decision)?;
+    match decision {
+        GateDecision::Select { .. } => {
+            for card in &mut state.cards {
+                if card.kind == CardKind::Integration || card.chat_draft {
+                    card.selected = false;
+                }
+            }
+        }
+        GateDecision::SendBack { .. } => {
+            let is_int = state.gates.iter().any(|g| {
+                &g.gate.gate_id == gate_id
+                    && g.gate.turn_id.is_some()
+                    && g.gate.turn_id == state.integration_turn
+            });
+            if is_int
+                && let Some(turn_id) = state.integration_turn.as_ref()
+                && let Some((_, unit)) = state
+                    .units
+                    .iter_mut()
+                    .find(|((t, c), _)| t == turn_id && c.is_none())
+                && unit.round == state.round
+                && unit.phase == UnitPhase::Succeeded
+            {
+                unit.phase = UnitPhase::Retry;
+            }
+        }
+        GateDecision::Approve | GateDecision::Stop => {}
+    }
+    Ok(())
+}
+
 /// Folds one event into the state, refusing an event the state does not allow.
 pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionState, ApplyError> {
     match event {
-        EngineEvent::CardAdded { card } => {
-            // A selection keeps exactly the cards chosen: a card added after it is not in it.
-            let chosen = state.gates.iter().rev().find_map(|g| {
-                if let Some(GateDecision::Select { item_ids }) = &g.decision {
-                    Some(item_ids)
-                } else {
-                    None
-                }
-            });
-            let mut card = card.clone();
-            if card.chat_draft {
-                card.selected = false;
-            } else {
-                match card.kind {
-                    CardKind::Integration => {
-                        card.selected = false;
-                        if state.round > 0 {
-                            state.integration_cards.insert(state.round, card.id.clone());
-                        }
-                    }
-                    CardKind::FollowUp => {
-                        // A FollowUp card is never selected by a round on its own; only an explicit
-                        // selection decision that names it selects it.
-                        card.selected = chosen.is_some_and(|ids| ids.contains(&card.id.0));
-                    }
-                    CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
-                        card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
-                    }
-                }
-            }
-            state.cards.push(card);
-        }
+        EngineEvent::CardAdded { card } => apply_card_added(&mut state, card),
         EngineEvent::CardAccepted { card_id } => {
-            let chosen = state.gates.iter().rev().find_map(|g| {
-                if let Some(GateDecision::Select { item_ids }) = &g.decision {
-                    Some(item_ids)
-                } else {
-                    None
-                }
-            });
-            let card = state
-                .cards
-                .iter_mut()
-                .find(|c| &c.id == card_id)
-                .ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?;
+            let chosen = latest_selection(&state.gates);
+            let card = find_card_mut(&mut state.cards, card_id)?;
             if card.chat_draft {
                 card.chat_draft = false;
-                card.selected = match card.kind {
-                    CardKind::Integration => false,
-                    CardKind::FollowUp => chosen.is_some_and(|ids| ids.contains(&card.id.0)),
-                    CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
-                        chosen.is_none_or(|ids| ids.contains(&card.id.0))
-                    }
-                };
+                card.selected = card_selected_under(card.kind, &card.id, chosen);
             }
         }
         EngineEvent::CardMoved { card_id, to } => {
-            let card = state.cards.iter_mut().find(|c| &c.id == card_id);
-            card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
-                .column = *to;
+            find_card_mut(&mut state.cards, card_id)?.column = *to;
         }
-        EngineEvent::CardReturned { card_id } => {
-            let card = state.cards.iter_mut().find(|c| &c.id == card_id);
-            card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
-                .column = BoardColumn::Backlog;
-            // Its attempts of this round no longer count in it, as attempts of an earlier round
-            // (the unfinished ones failed): none is retried, checked or waited for, and a later
-            // round starts the next attempt.
-            let round = state.round;
-            let cut = (state.units.iter_mut())
-                .filter(|((_, c), u)| c.as_ref() == Some(card_id) && u.round == round);
-            for (_, unit) in cut {
-                if unit.phase != UnitPhase::Succeeded {
-                    unit.phase = UnitPhase::Failed;
-                }
-                unit.round = 0;
-            }
-            state.returned.insert(card_id.clone());
-        }
+        EngineEvent::CardReturned { card_id } => apply_card_returned(&mut state, card_id)?,
         EngineEvent::RoundStarted { round } => {
             let expected = state.round.saturating_add(1);
             if *round != expected {
@@ -893,47 +972,13 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             state.round = *round;
             state.returned.clear();
         }
-        EngineEvent::TurnStarted { key } => {
-            let turn = state
-                .turn(&key.turn_id)
-                .ok_or_else(|| ApplyError::UnknownTurn(key.turn_id.clone()))?;
-            let missing = state.missing_outputs(turn);
-            if !missing.is_empty() {
-                return Err(ApplyError::PrerequisitesMissing {
-                    turn_id: key.turn_id.clone(),
-                    missing,
-                });
-            }
-            let slot = (key.turn_id.clone(), key.card_id.clone());
-            if state
-                .units
-                .get(&slot)
-                .is_some_and(|u| key.attempt <= u.attempt)
-            {
-                return Err(ApplyError::KeyReused(key.clone()));
-            }
-            let last = state.units.values().map(|u| u.seq).max();
-            let unit = Unit {
-                attempt: key.attempt,
-                round: state.round,
-                checks: 0,
-                phase: UnitPhase::Running,
-                seq: last.map_or(0, |s| s.saturating_add(1)),
-            };
-            state.units.insert(slot, unit);
-        }
+        EngineEvent::TurnStarted { key } => apply_turn_started(&mut state, key)?,
         EngineEvent::RunFinished { key } => {
             let unit = unit_mut(&mut state, key)?;
-            match unit.phase {
-                UnitPhase::Running | UnitPhase::Repairing { .. } => {
-                    unit.phase = UnitPhase::AwaitingCheck;
-                }
-                UnitPhase::AwaitingCheck
-                | UnitPhase::Succeeded
-                | UnitPhase::Failed
-                | UnitPhase::Retry
-                | UnitPhase::Asked => return Err(ApplyError::UnexpectedUnit(key.clone())),
+            if !matches!(unit.phase, UnitPhase::Running | UnitPhase::Repairing { .. }) {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
             }
+            unit.phase = UnitPhase::AwaitingCheck;
         }
         EngineEvent::QuestionsAsked { key } => {
             let unit = unit_mut(&mut state, key)?;
@@ -982,11 +1027,10 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
         }
         EngineEvent::TurnRetried { turn_id } => {
             let round = state.round;
-            let failed = state.units.iter_mut().filter(|((t, _), u)| {
-                t == turn_id && u.round == round && u.phase == UnitPhase::Failed
-            });
-            for (_, unit) in failed {
-                unit.phase = UnitPhase::Retry;
+            for ((t, _), unit) in &mut state.units {
+                if t == turn_id && unit.round == round && unit.phase == UnitPhase::Failed {
+                    unit.phase = UnitPhase::Retry;
+                }
             }
         }
         EngineEvent::GateOpened { gate } => {
@@ -1006,34 +1050,7 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             gate_id,
             version,
             decision,
-        } => {
-            apply_gate_decision(&mut state, gate_id, *version, decision)?;
-            match decision {
-                GateDecision::Select { .. } => {
-                    for card in &mut state.cards {
-                        if card.kind == CardKind::Integration || card.chat_draft {
-                            card.selected = false;
-                        }
-                    }
-                }
-                GateDecision::SendBack { .. } => {
-                    let is_int = state.gates.iter().any(|g| {
-                        &g.gate.gate_id == gate_id
-                            && g.gate.turn_id.is_some()
-                            && g.gate.turn_id == state.integration_turn
-                    });
-                    if is_int
-                        && let Some(turn_id) = state.integration_turn.clone()
-                        && let Some(unit) = state.units.get_mut(&(turn_id, None))
-                        && unit.round == state.round
-                        && unit.phase == UnitPhase::Succeeded
-                    {
-                        unit.phase = UnitPhase::Retry;
-                    }
-                }
-                GateDecision::Approve | GateDecision::Stop => {}
-            }
-        }
+        } => apply_gate_decided(&mut state, gate_id, *version, decision)?,
         EngineEvent::VerdictGiven { key, approved } => {
             if unit_mut(&mut state, key)?.phase != UnitPhase::Succeeded {
                 return Err(ApplyError::UnexpectedUnit(key.clone()));
@@ -1052,8 +1069,8 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             }
             state.integration_ends.insert(key.clone(), end.clone());
             if matches!(end, IntegrationEnd::NotFixed { .. })
-                && let Some(card_id) = state.integration_cards.get(&state.round).cloned()
-                && let Some(card) = state.cards.iter_mut().find(|c| c.id == card_id)
+                && let Some(card_id) = state.integration_cards.get(&state.round)
+                && let Some(card) = state.cards.iter_mut().find(|c| &c.id == card_id)
                 && card.kind == CardKind::Integration
             {
                 card.kind = CardKind::Regression;
@@ -1062,11 +1079,7 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             }
         }
         EngineEvent::CardBecameRegression { card_id } => {
-            let card = state
-                .cards
-                .iter_mut()
-                .find(|c| &c.id == card_id)
-                .ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?;
+            let card = find_card_mut(&mut state.cards, card_id)?;
             card.kind = CardKind::Regression;
             card.column = BoardColumn::Backlog;
             card.selected = true;
@@ -1150,7 +1163,7 @@ mod tests {
                     }],
                 )?;
             }
-            let card_id = k.card_id.clone().ok_or("A")?;
+            let card_id = k.card_id.ok_or("A")?;
             let to_done = EngineCommand::MoveCard {
                 card_id: card_id.clone(),
                 to: BoardColumn::Done,
@@ -1271,7 +1284,7 @@ mod tests {
             "B takes A's place; A is not started again"
         );
         let late = apply(s.clone(), &EngineEvent::RunFinished { key: a.clone() });
-        assert_eq!(late, Err(ApplyError::UnexpectedUnit(a.clone())));
+        assert_eq!(late, Err(ApplyError::UnexpectedUnit(a)));
         let s = pass(s, &b)?;
         let b_id = b.card_id.clone().ok_or("B")?;
         let done = EngineCommand::MoveCard {
@@ -1289,9 +1302,7 @@ mod tests {
                     card_id: b_id,
                     to: BoardColumn::Done,
                 },
-                EngineEvent::TurnCompleted {
-                    turn_id: b.turn_id.clone(),
-                },
+                EngineEvent::TurnCompleted { turn_id: b.turn_id },
                 EngineEvent::RoundStarted { round: 2 },
             ],
         )?;
@@ -1458,7 +1469,7 @@ mod tests {
             s,
             &[
                 EngineEvent::TurnCompleted {
-                    turn_id: build_a.turn_id.clone(),
+                    turn_id: build_a.turn_id,
                 },
                 EngineEvent::TurnCompleted {
                     turn_id: check_a.turn_id.clone(),
@@ -1466,7 +1477,7 @@ mod tests {
             ],
         )?;
         let held = EngineCommand::Hold {
-            turn_id: Some(check_a.turn_id.clone()),
+            turn_id: Some(check_a.turn_id),
             reason: HoldReason::BlockedCards(vec!["B".into()]),
         };
         assert_eq!(decide(&s), [held]);

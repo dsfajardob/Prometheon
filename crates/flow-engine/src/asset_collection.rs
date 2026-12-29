@@ -538,13 +538,7 @@ fn brief_line(record: &AssetCatalogRecord) -> String {
         record.file.kind.as_str().to_owned(),
         size_text(record.file.size_bytes),
     ];
-    parts.extend(
-        record
-            .measures
-            .as_ref()
-            .map(measures_text)
-            .unwrap_or_default(),
-    );
+    parts.extend(record.measures.as_ref().map_or_default(measures_text));
     parts.extend(record.description.clone());
     let line = parts.join(" · ");
     line.chars()

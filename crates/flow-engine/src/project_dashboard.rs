@@ -358,7 +358,7 @@ pub fn dashboard_csv(dashboard: &ProjectDashboardResponse) -> String {
                     csv_field(s.unit.as_deref().unwrap_or("")),
                     csv_field(s.flow_version_id.as_deref().unwrap_or("")),
                     p.bucket_start_utc_ms.to_string(),
-                    p.value.map(|v| v.to_string()).unwrap_or_default(),
+                    p.value.map_or_default(|v| v.to_string()),
                     p.sessions.to_string(),
                 ];
                 out.push_str(&row.join(","));

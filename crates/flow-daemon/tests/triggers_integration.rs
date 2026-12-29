@@ -169,8 +169,7 @@ async fn runs(d: &RunningDaemon, t: &TriggerConfig) -> TestResult<Vec<(String, S
     };
     Ok(all
         .as_array()
-        .map(|a| a.iter().rev().map(pick).collect())
-        .unwrap_or_default())
+        .map_or_default(|a| a.iter().rev().map(pick).collect()))
 }
 
 #[tokio::test]
@@ -723,9 +722,12 @@ async fn a_session_becomes_a_trigger_without_its_branches_or_stored_files() -> T
     .await?;
     let made: TriggerConfig = serde_json::from_value(call(&d, Method::POST, &uri, ask).await?)?;
     let launch = &made.launch;
-    assert_eq!(launch.flow_id.as_ref().map(|f| f.as_str()), Some("flw_t"));
+    assert_eq!(
+        launch.flow_id.as_ref().map(flow_contracts::FlowId::as_str),
+        Some("flw_t")
+    );
     assert!(launch.turns.is_empty());
-    assert_eq!(launch.max_rounds.map(|n| n.get()), Some(3));
+    assert_eq!(launch.max_rounds.map(std::num::NonZero::get), Some(3));
     let files: Vec<&str> = (launch.attachments.iter().flatten())
         .map(|a| a.name.as_str())
         .collect();

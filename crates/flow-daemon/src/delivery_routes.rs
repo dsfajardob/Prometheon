@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Git delivery routes (DELIVERY-05): deliver a session's work into its folders' target
 //! branches, bring a target in after a conflict, tidy merged app branches, the delivery history
 //! a folder's branches to pick a target from, and taking a delivery back (UNDO-02): its preview

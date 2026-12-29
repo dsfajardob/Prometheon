@@ -160,14 +160,11 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
         .collect();
     assert_eq!(reasons, ["running", "not_priced", "tokens_not_reported"]);
     let keys = |v: &Value| -> Vec<String> {
-        v["kpis"]
-            .as_array()
-            .map(|k| {
-                k.iter()
-                    .filter_map(|k| k["key"].as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
+        v["kpis"].as_array().map_or_default(|k| {
+            k.iter()
+                .filter_map(|k| k["key"].as_str().map(str::to_owned))
+                .collect()
+        })
     };
     assert!(
         keys(&all)

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `/api/plugins`: the installed-plugin registry with list, preview, install, enablement and
 //! settings, update, roll back and uninstall (EPC-024). Packages stay where they are: a local
 //! folder is pinned by the hash of its files and a Git plugin by its commit. A Git plugin's files
@@ -567,7 +560,9 @@ async fn fetch(source: &PluginSourceRequest, clone_dir: &Path) -> Res<Fetched> {
             if !path.is_absolute() {
                 return Err(bad("Give an absolute folder path.".into()));
             }
-            let dir = std::fs::canonicalize(path).map_err(|e| bad(e.to_string()))?;
+            let dir = tokio::fs::canonicalize(path)
+                .await
+                .map_err(|e| bad(e.to_string()))?;
             let location = dir.to_string_lossy().into_owned();
             let inspected = inspect_blocking(dir).await?;
             (
@@ -811,18 +806,15 @@ fn installed_entry_as_read(
     match inspect(&dir) {
         Err(u) => unfit_entry(*u, Some(record)),
         Ok(p) => {
-            let drifted = match head {
-                // A Git copy must still be at the approved commit AND hold the approved files: an
-                // uncommitted edit or an added file changes the hash, not HEAD.
-                Some(head) => {
-                    head.as_ref() != Some(&record.pin)
-                        || record.content_hash.as_ref() != Some(&p.content_hash)
-                }
-                None => {
-                    let hash = p.content_hash.clone();
-                    record.content_hash.as_ref() != Some(&hash)
-                        || PluginPin::ContentHash { hash } != record.pin
-                }
+            // A Git copy must still be at the approved commit AND hold the approved files: an
+            // uncommitted edit or an added file changes the hash, not HEAD.
+            let drifted = if let Some(head) = head {
+                head.as_ref() != Some(&record.pin)
+                    || record.content_hash.as_ref() != Some(&p.content_hash)
+            } else {
+                let hash = p.content_hash.clone();
+                record.content_hash.as_ref() != Some(&hash)
+                    || PluginPin::ContentHash { hash } != record.pin
             };
             entry(p, Some(record), drifted)
         }
@@ -847,7 +839,7 @@ pub(crate) fn installed_entries(
 pub(crate) fn installed_entries_of(
     cfg: &LibrarySourcesConfigFile,
     workspace_root: &Path,
-    ids: &std::collections::BTreeSet<PluginId>,
+    ids: &BTreeSet<PluginId>,
 ) -> Vec<PluginListEntry> {
     let roots = [workspace_root.to_path_buf()];
     let records = (cfg.installed_plugins.iter().flatten()).filter(|r| ids.contains(&r.plugin_id));
@@ -1340,9 +1332,7 @@ static COPY_LOCKS: std::sync::LazyLock<std::sync::Mutex<CopyLocks>> =
     std::sync::LazyLock::new(Default::default);
 
 fn copy_lock(root: &Path, id: &PluginId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
-    let mut locks = COPY_LOCKS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut locks = crate::lock::lock_mutex(&COPY_LOCKS);
     let key = (root.to_path_buf(), id.clone());
     std::sync::Arc::clone(locks.entry(key).or_default())
 }
@@ -1543,7 +1533,7 @@ pub(crate) async fn sync_copies_for_new_project(st: &AppState, root: &Path) {
                 }
             }
             Err(e) => {
-                tracing::warn!(plugin = %record.plugin_id, error = %e.0.detail, "plugin copies not synced")
+                tracing::warn!(plugin = %record.plugin_id, error = %e.0.detail, "plugin copies not synced");
             }
         }
     }

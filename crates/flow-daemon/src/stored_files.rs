@@ -9,7 +9,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, PoisonError},
+    sync::{Arc, OnceLock},
 };
 
 use flow_contracts::{
@@ -343,8 +343,7 @@ type SettingsPathLocks = std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mute
 /// interleave a change of its settings file, whichever writer makes it.
 pub(crate) fn settings_path_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<SettingsPathLocks> = OnceLock::new();
-    let mut locks = (LOCKS.get_or_init(SettingsPathLocks::default).lock())
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut locks = crate::lock::lock_mutex(LOCKS.get_or_init(SettingsPathLocks::default));
     Arc::clone(locks.entry(path.to_path_buf()).or_default())
 }
 

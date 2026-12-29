@@ -298,8 +298,7 @@ async fn work_past_the_appetite_is_told_once_and_the_session_goes_on() -> TestRe
     // 14 + 2 minutes and the fake's own runs (seconds): summed, it would be 21 minutes.
     let line = (running.turns.iter().flat_map(|t| t.activity.iter()))
         .find(|a| a.text.contains("Small appetite"))
-        .map(|a| a.text.clone())
-        .unwrap_or_default();
+        .map_or_default(|a| a.text.clone());
     let minutes = line
         .split("taken ")
         .nth(1)
@@ -364,7 +363,7 @@ async fn a_flow_files_own_appetite_survives_a_graph_save_and_reaches_the_warning
         let now: Session = serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
         let found = (now.turns.iter().flat_map(|t| t.activity.iter()))
             .find(|a| a.text.contains("Small appetite"));
-        line = found.map(|a| a.text.clone()).unwrap_or_default();
+        line = found.map_or_default(|a| a.text.clone());
         Ok(!line.is_empty())
     })
     .await?;

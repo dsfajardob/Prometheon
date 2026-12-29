@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Archive, the delete preview, Recently Deleted and its 7-day purge (EPC-018 FTR-RETENTION).
 //!
 //! A deleted project is the removed mark of the known-workspaces list (its purge forgets it,

@@ -37,7 +37,7 @@ fn card_line(card: &flow_contracts::SessionCard) -> SummaryCardLine {
 }
 
 /// The name of the agent behind a run, as the session's turns call it; its id otherwise.
-fn agent_names(session: &Session) -> BTreeMap<String, String> {
+fn agent_names(session: &Session) -> BTreeMap<&str, &str> {
     session
         .turns
         .iter()
@@ -45,13 +45,13 @@ fn agent_names(session: &Session) -> BTreeMap<String, String> {
         .filter_map(|exec| {
             exec.agent_id
                 .as_ref()
-                .map(|id| (id.0.clone(), exec.agent_name.clone()))
+                .map(|id| (id.0.as_str(), exec.agent_name.as_str()))
         })
         .collect()
 }
 
 /// What `sources` say the session did. Every list has a fixed order.
-pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
+pub fn summarize_session<'a>(sources: &SummarySources<'a>) -> SessionSummaryReport {
     let session = sources.session;
     let code_of: BTreeMap<&CardId, &str> = session
         .cards
@@ -59,11 +59,11 @@ pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
         .map(|c| (&c.id, c.code.as_str()))
         .collect();
     let names = agent_names(session);
-    let name_of = |record: &InvocationRecord| -> String {
+    let name_of = |record: &'a InvocationRecord| -> &'a str {
         names
-            .get(&record.agent_id.0)
-            .cloned()
-            .unwrap_or_else(|| record.agent_id.0.clone())
+            .get(record.agent_id.0.as_str())
+            .copied()
+            .unwrap_or(record.agent_id.0.as_str())
     };
 
     let mut cards: Vec<&flow_contracts::SessionCard> = session.cards.iter().collect();
@@ -137,16 +137,14 @@ pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
         .reviews
         .iter()
         .flat_map(|(card_id, entries)| {
-            let code = code_of
-                .get(card_id)
-                .map_or_else(|| card_id.0.clone(), |c| (*c).to_owned());
+            let code = code_of.get(card_id).copied().unwrap_or(card_id.0.as_str());
             entries
                 .iter()
                 .filter_map(move |entry| match &entry.decision {
                     GateDecision::SendBack { note } => Some((
                         entry.decided_at_utc_ms,
                         SummarySendBack {
-                            card_code: code.clone(),
+                            card_code: code.to_owned(),
                             round: entry.round,
                             note: note.clone(),
                         },
@@ -167,7 +165,7 @@ pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
         .iter()
         .filter_map(|r| {
             r.moved.as_ref().map(|m| SummaryFallback {
-                agent_name: name_of(r),
+                agent_name: name_of(r).to_owned(),
                 meant_harness_id: m.meant_harness_id.clone(),
                 meant_model: m.meant_model.clone(),
                 harness_id: m.harness_id.clone(),
@@ -176,18 +174,16 @@ pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
             })
         })
         .collect();
-    let mut usage: BTreeMap<String, SummaryAgentUsage> = BTreeMap::new();
+    let mut usage: BTreeMap<&str, SummaryAgentUsage> = BTreeMap::new();
     for run in &runs {
         let name = name_of(run);
-        let entry = usage
-            .entry(name.clone())
-            .or_insert_with(|| SummaryAgentUsage {
-                agent_name: name,
-                runs: 0,
-                tokens: 0,
-                duration_ms: 0,
-                reported_cost_usd: None,
-            });
+        let entry = usage.entry(name).or_insert_with(|| SummaryAgentUsage {
+            agent_name: name.to_owned(),
+            runs: 0,
+            tokens: 0,
+            duration_ms: 0,
+            reported_cost_usd: None,
+        });
         entry.runs = entry.runs.saturating_add(1);
         entry.tokens = entry
             .tokens
@@ -214,10 +210,10 @@ pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
     });
 
     // "What it looks like": the pictures of the last round that made any.
-    let round_of: BTreeMap<String, u32> = session
+    let round_of: BTreeMap<&str, u32> = session
         .turns
         .iter()
-        .map(|t| (t.id.0.clone(), t.round))
+        .map(|t| (t.id.0.as_str(), t.round))
         .collect();
     let pictures: Vec<&ArtifactRecord> = sources
         .artifacts
@@ -226,12 +222,12 @@ pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
         .collect();
     let last_round = pictures
         .iter()
-        .filter_map(|a| round_of.get(&a.turn_id.0))
+        .filter_map(|a| round_of.get(a.turn_id.0.as_str()))
         .max()
         .copied();
     let mut images: Vec<&ArtifactRecord> = pictures
         .into_iter()
-        .filter(|a| round_of.get(&a.turn_id.0).copied() == last_round)
+        .filter(|a| round_of.get(a.turn_id.0.as_str()).copied() == last_round)
         .collect();
     images.sort_by(|a, b| (a.created_at_utc_ms, &a.id).cmp(&(b.created_at_utc_ms, &b.id)));
 

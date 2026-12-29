@@ -82,8 +82,7 @@ struct VersionDiffQuery {
 #[must_use]
 pub(crate) fn etag_header(rev: u32) -> HeaderMap {
     HeaderValue::from_str(&format!("\"{rev}\""))
-        .map(|v| HeaderMap::from_iter([(header::ETAG, v)]))
-        .unwrap_or_default()
+        .map_or_default(|v| HeaderMap::from_iter([(header::ETAG, v)]))
 }
 
 pub(crate) fn summary_at(

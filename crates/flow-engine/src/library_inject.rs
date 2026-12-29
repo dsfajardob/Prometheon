@@ -94,17 +94,17 @@ fn parse_skill_marker(trimmed: &str, close: bool) -> Option<&str> {
 #[must_use]
 pub fn filter_skill_switch_sections(text: &str, switches: &BTreeMap<String, bool>) -> String {
     let mut out: Vec<&str> = Vec::new();
-    let mut active_hide: Option<String> = None;
+    let mut active_hide: Option<&str> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(key) = parse_skill_marker(trimmed, false) {
             if active_hide.is_none() && switches.get(key) != Some(&true) {
-                active_hide = Some(key.to_owned());
+                active_hide = Some(key);
             }
             continue;
         }
         if let Some(key) = parse_skill_marker(trimmed, true) {
-            if active_hide.as_deref() == Some(key) {
+            if active_hide == Some(key) {
                 active_hide = None;
             }
             continue;
@@ -172,13 +172,13 @@ pub fn plugin_server_env(
         }
     }
     let reads = manifest.permissions.iter().flat_map(|p| &p.reads_env);
-    let names: BTreeSet<String> = (ctx.baseline_env_names.iter())
+    let names: BTreeSet<&str> = (ctx.baseline_env_names.iter())
         .chain(&manifest.env_names)
         .chain(reads)
+        .map(String::as_str)
         .filter(|n| is_env_ident(n) && !env.set.contains_key(*n))
-        .cloned()
         .collect();
-    env.passed_names = names.into_iter().collect();
+    env.passed_names = names.into_iter().map(str::to_owned).collect();
     env
 }
 
@@ -332,7 +332,7 @@ pub struct LibraryInjectionItem {
 impl LibraryInjectionItem {
     #[must_use]
     pub fn from_local_mcp(m: &LocalMcpServerConfig) -> Self {
-        let mut item = LibraryScannedItem {
+        let item = LibraryScannedItem {
             id: m.id.clone(),
             source_id: LibrarySourceId::new("local_mcp"),
             kind: LibraryItemKind::McpServer,
@@ -347,7 +347,6 @@ impl LibraryInjectionItem {
             plugin_manifest: None,
             content_preview: None,
         };
-        item.enabled = m.enabled;
         let spec = McpServerSpec {
             name: m.name.clone(),
             command: m.command.clone(),
@@ -952,8 +951,7 @@ mod tests {
                 .env
                 .set
                 .get("PROMETHEON_PLUGIN_SETTINGS_JSON")
-                .map(String::as_str)
-                .unwrap_or("{}"),
+                .map_or("{}", String::as_str),
         )
         .unwrap_or(Value::Null);
         assert_eq!(settings_val["note_limit"], 25);

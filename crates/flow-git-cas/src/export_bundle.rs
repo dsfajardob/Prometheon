@@ -10,7 +10,7 @@ use std::path::Path;
 
 use flow_contracts::{APP_BRANCH_PREFIX, ContractResult};
 
-use crate::worktree::{run_git, run_git_probe};
+use crate::git_cmd::{run_git_checked, run_git_probe};
 
 /// The hidden refs a run keeps its loop snapshots under.
 const HIDDEN_REF_PREFIX: &str = "refs/flows/";
@@ -219,9 +219,10 @@ async fn user_branches(repo: &Path) -> Vec<String> {
 
 /// Runs `git bundle create`: false when the selection is empty (nothing written), not an error.
 async fn bundle(repo: &Path, out: &str, revs: &[String]) -> ContractResult<bool> {
-    let mut args = vec!["bundle".to_owned(), "create".to_owned(), out.to_owned()];
-    args.extend(revs.iter().cloned());
-    match run_git(repo, &args).await {
+    let mut args = Vec::with_capacity(3 + revs.len());
+    args.extend(["bundle", "create", out]);
+    args.extend(revs.iter().map(String::as_str));
+    match run_git_checked(repo, &args).await {
         Ok(_) => Ok(true),
         Err(err) if err.to_string().contains("empty bundle") => Ok(false),
         Err(err) => Err(err),

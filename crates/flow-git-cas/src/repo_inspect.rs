@@ -8,14 +8,13 @@ use std::{
 };
 
 use flow_contracts::{ContractError, ContractResult, GitInitPreview};
-use tokio::process::Command;
+use tokio::{io::AsyncWriteExt, process::Command};
 
 use crate::{
-    delivery::git_bytes_capped,
-    worktree::{
-        ISOLATED_GIT_ENV_KEYS, ensure_workspace_git_exclude, run_git_bytes, run_git_probe,
-        run_git_stdout_trimmed,
+    git_cmd::{
+        base_command, git_bytes_capped, run_git_bytes, run_git_probe, run_git_stdout_trimmed,
     },
+    worktree::ensure_workspace_git_exclude,
 };
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -68,18 +67,31 @@ fn cloud_provider(path: &str) -> Option<String> {
         .map(|(_, v)| (*v).to_owned())
 }
 
-fn check_writable(dir: &Path) -> bool {
+async fn check_writable(dir: &Path) -> bool {
     let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let p = dir.join(format!(".prometheon_wp_{}_{seq}", std::process::id()));
-    let ok = std::fs::OpenOptions::new()
+    let probe = dir.join(format!(".prometheon_wp_{}_{seq}", std::process::id()));
+    let ok = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&p)
+        .open(&probe)
+        .await
         .is_ok();
     if ok {
-        let _ = std::fs::remove_file(&p);
+        let _ = tokio::fs::remove_file(&probe).await;
     }
     ok
+}
+
+async fn is_dir(path: &Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_dir())
+}
+
+async fn is_file(path: &Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_file())
 }
 
 #[cfg(unix)]
@@ -101,8 +113,7 @@ async fn probe_disk(dir: &Path) -> (bool, Option<u64>) {
         .success()
         .then(|| txt.lines().nth(1))
         .flatten()
-        .map(|l| l.split_whitespace().collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |l| l.split_whitespace().collect());
     let net = cols
         .first()
         .is_some_and(|fs| fs.starts_with("//") || fs.contains(":/"));
@@ -130,15 +141,21 @@ fn join_rel(base: &Path, raw: &str) -> PathBuf {
 }
 
 pub(crate) async fn repo_uses_lfs(top: &Path, common_dir: &Path) -> bool {
-    common_dir.join("lfs").is_dir()
-        || std::fs::read_to_string(top.join(".gitattributes"))
-            .is_ok_and(|s| s.contains("filter=lfs"))
-        || run_git_probe(
-            top,
-            &["grep", "-q", "filter=lfs", "--", ":(glob)**/.gitattributes"],
-        )
+    if is_dir(&common_dir.join("lfs")).await {
+        return true;
+    }
+    if tokio::fs::read_to_string(top.join(".gitattributes"))
         .await
-        .is_some()
+        .is_ok_and(|s| s.contains("filter=lfs"))
+    {
+        return true;
+    }
+    run_git_probe(
+        top,
+        &["grep", "-q", "filter=lfs", "--", ":(glob)**/.gitattributes"],
+    )
+    .await
+    .is_some()
 }
 
 /// How many paths one `git check-attr` call is asked about.
@@ -200,7 +217,14 @@ pub(crate) async fn list_active_hooks(repo: &Path) -> Vec<String> {
     let Some(raw) = run_git_probe(repo, &["rev-parse", "--git-path", "hooks"]).await else {
         return Vec::new();
     };
-    let mut names: Vec<String> = std::fs::read_dir(join_rel(repo, raw.trim()))
+    let hooks_dir = join_rel(repo, raw.trim());
+    tokio::task::spawn_blocking(move || scan_active_hooks(&hooks_dir))
+        .await
+        .unwrap_or_default()
+}
+
+fn scan_active_hooks(hooks_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(hooks_dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -242,7 +266,14 @@ pub(crate) async fn submodule_paths(repo: &Path) -> Vec<String> {
         .collect()
 }
 
-fn has_nested_git(root: &Path, sub_rels: &[String]) -> bool {
+async fn has_nested_git(root: &Path, sub_rels: Vec<String>) -> bool {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || has_nested_git_sync(&root, &sub_rels))
+        .await
+        .unwrap_or(false)
+}
+
+fn has_nested_git_sync(root: &Path, sub_rels: &[String]) -> bool {
     let subs: BTreeSet<PathBuf> = sub_rels.iter().map(PathBuf::from).collect();
     let (mut q, mut visited) = (VecDeque::from([(root.to_path_buf(), 0usize)]), 0usize);
     while let Some((dir, depth)) = q.pop_front() {
@@ -275,6 +306,64 @@ fn has_nested_git(root: &Path, sub_rels: &[String]) -> bool {
     false
 }
 
+async fn probe_object_stats(path: &Path, facts: &mut RepoPreflightFacts) {
+    let Some(txt) = run_git_probe(path, &["count-objects", "-v"]).await else {
+        return;
+    };
+    let (mut objs, mut kb) = (0u64, 0u64);
+    for ln in txt.lines() {
+        if let Some((k, v)) = ln.split_once(':')
+            && let Ok(n) = v.trim().parse::<u64>()
+        {
+            match k.trim() {
+                "count" | "in-pack" => objs = objs.saturating_add(n),
+                "size" | "size-pack" => kb = kb.saturating_add(n),
+                _ => {}
+            }
+        }
+    }
+    (facts.object_count, facts.repo_size_kb) = (Some(objs), Some(kb));
+    facts.is_large_repo = objs > 100_000 || kb > 512_000;
+}
+
+async fn probe_tracked_paths(top: &Path, facts: &mut RepoPreflightFacts) {
+    let Some(bytes) = run_git_bytes(top, &["ls-files", "-z"]).await else {
+        return;
+    };
+    let mut seen = HashSet::new();
+    for raw in bytes
+        .split(|b| *b == 0)
+        .filter(|b| !b.is_empty())
+        .take(50_000)
+    {
+        let p = String::from_utf8_lossy(raw);
+        let len = p.chars().count();
+        facts.max_path_len = Some(facts.max_path_len.map_or(len, |c| c.max(len)));
+        if !facts.has_case_insensitive_collisions && !seen.insert(p.to_lowercase()) {
+            facts.has_case_insensitive_collisions = true;
+        }
+    }
+}
+
+async fn active_git_operation(cgd: &Path) -> Option<String> {
+    for (marker, op) in [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("BISECT_LOG", "bisect"),
+    ] {
+        if tokio::fs::try_exists(cgd.join(marker))
+            .await
+            .unwrap_or(false)
+        {
+            return Some(op.to_owned());
+        }
+    }
+    None
+}
+
 /// Probes real directory and Git repository facts for folder preflight evaluation.
 pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
     let ps = path.to_string_lossy().into_owned();
@@ -283,11 +372,11 @@ pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
         path: ps,
         ..Default::default()
     };
-    f.directory_exists = path.is_dir();
+    f.directory_exists = is_dir(path).await;
     if !f.directory_exists {
         return f;
     }
-    f.is_writable = check_writable(path);
+    f.is_writable = check_writable(path).await;
     (f.is_network_mount, f.free_disk_mb) = probe_disk(path).await;
 
     let rev_args = [
@@ -298,7 +387,7 @@ pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
         "--git-common-dir",
     ];
     let Some(rev_txt) = run_git_probe(path, &rev_args).await else {
-        f.has_nested_git_repo = has_nested_git(path, &[]);
+        f.has_nested_git_repo = has_nested_git(path, Vec::new()).await;
         return f;
     };
     let l: Vec<&str> = rev_txt.lines().map(str::trim).collect();
@@ -309,15 +398,12 @@ pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
         join_rel(path, l.get(2).copied().unwrap_or(".git")),
         join_rel(path, l.get(3).copied().unwrap_or(".git")),
     );
-    let (cgd, ccd) = (
-        std::fs::canonicalize(&gd).unwrap_or(gd),
-        std::fs::canonicalize(&cd).unwrap_or(cd),
-    );
+    let cgd = tokio::fs::canonicalize(&gd).await.unwrap_or(gd);
+    let ccd = tokio::fs::canonicalize(&cd).await.unwrap_or(cd);
     let top = if inside {
         run_git_probe(path, &["rev-parse", "--show-toplevel"])
             .await
-            .map(PathBuf::from)
-            .unwrap_or_else(|| path.to_path_buf())
+            .map_or_else(|| path.to_path_buf(), PathBuf::from)
     } else {
         path.to_path_buf()
     };
@@ -334,10 +420,10 @@ pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
     };
 
     f.is_linked_worktree = inside && cgd != ccd;
-    f.is_shallow_clone = ccd.join("shallow").is_file() || cgd.join("shallow").is_file();
+    f.is_shallow_clone = is_file(&ccd.join("shallow")).await || is_file(&cgd.join("shallow")).await;
     f.is_sparse_checkout = cfg_val("core.sparsecheckout").as_deref() == Some("true")
-        || cgd.join("info/sparse-checkout").is_file();
-    f.has_submodules = top.join(".gitmodules").is_file();
+        || is_file(&cgd.join("info/sparse-checkout")).await;
+    f.has_submodules = is_file(&top.join(".gitmodules")).await;
     f.uses_git_lfs = repo_uses_lfs(&top, &ccd).await;
     f.current_branch = run_git_probe(path, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
     let has_head = run_git_probe(path, &["rev-parse", "--verify", "-q", "HEAD"])
@@ -353,33 +439,9 @@ pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
     .map(|r| r.strip_prefix("origin/").unwrap_or(&r).to_owned())
     .or_else(|| cfg_val("init.defaultbranch"))
     .or_else(|| f.current_branch.clone());
-    f.active_git_operation = [
-        ("rebase-merge", "rebase"),
-        ("rebase-apply", "rebase"),
-        ("MERGE_HEAD", "merge"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-        ("BISECT_LOG", "bisect"),
-    ]
-    .into_iter()
-    .find_map(|(m, op)| cgd.join(m).exists().then(|| op.to_owned()));
+    f.active_git_operation = active_git_operation(&cgd).await;
 
-    if let Some(txt) = run_git_probe(path, &["count-objects", "-v"]).await {
-        let (mut objs, mut kb) = (0u64, 0u64);
-        for ln in txt.lines() {
-            if let Some((k, v)) = ln.split_once(':')
-                && let Ok(n) = v.trim().parse::<u64>()
-            {
-                match k.trim() {
-                    "count" | "in-pack" => objs = objs.saturating_add(n),
-                    "size" | "size-pack" => kb = kb.saturating_add(n),
-                    _ => {}
-                }
-            }
-        }
-        (f.object_count, f.repo_size_kb) = (Some(objs), Some(kb));
-        f.is_large_repo = objs > 100_000 || kb > 512_000;
-    }
+    probe_object_stats(path, &mut f).await;
 
     f.active_hooks = list_active_hooks(path).await;
     f.has_active_hooks = !f.active_hooks.is_empty();
@@ -393,28 +455,13 @@ pub async fn inspect_repo_facts(path: &Path) -> RepoPreflightFacts {
         Some("true" | "input")
     );
 
-    let mut sub_paths = Vec::new();
-    if inside {
-        if let Some(bytes) = run_git_bytes(&top, &["ls-files", "-z"]).await {
-            let mut seen = HashSet::new();
-            for raw in bytes
-                .split(|b| *b == 0)
-                .filter(|b| !b.is_empty())
-                .take(50_000)
-            {
-                let p = String::from_utf8_lossy(raw);
-                f.max_path_len = Some(
-                    f.max_path_len
-                        .map_or(p.chars().count(), |c| c.max(p.chars().count())),
-                );
-                if !f.has_case_insensitive_collisions && !seen.insert(p.to_lowercase()) {
-                    f.has_case_insensitive_collisions = true;
-                }
-            }
-        }
-        sub_paths = submodule_paths(&top).await;
-    }
-    f.has_nested_git_repo = has_nested_git(&top, &sub_paths);
+    let sub_paths = if inside {
+        probe_tracked_paths(&top, &mut f).await;
+        submodule_paths(&top).await
+    } else {
+        Vec::new()
+    };
+    f.has_nested_git_repo = has_nested_git(&top, sub_paths).await;
     f
 }
 
@@ -445,15 +492,16 @@ pub async fn preview_git_init(
     path: &Path,
     propose: impl Fn(&[String]) -> Vec<String>,
 ) -> ContractResult<GitInitPreview> {
-    if !std::fs::metadata(path)?.is_dir() {
+    if !tokio::fs::metadata(path).await?.is_dir() {
         return Err(ContractError::InvalidInput(format!(
             "cannot preview git init for non-directory '{}'",
             path.display()
         )));
     }
+    let gitignore_path = path.join(".gitignore");
     // A `.gitignore` in any form (even unreadable or a folder) is the user's: never proposed over.
-    let has_gitignore = path.join(".gitignore").symlink_metadata().is_ok();
-    let existing = std::fs::read_to_string(path.join(".gitignore")).ok();
+    let has_gitignore = tokio::fs::symlink_metadata(&gitignore_path).await.is_ok();
+    let existing = tokio::fs::read_to_string(&gitignore_path).await.ok();
     let pats: Vec<String> = existing
         .iter()
         .flat_map(|s| s.lines())
@@ -472,17 +520,20 @@ pub async fn preview_git_init(
     let (mut stack, mut files, mut ignored_count) = (vec![path.to_path_buf()], Vec::new(), 0u32);
     let mut proposed_for = Vec::new();
     while let Some(dir) = stack.pop() {
-        let mut children: Vec<_> = std::fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
-        children.sort_by_key(|e| e.file_name());
-        for ent in children {
-            let name = ent.file_name().to_string_lossy().into_owned();
-            let ft = ent.file_type()?;
+        let mut entries = tokio::fs::read_dir(&dir).await?;
+        let mut children = Vec::new();
+        while let Some(ent) = entries.next_entry().await? {
+            let file_name = ent.file_name();
+            let ft = ent.file_type().await?;
+            children.push((file_name, ent.path(), ft));
+        }
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+        for (raw_name, child_path, ft) in children {
+            let name = raw_name.to_string_lossy().into_owned();
             let is_dir = ft.is_dir() && !ft.is_symlink();
-            let rel = ent
-                .path()
+            let rel = child_path
                 .strip_prefix(path)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| name.clone());
+                .map_or_else(|_| name.clone(), |p| p.to_string_lossy().replace('\\', "/"));
             let rel_key = if is_dir {
                 format!("{rel}/")
             } else {
@@ -498,7 +549,7 @@ pub async fn preview_git_init(
                 continue;
             }
             if is_dir {
-                stack.push(ent.path());
+                stack.push(child_path);
             } else if ft.is_file() {
                 files.push(rel);
             }
@@ -546,18 +597,8 @@ const INIT_STEP_TIMEOUT: Duration = Duration::from_secs(120);
 /// Runs one step of the initial Git setup bounded in time (a gpg pinentry or a hook cannot hang
 /// the request), with no terminal prompt and the process killed when it is dropped.
 async fn init_step(path: &Path, step: &str, args: &[&str]) -> ContractResult<String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(path)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for key in ISOLATED_GIT_ENV_KEYS {
-        cmd.env_remove(key);
-    }
+    let mut cmd = base_command(path);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = tokio::time::timeout(INIT_STEP_TIMEOUT, cmd.output())
         .await
         .map_err(|_| {
@@ -584,7 +625,7 @@ async fn init_step(path: &Path, step: &str, args: &[&str]) -> ContractResult<Str
 /// Git config. On any failure after `git init`, removes the `.git` and `.gitignore` this call
 /// made, leaving the folder as it was. Only call after explicit user confirmation.
 pub async fn confirm_git_init(path: &Path, gitignore: &[String]) -> ContractResult<String> {
-    if !std::fs::metadata(path)?.is_dir() {
+    if !tokio::fs::metadata(path).await?.is_dir() {
         return Err(ContractError::InvalidInput(format!(
             "cannot initialize git in non-directory '{}'",
             path.display()
@@ -596,13 +637,13 @@ pub async fn confirm_git_init(path: &Path, gitignore: &[String]) -> ContractResu
         ));
     }
     let (git_dir, ignore_file) = (path.join(".git"), path.join(".gitignore"));
-    if git_dir.symlink_metadata().is_ok() {
+    if tokio::fs::symlink_metadata(&git_dir).await.is_ok() {
         return Err(ContractError::InvalidInput(format!(
             "'{}' already exists",
             git_dir.display()
         )));
     }
-    if !gitignore.is_empty() && ignore_file.symlink_metadata().is_ok() {
+    if !gitignore.is_empty() && tokio::fs::symlink_metadata(&ignore_file).await.is_ok() {
         return Err(ContractError::InvalidInput(format!(
             "'{}' already exists and is never edited; accept no .gitignore lines",
             ignore_file.display()
@@ -612,7 +653,7 @@ pub async fn confirm_git_init(path: &Path, gitignore: &[String]) -> ContractResu
     // Claim `.git` before anything is written: only the call that creates the folder goes on
     // (`git init` fills an empty `.git`), so a second init of the same folder at the same time
     // is refused and never cleans up the first one's repository.
-    if let Err(err) = std::fs::create_dir(&git_dir) {
+    if let Err(err) = tokio::fs::create_dir(&git_dir).await {
         return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
             ContractError::InvalidInput(format!("'{}' already exists", git_dir.display()))
         } else {
@@ -622,9 +663,9 @@ pub async fn confirm_git_init(path: &Path, gitignore: &[String]) -> ContractResu
     let mut wrote_ignore = false;
     let made = init_and_commit(path, gitignore, &mut wrote_ignore).await;
     if made.is_err() {
-        let _ = std::fs::remove_dir_all(&git_dir);
+        let _ = tokio::fs::remove_dir_all(&git_dir).await;
         if wrote_ignore {
-            let _ = std::fs::remove_file(&ignore_file);
+            let _ = tokio::fs::remove_file(&ignore_file).await;
         }
     }
     made
@@ -650,13 +691,14 @@ async fn init_and_commit(
     }
     ensure_workspace_git_exclude(path).await?;
     if !gitignore.is_empty() {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(path.join(".gitignore"))?;
+            .open(path.join(".gitignore"))
+            .await?;
         *wrote_ignore = true;
-        file.write_all(format!("{}\n", gitignore.join("\n")).as_bytes())?;
+        file.write_all(format!("{}\n", gitignore.join("\n")).as_bytes())
+            .await?;
     }
     init_step(path, "add", &["add", "-A"]).await?;
     let commit = [

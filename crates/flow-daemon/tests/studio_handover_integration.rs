@@ -35,7 +35,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Stands in for the `prometheon-tool` helper: the same call on `/mcp` with the run's ticket.
-const HELPER: &str = r#"#!/usr/bin/env node
+const HELPER: &str = r"#!/usr/bin/env node
 const [command, args = '{}'] = process.argv.slice(2);
 const params = { name: command.replaceAll('-', '_'), arguments: JSON.parse(args) };
 const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
@@ -44,7 +44,7 @@ const headers = { authorization: `Bearer ${process.env.PROMETHEON_RUN_TICKET}`, 
   const res = await fetch(process.env.PROMETHEON_TOOL_URL, { method: 'POST', headers, body });
   console.log(JSON.stringify(await res.json()));
 })();
-"#;
+";
 
 fn write_exe(path: &Path, text: &str) -> TestResult {
     use std::os::unix::fs::PermissionsExt;
@@ -183,10 +183,7 @@ async fn run(
 }
 
 /// The manifest of `handed`'s handover folder in `root`, and that folder.
-fn manifest(
-    root: &Path,
-    handed: &HandoverRecord,
-) -> TestResult<(HandoverAssetManifest, std::path::PathBuf)> {
+fn manifest(root: &Path, handed: &HandoverRecord) -> TestResult<(HandoverAssetManifest, PathBuf)> {
     let dir = root.join(format!(
         ".prometheon/sessions/{}/handover/{}",
         handed.top_session_id, handed.child_session_id

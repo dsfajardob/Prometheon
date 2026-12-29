@@ -150,10 +150,7 @@ fn contract_err(field: &str, err: ContractError) -> Spec002ApiError {
     }
 }
 
-async fn project_root(
-    state: &AppState,
-    id: &ProjectId,
-) -> Result<std::path::PathBuf, Spec002ApiError> {
+async fn project_root(state: &AppState, id: &ProjectId) -> Result<PathBuf, Spec002ApiError> {
     match state.db.get_workspace(id).await? {
         Some(entry) => Ok(entry.root_path),
         None => Err(Spec002ApiError::not_found(format!(
@@ -249,7 +246,7 @@ fn read_text(
 }
 
 fn secret_in(field: &str, filename: &str, mut found: FieldValidationError) -> FieldValidationError {
-    found.field = field.to_owned();
+    field.clone_into(&mut found.field);
     found.message = format!(
         "`{filename}` holds what looks like a secret: {}",
         found.message
@@ -607,21 +604,24 @@ pub async fn open_context(
         .map(|n| n.trim().to_owned())
         .filter(|n| !n.is_empty())
     else {
+        use std::fmt::Write as _;
+
         let mut out = String::from("Context files:\n");
         for f in &files {
-            out.push_str(&format!(
-                "- {}{}\n",
+            let _ = writeln!(
+                out,
+                "- {}{}",
                 f.filename,
                 if f.pinned {
                     " (pinned, already in your prompt)"
                 } else {
                     ""
                 }
-            ));
+            );
         }
         out.push_str("Specifications:\n");
         for s in &specs {
-            out.push_str(&format!("- {} ({})\n", s.title, s.id.0));
+            let _ = writeln!(out, "- {} ({})", s.title, s.id.0);
         }
         return Ok(cut(&out));
     };
@@ -659,15 +659,16 @@ pub async fn open_context(
         .flatten();
     let body = detail
         .and_then(|d| d.versions.into_iter().max_by_key(|v| v.version))
-        .map(|v| {
+        .map_or_default(|v| {
+            use std::fmt::Write as _;
+
             let docs = v.documents.unwrap_or_default();
             let mut text = v.markdown_body;
             for d in docs {
-                text.push_str(&format!("\n\n## {}\n{}", d.path, d.content));
+                let _ = write!(text, "\n\n## {}\n{}", d.path, d.content);
             }
             text
-        })
-        .unwrap_or_default();
+        });
     Ok(cut(&format!("# {}\n{}", spec.title, body)))
 }
 
@@ -899,8 +900,7 @@ fn literal_string(c: &[u8], mut i: usize) -> (Vec<u8>, usize) {
                     b'n' => s.push(b'\n'),
                     b'r' => s.push(b'\r'),
                     b't' => s.push(b'\t'),
-                    b'b' | b'f' => {}
-                    b'\r' | b'\n' => {}
+                    b'b' | b'f' | b'\r' | b'\n' => {}
                     b'0'..=b'7' => {
                         let mut v = u32::from(e - b'0');
                         for _ in 0..2 {

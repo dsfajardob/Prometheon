@@ -44,7 +44,7 @@ pub const UI_DIR_NAME: &str = "ui";
 /// How long one call to the local daemon may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A backup is made inside its request, so it may take longer.
-const BACKUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const BACKUP_TIMEOUT: Duration = Duration::from_mins(30);
 
 /// The binary's folder, links resolved: a launcher reached through a link finds its `ui/`.
 fn install_dir() -> Option<PathBuf> {
@@ -172,7 +172,7 @@ async fn call_daemon(
     match call(addr, method, path, body, limit).await {
         Ok((200..=299, body)) => Ok(body),
         Ok((status, body)) => {
-            let reason = serde_json::from_str::<serde_json::Value>(&body)
+            let reason = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| v["error"].as_str().map(str::to_owned))
                 .unwrap_or(body);

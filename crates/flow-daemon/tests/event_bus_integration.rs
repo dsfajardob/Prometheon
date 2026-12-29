@@ -312,18 +312,16 @@ async fn persisting_asset_store_on_saved_publishes_artifact_created_without_cas_
     assert_eq!(stored.turn_id, Some(turn_id.clone()));
     assert_eq!(stored.card_id, Some(card_id.clone()));
     assert_eq!(stored.invocation_id.as_deref(), Some("inv_art_1"));
-    match &stored.payload {
-        EventPayload::Session(SessionEvent::ArtifactCreated { artifact }) => {
-            assert_eq!(artifact.blake3_hash, handle.hash);
-            assert_eq!(artifact.size_bytes, handle.size_bytes);
-            assert_eq!(artifact.name, "spec.md");
-            assert_eq!(artifact.artifact_type, ArtifactType::Document);
-            assert_eq!(artifact.session_id, session_id);
-            assert_eq!(artifact.turn_id, turn_id);
-            assert_eq!(artifact.card_id, Some(card_id));
-        }
-        other => return Err(format!("expected ArtifactCreated, got {other:?}").into()),
-    }
+    let EventPayload::Session(SessionEvent::ArtifactCreated { artifact }) = &stored.payload else {
+        return Err(format!("expected ArtifactCreated, got {:?}", stored.payload).into());
+    };
+    assert_eq!(artifact.blake3_hash, handle.hash);
+    assert_eq!(artifact.size_bytes, handle.size_bytes);
+    assert_eq!(artifact.name, "spec.md");
+    assert_eq!(artifact.artifact_type, ArtifactType::Document);
+    assert_eq!(artifact.session_id, session_id);
+    assert_eq!(artifact.turn_id, turn_id);
+    assert_eq!(artifact.card_id, Some(card_id));
 
     let replayed = ws_db
         .event_store()
@@ -356,12 +354,11 @@ async fn subscriber_lagging_more_than_10000_events_is_flagged_for_close_code_101
     }
 
     assert!(!store.exceeds_lag_cutoff(0).await?);
-    match sub_within_limit.recv().await {
-        EventRecvOutcome::Event(first) => assert_eq!(first.seq, 1),
-        other => {
-            return Err(format!("10,000 events must not trigger lag cutoff, got {other:?}").into());
-        }
-    }
+    let got = sub_within_limit.recv().await;
+    let EventRecvOutcome::Event(first) = got else {
+        return Err(format!("10,000 events must not trigger lag cutoff, got {got:?}").into());
+    };
+    assert_eq!(first.seq, 1);
 
     // Push one more event (10,001 unread events for `sub_exceeds_limit`).
     store
@@ -374,17 +371,17 @@ async fn subscriber_lagging_more_than_10000_events_is_flagged_for_close_code_101
 
     assert!(store.exceeds_lag_cutoff(0).await?);
     assert!(!store.exceeds_lag_cutoff(1).await?);
-    match sub_exceeds_limit.recv().await {
-        EventRecvOutcome::LaggedCutoff {
-            close_code,
-            skipped,
-        } => {
-            assert_eq!(close_code, WS_CLOSE_CODE_LAGGED);
-            assert_eq!(close_code, 1013);
-            assert!(skipped > MAX_SUBSCRIBER_LAG_EVENTS, "skipped={skipped}");
-        }
-        other => return Err(format!("expected LaggedCutoff(1013), got {other:?}").into()),
-    }
+    let got = sub_exceeds_limit.recv().await;
+    let EventRecvOutcome::LaggedCutoff {
+        close_code,
+        skipped,
+    } = got
+    else {
+        return Err(format!("expected LaggedCutoff(1013), got {got:?}").into());
+    };
+    assert_eq!(close_code, WS_CLOSE_CODE_LAGGED);
+    assert_eq!(close_code, 1013);
+    assert!(skipped > MAX_SUBSCRIBER_LAG_EVENTS, "skipped={skipped}");
     Ok(())
 }
 
@@ -1130,15 +1127,14 @@ mod e2e_session_events {
                 )
                 .await?;
                 let s: Session = serde_json::from_value(body)?;
-                let open: Vec<_> = ws_store
+                let first_open = ws_store
                     .db()
                     .list_gates(Some(&sid))
                     .await?
                     .into_iter()
-                    .filter_map(|(g, is_open)| is_open.then_some(g))
-                    .collect();
+                    .find_map(|(g, is_open)| is_open.then_some(g));
                 if s.cards.len() == 2
-                    && let Some(g) = open.into_iter().next()
+                    && let Some(g) = first_open
                 {
                     found = Some((s, g));
                     break;

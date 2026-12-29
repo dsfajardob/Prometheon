@@ -108,7 +108,7 @@ fn init_git_repo(dir: &Path) -> TestResult {
 fn write_fake_hermes(cli_path: &Path, rec_dir: &Path, ws_dir: &Path) -> TestResult {
     let (rec, ws) = (rec_dir.display(), ws_dir.display());
     let script = format!(
-        r#"#!/usr/bin/env node
+        r"#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
@@ -178,7 +178,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   }} else if (main.includes('MAKE_CARDS')) console.log(JSON.stringify({{ cards: [{{ code: 'C-1', title: 'Hero', brief: 'Draw hero' }}] }}));
   else console.log('approved');
 }})();
-"#
+"
     );
     std::fs::write(cli_path, script)?;
     std::fs::set_permissions(cli_path, std::fs::Permissions::from_mode(0o755))?;
@@ -380,39 +380,36 @@ async fn check_invocation_art(
         "sys prompt leak: {}",
         cli.sys
     );
-    match expected_marker {
-        Some(marker) => {
-            assert_eq!(
-                main_art.len(),
-                1,
-                "expected ArtDirection part for {}: {:?}",
-                inv.node_id,
-                detail.prompt_parts
-            );
-            assert!(
-                main_art[0].content.contains(marker),
-                "part missing {marker}: {}",
-                main_art[0].content
-            );
-            assert!(
-                cli.main.contains("## Project art direction") && cli.main.contains(marker),
-                "CLI main missing {marker}: {}",
-                cli.main
-            );
-        }
-        None => {
-            assert!(
-                main_art.is_empty(),
-                "unexpected ArtDirection part for {}: {main_art:?}",
-                inv.node_id
-            );
-            assert!(
-                !cli.main.contains("## Project art direction"),
-                "CLI main leak for {}: {}",
-                inv.node_id,
-                cli.main
-            );
-        }
+    if let Some(marker) = expected_marker {
+        assert_eq!(
+            main_art.len(),
+            1,
+            "expected ArtDirection part for {}: {:?}",
+            inv.node_id,
+            detail.prompt_parts
+        );
+        assert!(
+            main_art[0].content.contains(marker),
+            "part missing {marker}: {}",
+            main_art[0].content
+        );
+        assert!(
+            cli.main.contains("## Project art direction") && cli.main.contains(marker),
+            "CLI main missing {marker}: {}",
+            cli.main
+        );
+    } else {
+        assert!(
+            main_art.is_empty(),
+            "unexpected ArtDirection part for {}: {main_art:?}",
+            inv.node_id
+        );
+        assert!(
+            !cli.main.contains("## Project art direction"),
+            "CLI main leak for {}: {}",
+            inv.node_id,
+            cli.main
+        );
     }
     Ok(())
 }
@@ -931,7 +928,13 @@ async fn run_art_materializes_readonly_references_isolates_worktree_refuses_link
     let art_dir = paths.run_art_dir(&r_asset).ok_or("art_dir")?;
     assert!(!art_dir.exists());
     let rec = rec_of(&r_asset)?;
-    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let hex = |b: &[u8]| {
+        b.iter().fold(String::new(), |mut s, x| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{x:02x}");
+            s
+        })
+    };
     assert!(rec.art_exists && rec.dir_readonly);
     assert_eq!(
         rec.art_files,

@@ -2,13 +2,6 @@
 //! `GET /api/sessions/{id}/usage` for one session. Both read the stores read-only (a GET never
 //! changes state) and sum in SQL; a count no CLI reported stays "not reported", never 0.
 
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::collections::BTreeMap;
 
 use axum::{
