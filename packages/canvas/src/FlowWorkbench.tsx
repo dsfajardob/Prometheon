@@ -1752,6 +1752,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onOpenSearchHit={openSearchHit}
                 activeProject={activeProject}
                 savedFlows={savedFlows}
+                flowTemplates={flowTemplates}
                 apiClient={resolvedApiClient}
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}

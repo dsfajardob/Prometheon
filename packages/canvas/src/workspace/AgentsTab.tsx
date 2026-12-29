@@ -90,7 +90,7 @@ import { BuilderModalSheet } from '../builder';
 import { FlowConfirmModal } from '../flows/FlowConfirmModal';
 import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
-import { getOfflineBundledAgents } from '../offlineDefinitions';
+import { useOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
 import { projectPictureHost } from '../pictureHost';
 import { createShellPluginRegistry } from '../shellRegistry';
@@ -340,14 +340,15 @@ function AgentsTabInner(props: AgentsTabProps): ReactElement {
     return [...byId.values()];
   }, [agents, sessionImportedAgents]);
 
+  const offlineAgents = useOfflineBundledAgents(harnessClient);
+
   const templateAgents = useMemo<readonly AgentProfile[]>(() => {
-    const offlineAgents = getOfflineBundledAgents(harnessClient);
     if (offlineAgents.length === 0) return effectiveAgents;
     const byId = new Map<AgentId, AgentProfile>();
     for (const def of offlineAgents) byId.set(def.id, def);
     for (const agent of effectiveAgents) byId.set(agent.id, agent);
     return [...byId.values()];
-  }, [effectiveAgents, harnessClient]);
+  }, [effectiveAgents, offlineAgents]);
 
   useEffect(() => {
     if (harnessesProp !== undefined || harnessClient === undefined) return undefined;

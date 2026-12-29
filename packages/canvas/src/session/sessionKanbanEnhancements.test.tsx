@@ -522,7 +522,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       );
     }
     render(<DefaultFlowsHarness />);
-    expect(screen.getByTestId('session-tab-board')).toBeDefined();
+    expect(await screen.findByTestId('session-tab-board')).toBeDefined();
   });
 
   it('syncs structured cards in-place, enforces wave dependency guards, supports HumanReview Approve/Send back, and isolates sessions', async () => {

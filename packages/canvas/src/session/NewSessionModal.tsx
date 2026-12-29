@@ -65,8 +65,11 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import {
-  getOfflineBundledFlows,
-  getOfflineBundledSessionTemplates,
+  getCachedOfflineBundledSessionTemplates,
+  loadOfflineBundledAgents,
+  loadOfflineBundledSessionTemplates,
+  useOfflineBundledAgents,
+  useOfflineBundledFlows,
 } from '../offlineDefinitions';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
@@ -145,13 +148,15 @@ function NewSessionModalBody(
     onCreated,
   } = props;
 
+  const offlineFlows = useOfflineBundledFlows(spec003Client, flows === undefined);
+  const offlineAgents = useOfflineBundledAgents(spec003Client);
   const resolvedFlows = useMemo<readonly FlowTemplateListEntry[]>(
-    () => flows ?? getOfflineBundledFlows(spec003Client),
-    [flows, spec003Client],
+    () => flows ?? offlineFlows,
+    [flows, offlineFlows],
   );
 
   const [rawTemplates, setRawTemplates] = useState<readonly SessionTemplateDocument[]>(
-    () => getOfflineBundledSessionTemplates(spec003Client),
+    () => getCachedOfflineBundledSessionTemplates(spec003Client),
   );
   const [templatesLoadError, setTemplatesLoadError] = useState<string | null>(null);
   // A session template of a plugin the list shows as not on is hidden, as in the gallery.
@@ -206,7 +211,7 @@ function NewSessionModalBody(
   );
   const [turns, setTurns] = useState<readonly EditableTurnDraft[]>(() =>
     firstTemplate !== undefined
-      ? mapTemplateConfigToTurnDrafts(firstTemplate.config, agents, spec003Client)
+      ? mapTemplateConfigToTurnDrafts(firstTemplate.config, agents, offlineAgents)
       : [buildCustomBlankTurnDraft()],
   );
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -251,7 +256,48 @@ function NewSessionModalBody(
   }, [onClose, submitting, impactOpen]);
 
   useEffect(() => {
-    if (spec003Client === undefined || typeof spec003Client.listSessionTemplates !== 'function') {
+    const applyLoadedTemplates = (
+      fetched: readonly SessionTemplateDocument[],
+      fallbackAgents: readonly AgentProfile[],
+    ): void => {
+      setTemplatesLoadError(null);
+      setRawTemplates(fetched);
+      if (!userPickedTemplateRef.current) {
+        const { agents: latestAgents, projects: latestProjects, projectId: latestProjectId } = templateContextRef.current;
+        const activeProject = latestProjects.find((p) => p.id === latestProjectId && p.available !== false);
+        const projectYolo = activeProject?.settings?.yolo_defaults;
+        const first = fetched[0];
+        if (first !== undefined) {
+          setSelectedTemplateId(first.template_id);
+          setSelectedFlowId(first.config.flow_id ?? null);
+          if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(projectYolo, first.config.yolo_default));
+          setTurns(mapTemplateConfigToTurnDrafts(first.config, latestAgents, fallbackAgents));
+        } else {
+          setSelectedTemplateId(CUSTOM_PRESET_ID);
+          setSelectedFlowId(null);
+          if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(projectYolo, false));
+          setTurns([buildCustomBlankTurnDraft()]);
+        }
+      }
+    };
+
+    if (spec003Client === undefined) {
+      let cancelled = false;
+      void Promise.all([
+        loadOfflineBundledSessionTemplates(spec003Client),
+        loadOfflineBundledAgents(spec003Client),
+      ])
+        .then(([offlineDocs, loadedOfflineAgents]) => {
+          if (!cancelled) {
+            applyLoadedTemplates(offlineDocs, loadedOfflineAgents);
+          }
+        })
+        .catch((): void => {
+          // Offline bundle chunk failed to load; leave fallback empty.
+        });
+      return () => { cancelled = true; };
+    }
+    if (typeof spec003Client.listSessionTemplates !== 'function') {
       return undefined;
     }
     let cancelled = false;
@@ -259,25 +305,7 @@ function NewSessionModalBody(
       .listSessionTemplates()
       .then((fetched) => {
         if (cancelled || !Array.isArray(fetched)) return;
-        setTemplatesLoadError(null);
-        setRawTemplates(fetched);
-        if (!userPickedTemplateRef.current) {
-          const { agents: latestAgents, projects: latestProjects, projectId: latestProjectId } = templateContextRef.current;
-          const activeProject = latestProjects.find((p) => p.id === latestProjectId && p.available !== false);
-          const projectYolo = activeProject?.settings?.yolo_defaults;
-          const first = fetched[0];
-          if (first !== undefined) {
-            setSelectedTemplateId(first.template_id);
-            setSelectedFlowId(first.config.flow_id ?? null);
-            if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(projectYolo, first.config.yolo_default));
-            setTurns(mapTemplateConfigToTurnDrafts(first.config, latestAgents, spec003Client));
-          } else {
-            setSelectedTemplateId(CUSTOM_PRESET_ID);
-            setSelectedFlowId(null);
-            if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(projectYolo, false));
-            setTurns([buildCustomBlankTurnDraft()]);
-          }
-        }
+        applyLoadedTemplates(fetched, []);
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -300,7 +328,7 @@ function NewSessionModalBody(
     setSelectedTemplateId(doc.template_id);
     setSelectedFlowId(doc.config.flow_id ?? null);
     if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(chosenProject?.settings?.yolo_defaults, doc.config.yolo_default));
-    setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents, spec003Client));
+    setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents, offlineAgents));
   };
 
   const handleSelectCustom = (): void => {

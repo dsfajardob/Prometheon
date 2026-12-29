@@ -41,7 +41,7 @@ import { SubFlowFrameFlowNodeView } from '@prometheon/nodes';
 import type { SubFlowFrameFlowNode } from '@prometheon/nodes';
 import { resolveApiBaseUrl } from '../origin';
 import { useRunningInvocations } from './LiveActivityLine';
-import { getOfflineBundledAgents } from '../offlineDefinitions';
+import { useOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
   buildConversationLabeler,
@@ -2819,15 +2819,15 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   useEffect(() => {
     void useSessionStore.getState().loadGates();
   }, []);
+  const offlineAgents = useOfflineBundledAgents(sessionClient);
   const resolvedAgents = useMemo<readonly AgentProfile[]>(() => {
     const primary = agentsProp ?? storeAgents;
-    const offline = getOfflineBundledAgents(sessionClient);
-    if (offline.length === 0) {
+    if (offlineAgents.length === 0) {
       return primary;
     }
     const seenIds = new Set<string>(primary.map((agent) => agent.id));
-    return [...primary, ...offline.filter((agent) => !seenIds.has(agent.id))];
-  }, [agentsProp, storeAgents, sessionClient]);
+    return [...primary, ...offlineAgents.filter((agent) => !seenIds.has(agent.id))];
+  }, [agentsProp, storeAgents, offlineAgents]);
 
   const graphSkin = useGraphSkin();
   const topology = useMemo(

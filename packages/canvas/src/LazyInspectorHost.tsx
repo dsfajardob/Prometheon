@@ -46,7 +46,7 @@ import {
 } from '@prometheon/domain';
 import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, PromptPartsClient, VersionsApiClient } from '@prometheon/domain';
 import { validationErrorText } from './flows/validationWords';
-import { getOfflineBundledAgents } from './offlineDefinitions';
+import { useOfflineBundledAgents } from './offlineDefinitions';
 import { findProjectById } from './projectLookup';
 import {
   NodeReplacementPanel,
@@ -323,9 +323,9 @@ export function LazyInspectorHost(
   );
 
   const sessionClient = useSessionStore((state) => state.client);
-  const fallbackRosterAgents = useMemo<readonly AgentProfile[]>(
-    () => getOfflineBundledAgents(sessionClient),
-    [sessionClient],
+  const fallbackRosterAgents = useOfflineBundledAgents(
+    sessionClient,
+    rosterAgents === undefined && storeAgents.length === 0,
   );
 
   const resolvedGraph = graph ?? currentStoreGraph;

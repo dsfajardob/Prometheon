@@ -23,9 +23,7 @@ import {
   isYoloOn,
   useAppSettingsStore,
 } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
 import { getLocale, translate } from '@prometheon/ui';
-import { getOfflineBundledAgents } from '../../offlineDefinitions';
 
 /** What the start checks said: the daemon's answer, or why it refused these choices (a 422). */
 export type CheckOutcome =
@@ -168,10 +166,10 @@ export function enrichTemplateDocument(
 export function mapTemplateConfigToTurnDrafts(
   config: SessionTemplateConfigFile,
   agents: readonly AgentProfile[],
-  spec003Client: Spec003ApiClient | undefined,
+  fallbackAgents: readonly AgentProfile[] = [],
 ): readonly EditableTurnDraft[] {
   const agentById = new Map<string, AgentProfile>();
-  for (const agent of getOfflineBundledAgents(spec003Client)) {
+  for (const agent of fallbackAgents) {
     agentById.set(agent.id, agent);
   }
   for (const agent of agents) {

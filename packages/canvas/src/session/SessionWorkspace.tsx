@@ -87,7 +87,7 @@ import type {
   Spec003ApiClient,
 } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
-import { getOfflineBundledFlows } from '../offlineDefinitions';
+import { useOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
 import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -360,12 +360,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     const project = effectiveProjects.find((p) => p.id === session.project_id);
     return (project?.linked_folders ?? []).filter((f) => f.access === 'ReadWrite' && f.link_status !== 'NotFound' && f.link_status !== 'NotWritable');
   }, [effectiveProjects, session.project_id]);
+  const offlineFlows = useOfflineBundledFlows(sessionClient, flows === undefined);
   const resolvedFlows = useMemo<readonly FlowGraph[]>(() => {
     if (flows !== undefined) {
       return flows;
     }
-    return [activeStoreFlow, ...getOfflineBundledFlows(sessionClient)];
-  }, [flows, activeStoreFlow, sessionClient]);
+    return [activeStoreFlow, ...offlineFlows];
+  }, [flows, activeStoreFlow, offlineFlows]);
 
   const viewContext = useMemo<SessionViewContext>(
     () => ({ session, agents, flows: resolvedFlows }),

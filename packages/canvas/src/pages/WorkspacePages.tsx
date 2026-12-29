@@ -10,6 +10,7 @@ import type {
   CreateAgentProfileRequest,
   CreateProjectRequest,
   CreateProjectSpecRequest,
+  FlowGraph,
   FlowId,
   FlowSummary,
   FlowTemplateId,
@@ -52,7 +53,7 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import { getOfflineBundledAgents } from '../offlineDefinitions';
+import { loadOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
 import { formatBreakReasonText, formatSessionStand, getSessionStatusTone } from '../session/sessionFormatters';
 import type {
@@ -120,6 +121,7 @@ export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
   readonly activeProject: Project | null | undefined;
   readonly savedFlows: readonly FlowSummary[];
+  readonly flowTemplates?: readonly FlowGraph[] | undefined;
   readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
@@ -183,6 +185,7 @@ function HomePage(props: {
   readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly savedFlows: readonly FlowSummary[];
+  readonly flowTemplates?: readonly FlowGraph[] | undefined;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
   readonly onOpenWatch: () => void;
@@ -520,6 +523,7 @@ function HomePage(props: {
         onCreateDirectory={onCreateDirectory}
         identityClient={identityClient}
         definitionUpdatesClient={harnessClient}
+        templates={props.flowTemplates}
         flows={props.savedFlows}
         onOpenFlow={props.onSelectFlow}
         onOpenFlows={props.onOpenFlowsWith}
@@ -1050,7 +1054,7 @@ function AgentsPage(props: {
       return;
     }
 
-    const starterList = getOfflineBundledAgents(harnessClient);
+    const starterList = await loadOfflineBundledAgents(harnessClient);
     useAgentRosterStore.setState({
       agents: [...starterList],
       errorMessage: null,
@@ -1195,6 +1199,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           estimateClient={estimateClient}
           harnessClient={harnessClient}
           savedFlows={props.savedFlows}
+          flowTemplates={props.flowTemplates}
           onSelectFlow={props.onSelectFlow}
           onOpenFlowsWith={props.onOpenFlowsWith}
           onOpenWatch={onOpenWatch}

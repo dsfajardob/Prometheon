@@ -12,7 +12,7 @@ import type {
 import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
 import { Badge, Button, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
-import { getOfflineBundledFlowTemplates } from '../offlineDefinitions';
+import { useOfflineBundledFlowTemplates } from '../offlineDefinitions';
 
 export interface FlowsDirectoryShelfProps {
   readonly savedFlows: readonly FlowSummary[];
@@ -106,9 +106,13 @@ export function FlowsDirectoryShelf(
   const sessionClient = useSessionStore((state) => state.client);
   const rosterAgents = rosterAgentsProp ?? storeAgents;
 
+  const offlineTemplates = useOfflineBundledFlowTemplates(
+    sessionClient,
+    templates === undefined,
+  );
   const resolvedTemplates = useMemo<readonly FlowGraph[]>(
-    () => templates ?? getOfflineBundledFlowTemplates(sessionClient),
-    [sessionClient, templates],
+    () => templates ?? offlineTemplates,
+    [offlineTemplates, templates],
   );
 
   const createdItems = useMemo<readonly CreatedFlowCardItem[]>(() => {

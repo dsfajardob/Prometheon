@@ -5,7 +5,6 @@ import {
   computeContinueSessions,
   computeLast30DaysOverview,
   computeRunningNowStrips,
-  listBuiltInFlowGraphTemplates,
   sortFlowTemplates,
   useAgentRosterStore,
   useSessionStore,
@@ -14,6 +13,7 @@ import type { GitDeliveryApiClient, HarnessConfigApiClient, Last30DaysOverview }
 import { groupByMonth } from '@prometheon/ui';
 import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import type { DefinitionUpdatesView } from '../flows/useDefinitionUpdates';
+import { useOfflineBundledFlowTemplates } from '../offlineDefinitions';
 import { useRecentUsageTotals } from '../session/RecentMoneyTile';
 import { sortProjectsByRecency } from '../workspace/shared';
 import { useIdentityOverviews } from './CommitIdentityChip';
@@ -71,9 +71,14 @@ export function useHomeOverview(sources: HomeOverviewSources): HomeOverview {
 
   const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
 
+  const offlineTemplates = useOfflineBundledFlowTemplates(
+    definitionUpdatesClient,
+    templates === undefined,
+  );
+
   const starterTemplates = useMemo<readonly FlowGraph[]>(
-    () => sortFlowTemplates(templates ?? listBuiltInFlowGraphTemplates()),
-    [templates],
+    () => sortFlowTemplates(templates ?? offlineTemplates),
+    [offlineTemplates, templates],
   );
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.

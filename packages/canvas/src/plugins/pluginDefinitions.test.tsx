@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AgentProfile, AgentUiMetadata, FlowGraph, PluginListEntry, PluginState, SessionTemplateDocument } from '@prometheon/contracts';
-import { createHarnessConfigApiClient, createSpec003ApiClient, useFlowGraphStore, usePluginsStore } from '@prometheon/domain';
+import { createHarnessConfigApiClient, createSpec003ApiClient, defaultDefinitionRegistry, useFlowGraphStore, usePluginsStore } from '@prometheon/domain';
 import { FlowGraphPaletteSidebar } from '../flows/FlowGraphPaletteSidebar';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { parseFlowPaletteDropPayload } from '../flows/paletteHelpers';
-import { getOfflineBundledAgents, getOfflineBundledFlowTemplates, getOfflineBundledSessionTemplates } from '../offlineDefinitions';
 import { NewSessionModal } from '../session/NewSessionModal';
 
 const REVIEW = { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: false, script_files: [] };
@@ -21,7 +20,7 @@ function bundled<T>(items: readonly T[]): T {
   if (first === undefined) throw new Error('the definitions bundle is empty');
   return first;
 }
-const baseAgent = bundled(getOfflineBundledAgents(undefined));
+const baseAgent = bundled(defaultDefinitionRegistry.listAgents());
 const baseUi: AgentUiMetadata = baseAgent.ui_meta ?? { category: 'None', archived: false, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [] };
 const fromPlugin = (id: string, pluginId: string): AgentProfile => ({ ...baseAgent, id, name: `Agent ${id}`, ui_meta: { ...baseUi, category: 'None', source_plugin_id: pluginId } });
 
@@ -54,7 +53,7 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
   });
 
   it('marks a template the client reads with source_plugin_id "From <plugin>", offering Duplicate but not Delete', async () => {
-    const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
+    const base: FlowGraph = bundled(defaultDefinitionRegistry.listFlowTemplates());
     vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response(JSON.stringify([{ ...base, id: 'flw_kit', source_plugin_id: 'plg_kit' }]))));
     const templates = await createHarnessConfigApiClient('http://127.0.0.1:4999').listFlowGraphTemplates();
     expect(templates[0]?.source_plugin_id).toBe('plg_kit');
@@ -66,7 +65,7 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
   });
 
   it('a user file with the id a plugin contributes shows no mark and keeps Delete', () => {
-    const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
+    const base: FlowGraph = bundled(defaultDefinitionRegistry.listFlowTemplates());
     render(<FlowTemplateGallery templates={[{ ...base, id: 'flw_kit' }]} onUseTemplate={vi.fn()} onDuplicateTemplate={vi.fn()} onDeleteTemplate={vi.fn()} />);
     expect(screen.queryByTestId('flow-template-source-flw_kit')).toBeNull();
     fireEvent.click(screen.getByTestId('flow-template-menu-flw_kit'));
@@ -75,7 +74,7 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
 
   it('marks a contributed session template in New session by source_plugin_id, the name falling back to the plugin id; a turned-off plugin\'s is hidden', async () => {
     usePluginsStore.setState({ installed: [plugin('plg_kit', 'Kit Plugin', 'on'), plugin('plg_off', 'Off Plugin', 'off')] });
-    const base: SessionTemplateDocument = bundled(getOfflineBundledSessionTemplates(undefined));
+    const base: SessionTemplateDocument = bundled(defaultDefinitionRegistry.listSessionTemplates());
     const doc = (id: string, pluginId: string): SessionTemplateDocument =>
       ({ ...base, template_id: id, file_path: `x/${id}.json`, source_plugin_id: pluginId, config: { ...base.config, template_id: id, name: id, sort_index: 0 } });
     const docs = [doc('tpl_kit', 'plg_kit'), doc('tpl_other', 'plg_unlisted'), doc('tpl_off', 'plg_off')];
@@ -89,7 +88,7 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
   });
 
   it('marks a contributed flow template picked in New session, and a user flow shows no mark', () => {
-    const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
+    const base: FlowGraph = bundled(defaultDefinitionRegistry.listFlowTemplates());
     vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response('[]')));
     const flows = [{ ...base, id: 'flw_kit', name: 'Kit flow', source_plugin_id: 'plg_kit' }, { ...base, id: 'flw_mine', name: 'My flow' }];
     render(<NewSessionModal isOpen projects={[]} agents={[]} flows={flows} spec003Client={createSpec003ApiClient('http://127.0.0.1:4999')} onClose={vi.fn()} onCreated={vi.fn()} />);
@@ -104,7 +103,7 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
     render(<FlowGraphPaletteSidebar rosterAgents={[fromPlugin('agt_kit', 'plg_kit')]} onAddNodeKind={vi.fn()} onAddAgent={vi.fn()} />);
     expect(screen.queryByTestId('palette-plugin-group-plg_kit')).toBeNull();
     cleanup();
-    const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
+    const base: FlowGraph = bundled(defaultDefinitionRegistry.listFlowTemplates());
     render(<FlowTemplateGallery templates={[{ ...base, id: 'flw_kit', source_plugin_id: 'plg_kit' }]} onUseTemplate={vi.fn()} />);
     expect(screen.queryByTestId('flow-template-source-flw_kit')).toBeNull();
     expect(screen.queryByTestId(/flw_kit$/u)).toBeNull();
