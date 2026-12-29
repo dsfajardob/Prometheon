@@ -601,6 +601,14 @@ async fn write_settings(
         .set_settings(settings.concurrency_or_default());
     update_live_process_watch_settings(&state.data_dir, settings.process_watch_or_default());
     state.platform().apply_settings(&settings);
+    crate::themes_routes::sync_active_theme_icon_for_choice(
+        state,
+        settings
+            .appearance
+            .as_ref()
+            .and_then(|a| a.theme_pack.clone()),
+    )
+    .await;
     Ok(Json(settings))
 }
 

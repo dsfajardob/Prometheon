@@ -69,6 +69,68 @@ const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 const SERVED_ASSET_EXTENSIONS: [&str; 8] =
     ["png", "jpeg", "webp", "avif", "svg", "woff2", "ogg", "wav"];
 
+/// The application icon derived from the currently effective theme pack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ActiveThemeIcon {
+    /// Built-in default Prometheon application icon.
+    #[default]
+    Default,
+    /// Custom application icon PNG belonging to an installed, usable theme pack.
+    Custom {
+        theme_id: ThemePackId,
+        png_path: PathBuf,
+    },
+}
+
+/// Shared live theme-icon watcher and deduplication state held by [`AppState`].
+pub struct ThemeIconWatch {
+    tx: tokio::sync::watch::Sender<ActiveThemeIcon>,
+    last_applied: Mutex<Option<(ActiveThemeIcon, Option<Blake3Hash>)>>,
+}
+
+impl Default for ThemeIconWatch {
+    fn default() -> Self {
+        let (tx, _rx) = tokio::sync::watch::channel(ActiveThemeIcon::Default);
+        Self {
+            tx,
+            last_applied: Mutex::new(None),
+        }
+    }
+}
+
+impl ThemeIconWatch {
+    /// Subscribes to live updates of the effective theme's application icon.
+    #[must_use]
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<ActiveThemeIcon> {
+        self.tx.subscribe()
+    }
+
+    /// Returns the most recently synchronized [`ActiveThemeIcon`].
+    #[must_use]
+    pub fn current(&self) -> ActiveThemeIcon {
+        self.tx.borrow().clone()
+    }
+
+    /// Updates the watch channel and returns `Some(icon)` iff the resolved icon or its PNG bytes
+    /// hash changed since the previous sync.
+    pub(crate) fn record_if_changed(
+        &self,
+        icon: ActiveThemeIcon,
+        content_hash: Option<Blake3Hash>,
+    ) -> Option<ActiveThemeIcon> {
+        let next = (icon.clone(), content_hash);
+        {
+            let mut guard = crate::lock::lock_mutex(&self.last_applied);
+            if guard.as_ref() == Some(&next) {
+                return None;
+            }
+            *guard = Some(next);
+        }
+        let _ = self.tx.send_replace(icon.clone());
+        Some(icon)
+    }
+}
+
 /// The theme pack routes of `docs/plan/LINE-C-THEMES.md` §6.5, including raw CSS consent and
 /// serving (`RAW-01`).
 pub fn themes_router() -> Router<AppState> {
@@ -205,6 +267,121 @@ pub(crate) fn resolve_effective_theme_pack(
     )
 }
 
+/// Resolves the active OS/desktop application icon for the effective theme pack, strictly
+/// read-only. Returns [`ActiveThemeIcon::Custom`] only when the effective pack is non-`base`,
+/// installed and usable, declares `app_icon` pointing to a verified PNG asset, and that file
+/// exists as a regular file canonicalized inside `{data_dir}/themes/<id>/`. Never falls back to
+/// wide `preview` screenshots.
+#[must_use]
+pub fn resolve_active_theme_icon(
+    data_dir: &Path,
+    chosen_pack: Option<&ThemePackId>,
+) -> ActiveThemeIcon {
+    resolve_active_theme_icon_with_hash(data_dir, chosen_pack).0
+}
+
+fn resolve_active_theme_icon_with_hash(
+    data_dir: &Path,
+    chosen_pack: Option<&ThemePackId>,
+) -> (ActiveThemeIcon, Option<Blake3Hash>) {
+    let (effective_id, _) = resolve_effective_theme_pack(data_dir, chosen_pack);
+    if effective_id.as_str() == BUILTIN_THEME_ID {
+        return (ActiveThemeIcon::Default, None);
+    }
+    let store = PackStore::new(data_dir, THEME_PACKS_DIR);
+    if !store.contains(effective_id.as_str()) {
+        return (ActiveThemeIcon::Default, None);
+    }
+    let Ok(core) = CoreThemes::load_inner(None) else {
+        return (ActiveThemeIcon::Default, None);
+    };
+    let loaded = load_installed_pack(data_dir, &store, &core, effective_id.as_str(), false, false);
+    if loaded.view.unusable.is_some() {
+        return (ActiveThemeIcon::Default, None);
+    }
+    let Some(app_icon_id) = loaded.view.manifest.app_icon.as_deref() else {
+        return (ActiveThemeIcon::Default, None);
+    };
+    let Some((asset_file, _, media_type)) = loaded
+        .checked_assets
+        .iter()
+        .find(|(_, asset_id, _)| asset_id == app_icon_id)
+    else {
+        return (ActiveThemeIcon::Default, None);
+    };
+    if *media_type != "image/png" {
+        tracing::warn!(
+            theme_id = %effective_id,
+            media_type,
+            "ignoring non-PNG theme app_icon asset for OS/desktop icon sync"
+        );
+        return (ActiveThemeIcon::Default, None);
+    }
+
+    let pack_dir = data_dir.join(THEME_PACKS_DIR).join(effective_id.as_str());
+    let Ok(canonical_pack_dir) = std::fs::canonicalize(&pack_dir) else {
+        return (ActiveThemeIcon::Default, None);
+    };
+    let candidate = canonical_pack_dir.join(asset_file);
+    let Ok(symlink_meta) = std::fs::symlink_metadata(&candidate) else {
+        return (ActiveThemeIcon::Default, None);
+    };
+    if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
+        return (ActiveThemeIcon::Default, None);
+    }
+    let Ok(canonical_asset) = std::fs::canonicalize(&candidate) else {
+        return (ActiveThemeIcon::Default, None);
+    };
+    if !canonical_asset.starts_with(&canonical_pack_dir) {
+        return (ActiveThemeIcon::Default, None);
+    }
+    let content_hash = loaded
+        .disk_files
+        .iter()
+        .find(|(path, _)| path == asset_file)
+        .map(|(_, bytes)| Blake3Hash::new(blake3::hash(bytes).to_hex().to_string()));
+    (
+        ActiveThemeIcon::Custom {
+            theme_id: effective_id,
+            png_path: canonical_asset,
+        },
+        content_hash,
+    )
+}
+
+/// Resolves the active theme icon from persisted user settings and dispatches OS/watcher updates
+/// whenever the effective icon or its PNG bytes changed.
+pub(crate) async fn sync_active_theme_icon(state: &AppState) {
+    let chosen_pack = read_user_settings(&state.data_dir)
+        .await
+        .ok()
+        .and_then(|s| s.appearance)
+        .and_then(|a| a.theme_pack);
+    sync_active_theme_icon_for_choice(state, chosen_pack).await;
+}
+
+/// Same as [`sync_active_theme_icon`] using an already-validated `appearance.theme_pack` choice.
+pub(crate) async fn sync_active_theme_icon_for_choice(
+    state: &AppState,
+    chosen_pack: Option<ThemePackId>,
+) {
+    let data_dir = state.data_dir.clone();
+    let resolved = tokio::task::spawn_blocking(move || {
+        resolve_active_theme_icon_with_hash(&data_dir, chosen_pack.as_ref())
+    })
+    .await;
+    let Ok((icon, content_hash)) = resolved else {
+        return;
+    };
+    if let Some(changed) = state.theme_icon.record_if_changed(icon, content_hash) {
+        let png_path = match changed {
+            ActiveThemeIcon::Default => None,
+            ActiveThemeIcon::Custom { png_path, .. } => Some(png_path),
+        };
+        state.platform().sync_app_icon(png_path);
+    }
+}
+
 // ----- in-memory compiled theme cache (derived on read, never stored on disk) -----
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -286,6 +463,7 @@ fn stand_in_manifest(id: &str, refusal: &ThemePackRefusal) -> ThemePackManifest 
         touches: Vec::new(),
         assets: Vec::new(),
         preview: None,
+        app_icon: None,
     }
 }
 
@@ -449,6 +627,7 @@ fn load_installed_pack(
                 record: record.unwrap_or_else(default_record),
                 compiled_hash: None,
                 preview_path: None,
+                app_icon_path: None,
                 raw_css: None,
                 unusable: Some(Box::new(refusal.clone())),
             };
@@ -476,6 +655,7 @@ fn load_installed_pack(
             record: default_record(),
             compiled_hash: None,
             preview_path: None,
+            app_icon_path: None,
             raw_css,
             unusable: Some(Box::new(refusal.clone())),
         };
@@ -538,6 +718,7 @@ fn load_installed_pack(
                     .find(|a| !a.generated && a.id == pid)
                     .map(|a| a.path.clone())
             });
+            let app_icon_path = compiled.pack.app_icon_path.clone();
             let view = InstalledThemePack {
                 manifest: checked.manifest,
                 compatibility: checked.compatibility,
@@ -545,6 +726,7 @@ fn load_installed_pack(
                 record,
                 compiled_hash: Some(compiled.pack.compiled_hash.clone()),
                 preview_path,
+                app_icon_path,
                 raw_css,
                 unusable: None,
             };
@@ -565,6 +747,7 @@ fn load_installed_pack(
                 record,
                 compiled_hash: None,
                 preview_path: None,
+                app_icon_path: None,
                 raw_css,
                 unusable: Some(Box::new(refusal.clone())),
             };
@@ -800,7 +983,7 @@ async fn install(
         .unwrap_or(false);
     let data_dir = state.data_dir.clone();
     let store = store(&state);
-    blocking(move || {
+    let result = blocking(move || {
         if request.confirmed_raw_css_notice_hash.is_some() && !raw_css_enabled {
             return Err(refused(ThemePackRefusal::RawCssOff));
         }
@@ -904,7 +1087,9 @@ async fn install(
             load_installed_pack(&data_dir, &store, &core, id, raw_css_enabled, true).view;
         Ok((status, Json(installed)))
     })
-    .await
+    .await?;
+    sync_active_theme_icon(&state).await;
+    Ok(result)
 }
 
 async fn read_one(
@@ -1174,7 +1359,7 @@ async fn remove(
 ) -> Answer<StatusCode> {
     let data_dir = state.data_dir.clone();
     let store = store(&state);
-    blocking(move || {
+    let status = blocking(move || {
         let core = CoreThemes::load()?;
         let _writes = store.writing();
         require_installed_id(&store, &core.contract, &id)?;
@@ -1190,7 +1375,9 @@ async fn remove(
         cache_evict(&data_dir, &id);
         Ok(StatusCode::NO_CONTENT)
     })
-    .await
+    .await?;
+    sync_active_theme_icon(&state).await;
+    Ok(status)
 }
 
 #[cfg(test)]

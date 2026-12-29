@@ -639,6 +639,8 @@ pub struct AppState {
     pub install: Arc<crate::diagnostics::InstallState>,
     /// The plugin host API's memory: live tickets and open run batches (D-093).
     pub plugin_host: Arc<crate::plugin_host_api::PluginHost>,
+    /// Live effective theme application icon watcher and OS-sync deduplication state.
+    pub theme_icon: Arc<crate::themes_routes::ThemeIconWatch>,
 }
 
 /// Builds the chat responder from the state it works on, at each use.

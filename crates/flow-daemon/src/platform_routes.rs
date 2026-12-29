@@ -4,7 +4,7 @@
 //! `keep_awake_while_running` key of the app settings file; nothing else is stored.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -35,6 +35,14 @@ pub struct PlatformHub {
     /// you" again and its own notifier shows what is new.
     attention: Arc<AttentionWatch>,
     inner: Mutex<HubState>,
+    icon_sync: Mutex<IconSyncQueue>,
+    icon_sync_idle: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct IconSyncQueue {
+    running: bool,
+    pending: VecDeque<Option<PathBuf>>,
 }
 
 #[derive(Default)]
@@ -75,6 +83,8 @@ impl PlatformHub {
             services,
             attention,
             inner: Mutex::default(),
+            icon_sync: Mutex::default(),
+            icon_sync_idle: tokio::sync::Notify::new(),
         }
     }
 
@@ -155,6 +165,58 @@ impl PlatformHub {
     pub fn tell(self: &Arc<Self>, kind: NotificationKind, text: String) {
         let hub = Arc::clone(self);
         drop(tokio::task::spawn_blocking(move || hub.notify(kind, &text)));
+    }
+
+    /// Synchronizes the OS application icon on a serialized blocking worker so rapid theme
+    /// changes always apply in exact FIFO order without blocking HTTP handlers.
+    pub fn sync_app_icon(self: &Arc<Self>, icon: Option<PathBuf>) {
+        {
+            let mut queue = crate::lock::lock_mutex(&self.icon_sync);
+            queue.pending.push_back(icon);
+            if queue.running {
+                return;
+            }
+            queue.running = true;
+        }
+        let hub = Arc::clone(self);
+        drop(tokio::task::spawn_blocking(move || {
+            loop {
+                let next = {
+                    let mut queue = crate::lock::lock_mutex(&hub.icon_sync);
+                    if let Some(icon) = queue.pending.pop_front() {
+                        icon
+                    } else {
+                        queue.running = false;
+                        drop(queue);
+                        hub.icon_sync_idle.notify_waiters();
+                        return;
+                    }
+                };
+                if let Err(err) = hub.services.set_app_icon(next.as_deref()) {
+                    tracing::warn!(
+                        error = %err,
+                        icon = ?next,
+                        "failed to synchronize OS application icon"
+                    );
+                }
+            }
+        }));
+    }
+
+    /// Waits until all queued OS application icon updates have finished executing.
+    pub async fn wait_app_icon_sync_idle(&self) {
+        loop {
+            let notified = self.icon_sync_idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let queue = crate::lock::lock_mutex(&self.icon_sync);
+                if !queue.running && queue.pending.is_empty() {
+                    return;
+                }
+            }
+            notified.await;
+        }
     }
 
     /// Tells the user about `kind`, as their notification preferences allow: in an open tab

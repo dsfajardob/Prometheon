@@ -17,15 +17,20 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    sync::Arc,
+    time::{Duration, SystemTime},
 };
 
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
-use flow_daemon::{DaemonConfig, RunningDaemon};
+use flow_daemon::{
+    ActiveThemeIcon, DaemonConfig, RunningDaemon, resolve_active_theme_icon,
+    start_daemon_with_detector_and_platform,
+};
 use flow_engine::media_review::encode_base64;
+use flow_harnesses::{FakePlatformServices, HostCliProviderDetector};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -859,5 +864,298 @@ async fn compiled_vector_art_and_graph_background_svgs_are_served_with_safe_head
     }
 
     d.shutdown().await;
+    Ok(())
+}
+
+async fn boot_with_fake_platform(
+    data: &Path,
+    fake: &FakePlatformServices,
+) -> TestResult<RunningDaemon> {
+    let config = DaemonConfig {
+        data_dir: data.to_path_buf(),
+        port: 0,
+        plugin_clone_dir: data.join("clones"),
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(HostCliProviderDetector::with_options(
+        Some(Vec::new()),
+        Duration::from_secs(1),
+    ));
+    Ok(start_daemon_with_detector_and_platform(
+        support::accepted(config),
+        detector,
+        Arc::new(fake.clone()),
+    )
+    .await?)
+}
+
+fn minimal_png_sized(width: u32, height: u32) -> Vec<u8> {
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+    out.extend_from_slice(&png_chunk(b"IDAT", &[]));
+    out.extend_from_slice(&png_chunk(b"IEND", &[]));
+    out
+}
+
+fn write_icon_pack(
+    dir: &Path,
+    id: &str,
+    version: &str,
+    with_app_icon: bool,
+    png_bytes: &[u8],
+) -> TestResult {
+    fs::create_dir_all(dir.join("assets"))?;
+    let mut manifest = json!({
+        "schema_version": 1,
+        "id": id,
+        "name": format!("Theme {id}"),
+        "version": version,
+        "author": "Prometheon tests",
+        "core": { "min": "0.1.0" },
+        "contract": 1,
+        "modes": ["dark"],
+        "theme": "theme.json",
+        "touches": ["tokens", "images"],
+        "assets": [
+            { "id": "preview_shot", "kind": "image", "file": "assets/preview.png" }
+        ],
+        "preview": "preview_shot"
+    });
+    fs::write(dir.join("assets/preview.png"), minimal_png_sized(8, 4))?;
+    if with_app_icon {
+        manifest["assets"]
+            .as_array_mut()
+            .ok_or("assets array")?
+            .push(json!({ "id": "dock_icon", "kind": "image", "file": "assets/app-icon.png" }));
+        manifest["app_icon"] = json!("dock_icon");
+        fs::write(dir.join("assets/app-icon.png"), png_bytes)?;
+    }
+    fs::write(
+        dir.join("prometheon-theme.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    fs::write(
+        dir.join("theme.json"),
+        serde_json::to_vec_pretty(&json!({
+            "tokens": { "shared": { "radius": { "md": 6 } } }
+        }))?,
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn theme_app_icon_sync_tracks_active_pack_lifecycle() -> TestResult {
+    let data = TempDir::new()?;
+    let scratch = TempDir::new()?;
+    let fake = FakePlatformServices::new();
+
+    let alpha_dir = scratch.path().join("alpha");
+    let beta_dir = scratch.path().join("beta");
+    let preview_only_dir = scratch.path().join("preview_only");
+    write_icon_pack(
+        &alpha_dir,
+        "alpha",
+        "1.0.0",
+        true,
+        &minimal_png_sized(16, 16),
+    )?;
+    write_icon_pack(&beta_dir, "beta", "1.0.0", true, &minimal_png_sized(24, 24))?;
+    write_icon_pack(
+        &preview_only_dir,
+        "preview_only",
+        "1.0.0",
+        false,
+        &minimal_png_sized(16, 16),
+    )?;
+
+    let d = boot_with_fake_platform(data.path(), &fake).await?;
+    d.state().platform().wait_app_icon_sync_idle().await;
+    let mut rx = d.watch_theme_icon();
+    assert_eq!(*rx.borrow_and_update(), ActiveThemeIcon::Default);
+    // Startup syncs Default once.
+    assert_eq!(fake.app_icons(), vec![None]);
+
+    // Install alpha (inactive while base is active): must NOT overwrite the OS icon.
+    let (st, installed_alpha, preview_alpha) =
+        preview_and_install(&d, &folder(&alpha_dir), false, false).await?;
+    assert_eq!(st, StatusCode::CREATED, "{installed_alpha}");
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert!(
+        installed_alpha["app_icon_path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/api/themes/alpha/assets/") && p.ends_with(".png")),
+        "{installed_alpha}"
+    );
+    assert!(
+        preview_alpha["compiled"]["app_icon_path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("data:image/png;base64,")),
+        "{preview_alpha}"
+    );
+    assert_eq!(fake.app_icons(), vec![None]);
+
+    // Switching to alpha applies alpha's canonical PNG path and notifies the watch channel.
+    let (st, _) = send(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "appearance": { "theme_pack": "alpha" } }).to_string(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    d.state().platform().wait_app_icon_sync_idle().await;
+    let expected_alpha_png =
+        fs::canonicalize(data.path().join("themes/alpha/assets/app-icon.png"))?;
+    assert_eq!(
+        resolve_active_theme_icon(data.path(), Some(&"alpha".into())),
+        ActiveThemeIcon::Custom {
+            theme_id: "alpha".into(),
+            png_path: expected_alpha_png.clone(),
+        }
+    );
+    assert_eq!(
+        *rx.borrow_and_update(),
+        ActiveThemeIcon::Custom {
+            theme_id: "alpha".into(),
+            png_path: expected_alpha_png.clone(),
+        }
+    );
+    assert_eq!(
+        fake.app_icons(),
+        vec![None, Some(expected_alpha_png.clone())]
+    );
+
+    // Unrelated settings patch does NOT trigger a redundant set_app_icon call.
+    let (st, _) = send(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "keep_awake_while_running": true }).to_string(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert_eq!(fake.app_icons().len(), 2);
+
+    // Installing an INACTIVE pack with app_icon (beta) does NOT overwrite alpha's icon.
+    let (st, installed_beta, _) = preview_and_install(&d, &folder(&beta_dir), false, false).await?;
+    assert_eq!(st, StatusCode::CREATED, "{installed_beta}");
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert_eq!(fake.app_icons().len(), 2);
+
+    // Replacing the ACTIVE pack (alpha) with new PNG bytes at the same path re-syncs and wakes watch!
+    let alpha_v2 = scratch.path().join("alpha_v2");
+    write_icon_pack(
+        &alpha_v2,
+        "alpha",
+        "1.1.0",
+        true,
+        &minimal_png_sized(32, 32),
+    )?;
+    let (st, replaced_alpha, _) = preview_and_install(&d, &folder(&alpha_v2), true, false).await?;
+    assert_eq!(st, StatusCode::CREATED, "{replaced_alpha}");
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert!(rx.has_changed()?);
+    let _ = rx.borrow_and_update();
+    assert_eq!(
+        fake.app_icons(),
+        vec![
+            None,
+            Some(expected_alpha_png.clone()),
+            Some(expected_alpha_png.clone()),
+        ]
+    );
+
+    // Switching to a pack with ONLY `preview` (no `app_icon`) restores Default (never stretches preview).
+    let (st, installed_preview_only, _) =
+        preview_and_install(&d, &folder(&preview_only_dir), false, false).await?;
+    assert_eq!(st, StatusCode::CREATED, "{installed_preview_only}");
+    assert!(installed_preview_only.get("app_icon_path").is_none());
+    let (st, _) = send(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "appearance": { "theme_pack": "preview_only" } }).to_string(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert_eq!(*rx.borrow_and_update(), ActiveThemeIcon::Default);
+    assert_eq!(fake.app_icons().last(), Some(&None));
+
+    // Switch back to beta, then switch to `base` -> restores Default.
+    let (st, _) = send(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "appearance": { "theme_pack": "beta" } }).to_string(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    d.state().platform().wait_app_icon_sync_idle().await;
+    let expected_beta_png = fs::canonicalize(data.path().join("themes/beta/assets/app-icon.png"))?;
+    assert_eq!(
+        fake.app_icons().last(),
+        Some(&Some(expected_beta_png.clone()))
+    );
+
+    let (st, _) = send(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "appearance": { "theme_pack": "base" } }).to_string(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert_eq!(*rx.borrow_and_update(), ActiveThemeIcon::Default);
+    assert_eq!(fake.app_icons().last(), Some(&None));
+
+    // Switch to beta again, then DELETE beta while active -> reverts cleanly to Default.
+    let (st, _) = send(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "appearance": { "theme_pack": "beta" } }).to_string(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert_eq!(fake.app_icons().last(), Some(&Some(expected_beta_png)));
+
+    let (st, _) = send(&d, Method::DELETE, "/api/themes/beta", String::new()).await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    d.state().platform().wait_app_icon_sync_idle().await;
+    assert_eq!(*rx.borrow_and_update(), ActiveThemeIcon::Default);
+    assert_eq!(fake.app_icons().last(), Some(&None));
+
+    // Re-select alpha and restart the daemon: startup must immediately sync alpha's icon!
+    let (st, _) = send(
+        &d,
+        Method::PATCH,
+        "/api/settings",
+        json!({ "appearance": { "theme_pack": "alpha" } }).to_string(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    d.shutdown().await;
+
+    let fake_restart = FakePlatformServices::new();
+    let restarted = boot_with_fake_platform(data.path(), &fake_restart).await?;
+    restarted.state().platform().wait_app_icon_sync_idle().await;
+    assert_eq!(
+        *restarted.watch_theme_icon().borrow(),
+        ActiveThemeIcon::Custom {
+            theme_id: "alpha".into(),
+            png_path: expected_alpha_png.clone(),
+        }
+    );
+    assert_eq!(fake_restart.app_icons(), vec![Some(expected_alpha_png)]);
+    restarted.shutdown().await;
     Ok(())
 }

@@ -224,6 +224,7 @@ pub use routes::{
 pub use run_art::{RunArt, materialize_run_art, remove_run_art};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 pub use run_media::{RunMedia, materialize_run_media, remove_run_media};
+pub use themes_routes::{ActiveThemeIcon, ThemeIconWatch, resolve_active_theme_icon};
 pub use tool_service::{AgentToolService, ToolCallLogEntry, ToolContext};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};
 
@@ -340,6 +341,12 @@ impl RunningDaemon {
         &self.state
     }
 
+    /// Subscribes to live updates of the effective theme's application icon.
+    #[must_use]
+    pub fn watch_theme_icon(&self) -> tokio::sync::watch::Receiver<ActiveThemeIcon> {
+        self.state.theme_icon.subscribe()
+    }
+
     /// Gracefully cuts active runs (each kept as a server-stopped cut run, its uncommitted
     /// changes saved to the workspace CAS) and the chat replies in flight, pauses the sessions it stopped for the restart and
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
@@ -395,6 +402,7 @@ impl RunningDaemon {
 
         self.state.workspaces.close_all().await;
         self.state.db.pool().close().await;
+        self.state.platform().wait_app_icon_sync_idle().await;
         bundled_themes::clear_refused_bundled(&self.state.data_dir);
         self.db_lock.guard.release();
         self.state.dir_lock.release();
@@ -778,7 +786,9 @@ async fn start_daemon_inner(
         // Git is probed once here, so `GET /api/diagnostics` starts no process.
         install: Arc::new(diagnostics::InstallState::probe().await),
         plugin_host: Arc::default(),
+        theme_icon: Arc::default(),
     };
+    themes_routes::sync_active_theme_icon(&state).await;
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;
     // After the hold is taken back, so a probe due at boot waits while triggers are held.

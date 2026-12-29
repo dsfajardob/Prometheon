@@ -426,6 +426,7 @@ async fn setup_harness(mode: ScriptMode) -> TestResult<TestHarness> {
         chat_dispatch: Arc::default(),
         install: Arc::default(),
         plugin_host: Arc::default(),
+        theme_icon: Arc::default(),
         previews: Arc::new(flow_daemon::preview_manager::PreviewManager::new(Arc::new(
             flow_daemon::preview_manager::RecordingPreviewOpener::default(),
         ))),
