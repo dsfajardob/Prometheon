@@ -1,6 +1,15 @@
-import { useCallback, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
+import type { ThemeAnnotationAnchor, ThemePartTone } from '@prometheon/contracts';
 import { cn } from './classNames';
+import { Annotation } from './effects/Annotation';
+import { SlotArt } from './effects/SlotArt';
+import { part } from './theming/part';
+import type { PartStateFacet } from './theming/part';
+import { useProtectedLevel } from './theming/Protected';
+import { useThemeSlot } from './theming/runtime';
+
+const CardLegendContext = createContext<boolean>(false);
 
 export interface CardProps {
   readonly className?: string | undefined;
@@ -8,25 +17,46 @@ export interface CardProps {
   readonly children: ReactNode;
 }
 
-export function Card(props: CardProps): ReactElement {
+export interface CardRootProps extends CardProps {
+  /**
+   * The states of the card that the browser cannot see, written by the host: `first` and `last`
+   * of a row of cards laid out side by side, `attention`, `dragging`.
+   */
+  readonly state?: PartStateFacet<'card'> | undefined;
+}
+
+export function Card(props: CardRootProps): ReactElement {
+  const isLegend = useThemeSlot('group.header') === 'legend';
+  const body = isLegend ? (
+    <CardLegendContext.Provider value={true}>{props.children}</CardLegendContext.Provider>
+  ) : (
+    props.children
+  );
+
   return (
     <div
+      {...part('card', { state: props.state })}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
         'flex flex-col rounded-lg border border-border bg-card text-card-foreground shadow-card',
+        isLegend ? 'relative mt-2' : undefined,
         props.className,
       )}
     >
-      {props.children}
+      {body}
     </div>
   );
 }
 
 export function CardHeader(props: CardProps): ReactElement {
+  const isLegend = useContext(CardLegendContext);
   return (
     <div
+      {...part('card-header')}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
-      className={cn('flex flex-col gap-1 px-4 pt-4', props.className)}
+      className={cn('flex flex-col gap-1 px-4', isLegend ? 'pt-3' : 'pt-4', props.className)}
     >
       {props.children}
     </div>
@@ -34,10 +64,19 @@ export function CardHeader(props: CardProps): ReactElement {
 }
 
 export function CardTitle(props: CardProps): ReactElement {
+  const isLegend = useContext(CardLegendContext);
   return (
     <h3
+      {...(isLegend ? part('legend') : undefined)}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
-      className={cn('text-sm font-semibold tracking-tight text-card-foreground', props.className)}
+      className={cn(
+        'text-sm font-semibold tracking-tight text-card-foreground',
+        isLegend
+          ? 'absolute top-0 left-3 max-w-[calc(100%-1.5rem)] -translate-y-1/2 truncate bg-card px-1.5'
+          : undefined,
+        props.className,
+      )}
     >
       {props.children}
     </h3>
@@ -88,6 +127,7 @@ export function Separator(props: SeparatorProps): ReactElement {
     <div
       role="separator"
       aria-orientation={orientation}
+      {...part('separator', { variant: orientation })}
       className={cn(
         'shrink-0 bg-border',
         orientation === 'horizontal' ? 'h-px w-full' : 'h-full w-px',
@@ -105,6 +145,7 @@ export interface SkeletonProps {
 export function Skeleton(props: SkeletonProps): ReactElement {
   return (
     <div
+      {...part('skeleton')}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn('animate-pulse rounded-md bg-muted', props.className)}
     />
@@ -119,8 +160,9 @@ export interface KbdProps {
 export function Kbd(props: KbdProps): ReactElement {
   return (
     <kbd
+      {...part('kbd')}
       className={cn(
-        'inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-[10px] font-medium text-secondary-foreground select-none',
+        'inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-3xs font-medium text-secondary-foreground select-none',
         props.className,
       )}
     >
@@ -152,16 +194,48 @@ export interface EmptyProps {
   readonly children: ReactNode;
 }
 
-export function Empty(props: EmptyProps): ReactElement {
+export type EmptyArtSlot = 'empty.default' | 'empty.sessions';
+
+export interface EmptyRootProps extends EmptyProps {
+  /** Theme art slot rendered above the empty state; defaults to `'empty.default'`. */
+  readonly artSlot?: EmptyArtSlot | undefined;
+  /** Optional margin-note anchor; defaults to `'empty.sessions'` when `artSlot` is `'empty.sessions'`. */
+  readonly annotationAnchor?: ThemeAnnotationAnchor | undefined;
+}
+
+const EMPTY_ART_CLASS = 'pointer-events-none max-h-32 max-w-48 shrink-0';
+
+export function Empty(props: EmptyRootProps): ReactElement {
+  const protectedLevel = useProtectedLevel();
+  const artSlot: EmptyArtSlot = props.artSlot ?? 'empty.default';
+  const annotationAnchor: ThemeAnnotationAnchor | null =
+    props.annotationAnchor ?? (artSlot === 'empty.sessions' ? 'empty.sessions' : null);
+
   return (
     <div
+      {...part('empty')}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
         'flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border-strong/70 px-6 py-10 text-center',
         props.className,
       )}
     >
+      {/* Skip theme art inside guarded/locked surfaces (e.g. ErrorState) so crash screens stay plain. */}
+      {protectedLevel === null ? (
+        <SlotArt
+          slot={artSlot}
+          className={EMPTY_ART_CLASS}
+          fallback={
+            artSlot === 'empty.sessions' ? (
+              <SlotArt slot="empty.default" className={EMPTY_ART_CLASS} />
+            ) : null
+          }
+        />
+      ) : null}
       {props.children}
+      {protectedLevel === null && annotationAnchor !== null ? (
+        <Annotation anchor={annotationAnchor} arrow="up" repeatsVisibleText />
+      ) : null}
     </div>
   );
 }
@@ -184,6 +258,7 @@ export function EmptyMedia(props: EmptyMediaProps): ReactElement {
   const { variant = 'icon', className, children } = props;
   return (
     <div
+      {...part('well')}
       className={cn(
         variant === 'icon'
           ? 'flex size-10 items-center justify-center rounded-lg bg-secondary text-muted-foreground [&_svg]:size-5'
@@ -227,6 +302,23 @@ export interface AlertProps {
   readonly children: ReactNode;
 }
 
+type AlertVariant = NonNullable<AlertProps['variant']>;
+
+function getAlertTone(variant: AlertVariant): ThemePartTone<'alert'> {
+  switch (variant) {
+    case 'default':
+      return 'neutral';
+    case 'destructive':
+      return 'danger';
+    case 'warning':
+      return 'warning';
+    case 'success':
+      return 'success';
+    default:
+      return variant satisfies never;
+  }
+}
+
 export function Alert(props: AlertProps): ReactElement {
   const { variant = 'default', className, testId, children } = props;
   const variantClass =
@@ -241,6 +333,7 @@ export function Alert(props: AlertProps): ReactElement {
   return (
     <div
       role="alert"
+      {...part('alert', { tone: getAlertTone(variant) })}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn('flex flex-col gap-1 rounded-lg border px-3.5 py-2.5 text-xs', variantClass, className)}
     >
@@ -365,6 +458,10 @@ export function ResizableHandle(props: ResizableHandleProps): ReactElement {
     <div
       role="separator"
       aria-orientation={orientation}
+      {...part('resize-handle', {
+        variant: orientation,
+        state: dragging ? 'dragging' : undefined,
+      })}
       onMouseDown={handleMouseDown}
       className={cn(
         'shrink-0 bg-border transition-colors hover:bg-primary/45',

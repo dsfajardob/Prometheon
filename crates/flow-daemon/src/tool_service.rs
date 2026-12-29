@@ -52,8 +52,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::Row;
 
-use flow_contracts::traits::HostModuleScope;
-use flow_harnesses::{DEFAULT_PLUGIN_CALL_TIMEOUT, PluginCallLimits};
+use flow_harnesses::PluginCallLimits;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio_util::sync::CancellationToken;
 
@@ -70,9 +69,15 @@ use crate::{
         PluginCallTarget, PluginCaller, PluginHold, PluginInFlight, SavedPluginLayers,
         StillAllowed, call_plugin_tool, plugin_still_allowed,
     },
-    plugin_modules::run_kind,
     workspace_stores::{WorkspaceStore, WorkspaceStores},
 };
+
+pub(crate) fn run_kind(kind: InvocationKind) -> PluginRunKind {
+    match kind {
+        InvocationKind::Work => PluginRunKind::Work,
+        InvocationKind::Consult => PluginRunKind::Consult,
+    }
+}
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
 pub const SERVED_TOOLS: [AgentToolName; 11] = [
@@ -524,8 +529,6 @@ pub struct AgentToolService {
     call_seqs: Arc<Mutex<HashMap<String, SeqEntry>>>,
     /// Answers `ask_agent` for the invocations registered with it.
     pub consultations: ConsultationService,
-    /// The host modules, and the module tools offered to each live node.
-    pub host_modules: Arc<crate::plugin_modules::HostModuleRegistry>,
     /// The plugins effective for each live node, reached through the helper's plugin form.
     pub plugin_offers: Arc<PluginOffers>,
     /// The per-plugin in-flight guard every run and plugin call holds; uninstall waits for it.
@@ -882,62 +885,6 @@ impl AgentToolService {
         )
         .await
         .map_err(ToolCallError::Internal)
-    }
-
-    /// Runs a host module tool offered to the ticket's node for its invocation kind, bounded by
-    /// the host's tool call limit, and logs it as `host_module_tool:<module>/<tool>`. `None`
-    /// when no module offered there has a tool of that name. The module's plugin must pass
-    /// [`plugin_still_allowed`] at this call, and is held for its length.
-    pub async fn call_module(
-        &self,
-        workspaces: &WorkspaceStores,
-        app_data_dir: &Path,
-        raw_ticket: &str,
-        name: &str,
-        args: Value,
-    ) -> Option<Result<ToolReply, ToolCallError>> {
-        let Some(ctx) = self.context(raw_ticket) else {
-            return Some(Err(ToolCallError::Unauthorized));
-        };
-        let key = (&ctx.run_id, &ctx.node_id, run_kind(ctx.kind));
-        let (plugin_id, module) = self.host_modules.module_tool(key, name)?;
-        let store = match workspaces.open(&ctx.workspace_root).await {
-            Ok(store) => store,
-            Err(err) => return Some(Err(ToolCallError::Internal(err))),
-        };
-        let scope = HostModuleScope {
-            plugin_id,
-            workspace_root: Some(ctx.workspace_root.clone()),
-        };
-        let span = self
-            .begin_call(&store, &ctx, AgentToolName::HostModuleTool, &args, "")
-            .await;
-        let reply = match self
-            .still_allowed(app_data_dir, &ctx, &scope.plugin_id)
-            .await
-        {
-            Err(why) => refused(format!(
-                "Plugin '{}' is not allowed here any more ({why}), so its module tool was not run.",
-                scope.plugin_id
-            )),
-            Ok((_hold, _, _)) => {
-                let call = module.call_tool(&scope, name, args);
-                match tokio::time::timeout(DEFAULT_PLUGIN_CALL_TIMEOUT, call).await {
-                    Ok(Ok(payload)) => ToolReply {
-                        payload,
-                        is_error: false,
-                    },
-                    Ok(Err(err)) => refused(err.to_string()),
-                    Err(_) => refused("The module tool did not answer in time."),
-                }
-            }
-        };
-        let logged = format!("{MODULE_TOOL_PREFIX}{}/{name}", module.module_id());
-        Some(
-            span.record(&store, &ctx, &logged, reply, "", None)
-                .await
-                .map_err(ToolCallError::Internal),
-        )
     }
 
     /// Runs one tool of a plugin effective for the ticket's node and invocation kind (the

@@ -3,9 +3,11 @@ import type {
   EntityVersionDetail,
   EntityVersionSummary,
   FlowGraph,
+  PromptTarget,
   RecentlyDeletedItem,
   Value,
   VersionDiffResponse,
+  VersionOrigin,
   VersionedEntityKind,
 } from '@prometheon/contracts';
 import { parseFlowGraph } from './apiClient';
@@ -37,6 +39,7 @@ export interface VersionsApiClient {
     kind: VersionedEntityKind,
     id: string,
   ): Promise<EntityVersionSummary[]>;
+  listPromptHistory?(target: PromptTarget): Promise<EntityVersionSummary[]>;
   getVersion(
     kind: VersionedEntityKind,
     id: string,
@@ -116,6 +119,32 @@ function parseJsonValue(value: unknown, field: string): Value {
   throw new Error(`Invalid JSON value for ${field}`);
 }
 
+function parseVersionOrigin(
+  value: unknown,
+  field: string,
+): VersionOrigin | null {
+  if (value == null) return null;
+  const r = expectRecord(value, field);
+  switch (r['kind']) {
+    case 'manual_edit':
+    case 'restore':
+    case 'original':
+      return { kind: r['kind'] };
+    case 'lab_experiment':
+      return {
+        kind: 'lab_experiment',
+        experiment_id: expectString(r['experiment_id'], `${field}.experiment_id`),
+      };
+    case 'accepted_proposal':
+      return {
+        kind: 'accepted_proposal',
+        proposal_id: expectString(r['proposal_id'], `${field}.proposal_id`),
+      };
+    default:
+      return null;
+  }
+}
+
 export function parseEntityVersionSummary(
   value: unknown,
   field: string,
@@ -125,6 +154,11 @@ export function parseEntityVersionSummary(
     r['restored_from'],
     `${field}.restored_from`,
   );
+  const origin = parseVersionOrigin(r['origin'], `${field}.origin`);
+  const promptChange =
+    r['prompt_change'] == null
+      ? null
+      : parseVersionDiffEntry(r['prompt_change'], `${field}.prompt_change`);
   return {
     revision: expectNumber(r['revision'], `${field}.revision`),
     saved_at_utc_ms: expectNumber(
@@ -133,6 +167,8 @@ export function parseEntityVersionSummary(
     ),
     summary: expectString(r['summary'], `${field}.summary`),
     ...(restoredFrom !== null ? { restored_from: restoredFrom } : {}),
+    ...(origin !== null ? { origin } : {}),
+    ...(promptChange !== null ? { prompt_change: promptChange } : {}),
   };
 }
 
@@ -190,6 +226,23 @@ export function createVersionsApiClient(baseUrl: string): VersionsApiClient {
           parseEntityVersionSummary(item, `versions[${String(idx)}]`),
         ),
       ),
+
+    listPromptHistory: (target) => {
+      const kind: VersionedEntityKind =
+        target.kind === 'flow_node_task' ? 'flow' : 'agent';
+      const id =
+        target.kind === 'flow_node_task' ? target.flow_id : target.agent_id;
+      const qs = new URLSearchParams(
+        target.kind === 'flow_node_task'
+          ? { prompt_target: target.kind, node_id: target.node_id }
+          : { prompt_target: target.kind },
+      ).toString();
+      return fetchJson(`${versionBase(kind, id)}?${qs}`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'EntityVersionSummary[]').map((item, idx) =>
+          parseEntityVersionSummary(item, `versions[${String(idx)}]`),
+        ),
+      );
+    },
 
     getVersion: (kind, id, revision) =>
       fetchJson(

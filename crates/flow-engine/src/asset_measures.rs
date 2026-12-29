@@ -8,6 +8,8 @@
 //! that lies outside the bytes given gives no measure instead of a wrong one.
 //! SVG is text and is never parsed here.
 
+use std::collections::BTreeMap;
+
 use flow_contracts::AssetMeasures;
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -324,37 +326,62 @@ fn jpeg(head: &[u8]) -> Option<AssetMeasures> {
     None
 }
 
-/// The byte rate of `fmt ` and the size of `data`, which must fit in the file.
+/// The byte rate of `fmt ` and the combined size of every `data` chunk, which must fit in the
+/// file. Refuses duplicate `fmt ` chunks and sums multiple `data` chunks so a second `data`
+/// chunk cannot make a long WAV read short.
 fn wav(head: &[u8], size_bytes: u64) -> Option<AssetMeasures> {
     if !tag(head, 0, b"RIFF") || !tag(head, 8, b"WAVE") {
         return None;
     }
+    let head_len = u64::try_from(head.len()).ok()?;
     let mut byte_rate = None;
+    let mut data_bytes: u64 = 0;
+    let mut found_data = false;
     let mut at = 12usize;
-    for _ in 0..RIFF_CHUNK_LIMIT {
-        if at > head.len() {
+    let mut chunks = 0usize;
+    while at < head.len() {
+        // When `head` is only a prefix of a larger file, cap pre-data chunk scanning; when
+        // `head` is the whole file, walk every chunk (each is >= 8 bytes so the loop ends).
+        if head_len < size_bytes && chunks >= RIFF_CHUNK_LIMIT {
             return None;
         }
+        chunks += 1;
         let size = u32_le(head, at + 4)?;
-        let body = at + 8;
+        let body = at.checked_add(8)?;
+        let body_u64 = u64::try_from(body).ok()?;
+        let end = body_u64.checked_add(u64::from(size))?;
+        if end > size_bytes {
+            return None;
+        }
         if tag(head, at, b"fmt ") {
-            if size < 16 {
+            if byte_rate.is_some() || size < 16 || body.checked_add(16)? > head.len() {
                 return None;
             }
             byte_rate = Some(u32_le(head, body + 8)?);
         } else if tag(head, at, b"data") {
-            let end = u64::try_from(body).ok()?.checked_add(u64::from(size))?;
-            if end > size_bytes {
-                return None;
-            }
-            let rate = u64::from(byte_rate.filter(|rate| *rate > 0)?);
-            return length(u64::from(size).checked_mul(1000)? / rate);
+            data_bytes = data_bytes.checked_add(u64::from(size))?;
+            found_data = true;
         }
-        // A chunk of odd size is followed by one pad byte.
+        // A chunk of odd size is followed by one pad byte (may be omitted at EOF).
         let padded = u64::from(size) + u64::from(size % 2);
-        at = body.checked_add(usize::try_from(padded).ok()?)?;
+        let next = body_u64.checked_add(padded)?;
+        if next > size_bytes {
+            if size % 2 == 1 && end == size_bytes {
+                break;
+            }
+            return None;
+        }
+        if next > head_len {
+            // Chunk body extends past the partial `head` buffer into the rest of the file.
+            break;
+        }
+        at = usize::try_from(next).ok()?;
     }
-    None
+    if !found_data {
+        return None;
+    }
+    let rate = u64::from(byte_rate.filter(|rate| *rate > 0)?);
+    length(data_bytes.checked_mul(1000)? / rate)
 }
 
 /// `STREAMINFO`, the first metadata block: sample rate and total samples.
@@ -373,26 +400,144 @@ fn flac(head: &[u8]) -> Option<AssetMeasures> {
     length(samples.checked_mul(1000)? / rate)
 }
 
-/// The rate from the identification header (Vorbis or Opus) on the first page,
-/// and the granule position of the last whole page of that stream at the file's end.
+/// The rate from the identification header (Vorbis or Opus) and the duration across every
+/// logical bitstream. When the whole file is in memory, walks every Ogg page from byte 0 so
+/// chained streams sum, embedded `OggS` bytes inside payloads cannot fool the scanner, and
+/// non-monotonic granules or trailing garbage are refused.
 fn ogg(given: Given<'_>) -> Option<AssetMeasures> {
+    if given.tail.is_empty() && u64::try_from(given.head.len()).ok() == Some(given.size) {
+        return ogg_whole(given.head);
+    }
     let head = given.head;
     // Version 0 and the flag that a stream begins on this page.
     if !tag(head, 0, b"OggS") || byte(head, 4)? != 0 || byte(head, 5)? & 0x02 == 0 {
         return None;
     }
     let serial = u32_le(head, 14)?;
-    let packet = OGG_PAGE_HEADER + usize::from(byte(head, 26)?);
-    let (rate, pre_skip) = if tag(head, packet, b"\x01vorbis") {
-        (u64::from(u32_le(head, packet + 12)?), 0)
-    } else if tag(head, packet, b"OpusHead") {
-        // Opus counts at 48 kHz whatever the input rate, and drops its first samples.
-        (48_000, u64::from(u16_le(head, packet + 10)?))
-    } else {
-        return None;
-    };
+    let segments = usize::from(byte(head, 26)?);
+    let table_start = OGG_PAGE_HEADER;
+    let table_end = table_start.checked_add(segments)?;
+    let body_len: usize = head
+        .get(table_start..table_end)?
+        .iter()
+        .map(|s| usize::from(*s))
+        .sum();
+    let body = head.get(table_end..table_end.checked_add(body_len)?)?;
+    let (rate, pre_skip) = ogg_codec_header(body)?;
     let granule = last_granule(given.end()?, serial)?;
     per_rate(granule.checked_sub(pre_skip)?, rate)
+}
+
+fn ogg_codec_header(body: &[u8]) -> Option<(u64, u64)> {
+    if tag(body, 0, b"\x01vorbis") && body.len() >= 30 {
+        let rate = u64::from(u32_le(body, 12)?);
+        (rate > 0).then_some((rate, 0))
+    } else if tag(body, 0, b"OpusHead") && body.len() >= 19 {
+        // Opus counts at 48 kHz whatever the input rate, and drops its first samples.
+        Some((48_000, u64::from(u16_le(body, 10)?)))
+    } else {
+        None
+    }
+}
+
+struct OggStream {
+    rate: u64,
+    pre_skip: u64,
+    max_granule: u64,
+    has_granule: bool,
+    ended: bool,
+}
+
+fn ogg_chain_duration_ms(streams: &BTreeMap<u32, OggStream>) -> Option<u64> {
+    if streams.is_empty() {
+        return None;
+    }
+    let mut longest = 0u64;
+    for stream in streams.values() {
+        if !stream.has_granule {
+            return None;
+        }
+        let samples = stream.max_granule.checked_sub(stream.pre_skip)?;
+        let ms = u64::try_from((u128::from(samples) * 1000).checked_div(u128::from(stream.rate))?)
+            .ok()?;
+        longest = longest.max(ms);
+    }
+    Some(longest)
+}
+
+fn ogg_whole(data: &[u8]) -> Option<AssetMeasures> {
+    if data.is_empty() {
+        return None;
+    }
+    let mut at = 0usize;
+    let mut total_ms = 0u64;
+    let mut streams: BTreeMap<u32, OggStream> = BTreeMap::new();
+    let mut seen_non_bos = false;
+
+    while at < data.len() {
+        if !tag(data, at, b"OggS") || byte(data, at + 4)? != 0 {
+            return None;
+        }
+        let flags = byte(data, at + 5)?;
+        let granule_raw = i64::from_le_bytes(bytes(data, at + 6)?);
+        let serial = u32_le(data, at + 14)?;
+        let segments = usize::from(byte(data, at + 26)?);
+        let table_start = at.checked_add(OGG_PAGE_HEADER)?;
+        let table_end = table_start.checked_add(segments)?;
+        let table = data.get(table_start..table_end)?;
+        let body_len: usize = table.iter().map(|s| usize::from(*s)).sum();
+        let page_end = table_end.checked_add(body_len)?;
+        let body = data.get(table_end..page_end)?;
+
+        if flags & 0x02 != 0 {
+            if seen_non_bos {
+                // Chained bitstream: every stream in the previous link must have ended.
+                if !streams.values().all(|s| s.ended) {
+                    return None;
+                }
+                total_ms = total_ms.checked_add(ogg_chain_duration_ms(&streams)?)?;
+                streams.clear();
+                seen_non_bos = false;
+            }
+            if streams.contains_key(&serial) {
+                return None;
+            }
+            let (rate, pre_skip) = ogg_codec_header(body)?;
+            streams.insert(
+                serial,
+                OggStream {
+                    rate,
+                    pre_skip,
+                    max_granule: 0,
+                    has_granule: false,
+                    ended: false,
+                },
+            );
+        } else {
+            seen_non_bos = true;
+        }
+
+        let stream = streams.get_mut(&serial)?;
+        if granule_raw == -1 {
+            // Valid: no packet ends on this page.
+        } else if granule_raw < -1 {
+            return None;
+        } else {
+            let g = u64::try_from(granule_raw).ok()?;
+            if stream.has_granule && g < stream.max_granule {
+                return None;
+            }
+            stream.max_granule = g;
+            stream.has_granule = true;
+        }
+        if flags & 0x04 != 0 {
+            stream.ended = true;
+        }
+        at = page_end;
+    }
+
+    total_ms = total_ms.checked_add(ogg_chain_duration_ms(&streams)?)?;
+    length(total_ms)
 }
 
 /// The granule position of the last whole page of stream `serial` in `end`,
@@ -1040,6 +1185,107 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn wav_second_data_chunk_and_ogg_length_lies_do_not_read_short() {
+        // WAV with two `data` chunks (1 s + 4 s at 8000 B/s) sums both -> 5000 ms, not 1000 ms.
+        let fmt = [
+            &[1, 0, 1, 0][..],
+            &8000u32.to_le_bytes(),
+            &8000u32.to_le_bytes(),
+            &[1, 0, 8, 0],
+        ]
+        .concat();
+        let two_data = riff(
+            b"WAVE",
+            &[
+                chunk(b"fmt ", &fmt),
+                chunk(b"data", &vec![0u8; 8000]),
+                chunk(b"data", &vec![0u8; 32_000]),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            read_measures("audio/wav", &two_data, &[], size_of(&two_data)),
+            lasting(5000)
+        );
+        // Duplicate `fmt ` chunk is refused.
+        let dup_fmt = riff(
+            b"WAVE",
+            &[
+                chunk(b"fmt ", &fmt),
+                chunk(b"fmt ", &fmt),
+                chunk(b"data", &vec![0u8; 8000]),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            read_measures("audio/wav", &dup_fmt, &[], size_of(&dup_fmt)),
+            None
+        );
+
+        // Chained Ogg streams (1 s + 4 s) sum to 5000 ms instead of reading only the first stream.
+        let vorbis_id = |rate: u32| {
+            [
+                &[1][..],
+                b"vorbis",
+                &[0; 4],
+                &[2],
+                &rate.to_le_bytes(),
+                &[0; 12],
+                &[0xB8, 1],
+            ]
+            .concat()
+        };
+        let chained = [
+            ogg_page(1, 2, 0, &vorbis_id(44_100)),
+            ogg_page(1, 4, 44_100, b"audio1"),
+            ogg_page(2, 2, 0, &vorbis_id(44_100)),
+            ogg_page(2, 4, 176_400, b"audio2"),
+        ]
+        .concat();
+        assert_eq!(
+            read_measures("audio/ogg", &chained, &[], size_of(&chained)),
+            lasting(5000)
+        );
+
+        // Fake `OggS` page embedded inside a page payload with a small granule is ignored.
+        let fake_inner = ogg_page(OGG_STREAM, 4, 4410, b"");
+        let with_fake_inner = [
+            ogg_page(OGG_STREAM, 2, 0, &vorbis_id(44_100)),
+            ogg_page(OGG_STREAM, 4, 220_500, &fake_inner),
+        ]
+        .concat();
+        assert_eq!(
+            read_measures(
+                "audio/ogg",
+                &with_fake_inner,
+                &[],
+                size_of(&with_fake_inner)
+            ),
+            lasting(5000)
+        );
+
+        // Non-monotonic granule (5 s then 0.5 s) is refused instead of reading short.
+        let decreasing = [
+            ogg_page(OGG_STREAM, 2, 0, &vorbis_id(44_100)),
+            ogg_page(OGG_STREAM, 0, 220_500, b"long"),
+            ogg_page(OGG_STREAM, 4, 22_050, b"lie"),
+        ]
+        .concat();
+        assert_eq!(
+            read_measures("audio/ogg", &decreasing, &[], size_of(&decreasing)),
+            None
+        );
+
+        // Trailing non-Ogg bytes after a valid stream are refused.
+        let mut trailing = vorbis_ogg(44_100, 44_100);
+        trailing.extend(b"junk");
+        assert_eq!(
+            read_measures("audio/ogg", &trailing, &[], size_of(&trailing)),
+            None
+        );
     }
 
     #[test]

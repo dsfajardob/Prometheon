@@ -35,8 +35,8 @@ use crate::{
         read_versions_ascending, record_version_best_effort, stored_version, summary_at,
     },
     definitions::{
-        atomic_write_file, content_hash, ensure_no_secret, json_stem,
-        load_agent_definition_entries_from, load_flow_definition_entries_from, rollback_file,
+        atomic_write_file, ensure_no_secret, json_stem, load_agent_definition_entries_from,
+        load_flow_definition_entries_from, rollback_file,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::{
@@ -443,9 +443,10 @@ pub async fn install_agent_update(
     let source = (id.as_str(), label.as_str(), shipped.as_str());
     let indexed = index_agent_source(
         db,
+        data_dir,
         &existing,
         source,
-        &content_hash(&shipped),
+        &crate::agent_configs::agent_index_hash(data_dir, &shipped),
         registry,
         now_utc_ms(),
     )

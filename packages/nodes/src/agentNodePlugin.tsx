@@ -29,13 +29,14 @@ import {
   Field,
   FieldDescription,
   FieldLabel,
+  Icon,
   NodeStatusBadge,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
-import { ArrowLeftRight, FolderOpen, Play, Terminal, User } from 'lucide-react';
 import { AssetWayBadges } from './AgentCard';
 import { PlanMeterRing } from './PlanMeterRing';
 import { flowNodeHarnessId } from '@prometheon/contracts';
@@ -46,6 +47,7 @@ import { NodeFallbackBadge } from './NodeFallbackBadge';
 import {
   NodeCardShell,
   isNodeCardDisabled,
+  resolveNodePartStatus,
   useZoomDetailTier,
 } from './NodeCardShell';
 import type { ZoomDetailTier } from './NodeCardShell';
@@ -186,6 +188,7 @@ function renderGateHandles(
             className="relative flex h-3.5 w-3.5 items-center justify-center"
           >
             <Handle
+              {...part('port', { variant: 'dot', kind: isInput ? 'input' : 'output' })}
               type={isInput ? 'target' : 'source'}
               position={isInput ? Position.Left : Position.Right}
               id={port.id}
@@ -236,6 +239,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
         <div className="flex w-full flex-col items-center gap-1.5 text-center">
           <div className="flex h-[40px] w-full items-center justify-center">
             <span
+              {...part('well')}
               aria-hidden="true"
               data-selected={selected ? 'true' : 'false'}
               className={joinClassNames(
@@ -256,7 +260,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             >
               <span
                 className={joinClassNames(
-                  '-rotate-45 text-[11px] leading-none',
+                  '-rotate-45 text-2xs leading-none',
                   runtime?.status === 'Succeeded'
                     ? 'text-status-success'
                     : 'text-muted-foreground',
@@ -268,7 +272,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
           </div>
           <span
             title={displayLabel}
-            className="max-w-full truncate text-[11px] font-medium leading-tight text-muted-foreground"
+            className="max-w-full truncate text-2xs font-medium leading-tight text-muted-foreground"
           >
             {displayLabel}
           </span>
@@ -276,7 +280,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             <Badge
               tone="neutral"
               testId={`node-card-disabled-badge-${node.id}`}
-              className="px-1.5 py-0 text-[11px]"
+              className="px-1.5 py-0 text-2xs"
             >
               {t('nodes.disabled')}
             </Badge>
@@ -300,17 +304,17 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       gateContent = (
         <div className="flex min-w-0 flex-col items-center gap-1">
           <div className="flex min-w-0 items-center justify-center gap-1.5">
-            <ArrowLeftRight
+            <Icon name="arrow-left-right"
               className="h-3 w-3 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
-            <Play
+            <Icon name="play"
               className="h-2.5 w-2.5 shrink-0 text-card-foreground"
               aria-hidden="true"
             />
             <span
               data-testid="agent-node-gate-badge"
-              className="truncate text-[11px] font-semibold leading-4 text-card-foreground"
+              className="truncate text-2xs font-semibold leading-4 text-card-foreground"
             >
               <span className="sr-only">⇄ ▷ </span>
               {displayLabel}
@@ -320,7 +324,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             <Badge
               tone="neutral"
               testId={`node-card-disabled-badge-${node.id}`}
-              className="px-1.5 py-0 text-[11px]"
+              className="px-1.5 py-0 text-2xs"
             >
               {t('nodes.disabled')}
             </Badge>
@@ -356,9 +360,9 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             <div className="flex min-w-0 items-center gap-1.5">
               <span
                 aria-hidden="true"
-                className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-status-warning/12 text-status-warning"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm bg-status-warning/12 text-status-warning"
               >
-                <User className="h-3 w-3" aria-hidden="true" />
+                <Icon name="user" className="h-3 w-3" aria-hidden="true" />
               </span>
               <span
                 data-testid="agent-node-gate-badge"
@@ -375,7 +379,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
                 <Badge
                   tone="neutral"
                   testId={`node-card-disabled-badge-${node.id}`}
-                  className="px-1.5 py-0 text-[11px]"
+                  className="px-1.5 py-0 text-2xs"
                 >
                   {t('nodes.disabled')}
                 </Badge>
@@ -383,7 +387,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
               {runtime?.status === 'Succeeded' ? (
                 <span
                   aria-hidden="true"
-                  className="shrink-0 text-[11px] font-semibold leading-none text-status-success"
+                  className="shrink-0 text-2xs font-semibold leading-none text-status-success"
                 >
                   ✓
                 </span>
@@ -391,7 +395,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             </div>
           </div>
           {zoomTier !== 'far' ? (
-            <p className="truncate pl-5.5 text-[11px] leading-4 text-muted-foreground">
+            <p className="truncate pl-5.5 text-2xs leading-4 text-muted-foreground">
               {sublineText}
             </p>
           ) : null}
@@ -405,6 +409,12 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: 'gate',
+        state: { selected, disabled },
+        status: resolveNodePartStatus(runtime?.status),
+      })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-disabled={disabled ? 'true' : 'false'}
@@ -452,7 +462,7 @@ function GuardWarningBadge(props: { readonly runtime: NodeRuntimeState | undefin
   const stopsAt = t(warning.reason === 'silence' ? 'nodes.guard.minutes' : 'nodes.guard.repeats', { count: limit });
   return (
     <div className="pt-0.5">
-      <Badge tone="warning" testId={`agent-node-guard-badge-${props.nodeId}`} title={t('nodes.guard.stopsAt', { limit: stopsAt })} className="max-w-full truncate px-1.5 py-0 text-[11px] tabular-nums">
+      <Badge tone="warning" testId={`agent-node-guard-badge-${props.nodeId}`} title={t('nodes.guard.stopsAt', { limit: stopsAt })} className="max-w-full truncate px-1.5 py-0 text-2xs tabular-nums">
         {text}
       </Badge>
     </div>
@@ -475,7 +485,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         kindLabel={t('modelControl.layer.agent')}
         kindBadgeTone="info"
         accentClass={AGENT_ACCENT_CLASS}
-        icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
+        icon={<Icon name="terminal" className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         disabled={isDisabled}
@@ -548,7 +558,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       kindLabel={t('modelControl.layer.agent')}
       kindBadgeTone="info"
       accentClass={outputStyle.className}
-      icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
+      icon={<Icon name="terminal" className="h-3 w-3" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
       disabled={isDisabled}
@@ -563,7 +573,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           <PlanMeterRing harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} testId={`agent-node-plan-ring-${node.id}`} />
           <span
             title={t('nodes.agent.produces', { kind: outputStyle.label })}
-            className="font-mono text-[11px] font-medium leading-none text-muted-foreground"
+            className="font-mono text-2xs font-medium leading-none text-muted-foreground"
           >
             {`→ ${outputStyle.label}`}
           </span>
@@ -573,7 +583,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         <p
           data-testid={`agent-node-subtitle-${node.id}`}
           title={described.subtitle}
-          className="truncate text-[11px] leading-4 text-muted-foreground"
+          className="truncate text-2xs leading-4 text-muted-foreground"
         >
           {described.subtitle}
         </p>
@@ -581,7 +591,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       footerSlot={footerSlot}
     >
       <div className="space-y-0.5">
-        <div className="flex min-w-0 items-center justify-between gap-1.5 text-[11px] leading-4 text-muted-foreground">
+        <div className="flex min-w-0 items-center justify-between gap-1.5 text-2xs leading-4 text-muted-foreground">
           <span
             data-testid={`agent-node-subtitle-${node.id}`}
             title={described.subtitle}
@@ -603,9 +613,9 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           <p
             data-testid={`agent-node-output-path-${node.id}`}
             title={t('nodes.agent.savesIn', { path: assetOutputPath })}
-            className="flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground"
+            className="flex min-w-0 items-center gap-1 text-2xs leading-4 text-muted-foreground"
           >
-            <FolderOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <Icon name="folder-open" className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="min-w-0 truncate font-mono">{assetOutputPath}</span>
           </p>
         ) : null}
@@ -614,7 +624,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           <p
             data-testid={`harness-prompt-preview-${node.id}`}
             title={promptPreviewText}
-            className="line-clamp-1 text-[11px] leading-4 text-card-foreground/75"
+            className="line-clamp-1 text-2xs leading-4 text-card-foreground/75"
           >
             {truncatePrompt(promptPreviewText, 72)}
           </p>
@@ -626,7 +636,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
               tone="accent"
               testId={`agent-node-override-badge-${node.id}`}
               title={t('nodes.agent.nodeOverrideTitle', { summary: modelOverrideSummary })}
-              className="max-w-full truncate px-1.5 py-0 text-[11px]"
+              className="max-w-full truncate px-1.5 py-0 text-2xs"
             >
               {t('nodes.agent.nodeOverride', { summary: modelOverrideSummary })}
             </Badge>
@@ -717,7 +727,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               : t('nodes.none')}
           </p>
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {t('nodes.agent.readOnly')}
         </p>
       </div>
@@ -802,6 +812,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.nodeLabel')}
         </label>
         <input
+          {...part('field', { size: 'md' })}
           id={`harness-label-${node.id}`}
           type="text"
           value={node.label}
@@ -821,6 +832,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.step')}
         </label>
         <select
+          {...part('field', { size: 'md' })}
           id={`agent-node-turn-${node.id}`}
           data-testid="agent-node-turn-input"
           value={currentTurnId}
@@ -851,6 +863,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               {t('nodes.agent.stopsYolo')}
             </FieldLabel>
             <input
+              {...part('switch', { state: { checked: stopsYolo } })}
               id={`agent-node-stops-yolo-${node.id}`}
               data-testid="agent-node-stops-yolo-switch"
               type="checkbox"
@@ -884,6 +897,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.gateRole')}
         </label>
         <select
+          {...part('field', { size: 'md' })}
           id={`agent-node-gate-role-${node.id}`}
           data-testid="agent-node-gate-role-select"
           value={currentGateRole}
@@ -909,6 +923,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.canTalk')}
         </label>
         <input
+          {...part('field', { size: 'md' })}
           id={`agent-node-consults-${node.id}`}
           data-testid="agent-node-consults-input"
           type="text"
@@ -925,7 +940,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           placeholder={t('nodes.agent.canTalkPlaceholder')}
           className={EDITOR_INPUT_CLASS}
         />
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {t('nodes.agent.canTalkHint')}
         </p>
       </div>
@@ -935,6 +950,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.task')}
         </label>
         <textarea
+          {...part('field', { size: 'md' })}
           id={`agent-step-task-${node.id}`}
           data-testid="agent-step-task-textarea"
           rows={4}
@@ -950,7 +966,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           placeholder={t('nodes.agent.taskPlaceholder')}
           className={EDITOR_MONO_TEXTAREA_CLASS}
         />
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {
             "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself."
           }
@@ -995,6 +1011,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           {t('nodes.agent.outputGlobsInput')}
         </label>
         <textarea
+          {...part('field', { size: 'md' })}
           id={`harness-globs-${node.id}`}
           rows={2}
           value={globsText}

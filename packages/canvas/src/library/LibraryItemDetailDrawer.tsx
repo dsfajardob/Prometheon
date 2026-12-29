@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { LibraryItemKind, LibraryScannedItem, LibrarySourceRecord, LibrarySupportLevel, LibraryWarningKind } from '@prometheon/contracts';
 import { useNavigationStore } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, formatNumber, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, formatNumber, part, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 export interface LibraryItemDetailDrawerProps {
@@ -47,7 +47,7 @@ function LibraryItemDetailBody(props: Omit<LibraryItemDetailDrawerProps, 'item'>
         ) : null}
         {manifest !== null ? (
           // Plugin settings and enablement have one home, so this drawer only points there.
-          <section data-testid="plugin-settings-link" className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-3">
+          <section {...part('card')} data-testid="plugin-settings-link" className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-3">
             <p className="text-xs text-muted-foreground">{t('library.detail.pluginSettings')}</p>
             <Button variant="secondary" size="xs" testId="plugin-settings-open" onClick={(): void => { useNavigationStore.getState().openSettings('plugins'); }}>
               {t('library.detail.openSettings')}
@@ -57,7 +57,7 @@ function LibraryItemDetailBody(props: Omit<LibraryItemDetailDrawerProps, 'item'>
         {item.content_preview ? (
           <section className="space-y-1.5">
             <h3 className="text-xs font-medium text-foreground">{t('library.detail.preview')}</h3>
-            <pre className="max-h-64 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-xs text-foreground">{item.content_preview}</pre>
+            <pre {...part('code')} className="max-h-64 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-xs text-foreground">{item.content_preview}</pre>
           </section>
         ) : null}
       </div>

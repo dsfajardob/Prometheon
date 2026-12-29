@@ -14,7 +14,7 @@ use std::{
 use flow_contracts::{
     AgentOverride, AgentRuntimeConfig, AgentUiMetadata, BillingMode, EffortId, FallbackEntry,
     FieldValidationError, FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessId,
-    HarnessRegistry, ModelPrice, NodeKind, catalog::LoginProbeStatus,
+    HarnessRegistry, LanguageCatalog, ModelPrice, NodeKind, catalog::LoginProbeStatus,
 };
 use flow_engine::{
     asset_paths::output_path_problem,
@@ -170,6 +170,149 @@ pub fn load_flow_definition_entries() -> Vec<(String, String)> {
 #[must_use]
 pub fn load_session_definition_entries() -> Vec<(String, String)> {
     load_session_definition_entries_from(None)
+}
+
+fn load_single_definition_from(custom_root: Option<&Path>, rel: &str, embedded: &str) -> String {
+    if let Some(root) = custom_root {
+        let path = root.join(rel);
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            return contents;
+        }
+    }
+    if let Some(root) = resolve_definitions_root() {
+        let path = root.join(rel);
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            return contents;
+        }
+    }
+    embedded.to_owned()
+}
+
+/// Loads `definitions/theme-contract.json` from `custom_root`, `FLOW_DEFINITIONS_DIR` / resolved
+/// definitions root, or the build-time embedded copy.
+#[must_use]
+pub fn load_theme_contract_json_from(custom_root: Option<&Path>) -> String {
+    load_single_definition_from(
+        custom_root,
+        "theme-contract.json",
+        embedded_fallback::THEME_CONTRACT,
+    )
+}
+
+/// Parses the theme contract from `custom_root`, resolved definitions root, or embedded copy.
+///
+/// # Errors
+/// The contract file cannot be parsed.
+pub fn load_theme_contract_from(
+    custom_root: Option<&Path>,
+) -> Result<(flow_engine::theme_contract::ThemeContract, String), String> {
+    let raw = load_theme_contract_json_from(custom_root);
+    let contract = flow_engine::theme_contract::ThemeContract::from_slice(raw.as_bytes())
+        .map_err(|err| err.to_string())?;
+    Ok((contract, raw))
+}
+
+/// Parses the active theme contract, honouring `FLOW_DEFINITIONS_DIR` and falling back to the
+/// embedded copy.
+///
+/// # Errors
+/// The contract file cannot be parsed.
+pub fn load_theme_contract() -> Result<(flow_engine::theme_contract::ThemeContract, String), String>
+{
+    load_theme_contract_from(None)
+}
+
+/// Loads the built-in `base` theme's manifest and theme JSON from `custom_root`, resolved
+/// definitions root, or embedded copy.
+///
+/// # Errors
+/// Either built-in theme file cannot be parsed.
+pub fn load_base_theme_from(
+    custom_root: Option<&Path>,
+) -> Result<
+    (
+        flow_contracts::ThemePackManifest,
+        flow_contracts::ThemePackTheme,
+        String,
+    ),
+    String,
+> {
+    let manifest_raw = load_single_definition_from(
+        custom_root,
+        "themes/base/prometheon-theme.json",
+        embedded_fallback::BASE_THEME_MANIFEST,
+    );
+    let theme_raw = load_single_definition_from(
+        custom_root,
+        "themes/base/theme.json",
+        embedded_fallback::BASE_THEME_JSON,
+    );
+    let manifest: flow_contracts::ThemePackManifest = serde_json::from_str(&manifest_raw)
+        .map_err(|err| format!("built-in theme manifest: {err}"))?;
+    let theme: flow_contracts::ThemePackTheme =
+        serde_json::from_str(&theme_raw).map_err(|err| format!("built-in theme.json: {err}"))?;
+    Ok((manifest, theme, theme_raw))
+}
+
+/// Loads the built-in `base` theme, honouring `FLOW_DEFINITIONS_DIR` and falling back to the
+/// embedded copy.
+///
+/// # Errors
+/// Either built-in theme file cannot be parsed.
+pub fn load_base_theme() -> Result<
+    (
+        flow_contracts::ThemePackManifest,
+        flow_contracts::ThemePackTheme,
+        String,
+    ),
+    String,
+> {
+    load_base_theme_from(None)
+}
+
+/// Loads `definitions/bundled-themes.json` from `custom_root`, `FLOW_DEFINITIONS_DIR` / resolved
+/// definitions root, or the build-time embedded copy.
+#[must_use]
+pub fn load_bundled_themes_json_from(custom_root: Option<&Path>) -> String {
+    load_single_definition_from(
+        custom_root,
+        "bundled-themes.json",
+        embedded_fallback::BUNDLED_THEMES,
+    )
+}
+
+/// Reads the configured default theme pack id from `definitions/bundled-themes.json` (honouring
+/// `FLOW_DEFINITIONS_DIR` and falling back to the embedded copy).
+#[must_use]
+pub fn load_bundled_default_theme_id() -> Option<flow_contracts::ThemePackId> {
+    let raw = load_bundled_themes_json_from(None);
+    let doc: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let default_id = doc.get("default")?.as_str()?.trim();
+    crate::themes_routes::is_safe_theme_id(default_id)
+        .then(|| flow_contracts::ThemePackId::new(default_id))
+}
+
+/// This core's English catalog, `definitions/languages/en.json` (written from
+/// `packages/ui/src/i18n/en.ts` by `scripts/export-english-catalog.mjs`): what every language
+/// pack is checked against. Read once, like the other shipped definitions: from
+/// `FLOW_DEFINITIONS_DIR` (or the repository's `definitions/`), else the copy built into the
+/// binary, which is also what a copy on disk that does not read falls back to.
+pub fn english_catalog() -> &'static LanguageCatalog {
+    static ENGLISH: std::sync::OnceLock<LanguageCatalog> = std::sync::OnceLock::new();
+    ENGLISH.get_or_init(|| {
+        let english = |name: &str, body: &str| {
+            (name == "en.json").then(|| serde_json::from_str(body).ok())?
+        };
+        let on_disk = load_definition_entries_from(None, "languages", embedded_fallback::LANGUAGES);
+        (on_disk.iter().find_map(|(name, body)| english(name, body)))
+            .or_else(|| (embedded_fallback::LANGUAGES.iter()).find_map(|(n, b)| english(n, b)))
+            .unwrap_or_else(|| {
+                tracing::error!(
+                    "the English catalog does not read: every language pack is refused"
+                );
+                LanguageCatalog::default()
+            })
+    })
 }
 
 /// Atomically writes `bytes` to `path` via a sibling `.tmp` file synced to disk, removing the
@@ -1174,6 +1317,35 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].0, "tpl_session_custom.json");
 
+        // Theme contract & base theme honour an explicit definitions root.
+        let mut contract_doc: serde_json::Value =
+            serde_json::from_str(embedded_fallback::THEME_CONTRACT)?;
+        contract_doc["version"] = serde_json::json!(99);
+        std::fs::write(
+            tmp.path().join("theme-contract.json"),
+            serde_json::to_vec(&contract_doc)?,
+        )?;
+        let (custom_contract, _) = load_theme_contract_from(Some(tmp.path()))
+            .map_err(|err| format!("load custom contract: {err}"))?;
+        assert_eq!(custom_contract.version, 99);
+
+        let base_dir = tmp.path().join("themes/base");
+        std::fs::create_dir_all(&base_dir)?;
+        let mut base_manifest: serde_json::Value =
+            serde_json::from_str(embedded_fallback::BASE_THEME_MANIFEST)?;
+        base_manifest["name"] = serde_json::json!("Custom Built-in");
+        std::fs::write(
+            base_dir.join("prometheon-theme.json"),
+            serde_json::to_vec(&base_manifest)?,
+        )?;
+        std::fs::write(
+            base_dir.join("theme.json"),
+            embedded_fallback::BASE_THEME_JSON,
+        )?;
+        let (custom_base, _, _) = load_base_theme_from(Some(tmp.path()))
+            .map_err(|err| format!("load custom base theme: {err}"))?;
+        assert_eq!(custom_base.name, "Custom Built-in");
+
         Ok(())
     }
 
@@ -1187,6 +1359,7 @@ mod tests {
             ("harnesses", embedded_fallback::HARNESSES),
             ("sessions", embedded_fallback::SESSIONS),
             ("asset-templates", embedded_fallback::ASSET_TEMPLATES),
+            ("languages", embedded_fallback::LANGUAGES),
         ] {
             let disk_entries = read_json_dir_sync(&defs_root.join(subdir));
             assert!(
@@ -1203,6 +1376,30 @@ mod tests {
                 "build-time embedded fallback for '{subdir}' must match definitions/{subdir}"
             );
         }
+
+        for (rel, embedded) in [
+            ("theme-contract.json", embedded_fallback::THEME_CONTRACT),
+            (
+                "themes/base/prometheon-theme.json",
+                embedded_fallback::BASE_THEME_MANIFEST,
+            ),
+            ("themes/base/theme.json", embedded_fallback::BASE_THEME_JSON),
+        ] {
+            let disk = std::fs::read_to_string(defs_root.join(rel)).ok();
+            assert_eq!(
+                disk.as_deref(),
+                Some(embedded),
+                "build-time embedded fallback for '{rel}' must match definitions/{rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_english_catalog_is_the_exported_one() {
+        let exported = include_str!("../../../definitions/languages/en.json");
+        let english: LanguageCatalog = serde_json::from_str(exported).unwrap_or_default();
+        assert!(english.0.len() > 1_000);
+        assert_eq!(english_catalog(), &english);
     }
 
     #[test]

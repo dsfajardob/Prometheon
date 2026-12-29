@@ -2,8 +2,7 @@ import { useContext } from 'react';
 import type { ReactElement } from 'react';
 import { PlanWindowsContext, planRing, windowShare } from '@prometheon/contracts';
 import type { PlanText } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
-import { TriangleAlert } from 'lucide-react';
+import { Icon, useI18n } from '@prometheon/ui';
 
 const TONE_TEXT = {
   calm: 'text-muted-foreground',
@@ -28,13 +27,13 @@ export function PlanMeterRing(props: { readonly harnessId: string | null; readon
     <span
       role="img" aria-label={ring.text} title={ring.text} data-tone={ring.tone}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
-      className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium leading-none tabular-nums ${TONE_TEXT[ring.tone]}`}
+      className={`inline-flex shrink-0 items-center gap-0.5 text-3xs font-medium leading-none tabular-nums ${TONE_TEXT[ring.tone]}`}
     >
       <svg viewBox="0 0 16 16" aria-hidden="true" className="size-2.5 shrink-0 -rotate-90">
         <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth={4} />
         <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth={4} pathLength={100} strokeDasharray={`${String(ring.percent ?? 100)} 100`} />
       </svg>
-      {ring.tone === 'red' ? <TriangleAlert className="size-2.5" aria-hidden="true" /> : null}
+      {ring.tone === 'red' ? <Icon name="alert-triangle" className="size-2.5" aria-hidden="true" /> : null}
       {shown === null ? null : `${String(shown)}%`}
     </span>
   );
@@ -52,7 +51,7 @@ export function PlanWindowsLine(props: { readonly harnessId: string; readonly te
     return `${w.sample.label} ${share === null ? t('plans.text.notReported') : `${String(Math.round(share))}%`}`;
   });
   return (
-    <p {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})} className="truncate text-[11px] tabular-nums text-muted-foreground">
+    <p {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})} className="truncate text-2xs tabular-nums text-muted-foreground">
       {t('plans.line', { parts: parts.join(' · ') })}
     </p>
   );

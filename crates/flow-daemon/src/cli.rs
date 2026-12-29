@@ -3,6 +3,7 @@
 //! its own data folder, at the address that daemon recorded in the folder's lock owner file.
 
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -10,12 +11,19 @@ use std::{
 };
 
 use flow_contracts::{
-    CliProviderDetector, CreateBackupRequest, DiagnosticSeverity, DiagnosticsReport, OpenOutcome,
-    OpenRequest, PlatformServices,
+    BUILTIN_THEME_ID, CliProviderDetector, CreateBackupRequest, DiagnosticSeverity,
+    DiagnosticsReport, ExtensionCompatibility, OpenOutcome, OpenRequest, PlatformServices,
+    SETTINGS_SCHEMA_VERSION, THEME_PACK_BODY_MAX_BYTES, ThemeJsonObject, ThemePackFile,
+    ThemePackRefusal, ThemePackTheme, ThemeSizeUnit,
 };
-use flow_engine::diagnostics_rules::{PortProbe, PortState, ServerState};
+use flow_engine::{
+    diagnostics_rules::{PortProbe, PortState, ServerState},
+    media_review::encode_base64,
+    theme_compile::CompileScope,
+};
 use flow_harnesses::{HostCliProviderDetector, is_process_alive};
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -24,6 +32,7 @@ use tokio::{
 use crate::{
     diagnostics, emergency_stop,
     lock::{LOCK_OWNER_FILE_NAME, data_dir_in_use},
+    themes_routes::{CORE_VERSION, pack_io},
 };
 
 /// The default local port of the daemon (`--port` overrides it, `0` asks the OS for one).
@@ -226,13 +235,20 @@ pub async fn doctor(data_dir: &Path, host: &str, port: u16, json: bool) -> (Stri
         }),
     };
     let ports: Vec<PortProbe> = probe.into_iter().collect();
-    let report = diagnostics::report(
+    let roots = diagnostics::read_workspace_roots_readonly(data_dir).await;
+    let ext_dir = data_dir.to_path_buf();
+    let extensions =
+        tokio::task::spawn_blocking(move || diagnostics::gather_extensions(&ext_dir, &roots))
+            .await
+            .unwrap_or_default();
+    let report = diagnostics::report_with_extensions(
         git.as_deref(),
         &harnesses,
         registry.as_ref(),
         &ports,
         data_dir,
         Some(server),
+        Some(&extensions),
     );
     let healthy = report.overall != DiagnosticSeverity::Error;
     let text = if json {
@@ -300,4 +316,379 @@ pub async fn backup(
         BACKUP_TIMEOUT,
     )
     .await
+}
+
+/// Why an offline theme CLI command (`theme check` or `theme pack`) did not pass.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ThemeCliFailure {
+    /// Bad arguments, missing path, unreadable contract or unwritable output (exit 2).
+    Usage(String),
+    /// The theme pack was refused by the checks or by `--strict` (exit 1).
+    Refused(String),
+}
+
+fn wire_name(v: &impl serde::Serialize) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|j| j.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn join_wire<T: serde::Serialize>(items: &[T]) -> String {
+    items.iter().map(wire_name).collect::<Vec<_>>().join(", ")
+}
+
+fn write_cli_file(path: &Path, bytes: &[u8]) -> Result<(), ThemeCliFailure> {
+    std::fs::write(path, bytes)
+        .map_err(|e| ThemeCliFailure::Usage(format!("Cannot write {}: {e}", path.display())))
+}
+
+fn refuse_cli(refusal: &ThemePackRefusal) -> ThemeCliFailure {
+    let (_, detail) = pack_io::worded(refusal);
+    let code = serde_json::to_value(refusal)
+        .ok()
+        .and_then(|v| v.get("code").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "refused".to_owned());
+    let extra = if let ThemePackRefusal::TouchesMismatch { stated, found } = refusal {
+        format!(
+            " (stated: [{}], found: [{}])",
+            join_wire(stated),
+            join_wire(found)
+        )
+    } else {
+        String::new()
+    };
+    ThemeCliFailure::Refused(format!("Refused ({code}): {detail}{extra}"))
+}
+
+fn load_and_compile(
+    path: &Path,
+    folder_only: bool,
+    contract_path: Option<&Path>,
+) -> Result<
+    (
+        pack_io::CoreThemes,
+        pack_io::CanonicalPack,
+        flow_engine::theme_compile::CompiledTheme,
+    ),
+    ThemeCliFailure,
+> {
+    let usage = ThemeCliFailure::Usage;
+    let core = pack_io::CoreThemes::load_inner(contract_path).map_err(usage)?;
+    let abs = std::path::absolute(path)
+        .map_err(|e| usage(format!("{} cannot be opened: {e}", path.display())))?;
+    let meta = std::fs::symlink_metadata(&abs)
+        .map_err(|e| usage(format!("{} cannot be opened: {e}", path.display())))?;
+    if meta.file_type().is_symlink() {
+        return Err(refuse_cli(&ThemePackRefusal::Unreadable {
+            detail: format!("{} is a link; pick what it points to.", path.display()),
+        }));
+    }
+    let kind = if meta.is_dir() {
+        "folder"
+    } else if !folder_only && meta.is_file() {
+        "file"
+    } else {
+        return Err(usage(format!(
+            "{} is not {}.",
+            path.display(),
+            if folder_only {
+                "a folder"
+            } else {
+                "a folder or a file"
+            }
+        )));
+    };
+    let source = serde_json::json!({ "kind": kind, "path": abs });
+    let raw_files =
+        pack_io::read_source_value(&source, &core.contract).map_err(|r| refuse_cli(&r))?;
+    let mut prepared =
+        pack_io::check_and_prepare(&core, &raw_files, false, false).map_err(|r| refuse_cli(&r))?;
+    let compiled = pack_io::compile_checked(
+        &core,
+        &prepared.checked,
+        &prepared.files,
+        CompileScope::Root,
+    )
+    .map_err(|r| refuse_cli(&r))?;
+    if !compiled.contrast.is_empty() {
+        prepared
+            .checked
+            .report
+            .contrast
+            .clone_from(&compiled.contrast);
+    }
+    Ok((core, prepared, compiled))
+}
+
+/// `flow-daemon theme check <path> [--strict] [--contract <path>] [--emit <dir>]`:
+/// runs the install checks and compiler offline. Binds no port and never touches `FLOW_DATA_DIR`.
+///
+/// # Errors
+/// [`ThemeCliFailure::Usage`] (exit 2) or [`ThemeCliFailure::Refused`] (exit 1).
+pub fn theme_check(
+    path: &Path,
+    strict: bool,
+    contract_path: Option<&Path>,
+    emit_dir: Option<&Path>,
+) -> Result<String, ThemeCliFailure> {
+    if let Some(dir) = emit_dir
+        && dir.exists()
+        && !dir.is_dir()
+    {
+        return Err(ThemeCliFailure::Usage(format!(
+            "{} is not a folder.",
+            dir.display()
+        )));
+    }
+    let (core, prepared, compiled) = load_and_compile(path, false, contract_path)?;
+    let (m, report) = (&prepared.checked.manifest, &prepared.checked.report);
+    let mut lines = vec![format!(
+        "{} ({}) {} by {}",
+        m.name, m.id, m.version, m.author
+    )];
+    let ver = core.contract.version;
+    let compat = match &prepared.checked.compatibility {
+        ExtensionCompatibility::Compatible => {
+            format!("Compatible with this core ({CORE_VERSION}, contract {ver}).")
+        }
+        ExtensionCompatibility::Outdated { core: cur, max } => {
+            format!("Outdated: written for core up to {max}; this is {cur} (contract {ver}).")
+        }
+        ExtensionCompatibility::NeedsNewerCore { core: cur, min } => {
+            format!("Not compatible: needs core {min}; this is {cur}.")
+        }
+        ExtensionCompatibility::UnsupportedSchemaVersion { schema_version } => {
+            format!("Not compatible: unsupported schema_version {schema_version}.")
+        }
+    };
+    lines.push(compat);
+    if let Some(cp) = contract_path {
+        lines.push(format!(
+            "Note: checked against {}; value-type bounds and parsers come from this core's compiled engine.",
+            cp.display()
+        ));
+    }
+    lines.push(format!(
+        "Modes: {} | Touches: {}",
+        join_wire(&m.modes),
+        join_wire(&prepared.checked.touches)
+    ));
+    if !report.applied.is_empty() {
+        let applied: Vec<_> = report
+            .applied
+            .iter()
+            .map(|c| format!("{}={}", wire_name(&c.layer), c.applied))
+            .collect();
+        lines.push(format!("Applied: {}", applied.join(", ")));
+    }
+    if !report.assets.is_empty() {
+        let total: u64 = report.assets.iter().map(|a| u64::from(a.bytes)).sum();
+        lines.push(format!("Assets: {} ({total} bytes)", report.assets.len()));
+    }
+    if let Some(min) = report.contrast.first() {
+        lines.push(format!(
+            "Contrast: {} pair(s) checked (min {}:1).",
+            report.contrast.len(),
+            min.ratio
+        ));
+    }
+    if !report.advisories.is_empty() {
+        lines.push(format!(
+            "Advisories (non-blocking): {} pair(s) under floor.",
+            report.advisories.len()
+        ));
+    }
+    if report.aliased > 0 {
+        let list: Vec<_> = report
+            .aliases
+            .iter()
+            .map(|a| format!("{} -> {}", a.path, a.name))
+            .collect();
+        lines.push(format!("Aliases ({}): {}", report.aliased, list.join(", ")));
+    }
+    if report.unknown > 0 {
+        lines.push(format!(
+            "Unknown ({}): {}",
+            report.unknown,
+            report.unknown_names.join(", ")
+        ));
+    }
+    if !report.ignored.is_empty() {
+        lines.push(format!(
+            "Ignored ({}): {}",
+            report.ignored.len(),
+            report.ignored.join(", ")
+        ));
+    }
+    if let Some(rc) = &report.raw_css {
+        lines.push(format!(
+            "Raw CSS: {} bytes (off until Settings switch and consent).",
+            rc.bytes
+        ));
+    }
+    lines.push(format!(
+        "Notice hash: {} | Compiled hash: {}",
+        prepared.notice.notice_hash, compiled.pack.compiled_hash
+    ));
+
+    if strict && (report.unknown > 0 || !report.ignored.is_empty()) {
+        lines.push(format!(
+            "Refused (--strict): {} unknown, {} ignored entry(ies).",
+            report.unknown,
+            report.ignored.len()
+        ));
+        return Err(ThemeCliFailure::Refused(lines.join("\n")));
+    }
+    if let Some(dir) = emit_dir {
+        let mk = |d: &Path| {
+            std::fs::create_dir_all(d)
+                .map_err(|e| ThemeCliFailure::Usage(format!("Cannot create {}: {e}", d.display())))
+        };
+        mk(dir)?;
+        let (css, rt) = (dir.join("theme.css"), dir.join("runtime.json"));
+        write_cli_file(&css, compiled.pack.stylesheet.as_bytes())?;
+        let rt_json = serde_json::to_string_pretty(&compiled.pack.runtime)
+            .map_err(|e| ThemeCliFailure::Usage(format!("Cannot format runtime JSON: {e}")))?;
+        write_cli_file(&rt, format!("{rt_json}\n").as_bytes())?;
+        if !compiled.generated.is_empty() {
+            let gen_dir = dir.join("generated");
+            mk(&gen_dir)?;
+            for (asset, bytes) in &compiled.generated {
+                write_cli_file(&gen_dir.join(format!("{}.svg", asset.hash)), bytes)?;
+            }
+        }
+        lines.push(format!("Emitted: {}, {}", css.display(), rt.display()));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// `flow-daemon theme pack <folder> [-o <file>]`: checks `folder` and packages it into
+/// `<id>.prometheon-theme-pack.json` with stripped pictures and standard base64 assets.
+///
+/// # Errors
+/// [`ThemeCliFailure::Usage`] (exit 2) or [`ThemeCliFailure::Refused`] (exit 1).
+pub fn theme_pack(folder: &Path, output: Option<&Path>) -> Result<String, ThemeCliFailure> {
+    let (_, prepared, _) = load_and_compile(folder, true, None)?;
+    let usage = ThemeCliFailure::Usage;
+    let by_path: BTreeMap<&str, &[u8]> = prepared
+        .files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let parse_file = |name: &str| -> Result<ThemeJsonObject, ThemeCliFailure> {
+        let bytes = by_path
+            .get(name)
+            .ok_or_else(|| usage(format!("Missing file '{name}'.")))?;
+        serde_json::from_slice(bytes).map_err(|e| usage(format!("Cannot parse '{name}' JSON: {e}")))
+    };
+    let m = &prepared.checked.manifest;
+    let mut assets = BTreeMap::new();
+    for asset in &prepared.checked.assets {
+        let bytes = by_path
+            .get(asset.file.as_str())
+            .ok_or_else(|| usage(format!("Missing asset '{}'.", asset.file)))?;
+        assets.insert(asset.id.clone(), encode_base64(bytes));
+    }
+    let pack_file = ThemePackFile {
+        manifest: m.clone(),
+        theme: ThemePackTheme(parse_file(&m.theme)?),
+        icons: m.icons.as_deref().map(parse_file).transpose()?,
+        vectors: m.vectors.as_deref().map(parse_file).transpose()?,
+        raw_css: prepared.checked.raw_css.clone(),
+        assets,
+    };
+    let mut json = serde_json::to_string_pretty(&pack_file)
+        .map_err(|e| usage(format!("Cannot serialize pack JSON: {e}")))?;
+    json.push('\n');
+    if json.len() > THEME_PACK_BODY_MAX_BYTES {
+        return Err(refuse_cli(&ThemePackRefusal::TooLarge {
+            path: String::new(),
+            size: u32::try_from(json.len()).unwrap_or(u32::MAX),
+            max: u32::try_from(THEME_PACK_BODY_MAX_BYTES).unwrap_or(u32::MAX),
+            unit: ThemeSizeUnit::Bytes,
+        }));
+    }
+    let out_path = output.map_or_else(
+        || PathBuf::from(format!("{}.prometheon-theme-pack.json", m.id)),
+        Path::to_path_buf,
+    );
+    if out_path.is_dir() {
+        return Err(usage(format!("{} is a folder.", out_path.display())));
+    }
+    write_cli_file(&out_path, json.as_bytes())?;
+    Ok(format!(
+        "Packed {} ({}) {} -> {} ({} bytes, {} asset(s)).",
+        m.name,
+        m.id,
+        m.version,
+        out_path.display(),
+        json.len(),
+        pack_file.assets.len()
+    ))
+}
+
+/// `flow-daemon theme reset`: sets `appearance.theme_pack` back to the built-in look (`base`)
+/// and turns `appearance.raw_theme_css` off (via running daemon or directly in `settings.json`).
+///
+/// # Errors
+/// A silent daemon holds `data_dir`, the daemon refused, or `settings.json` is corrupt/newer.
+pub async fn theme_reset(data_dir: &Path) -> Result<String, String> {
+    if data_dir_in_use(data_dir) {
+        let body = serde_json::json!({ "appearance": { "theme_pack": BUILTIN_THEME_ID, "raw_theme_css": false } }).to_string();
+        call_daemon(data_dir, "PATCH", "/api/settings", &body, CALL_TIMEOUT).await?;
+        return Ok(format!(
+            "Theme reset to '{BUILTIN_THEME_ID}' with raw theme CSS off (daemon over '{}').",
+            data_dir.display()
+        ));
+    }
+    let path = crate::settings::settings_file_path(data_dir);
+    let mut stored = match tokio::fs::read_to_string(&path).await {
+        Ok(raw) => {
+            let map = serde_json::from_str::<Map<String, Value>>(&raw)
+                .map_err(|e| format!("Cannot read settings file '{}': {e}", path.display()))?;
+            crate::stored_files::refuse_newer_file(
+                &map,
+                &path.display().to_string(),
+                SETTINGS_SCHEMA_VERSION,
+            )
+            .map_err(|e| e.to_string())?;
+            map
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(err) => {
+            return Err(format!(
+                "Cannot read settings file '{}': {err}",
+                path.display()
+            ));
+        }
+    };
+    stored
+        .entry("schema_version".to_owned())
+        .or_insert_with(|| Value::from(SETTINGS_SCHEMA_VERSION));
+    stored
+        .entry("app_version".to_owned())
+        .or_insert_with(|| Value::from(CORE_VERSION));
+    let mut appearance = match stored.remove("appearance") {
+        Some(Value::Object(map)) => map,
+        None
+        | Some(
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_),
+        ) => Map::new(),
+    };
+    appearance.insert(
+        "theme_pack".to_owned(),
+        Value::String(BUILTIN_THEME_ID.to_owned()),
+    );
+    appearance.insert("raw_theme_css".to_owned(), Value::Bool(false));
+    stored.insert("appearance".to_owned(), Value::Object(appearance));
+    let pretty = serde_json::to_string_pretty(&Value::Object(stored))
+        .map_err(|e| format!("Cannot format settings JSON: {e}"))?;
+    crate::definitions::atomic_write_file(&path, &format!("{pretty}\n"))
+        .await
+        .map_err(|e| format!("Cannot write settings file '{}': {e}", path.display()))?;
+    Ok(format!(
+        "Theme reset to '{BUILTIN_THEME_ID}' with raw theme CSS off in '{}'.",
+        path.display()
+    ))
 }

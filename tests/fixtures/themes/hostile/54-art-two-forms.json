@@ -1,0 +1,17 @@
+{
+  "why": "An art that holds two keys of the forms (a picture and a drawing): refused (assets.art.outcomes.two_forms). One with no form, or a form its slot does not take, is left out and reported instead.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/art/backdrop.app"
+  },
+  "patch": {
+    "theme.json": {
+      "art": {
+        "backdrop.app": {
+          "image": "smoke",
+          "vector": "corner"
+        }
+      }
+    }
+  }
+}

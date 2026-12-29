@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     AgentOverride, Blake3Hash, EffectivePlugin, InstalledPluginRecord, OverrideLayer,
-    PluginApproval, PluginCompatibility, PluginId, PluginLayer, PluginOverride, PluginRunKind,
-    PluginSettingField, PluginSettingFieldType, PluginSettingScope, ProjectSettingsFile,
-    PrometheonPluginManifest,
+    PluginAgentSwitchDef, PluginAgentSwitchValues, PluginApproval, PluginCompatibility, PluginId,
+    PluginLayer, PluginOverride, PluginRunKind, PluginSettingField, PluginSettingFieldType,
+    PluginSettingScope, ProjectSettingsFile, PrometheonPluginManifest, UnknownKeys,
 };
 use serde_json::Value;
 
@@ -55,6 +55,18 @@ struct Layer<'a> {
     scope: PluginSettingScope,
     enabled: Option<bool>,
     settings: Vec<(&'a String, &'a Value)>,
+    switches: Vec<(&'a String, bool)>,
+}
+
+/// Returns `true` when `overrides` changes plugin enablement, settings, or context providers
+/// (anything other than agent switches alone).
+#[must_use]
+pub fn has_non_switch_plugin_changes(overrides: Option<&PluginOverrides>) -> bool {
+    overrides.into_iter().flatten().any(|(_, ov)| {
+        ov.enabled.is_some()
+            || ov.settings.as_ref().is_some_and(|s| !s.is_empty())
+            || ov.context_providers.as_ref().is_some_and(|p| !p.is_empty())
+    })
 }
 
 fn is_eligible(p: &InstalledPluginInput<'_>) -> bool {
@@ -86,12 +98,19 @@ fn layers_for<'a>(
             .flatten()
             .collect()
     };
+    let switches_of = |o: Option<&'a PluginOverride>| -> Vec<(&'a String, bool)> {
+        o.and_then(|o| o.switches.as_ref())
+            .into_iter()
+            .flat_map(|s| s.0.iter().map(|(k, v)| (k, *v)))
+            .collect()
+    };
     let narrow = |layer, o: Option<&'a PluginOverride>, definition: bool| Layer {
         layer,
         scope: PluginSettingScope::Agent,
         enabled: (o.and_then(|o| o.enabled))
             .filter(|on| !on || !definition || definitions_approved),
         settings: of(o),
+        switches: switches_of(o),
     };
     let project = pick(l.project.plugins.as_ref());
     let mut project_settings = entries(l.project.plugin_settings.get(id.as_str()));
@@ -102,12 +121,14 @@ fn layers_for<'a>(
             scope: PluginSettingScope::App,
             enabled: app_on.then_some(true),
             settings: entries(l.app_settings.get(id.as_str())),
+            switches: Vec::new(),
         },
         Layer {
             layer: PluginLayer::Project,
             scope: PluginSettingScope::Project,
             enabled: project.and_then(|o| o.enabled),
             settings: project_settings,
+            switches: switches_of(project),
         },
         narrow(PluginLayer::Agent, pick(l.agent_file), true),
         narrow(PluginLayer::Agent, pick(l.agent), false),
@@ -193,6 +214,31 @@ fn resolve_settings(
     (settings, defaulted.into_iter().collect(), forced)
 }
 
+fn resolve_layer_switches(
+    declared: &[PluginAgentSwitchDef],
+    stack: &[Layer<'_>],
+    force_safe: bool,
+) -> (BTreeMap<String, bool>, Vec<String>) {
+    let mut switches = BTreeMap::new();
+    let mut forced = Vec::new();
+    for def in declared {
+        let mut val = def.default_on;
+        for layer in stack {
+            for &(key, value) in &layer.switches {
+                if key == &def.id {
+                    val = value;
+                }
+            }
+        }
+        if def.writes && force_safe {
+            val = false;
+            forced.push(def.id.clone());
+        }
+        switches.insert(def.id.clone(), val);
+    }
+    (switches, forced)
+}
+
 /// One [`EffectivePlugin`] per installed plugin. Settings resolve for every plugin (screens show
 /// them), but only an `enabled` entry may add anything to a run. Permission settings take their
 /// safe default on consult and trial runs and when `definitions_approved` is false (an imported
@@ -224,6 +270,13 @@ pub fn resolve_effective_plugins(
             let decided = decided.filter(|_| is_eligible(p) && !unsafe_permission);
             let (settings, defaulted_keys, forced_safe_keys) =
                 resolve_settings(schema, &stack, force_safe);
+            let declared = p
+                .manifest
+                .contributes
+                .as_ref()
+                .map_or(&[][..], |c| c.agent_switches.as_slice());
+            let (switches, forced_safe_switches) =
+                resolve_layer_switches(declared, &stack, force_safe);
             EffectivePlugin {
                 plugin_id: id.clone(),
                 enabled: decided.is_some_and(|(_, on)| on),
@@ -231,84 +284,139 @@ pub fn resolve_effective_plugins(
                 settings,
                 defaulted_keys,
                 forced_safe_keys,
+                switches,
+                forced_safe_switches,
             }
         })
         .collect()
 }
 
-/// Effective host grants for one node (`knowledge_enabled` defaults to `true`, `brain_write` to
-/// `false`), with the narrowest [`OverrideLayer`] that set each (`None` when defaulted or forced
-/// safe).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ResolvedHostGrants {
-    pub knowledge_enabled: bool,
-    pub knowledge_enabled_layer: Option<OverrideLayer>,
-    pub brain_write: bool,
-    pub brain_write_layer: Option<OverrideLayer>,
-}
-
-impl Default for ResolvedHostGrants {
-    fn default() -> Self {
-        Self {
-            knowledge_enabled: true,
-            knowledge_enabled_layer: None,
-            brain_write: false,
-            brain_write_layer: None,
-        }
-    }
+/// One plugin's resolved agent switches (`contributes.agent_switches`), with the narrowest
+/// [`OverrideLayer`] that set each (`None` when defaulted or forced off).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedPluginSwitches {
+    pub values: BTreeMap<String, bool>,
+    pub layers: BTreeMap<String, Option<OverrideLayer>>,
+    pub forced_off: Vec<String>,
 }
 
 /// Folds [`AgentOverride`] layers in canonical [`OverrideLayer`] specificity order (`Agent` ->
-/// `FlowNode` -> `ProjectAllAgents` -> `Project` -> `Session`) and forces `brain_write` to
-/// `false` on `Consult` and `Trial` invocations, in Prompt Lab runs and for unapproved imported
-/// flow nodes (`unapproved_brain_write`), whatever the layers say.
+/// `FlowNode` -> `ProjectAllAgents` -> `Project` -> `Session`) for one plugin's declared
+/// `agent_switches`.
+///
+/// Each layer reads `ov.plugins[plugin_id].switches[switch.id]` first, falling back to a legacy
+/// top-level boolean in `ov.legacy_fields[switch.id]` so older agent, override and flow files
+/// keep working without naming any plugin's switch in core. Every switch with `writes: true` is
+/// forced to `false` on `Consult` and `Trial` runs (including plugin-started batch runs) and on
+/// unapproved imported steps (`unapproved_writes`), whatever the layers say.
 #[must_use]
-pub fn resolve_host_grants(
+pub fn resolve_plugin_switches(
+    plugin_id: &PluginId,
+    declared: &[PluginAgentSwitchDef],
     layers: &[(OverrideLayer, &AgentOverride)],
     kind: PluginRunKind,
-    is_prompt_lab: bool,
-    unapproved_brain_write: bool,
-) -> ResolvedHostGrants {
+    unapproved_writes: bool,
+) -> ResolvedPluginSwitches {
+    if declared.is_empty() {
+        return ResolvedPluginSwitches::default();
+    }
     let mut sorted: Vec<(OverrideLayer, &AgentOverride)> = layers.to_vec();
     sorted.sort_by_key(|(layer, _)| *layer);
-    let mut out = ResolvedHostGrants::default();
-    for (layer, ov) in sorted {
-        if let Some(v) = ov.knowledge_enabled {
-            out.knowledge_enabled = v;
-            out.knowledge_enabled_layer = Some(layer);
+    let force_writes_off = kind != PluginRunKind::Work || unapproved_writes;
+    let mut out = ResolvedPluginSwitches::default();
+    for def in declared {
+        let mut val = def.default_on;
+        let mut decided: Option<OverrideLayer> = None;
+        for &(layer, ov) in &sorted {
+            let direct = ov
+                .plugins
+                .as_ref()
+                .and_then(|m| m.get(plugin_id))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get(&def.id))
+                .copied();
+            let legacy = ov.legacy_fields.get(&def.id).and_then(Value::as_bool);
+            if let Some(v) = direct.or(legacy) {
+                val = v;
+                decided = Some(layer);
+            }
         }
-        if let Some(v) = ov.brain_write {
-            out.brain_write = v;
-            out.brain_write_layer = Some(layer);
+        if def.writes && force_writes_off {
+            val = false;
+            decided = None;
+            out.forced_off.push(def.id.clone());
         }
-    }
-    if kind != PluginRunKind::Work || is_prompt_lab || unapproved_brain_write {
-        out.brain_write = false;
-        out.brain_write_layer = None;
+        out.values.insert(def.id.clone(), val);
+        out.layers.insert(def.id.clone(), decided);
     }
     out
 }
 
-/// Filters `grants` to the known host grant keys (`"brain_write"`, `"knowledge_enabled"`)
-/// declared in a plugin manifest's `permissions.uses_grants`.
+/// True when `(plugin_id, switch_id)` may write or its declaring plugin/switch is not installed
+/// (fail closed). Known switches declared with `writes: false` return `false`.
 #[must_use]
-pub fn filter_grants_for_manifest(
-    grants: &ResolvedHostGrants,
-    uses_grants: &[String],
-) -> BTreeMap<String, bool> {
-    let mut out = BTreeMap::new();
-    for name in uses_grants {
-        match name.as_str() {
-            "brain_write" => {
-                out.insert("brain_write".to_owned(), grants.brain_write);
+pub fn switch_may_write(
+    plugin_id: &PluginId,
+    switch_id: &str,
+    declared: &[(&PluginId, &[PluginAgentSwitchDef])],
+) -> bool {
+    declared
+        .iter()
+        .find(|(pid, _)| *pid == plugin_id)
+        .and_then(|(_, defs)| defs.iter().find(|d| d.id == switch_id))
+        .is_none_or(|d| d.writes)
+}
+
+/// True when a legacy top-level switch key `key` may write or no installed plugin declares a
+/// read-only switch with that id (fail closed).
+#[must_use]
+pub fn legacy_switch_may_write(
+    key: &str,
+    declared: &[(&PluginId, &[PluginAgentSwitchDef])],
+) -> bool {
+    let mut found_any = false;
+    for (_, defs) in declared {
+        for d in *defs {
+            if d.id == key {
+                found_any = true;
+                if d.writes {
+                    return true;
+                }
             }
-            "knowledge_enabled" => {
-                out.insert("knowledge_enabled".to_owned(), grants.knowledge_enabled);
-            }
-            _ => {}
         }
     }
-    out
+    !found_any
+}
+
+/// Moves any top-level boolean in `legacy` matching a declared agent switch id of `plugins`
+/// into `overrides[plugin_id].switches[id]` (without overwriting an explicit switch value already
+/// set there), removing migrated keys from `legacy`. Returns `true` if any key moved.
+pub fn migrate_legacy_switches(
+    legacy: &mut UnknownKeys,
+    overrides: &mut Option<PluginOverrides>,
+    plugins: &[(&PluginId, &[PluginAgentSwitchDef])],
+) -> bool {
+    if legacy.is_empty() || plugins.is_empty() {
+        return false;
+    }
+    let mut moved_keys = Vec::new();
+    for &(plugin_id, declared) in plugins {
+        for def in declared {
+            if let Some(val) = legacy.get(&def.id).and_then(Value::as_bool) {
+                let map = overrides.get_or_insert_with(BTreeMap::new);
+                let entry = map.entry(plugin_id.clone()).or_default();
+                let switches = entry
+                    .switches
+                    .get_or_insert_with(PluginAgentSwitchValues::default);
+                switches.0.entry(def.id.clone()).or_insert(val);
+                moved_keys.push(def.id.clone());
+            }
+        }
+    }
+    for key in &moved_keys {
+        legacy.remove(key);
+    }
+    !moved_keys.is_empty()
 }
 
 #[cfg(test)]
@@ -342,6 +450,7 @@ mod tests {
             content_hash: None,
             manifest: None,
             confirmed_notice_hash: None,
+            previous_confirmed_notice_hash: None,
             grants: None,
             project_grants: BTreeMap::new(),
         }
@@ -740,114 +849,142 @@ mod tests {
     }
 
     #[test]
-    fn host_grants_fold_layers_force_safe_on_consult_trial_lab_or_unapproved_and_filter_manifest() {
+    fn plugin_switches_fold_layers_read_legacy_fields_force_writes_off_and_migrate() {
         use OverrideLayer::{Agent, FlowNode, Project, ProjectAllAgents, Session};
         use PluginRunKind::{Consult, Trial, Work};
-        let ov = |ke: Option<bool>, bw: Option<bool>| AgentOverride {
-            knowledge_enabled: ke,
-            brain_write: bw,
+        let pid = PluginId::new("notes");
+        let other = PluginId::new("other");
+        let declared = vec![
+            PluginAgentSwitchDef {
+                id: "use_notes".to_owned(),
+                label: "Use notes".to_owned(),
+                description: None,
+                default_on: true,
+                writes: false,
+            },
+            PluginAgentSwitchDef {
+                id: "save_notes".to_owned(),
+                label: "Save notes".to_owned(),
+                description: None,
+                default_on: false,
+                writes: true,
+            },
+        ];
+        let ov = |entries: &[(&str, bool)]| -> AgentOverride {
+            let switches = PluginAgentSwitchValues(
+                entries.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+            );
+            AgentOverride {
+                plugins: Some(BTreeMap::from([(
+                    pid.clone(),
+                    PluginOverride {
+                        switches: Some(switches),
+                        ..PluginOverride::default()
+                    },
+                )])),
+                ..AgentOverride::default()
+            }
+        };
+        let a_save = ov(&[("save_notes", true)]);
+        let n_off = ov(&[("save_notes", false)]);
+        let all_use_off = ov(&[("use_notes", false), ("save_notes", true)]);
+        let p_save = ov(&[("use_notes", true), ("save_notes", false)]);
+        let s_all = ov(&[("use_notes", false), ("save_notes", true)]);
+        let other_plugin_ov = AgentOverride {
+            plugins: Some(BTreeMap::from([(
+                other.clone(),
+                PluginOverride {
+                    switches: Some(PluginAgentSwitchValues(BTreeMap::from([(
+                        "save_notes".to_owned(),
+                        true,
+                    )]))),
+                    ..PluginOverride::default()
+                },
+            )])),
             ..AgentOverride::default()
         };
-        let g = |ke, kel, bw, bwl| ResolvedHostGrants {
-            knowledge_enabled: ke,
-            knowledge_enabled_layer: kel,
-            brain_write: bw,
-            brain_write_layer: bwl,
-        };
-        let (a_bw, n_off, all_ke_off, p_bw, s_all) = (
-            ov(None, Some(true)),
-            ov(None, Some(false)),
-            ov(Some(false), Some(true)),
-            ov(Some(true), Some(false)),
-            ov(Some(false), Some(true)),
+
+        // Defaults when no layer speaks.
+        let empty = resolve_plugin_switches(&pid, &declared, &[], Work, false);
+        assert_eq!(empty.values.get("use_notes"), Some(&true));
+        assert_eq!(empty.values.get("save_notes"), Some(&false));
+        assert_eq!(empty.layers.get("use_notes"), Some(&None));
+        assert!(empty.forced_off.is_empty());
+
+        // Another plugin's switches never bleed into `notes`.
+        let isolated =
+            resolve_plugin_switches(&pid, &declared, &[(Session, &other_plugin_ov)], Work, false);
+        assert_eq!(isolated.values.get("save_notes"), Some(&false));
+
+        // Canonical layer ordering: Agent < FlowNode < ProjectAllAgents < Project < Session.
+        let got = resolve_plugin_switches(
+            &pid,
+            &declared,
+            &[
+                (ProjectAllAgents, &all_use_off),
+                (FlowNode, &n_off),
+                (Agent, &a_save),
+            ],
+            Work,
+            false,
         );
-        let rows = [
-            (vec![], Work, false, false, ResolvedHostGrants::default()),
-            (
-                vec![(Agent, &a_bw)],
-                Work,
-                false,
-                false,
-                g(true, None, true, Some(Agent)),
-            ),
-            (
-                vec![
-                    (ProjectAllAgents, &all_ke_off),
-                    (FlowNode, &n_off),
-                    (Agent, &a_bw),
-                ],
-                Work,
-                false,
-                false,
-                g(false, Some(ProjectAllAgents), true, Some(ProjectAllAgents)),
-            ),
-            (
-                vec![
-                    (Agent, &a_bw),
-                    (ProjectAllAgents, &all_ke_off),
-                    (Project, &p_bw),
-                ],
-                Work,
-                false,
-                false,
-                g(true, Some(Project), false, Some(Project)),
-            ),
-            (
-                vec![(Session, &s_all), (Project, &p_bw)],
-                Consult,
-                false,
-                false,
-                g(false, Some(Session), false, None),
-            ),
-            (
-                vec![(Session, &s_all)],
-                Trial,
-                false,
-                false,
-                g(false, Some(Session), false, None),
-            ),
-            (
-                vec![(Session, &s_all)],
-                Work,
-                true,
-                false,
-                g(false, Some(Session), false, None),
-            ),
-            (
-                vec![(Session, &s_all), (Project, &a_bw)],
-                Work,
-                false,
-                true,
-                g(false, Some(Session), false, None),
-            ),
-        ];
-        for (i, (layers, kind, is_lab, unapproved, expected)) in rows.into_iter().enumerate() {
-            assert_eq!(
-                resolve_host_grants(&layers, kind, is_lab, unapproved),
-                expected,
-                "row {i}"
+        assert_eq!(got.values.get("use_notes"), Some(&false));
+        assert_eq!(got.layers.get("use_notes"), Some(&Some(ProjectAllAgents)));
+        assert_eq!(got.values.get("save_notes"), Some(&true));
+        assert_eq!(got.layers.get("save_notes"), Some(&Some(ProjectAllAgents)));
+
+        let proj_wins = resolve_plugin_switches(
+            &pid,
+            &declared,
+            &[
+                (Agent, &a_save),
+                (ProjectAllAgents, &all_use_off),
+                (Project, &p_save),
+            ],
+            Work,
+            false,
+        );
+        assert_eq!(proj_wins.values.get("use_notes"), Some(&true));
+        assert_eq!(proj_wins.values.get("save_notes"), Some(&false));
+        assert_eq!(proj_wins.layers.get("save_notes"), Some(&Some(Project)));
+
+        // Write switches forced off on Consult, Trial, and unapproved imports; non-write stays.
+        for (kind, unapproved) in [(Consult, false), (Trial, false), (Work, true)] {
+            let forced = resolve_plugin_switches(
+                &pid,
+                &declared,
+                &[(Session, &s_all), (Project, &p_save)],
+                kind,
+                unapproved,
             );
+            assert_eq!(forced.values.get("use_notes"), Some(&false));
+            assert_eq!(forced.layers.get("use_notes"), Some(&Some(Session)));
+            assert_eq!(forced.values.get("save_notes"), Some(&false));
+            assert_eq!(forced.layers.get("save_notes"), Some(&None));
+            assert_eq!(forced.forced_off, vec!["save_notes".to_owned()]);
         }
-        let sample = g(false, Some(Project), true, Some(Agent));
-        assert!(filter_grants_for_manifest(&sample, &[]).is_empty());
-        assert!(filter_grants_for_manifest(&sample, &["unknown".into()]).is_empty());
+
+        // Legacy top-level booleans deserialize into legacy_fields, resolve as plugin switches,
+        // and migrate into plugins[pid].switches without serializing the old keys back.
+        let mut legacy_ov: AgentOverride =
+            serde_json::from_value(json!({ "save_notes": true, "use_notes": false }))
+                .unwrap_or_default();
+        let resolved_legacy =
+            resolve_plugin_switches(&pid, &declared, &[(Agent, &legacy_ov)], Work, false);
+        assert_eq!(resolved_legacy.values.get("save_notes"), Some(&true));
+        assert_eq!(resolved_legacy.values.get("use_notes"), Some(&false));
+        assert!(migrate_legacy_switches(
+            &mut legacy_ov.legacy_fields,
+            &mut legacy_ov.plugins,
+            &[(&pid, &declared)],
+        ));
+        assert!(legacy_ov.legacy_fields.is_empty());
+        let serialized = serde_json::to_value(&legacy_ov).unwrap_or(Value::Null);
+        assert!(serialized.get("save_notes").is_none());
+        assert!(serialized.get("use_notes").is_none());
         assert_eq!(
-            filter_grants_for_manifest(&sample, &["brain_write".into()]),
-            BTreeMap::from([("brain_write".into(), true)])
-        );
-        assert_eq!(
-            filter_grants_for_manifest(
-                &sample,
-                &[
-                    "brain_write".into(),
-                    "knowledge_enabled".into(),
-                    "other".into()
-                ]
-            ),
-            BTreeMap::from([
-                ("brain_write".into(), true),
-                ("knowledge_enabled".into(), false)
-            ]),
+            serialized["plugins"]["notes"]["switches"],
+            json!({ "save_notes": true, "use_notes": false })
         );
     }
 }

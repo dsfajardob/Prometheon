@@ -53,7 +53,6 @@ import {
   ProjectWorkspaceView,
   SpecsTab,
 } from './index';
-import { setLocale } from '@prometheon/ui';
 import { NewSessionModal } from '../session/NewSessionModal';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -102,22 +101,6 @@ function parseMockBodyRecord(body: BodyInit | null | undefined): Record<string, 
 describe('ProjectHomePage', () => {
   afterEach(() => {
     cleanup();
-  });
-
-  it('reads in Spanish', () => {
-    setLocale('es');
-    try {
-      render(<ProjectHomePage projects={[makeProject({})]} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} />);
-      const cases: readonly (readonly [string, string])[] = [
-        ['project-count-badge', '1 guardado'],
-        ['toggle-new-project-form', 'Ocultar el formulario de nuevo proyecto'],
-      ];
-      for (const [testId, expected] of cases) expect(screen.getByTestId(testId).textContent).toBe(expected);
-      expect(screen.getByText('Proyectos recientes')).toBeTruthy();
-      expect(screen.getByText('Abrir el workspace')).toBeTruthy();
-    } finally {
-      setLocale(null);
-    }
   });
 
   it('renders projects ordered by recency with Git/Non-Git pills and opens/removes metadata', async () => {

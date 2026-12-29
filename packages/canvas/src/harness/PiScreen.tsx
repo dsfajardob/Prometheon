@@ -15,6 +15,7 @@ import {
   Button,
   Card,
   CardContent,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
@@ -175,7 +176,7 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
       ) : null}
 
       {interactiveCommands.length > 0 ? (
-        <div data-testid="pi-interactive-commands" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
+        <div {...part('well')} data-testid="pi-interactive-commands" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
           <span className="font-medium text-foreground">{t('piScreen.commands')}</span>
           {interactiveCommands.map((cmd) => (
             <Badge key={cmd.command} variant="outline" className="font-mono">

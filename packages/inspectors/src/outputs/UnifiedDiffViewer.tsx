@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import type { SpecDiffLineKind } from '@prometheon/contracts';
-import { Badge, useI18n } from '@prometheon/ui';
+import { Badge, part, useI18n } from '@prometheon/ui';
 
 export interface DiffStatSummary {
   readonly filesChanged: number;
@@ -62,6 +62,8 @@ export const DIFF_LINE_CLASS: Readonly<Record<SpecDiffLineKind, string>> = {
 
 export interface DiffLineRowProps {
   readonly className: string;
+  /** Semantic diff line kind for theming (`added`, `removed`, or `context`). */
+  readonly kind?: SpecDiffLineKind | undefined;
   /** Line number gutters (old and new, or one side); none for a raw patch line. */
   readonly numbers?: readonly (number | null | undefined)[] | undefined;
   readonly sign?: string | undefined;
@@ -70,9 +72,9 @@ export interface DiffLineRowProps {
 
 /** One line of a diff: its number gutters, its sign and its text. */
 export function DiffLineRow(props: DiffLineRowProps): ReactElement {
-  const { className, numbers, sign, children } = props;
+  const { className, kind, numbers, sign, children } = props;
   return (
-    <div className={className}>
+    <div {...(kind !== undefined ? part('diff-line', { kind }) : {})} className={className}>
       {numbers?.map((n, i) => (
         <span key={i} data-diff-gutter="" className="inline-block w-10 select-none pr-2 text-right tabular-nums text-muted-foreground">
           {n ?? ''}
@@ -82,6 +84,15 @@ export function DiffLineRow(props: DiffLineRowProps): ReactElement {
       {children}
     </div>
   );
+}
+
+function getDiffLineKind(line: string): SpecDiffLineKind | undefined {
+  if (line.startsWith('diff --git ') || line.startsWith('index ') || line.startsWith('@@') || line.startsWith('+++') || line.startsWith('---')) {
+    return undefined;
+  }
+  if (line.startsWith('+')) return 'added';
+  if (line.startsWith('-')) return 'removed';
+  return 'context';
 }
 
 function getDiffLineClass(line: string): string {
@@ -119,7 +130,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
     <div className="space-y-2">
       <div
         data-testid={`diff-stat-${testIdSuffix}`}
-        className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
+        className="flex flex-wrap items-center gap-2 font-mono text-2xs tabular-nums"
       >
         <Badge tone="neutral" className="tabular-nums">
           {t(summary.filesChanged === 1 ? 'cardDiff.files.one' : 'cardDiff.files.other', { count: summary.filesChanged })}
@@ -128,6 +139,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
         <Badge tone="danger" className="tabular-nums">{`-${String(summary.deletions)}`}</Badge>
         {openUrl !== null && openUrl !== undefined ? (
           <a
+            {...part('link')}
             href={openUrl}
             target="_blank"
             rel="noopener noreferrer"
@@ -138,17 +150,18 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
         ) : null}
       </div>
       <pre
+        {...part('code')}
         data-testid={`diff-preview-${testIdSuffix}`}
-        className="max-h-96 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5"
+        className="max-h-96 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs leading-5"
       >
         {previewLines.map((line, index) => (
-          <DiffLineRow key={`${testIdSuffix}-line-${String(index)}`} className={getDiffLineClass(line)}>
+          <DiffLineRow key={`${testIdSuffix}-line-${String(index)}`} kind={getDiffLineKind(line)} className={getDiffLineClass(line)}>
             {line.length > 0 ? line : ' '}
           </DiffLineRow>
         ))}
       </pre>
       {truncated ? (
-        <p className="text-[11px] tabular-nums text-muted-foreground">
+        <p className="text-2xs tabular-nums text-muted-foreground">
           Showing first {String(MAX_DIFF_PREVIEW_LINES)} of {String(allLines.length)} lines.
         </p>
       ) : null}

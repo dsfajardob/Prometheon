@@ -1,0 +1,19 @@
+{
+  "why": "Compact spacing wider than comfortable.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/density/compact"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "density": {
+            "compact": 0.3,
+            "comfortable": 0.25
+          }
+        }
+      }
+    }
+  }
+}

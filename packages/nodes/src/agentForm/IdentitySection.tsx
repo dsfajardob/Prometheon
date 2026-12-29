@@ -1,6 +1,6 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { AgentId, AgentKind } from '@prometheon/contracts';
-import { FieldErrorText, useI18n } from '@prometheon/ui';
+import { FieldErrorText, part, useI18n } from '@prometheon/ui';
 import {
   AGENT_CATEGORIES_META,
   getAgentCategoryMeta,
@@ -97,6 +97,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               </span>
             </label>
             <input
+              {...part('field', { size: 'md', state: { disabled: submitting, invalid: nameError !== undefined } })}
               id="agent-name"
               name="name"
               type="text"
@@ -122,7 +123,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
             />
             <p
               id="agent-name-hint"
-              className="text-[11px] leading-4 text-muted-foreground"
+              className="text-2xs leading-4 text-muted-foreground"
             >
               {t('agentForm.nameHint')}
             </p>
@@ -140,6 +141,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               </span>
             </label>
             <input
+              {...part('field', { size: 'md', state: { disabled: submitting, invalid: roleError !== undefined } })}
               id="agent-role"
               name="role"
               type="text"
@@ -163,7 +165,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
                   : 'border-input hover:border-border-strong',
               )}
             />
-            <p className="text-[11px] leading-4 text-muted-foreground">
+            <p className="text-2xs leading-4 text-muted-foreground">
               {t('agentForm.roleHint')}
             </p>
             <FieldErrorText id="agent-role-error" message={roleError} />
@@ -173,11 +175,12 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
             <span id="agent-kind-label" className="text-xs font-medium text-foreground">
               {t('agentForm.kind')}
             </span>
-            <div role="radiogroup" aria-labelledby="agent-kind-label" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+            <div {...part('toggle-group', { size: 'sm' })} role="radiogroup" aria-labelledby="agent-kind-label" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
               {AGENT_KINDS.map((entry) => {
                 const active = values.agentKind === entry.kind;
                 return (
                   <button
+                    {...part('toggle-item', { size: 'sm', state: { pressed: active, disabled: submitting || kindFixed } })}
                     key={entry.kind}
                     type="button"
                     role="radio"
@@ -201,7 +204,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               })}
             </div>
             {kindFixed ? (
-              <p data-testid="agent-kind-fixed-hint" className="text-[11px] leading-4 text-muted-foreground">
+              <p data-testid="agent-kind-fixed-hint" className="text-2xs leading-4 text-muted-foreground">
                 {t('agentForm.kindFixed')}
               </p>
             ) : null}
@@ -217,6 +220,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
                 const isActive = values.category === meta.id;
                 return (
                   <button
+                    {...part('chip', { tone: isActive ? 'accent' : 'neutral', state: { pressed: isActive, disabled: submitting } })}
                     key={meta.id}
                     type="button"
                     disabled={submitting}
@@ -237,7 +241,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
                 );
               })}
             </div>
-            <div className="space-y-0.5 text-[11px] leading-4 text-muted-foreground">
+            <div className="space-y-0.5 text-2xs leading-4 text-muted-foreground">
               <p>{selectedCategoryMeta.description}</p>
               <p>{t('agentForm.categoryHint')}</p>
             </div>

@@ -1,0 +1,26 @@
+{
+  "why": "A PNG that moves.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "smoke",
+    "cause": "animated"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": {
+      "$hex": "89504e470d0a1a0a0000000d494844520000000100000001080600000000000000000000086163544c0000000200000000000000000000000049444154000000000000000049454e44ae426082"
+    }
+  }
+}

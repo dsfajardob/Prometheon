@@ -1,0 +1,20 @@
+{
+  "why": "J03: a guarded slot is checked before it is left out.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/slots/stop.model"
+  },
+  "patch": {
+    "theme.json": {
+      "slots": {
+        "stop.model": "url(x)"
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "layout"
+      ]
+    }
+  }
+}

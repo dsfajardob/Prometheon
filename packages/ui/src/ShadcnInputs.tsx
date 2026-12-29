@@ -6,7 +6,8 @@ import type {
   ReactElement,
   ReactNode,
 } from 'react';
-import { cn } from './classNames';
+import { CONTROL_HEIGHT_CLASS, cn } from './classNames';
+import { part } from './theming/part';
 
 export interface InputProps {
   readonly id?: string | undefined;
@@ -64,6 +65,7 @@ export function Input(props: InputProps): ReactElement {
 
   return (
     <input
+      {...part('field', { size: 'md' })}
       type={type}
       disabled={disabled}
       readOnly={readOnly}
@@ -89,7 +91,7 @@ export function Input(props: InputProps): ReactElement {
       className={cn(
         // `cn` only joins, so a width the caller gives replaces the default instead of losing to it.
         setsWidth(className) ? null : 'w-full',
-        'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
+        `${CONTROL_HEIGHT_CLASS.md} rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground`,
         className,
       )}
     />
@@ -139,6 +141,7 @@ export function Textarea(props: TextareaProps): ReactElement {
 
   return (
     <textarea
+      {...part('field')}
       rows={rows}
       disabled={disabled}
       readOnly={readOnly}
@@ -195,6 +198,7 @@ export function Select(props: SelectProps): ReactElement {
   return (
     <div className={cn('relative inline-flex items-center', className)}>
       <select
+        {...part('field', { size: 'md' })}
         value={value}
         disabled={disabled}
         onChange={(event): void => {
@@ -205,7 +209,7 @@ export function Select(props: SelectProps): ReactElement {
         {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
         {...(ariaInvalid !== undefined ? { 'aria-invalid': ariaInvalid } : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
-        className="h-8 w-full appearance-none rounded-md border border-input bg-field pl-2.5 pr-7 text-xs text-card-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
+        className={`${CONTROL_HEIGHT_CLASS.md} w-full appearance-none rounded-md border border-input bg-field pl-2.5 pr-7 text-xs text-card-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground`}
       >
         {children}
       </select>
@@ -283,6 +287,7 @@ export function ToggleGroup(props: ToggleGroupProps): ReactElement {
   return (
     <ToggleGroupContext.Provider value={{ value, onValueChange, size }}>
       <div
+        {...part('toggle-group', { size })}
         role="group"
         {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
@@ -323,13 +328,15 @@ export function ToggleGroupItem(props: ToggleGroupItemProps): ReactElement {
 
   const sizeClass =
     size === 'xs'
-      ? 'h-6 px-2 text-[11px]'
+      ? `${CONTROL_HEIGHT_CLASS.xs} px-2 text-2xs`
       : size === 'sm'
-        ? 'h-7 px-2.5 text-xs'
-        : 'h-8 px-3 text-xs';
+        ? `${CONTROL_HEIGHT_CLASS.sm} px-2.5 text-xs`
+        : `${CONTROL_HEIGHT_CLASS.md} px-3 text-xs`;
 
   return (
+    // Pressed is aria-pressed, which a theme's state rule matches.
     <button
+      {...part('toggle-item', { size })}
       type="button"
       disabled={disabled}
       aria-pressed={active}
@@ -368,6 +375,14 @@ export function FieldGroup(props: FieldGroupProps): ReactElement {
   );
 }
 
+/** What a Field says of its control, for its label: the part `field-label` is disabled or invalid with it. */
+interface FieldState {
+  readonly invalid: boolean;
+  readonly disabled: boolean;
+}
+
+const FieldStateContext = createContext<FieldState | null>(null);
+
 export interface FieldProps {
   readonly orientation?: 'vertical' | 'horizontal' | undefined;
   readonly invalid?: boolean | undefined;
@@ -396,7 +411,7 @@ export function Field(props: FieldProps): ReactElement {
         className,
       )}
     >
-      {children}
+      <FieldStateContext.Provider value={{ invalid, disabled }}>{children}</FieldStateContext.Provider>
     </div>
   );
 }
@@ -409,8 +424,10 @@ export interface FieldLabelProps {
 }
 
 export function FieldLabel(props: FieldLabelProps): ReactElement {
+  const field = useContext(FieldStateContext);
   return (
     <label
+      {...part('field-label', field === null ? undefined : { state: field })}
       {...(props.htmlFor !== undefined ? { htmlFor: props.htmlFor } : {})}
       className={cn(
         'flex items-center gap-1 text-xs font-medium text-foreground',
@@ -437,7 +454,7 @@ export function FieldDescription(props: FieldDescriptionProps): ReactElement {
   return (
     <p
       {...(props.id !== undefined ? { id: props.id } : {})}
-      className={cn('text-[11px] leading-4 text-muted-foreground', props.className)}
+      className={cn('text-2xs leading-4 text-muted-foreground', props.className)}
     >
       {props.children}
     </p>

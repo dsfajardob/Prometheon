@@ -27,7 +27,6 @@ import {
 import { AgentsTab } from '../workspace/AgentsTab';
 import { DefaultHarnessCommandDisplay, formatResetTime } from './DefaultHarnessScreen';
 import { HarnessScreenShell } from './HarnessScreenShell';
-import { setLocale } from '@prometheon/ui';
 
 const AGY_USAGE_REPORT: HarnessCommandReport = {
   harness_id: 'Antigravity',
@@ -196,19 +195,6 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     const uncheckedEl = screen.getByTestId('harness-checked-versions');
     expect(uncheckedEl.textContent).toBe('Not checked against the CLI');
     expect(uncheckedEl.className).toContain('text-muted-foreground');
-  });
-
-  it('speaks Spanish when Spanish is picked (LANGUAGE-05)', () => {
-    setLocale('es');
-    try {
-      render(<HarnessScreenShell overview={makeDefaultOverview()} plugin={defaultHarnessScreenPlugin} runCommand={vi.fn()} />);
-      expect(screen.getByTestId('harness-install-state').textContent).toBe('Instalado');
-      expect(screen.getByTestId('harness-section-commands').getAttribute('aria-label')).toBe('Comandos');
-      expect(screen.getByTestId('harness-command-run-/check').textContent).toBe('Ejecutar');
-      expect(screen.getByTestId('harness-capability-resume').textContent).toBe('Retomar la conversacióndisponible');
-    } finally {
-      setLocale('en');
-    }
   });
 
   it('orders runnable commands first, disables Run with aria-busy while pending, surfaces daemon errors, and renders default display outcomes', async () => {

@@ -12,7 +12,7 @@ import {
   withYoloSwitch,
 } from '@prometheon/domain';
 import type { DefaultCliOption } from '@prometheon/domain';
-import { Button, FIELD_CLASS, SectionHeading, SettingRow, useI18n } from '@prometheon/ui';
+import { Button, FIELD_CLASS, SectionHeading, SettingRow, part, useI18n } from '@prometheon/ui';
 import { YoloSwitchesPopover } from '../session/YoloSwitchesPopover';
 import { BuilderKeysSettings } from './BuilderKeysSettings';
 import { defaultCliOptionsIn, defaultCliStatusText } from './defaultCliWords';
@@ -30,7 +30,7 @@ function Select(props: {
   const { locale } = useI18n();
   return (
     <select
-      {...control} aria-label={ariaLabel} data-testid={testId} disabled={disabled} value={value}
+      {...control} {...part('field', { size: 'sm' })} aria-label={ariaLabel} data-testid={testId} disabled={disabled} value={value}
       onChange={(e): void => { onChange(e.currentTarget.value); }} className={`${FIELD_CLASS} max-w-48`}
     >
       {defaultCliOptionsIn(options, locale).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -169,7 +169,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
         >
           {(control) => (
             <input
-              {...control} type="number" min={1} step={1} placeholder={t('settings.defaults.auto')} data-testid="settings-max-parallel-input" disabled={disabled}
+              {...control} {...part('field', { size: 'sm', state: { invalid: cardsError !== null || fieldErrors['default_max_parallel_cards'] !== undefined } })} type="number" min={1} step={1} placeholder={t('settings.defaults.auto')} data-testid="settings-max-parallel-input" disabled={disabled}
               value={cardsDraft} aria-invalid={cardsError !== null || fieldErrors['default_max_parallel_cards'] !== undefined}
               onChange={(e): void => { setCardsDraft(e.currentTarget.value); setCardsError(null); }}
               onBlur={commitCards} onKeyDown={(e): void => { if (e.key === 'Enter') commitCards(); }}

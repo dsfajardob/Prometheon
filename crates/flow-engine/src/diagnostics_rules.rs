@@ -7,9 +7,13 @@ use std::fmt;
 use std::path::Path;
 
 use flow_contracts::{
-    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport,
-    HarnessDetection, LoginState,
+    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticLanguagePackEntry, DiagnosticPluginEntry,
+    DiagnosticSeverity, DiagnosticsExtensions, DiagnosticsReport, ExtensionCompatibility,
+    HarnessDetection, InstalledLanguagePack, InstalledPluginRecord, LanguageTag, LibrarySourceKind,
+    LoginState, PluginHostGrant, PluginId, PluginState, ProjectSettingsFile,
 };
+
+use crate::plugin_notice::requested_host_grants;
 
 /// A Git release number, as `git --version` prints it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,6 +102,151 @@ pub struct DiagnosticsInputs<'a> {
     pub data_dir_state: DataDirState,
     /// `None` leaves the item out (the app's own report: it is answering).
     pub server: Option<ServerState>,
+    /// Installed plugins and language packs, when gathered. Never a check: changes neither
+    /// `overall` nor `checks`.
+    pub extensions: Option<&'a DiagnosticsExtensions>,
+}
+
+/// Facts gathered by the daemon for one installed plugin. Carries no path and no URL.
+#[derive(Clone, Debug)]
+pub struct PluginDiagnosticFacts<'a> {
+    pub record: &'a InstalledPluginRecord,
+    pub name: &'a str,
+    pub version: &'a str,
+    pub author: Option<&'a str>,
+    pub source: LibrarySourceKind,
+    pub state: PluginState,
+    /// How many known projects explicitly turn this plugin on themselves.
+    pub projects_enabled: u32,
+    /// Host grants read from the live manifest when `record.manifest` is absent.
+    pub fallback_requested_grants: &'a [PluginHostGrant],
+}
+
+/// Counts how many projects turn `plugin_id` on themselves (`plugins[id].enabled == Some(true)`).
+#[must_use]
+pub fn count_projects_enabling_plugin(
+    projects: &[ProjectSettingsFile],
+    plugin_id: &PluginId,
+) -> u32 {
+    let count = projects
+        .iter()
+        .filter(|ps| {
+            ps.plugins
+                .as_ref()
+                .and_then(|map| map.get(plugin_id))
+                .and_then(|ov| ov.enabled)
+                == Some(true)
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn is_usable_language_pack(pack: &InstalledLanguagePack) -> bool {
+    pack.unusable_reason.is_none()
+        && matches!(
+            pack.compatibility,
+            ExtensionCompatibility::Compatible | ExtensionCompatibility::Outdated { .. }
+        )
+}
+
+/// Builds the sorted `DiagnosticsExtensions` list from gathered plugin and language pack facts.
+/// Plugins are ordered by `plugin_id`, language packs by `language` tag. Carries no path and no
+/// URL.
+#[must_use]
+pub fn evaluate_diagnostics_extensions(
+    plugins: &[PluginDiagnosticFacts<'_>],
+    language_packs: &[InstalledLanguagePack],
+    active_language: Option<&LanguageTag>,
+) -> DiagnosticsExtensions {
+    let mut plugin_entries: Vec<DiagnosticPluginEntry> = plugins
+        .iter()
+        .map(|facts| {
+            let record = facts.record;
+            let requested_grants: Vec<PluginHostGrant> = match record.manifest.as_ref() {
+                Some(manifest) => requested_host_grants(manifest),
+                None => PluginHostGrant::ALL
+                    .into_iter()
+                    .filter(|grant| facts.fallback_requested_grants.contains(grant))
+                    .collect(),
+            };
+            let app_answers = record.grants.as_deref().unwrap_or_default();
+            let granted: Vec<PluginHostGrant> = requested_grants
+                .iter()
+                .copied()
+                .filter(|grant| {
+                    app_answers
+                        .iter()
+                        .find(|setting| setting.grant == *grant)
+                        .is_some_and(|setting| setting.allowed)
+                })
+                .collect();
+            let own_grant_projects = record
+                .project_grants
+                .values()
+                .filter(|answers| {
+                    answers
+                        .iter()
+                        .any(|setting| requested_grants.contains(&setting.grant))
+                })
+                .count();
+            let name = if facts.name.trim().is_empty() {
+                record.plugin_id.0.clone()
+            } else {
+                facts.name.to_owned()
+            };
+            let version = if facts.version.trim().is_empty() {
+                record.version.clone()
+            } else {
+                facts.version.to_owned()
+            };
+            let author = facts
+                .author
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned);
+            DiagnosticPluginEntry {
+                plugin_id: record.plugin_id.clone(),
+                name,
+                version,
+                author,
+                source: facts.source,
+                state: facts.state,
+                app_enabled: record.app_enabled,
+                projects_enabled: facts.projects_enabled,
+                requested_grants,
+                granted,
+                projects_with_own_grants: Some(
+                    u32::try_from(own_grant_projects).unwrap_or(u32::MAX),
+                ),
+            }
+        })
+        .collect();
+    plugin_entries.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
+
+    let mut pack_entries: Vec<DiagnosticLanguagePackEntry> = language_packs
+        .iter()
+        .map(|pack| {
+            let active = is_usable_language_pack(pack)
+                && active_language.is_some_and(|tag| tag == &pack.manifest.language);
+            DiagnosticLanguagePackEntry {
+                language: pack.manifest.language.clone(),
+                name: pack.manifest.name.clone(),
+                version: pack.manifest.version.clone(),
+                author: pack.manifest.author.clone(),
+                compatibility: pack.compatibility.clone(),
+                translated: pack.report.translated,
+                english_keys: pack.report.english_keys,
+                active,
+            }
+        })
+        .collect();
+    pack_entries.sort_by(|a, b| a.language.cmp(&b.language));
+
+    DiagnosticsExtensions {
+        plugins: plugin_entries,
+        language_packs: pack_entries,
+        themes: flow_contracts::DiagnosticsThemes::default(),
+    }
 }
 
 /// Reads the version from `git --version` output on macOS (`2.39.5 (Apple Git-154)`),
@@ -379,7 +528,7 @@ pub fn evaluate_diagnostics_report(inputs: &DiagnosticsInputs<'_>) -> Diagnostic
         overall,
         checks,
         remediation_steps,
-        extensions: None,
+        extensions: inputs.extensions.cloned(),
     }
 }
 
@@ -514,6 +663,7 @@ mod tests {
             data_dir: Path::new("/data"),
             data_dir_state: DataDirState::Writable,
             server: Some(ServerState::Answers),
+            extensions: None,
         };
         // A repeated harness item is named by its harness id, as the contract says.
         let harness_subjects: Vec<_> = evaluate_diagnostics_report(&base)
@@ -627,5 +777,305 @@ mod tests {
                 .iter()
                 .all(|c| c.id != DiagnosticCheckId::Server)
         );
+    }
+
+    #[test]
+    fn extensions_are_sorted_summarized_and_never_alter_checks_or_overall() {
+        use std::collections::BTreeMap;
+
+        use flow_contracts::{
+            Blake3Hash, ExtensionCoreRange, LanguagePackManifest, LanguagePackReport,
+            LibrarySourceId, PackInstallRecord, PluginApproval, PluginGrantSetting, PluginOverride,
+            PluginPermissions, PluginPin, ProjectId, PrometheonPluginManifest,
+        };
+
+        let make_manifest = |id: &str, name: &str, grants: Vec<&str>| PrometheonPluginManifest {
+            schema_version: 2,
+            plugin_id: id.to_owned(),
+            name: name.to_owned(),
+            version: "1.2.3".to_owned(),
+            description: "desc".to_owned(),
+            author: Some("Alice".to_owned()),
+            homepage: Some("https://example.invalid/plugin".to_owned()),
+            license: None,
+            capabilities: Vec::new(),
+            env_names: Vec::new(),
+            settings_schema: Vec::new(),
+            mcp_server: None,
+            skill_file: None,
+            inspector_trace: None,
+            host_api: None,
+            permissions: Some(PluginPermissions {
+                uses_grants: grants.into_iter().map(str::to_owned).collect(),
+                ..PluginPermissions::default()
+            }),
+            contributes: None,
+        };
+
+        let mut project_grants = BTreeMap::new();
+        project_grants.insert(
+            ProjectId::new("proj_allow"),
+            vec![PluginGrantSetting {
+                grant: PluginHostGrant::RunsStart,
+                allowed: true,
+            }],
+        );
+        project_grants.insert(
+            ProjectId::new("proj_deny"),
+            vec![PluginGrantSetting {
+                grant: PluginHostGrant::DefinitionsPropose,
+                allowed: false,
+            }],
+        );
+        project_grants.insert(ProjectId::new("proj_empty"), Vec::new());
+
+        let rec_b = InstalledPluginRecord {
+            plugin_id: PluginId::new("zeta"),
+            source_id: LibrarySourceId::new("src_plugin_zeta"),
+            version: "1.2.3".to_owned(),
+            pin: PluginPin::ContentHash {
+                hash: Blake3Hash::new("h1"),
+            },
+            approval: PluginApproval::Pending,
+            app_enabled: true,
+            previous_pin: None,
+            manifest: Some(make_manifest(
+                "zeta",
+                "Zeta Lab",
+                vec!["definitions.propose", "runs.start", "save_notes"],
+            )),
+            content_hash: None,
+            confirmed_notice_hash: None,
+            previous_confirmed_notice_hash: None,
+            grants: Some(vec![
+                PluginGrantSetting {
+                    grant: PluginHostGrant::RunsStart,
+                    allowed: true,
+                },
+                PluginGrantSetting {
+                    grant: PluginHostGrant::DefinitionsPropose,
+                    allowed: false,
+                },
+                // An unrequested grant must never appear in `granted`.
+                PluginGrantSetting {
+                    grant: PluginHostGrant::RecordsRead,
+                    allowed: true,
+                },
+            ]),
+            project_grants,
+        };
+        let rec_a = InstalledPluginRecord {
+            plugin_id: PluginId::new("alpha"),
+            source_id: LibrarySourceId::new("src_plugin_alpha"),
+            version: "0.4.0".to_owned(),
+            pin: PluginPin::Commit {
+                commit: "abcdef".to_owned(),
+            },
+            approval: PluginApproval::Pending,
+            app_enabled: false,
+            previous_pin: None,
+            manifest: None,
+            content_hash: None,
+            confirmed_notice_hash: None,
+            previous_confirmed_notice_hash: None,
+            grants: None,
+            project_grants: BTreeMap::new(),
+        };
+
+        let project_on = ProjectSettingsFile {
+            plugins: Some(BTreeMap::from([(
+                PluginId::new("zeta"),
+                PluginOverride {
+                    enabled: Some(true),
+                    ..PluginOverride::default()
+                },
+            )])),
+            ..ProjectSettingsFile::default()
+        };
+        let project_off = ProjectSettingsFile {
+            plugins: Some(BTreeMap::from([(
+                PluginId::new("zeta"),
+                PluginOverride {
+                    enabled: Some(false),
+                    ..PluginOverride::default()
+                },
+            )])),
+            ..ProjectSettingsFile::default()
+        };
+        let project_inherit = ProjectSettingsFile {
+            plugins: Some(BTreeMap::from([(
+                PluginId::new("zeta"),
+                PluginOverride::default(),
+            )])),
+            ..ProjectSettingsFile::default()
+        };
+        let projects = [project_on, project_off, project_inherit];
+        assert_eq!(
+            count_projects_enabling_plugin(&projects, &PluginId::new("zeta")),
+            1
+        );
+        assert_eq!(
+            count_projects_enabling_plugin(&projects, &PluginId::new("alpha")),
+            0
+        );
+
+        let pack = |tag: &str,
+                    name: &str,
+                    compatibility: ExtensionCompatibility,
+                    unusable_reason: Option<&str>| InstalledLanguagePack {
+            manifest: LanguagePackManifest {
+                schema_version: 1,
+                language: LanguageTag::new(tag),
+                name: name.to_owned(),
+                english_name: None,
+                version: "1.0.0".to_owned(),
+                author: "Translator".to_owned(),
+                homepage: Some("https://example.invalid/lang".to_owned()),
+                license: None,
+                core: ExtensionCoreRange {
+                    min: "0.1.0".to_owned(),
+                    max: None,
+                },
+                catalog: "catalog.json".to_owned(),
+            },
+            compatibility,
+            report: LanguagePackReport {
+                english_keys: 100,
+                translated: 84,
+                ..LanguagePackReport::default()
+            },
+            record: PackInstallRecord {
+                installed_at_utc_ms: 1,
+                confirmed_notice_hash: Blake3Hash::new("nh"),
+                content_hash: Blake3Hash::new("ch"),
+            },
+            unusable_reason: unusable_reason.map(str::to_owned),
+        };
+
+        let packs = [
+            pack(
+                "pt-BR",
+                "Português",
+                ExtensionCompatibility::Compatible,
+                None,
+            ),
+            pack(
+                "es",
+                "Español",
+                ExtensionCompatibility::Outdated {
+                    core: "0.2.0".to_owned(),
+                    max: "0.1.0".to_owned(),
+                },
+                None,
+            ),
+            pack(
+                "fr",
+                "Français",
+                ExtensionCompatibility::NeedsNewerCore {
+                    core: "0.1.0".to_owned(),
+                    min: "9.0.0".to_owned(),
+                },
+                None,
+            ),
+        ];
+
+        let facts_list = [
+            PluginDiagnosticFacts {
+                record: &rec_b,
+                name: "Zeta Lab",
+                version: "1.2.3",
+                author: Some("  Alice  "),
+                source: LibrarySourceKind::LocalFolder,
+                state: PluginState::NeedsApproval,
+                projects_enabled: count_projects_enabling_plugin(&projects, &rec_b.plugin_id),
+                fallback_requested_grants: &[],
+            },
+            PluginDiagnosticFacts {
+                record: &rec_a,
+                name: "",
+                version: "",
+                author: Some("   "),
+                source: LibrarySourceKind::GitHub,
+                state: PluginState::Incompatible,
+                projects_enabled: 0,
+                fallback_requested_grants: &[PluginHostGrant::RecordsRead],
+            },
+        ];
+
+        let active = LanguageTag::new("es");
+        let ext = evaluate_diagnostics_extensions(&facts_list, &packs, Some(&active));
+
+        assert_eq!(ext.plugins.len(), 2);
+        // Sorted by plugin_id: alpha before zeta.
+        assert_eq!(ext.plugins[0].plugin_id, PluginId::new("alpha"));
+        assert_eq!(ext.plugins[0].name, "alpha");
+        assert_eq!(ext.plugins[0].version, "0.4.0");
+        assert_eq!(ext.plugins[0].author, None);
+        assert_eq!(ext.plugins[0].source, LibrarySourceKind::GitHub);
+        assert_eq!(ext.plugins[0].state, PluginState::Incompatible);
+        assert_eq!(
+            ext.plugins[0].requested_grants,
+            [PluginHostGrant::RecordsRead]
+        );
+        assert!(ext.plugins[0].granted.is_empty());
+        assert_eq!(ext.plugins[0].projects_with_own_grants, Some(0));
+
+        assert_eq!(ext.plugins[1].plugin_id, PluginId::new("zeta"));
+        assert_eq!(ext.plugins[1].author.as_deref(), Some("Alice"));
+        assert_eq!(ext.plugins[1].projects_enabled, 1);
+        assert_eq!(
+            ext.plugins[1].requested_grants,
+            [
+                PluginHostGrant::RunsStart,
+                PluginHostGrant::DefinitionsPropose
+            ]
+        );
+        assert_eq!(ext.plugins[1].granted, [PluginHostGrant::RunsStart]);
+        assert_eq!(ext.plugins[1].projects_with_own_grants, Some(2));
+
+        // Sorted by language tag: es, fr, pt-BR.
+        let tags: Vec<&str> = ext
+            .language_packs
+            .iter()
+            .map(|p| p.language.as_str())
+            .collect();
+        assert_eq!(tags, ["es", "fr", "pt-BR"]);
+        assert!(ext.language_packs[0].active);
+        assert!(!ext.language_packs[1].active);
+        assert!(!ext.language_packs[2].active);
+
+        // An incompatible pack is never active even when settings name its tag.
+        let fr_active = LanguageTag::new("fr");
+        let ext_fr = evaluate_diagnostics_extensions(&[], &packs, Some(&fr_active));
+        assert!(ext_fr.language_packs.iter().all(|p| !p.active));
+
+        // Extensions never affect overall, checks or remediation_steps.
+        let signed_in = [detection("AlphaId", true, LoginState::SignedIn)];
+        let good: Vec<_> = signed_in.iter().map(facts).collect();
+        let without = evaluate_diagnostics_report(&DiagnosticsInputs {
+            os: HostOs::Linux,
+            git_version_output: Some("git version 2.43.0"),
+            harnesses: &good,
+            ports: &[],
+            data_dir: Path::new("/data"),
+            data_dir_state: DataDirState::Writable,
+            server: None,
+            extensions: None,
+        });
+        let with = evaluate_diagnostics_report(&DiagnosticsInputs {
+            os: HostOs::Linux,
+            git_version_output: Some("git version 2.43.0"),
+            harnesses: &good,
+            ports: &[],
+            data_dir: Path::new("/data"),
+            data_dir_state: DataDirState::Writable,
+            server: None,
+            extensions: Some(&ext),
+        });
+        assert_eq!(with.overall, DiagnosticSeverity::Ok);
+        assert_eq!(with.overall, without.overall);
+        assert_eq!(with.checks, without.checks);
+        assert_eq!(with.remediation_steps, without.remediation_steps);
+        assert_eq!(with.extensions, Some(ext));
     }
 }

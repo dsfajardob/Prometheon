@@ -199,13 +199,13 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
         <div className={pair.change === 'modified' ? 'grid grid-cols-1 gap-3 sm:grid-cols-2' : undefined}>
           {beforeSide !== undefined ? (
             <div className="space-y-1">
-              <p className="text-[11px] text-muted-foreground">{t('mediaCompare.before')}</p>
+              <p className="text-2xs text-muted-foreground">{t('mediaCompare.before')}</p>
               <MediaRangePlayer kind={rangeKind} src={resolveSideUrl(beforeSide, 'before')} label={t('mediaDiff.beforePath', { path: beforeSide.relative_path })} durationMs={beforeSide.measures?.duration_ms} testId={`media-${rangeKind}-before`} />
             </div>
           ) : null}
           {afterSide !== undefined ? (
             <div className="space-y-1">
-              {pair.change === 'modified' ? <p className="text-[11px] text-muted-foreground">{t('mediaCompare.after')}</p> : null}
+              {pair.change === 'modified' ? <p className="text-2xs text-muted-foreground">{t('mediaCompare.after')}</p> : null}
               <MediaRangePlayer kind={rangeKind} src={resolveSideUrl(afterSide, 'after')} label={t('mediaDiff.afterPath', { path: afterSide.relative_path })} durationMs={afterSide.measures?.duration_ms ?? asset?.measures?.duration_ms} onPinTimestamp={canPin ? startPin : undefined} testId={`media-${rangeKind}-after`} />
             </div>
           ) : null}
@@ -236,7 +236,7 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
             return (
               <Button key={c.index} variant={isActive ? 'primary' : 'secondary'} size="xs" ariaPressed={isActive} disabled={swapBusy} testId={`media-candidate-${String(c.index)}`} onClick={(): void => { handleSelectCandidate(c.index); }} className="tabular-nums">
                 <span>{c.label ?? t('mediaDiff.candidate', { n: c.index + 1 })}</span>
-                {c.selected === true ? <span className="text-[10px] opacity-80">{t('mediaDiff.taken')}</span> : null}
+                {c.selected === true ? <span className="text-3xs opacity-80">{t('mediaDiff.taken')}</span> : null}
               </Button>
             );
           })}

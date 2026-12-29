@@ -2,8 +2,7 @@ import type { ReactElement } from 'react';
 import type {
   FallbackEntry, HarnessId, HarnessModelDef, HarnessOverview, ModelCatalogOverridesFile,
 } from '@prometheon/contracts';
-import { Badge, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
-import { ArrowUp, X } from 'lucide-react';
+import { Badge, Icon, NativeSelect, getLocale, part, translate, useI18n } from '@prometheon/ui';
 
 /** The model id prefix that points an agent at the user's local model server (`local/<id>`). */
 export const LOCAL_MODEL_PREFIX = 'local/';
@@ -112,16 +111,16 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
                 <span className="tabular-nums text-muted-foreground">{idx + 1}</span>
                 <span className="min-w-0 truncate">{known?.label ?? `${entry.model} · ${entry.harness_id}`}</span>
                 {entry.effort !== undefined && entry.effort !== null ? <span className="text-muted-foreground">{entry.effort}</span> : null}
-                {known?.tier === 'billed' ? <Badge tone="warning" className="px-1.5 py-0 text-[11px]">{t('fallback.tier.billed')}</Badge> : null}
+                {known?.tier === 'billed' ? <Badge tone="warning" className="px-1.5 py-0 text-2xs">{t('fallback.tier.billed')}</Badge> : null}
                 {known?.refusal !== undefined && known.refusal !== null ? <span className="text-status-error">{known.refusal}</span> : null}
                 <span className="ml-auto flex items-center gap-1">
                   {idx > 0 ? (
-                    <button type="button" disabled={disabled} aria-label={t('fallback.earlier', { model: entry.model })} onClick={(): void => { move(idx); }} className="text-muted-foreground transition-colors hover:text-foreground">
-                      <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                    <button {...part('button', { variant: 'ghost', size: 'icon-sm', state: { disabled } })} type="button" disabled={disabled} aria-label={t('fallback.earlier', { model: entry.model })} onClick={(): void => { move(idx); }} className="text-muted-foreground transition-colors hover:text-foreground">
+                      <Icon name="arrow-up" className="h-3 w-3" aria-hidden="true" />
                     </button>
                   ) : null}
-                  <button type="button" disabled={disabled} aria-label={t('fallback.remove', { model: entry.model })} onClick={(): void => { onChange(value.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground">
-                    <X className="h-3 w-3" aria-hidden="true" />
+                  <button {...part('button', { variant: 'ghost', size: 'icon-sm', state: { disabled } })} type="button" disabled={disabled} aria-label={t('fallback.remove', { model: entry.model })} onClick={(): void => { onChange(value.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground">
+                    <Icon name="x" className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </span>
               </li>
@@ -146,6 +145,7 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
       ) : null}
       <label htmlFor="agent-fallback-when-judging" className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-foreground">
         <input
+          {...part('checkbox', { state: { checked: whenJudging, disabled } })}
           id="agent-fallback-when-judging" type="checkbox" disabled={disabled} checked={whenJudging}
           onChange={(event): void => { onWhenJudgingChange(event.currentTarget.checked); }}
           className="h-3.5 w-3.5 accent-primary"

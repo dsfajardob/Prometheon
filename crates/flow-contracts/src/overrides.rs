@@ -70,10 +70,6 @@ pub struct AgentOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items_removed: Option<Vec<LibraryItemId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub brain_write: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budgets: Option<InvocationBudgets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_models: Option<Vec<String>>,
@@ -99,6 +95,11 @@ pub struct AgentOverride {
     /// `{way}`, `{card}`, `{round}` and `{agent}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_output_path: Option<AssetFolder>,
+    /// Legacy top-level keys from older files (such as pre-switch booleans); read for migration
+    /// to `plugins[*].switches`, never written back.
+    #[serde(flatten, skip_serializing)]
+    #[specta(skip)]
+    pub legacy_fields: crate::storage::UnknownKeys,
 }
 
 /// The layer each setting of a resolved agent came from. One field per setting an
@@ -233,8 +234,6 @@ pub struct ResolvedAgentSettings {
     pub tools: ToolPermissions,
     pub sub_agents: bool,
     pub library_item_ids: Vec<LibraryItemId>,
-    pub knowledge_enabled: bool,
-    pub brain_write: bool,
     pub budgets: InvocationBudgets,
     pub fallback_models: Vec<String>,
     pub context_mode: ContextMode,

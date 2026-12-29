@@ -1,11 +1,10 @@
 import { memo } from 'react';
 import type { ComponentType, MouseEvent, ReactElement, ReactNode } from 'react';
 import type { FlowNode, NodeCardProps, NodeId, OutputKind, PortSpec } from '@prometheon/contracts';
-import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
-import { ChevronDown, ChevronRight, Workflow } from 'lucide-react';
 import { joinClassNames } from './classNames';
 import type { ZoomDetailTier } from './NodeCardShell';
 import { subflowVersionLabel } from './subflowNodePlugin';
@@ -123,7 +122,7 @@ function portHandle(nodeId: string, port: PortSpec, index: number, direction: 'I
 function interfaceLine(props: SubFlowFrameNodeProps): string {
   const returns = props.returns.length > 0 ? props.returns : [props.outputKind.toLowerCase()];
   return [props.flowName, props.takes.length > 0 ? tr('nodes.subflow.takes', { list: props.takes.join(', ') }) : null, tr('nodes.subflow.returns', { list: returns.join(', ') })]
-    .filter((part): part is string => part !== null).join(' · ');
+    .filter((segment): segment is string => segment !== null).join(' · ');
 }
 
 function LiveParts(props: { readonly frameId: string; readonly live: SubFlowFrameLive }): ReactElement {
@@ -134,8 +133,9 @@ function LiveParts(props: { readonly frameId: string; readonly live: SubFlowFram
         <div role="group" aria-label={tr('nodes.subflow.cards')} data-testid={`subflow-frame-cards-${frameId}`} className="flex flex-wrap items-center gap-1 px-2.5 pb-1.5">
           {live.cards.map((card) => (
             <button
+              {...part('chip', { tone: card.selected ? 'accent' : 'neutral', state: { selected: card.selected } })}
               key={card.code} type="button" aria-pressed={card.selected} data-testid={`subflow-frame-card-${frameId}-${card.code}`} onClick={stopped(() => { live.onSelectCard(card.code); })}
-              className={joinClassNames('nodrag nopan inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-mono text-[11px] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', card.selected ? 'bg-primary/14 text-foreground' : 'bg-secondary text-secondary-foreground hover:bg-accent')}
+              className={joinClassNames('nodrag nopan inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-mono text-2xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', card.selected ? 'bg-primary/14 text-foreground' : 'bg-secondary text-secondary-foreground hover:bg-accent')}
             >
               <Light light={card.light} />
               {card.code}
@@ -145,6 +145,7 @@ function LiveParts(props: { readonly frameId: string; readonly live: SubFlowFram
       ) : null}
       {live.nodes.map((n) => (
         <button
+          {...part('node-card', { variant: 'standard', kind: 'agent', status: n.light === 'waiting' ? 'blocked' : n.light })}
           key={n.id} type="button" data-testid={`subflow-frame-node-${frameId}-${n.id}`} data-light={n.light} title={tr('nodes.subflow.inspect', { name: n.label })} onClick={stopped(() => { live.onOpenNode(n.id); })}
           style={{ left: `${String(n.x)}px`, top: `${String(n.y)}px`, width: `${String(n.width)}px` }}
           className="nodrag nopan absolute flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 text-left text-xs font-medium text-card-foreground shadow-card transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -162,7 +163,7 @@ function FrameBox(props: { readonly frameId: string; readonly box: SubFlowFrameB
   const style = { left: `${String(box.x)}px`, top: `${String(box.y)}px`, width: `${String(box.width)}px`, height: `${String(box.height)}px` };
   if (far) {
     return (
-      <div data-testid={`subflow-frame-bar-${frameId}-${box.id}`} style={style} className="absolute flex items-center gap-3 rounded-2xl bg-secondary px-5 text-3xl font-semibold text-secondary-foreground">
+      <div {...part('step-frame', { variant: 'tinted' })} data-testid={`subflow-frame-bar-${frameId}-${box.id}`} style={style} className="absolute flex items-center gap-3 rounded-2xl bg-secondary px-5 text-3xl font-semibold text-secondary-foreground">
         <span aria-hidden="true" className="size-4 shrink-0 rounded-full bg-status-idle" />
         <span className="truncate">{box.title}</span>
       </div>
@@ -170,11 +171,12 @@ function FrameBox(props: { readonly frameId: string; readonly box: SubFlowFrameB
   }
   return (
     <div
+      {...(box.loop ? part('loop-frame') : part('step-frame', { variant: 'tinted' }))}
       data-testid={`subflow-frame-box-${frameId}-${box.id}`} style={style}
       className={joinClassNames('pointer-events-none absolute rounded-xl', box.loop ? 'border border-dashed border-border' : 'bg-muted/50')}
     >
       {box.loop ? null : (
-        <span className="flex items-center gap-1.5 truncate px-3 pt-2 text-[11px] font-medium text-muted-foreground">
+        <span className="flex items-center gap-1.5 truncate px-3 pt-2 text-2xs font-medium text-muted-foreground">
           {box.light === undefined ? null : <Light light={box.light} testId={`subflow-frame-light-${frameId}-${box.id}`} />}
           {box.title}
         </span>
@@ -194,34 +196,36 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
   const header = (
     <div className="flex shrink-0 items-start gap-1.5 px-2.5 pt-2 pb-1.5">
       <button
+        {...part('button', { variant: 'ghost', size: 'icon-sm' })}
         type="button" data-testid={`subflow-frame-chevron-${frameId}`} aria-expanded={open} aria-label={tr(open ? 'nodes.subflow.fold' : 'nodes.subflow.open', { title })}
         onClick={stopped(props.onToggleOpen)}
         className="nodrag nopan inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
-        {open ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
+        {open ? <Icon name="chevron-down" className="size-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="size-3.5" aria-hidden="true" />}
       </button>
       <button
+        {...part('button', { variant: 'ghost', size: 'sm', state: { pressed: focused } })}
         type="button" data-testid={`subflow-frame-header-${frameId}`} aria-pressed={focused} title={tr(live === undefined ? 'nodes.subflow.focusHint' : 'nodes.subflow.openSession')}
         onClick={stopped(props.onFocus)} onDoubleClick={stopped(props.onOpenFlow)}
         className="nodrag nopan min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <span className={joinClassNames('flex min-w-0 items-center gap-1.5 font-semibold text-foreground', far ? 'text-3xl leading-10' : 'text-xs leading-5')}>
-          {live === undefined ? <Workflow className="size-3.5 shrink-0 text-primary" aria-hidden="true" /> : <Light light={live.light} testId={`subflow-frame-light-${frameId}`} />}
+          {live === undefined ? <Icon name="workflow" className="size-3.5 shrink-0 text-primary" aria-hidden="true" /> : <Light light={live.light} testId={`subflow-frame-light-${frameId}`} />}
           <span className="truncate" title={title}>{title}</span>
-          <Badge tone="neutral" testId={`subflow-frame-version-${frameId}`} className="px-1.5 py-0 font-mono text-[11px] tabular-nums">
+          <Badge tone="neutral" testId={`subflow-frame-version-${frameId}`} className="px-1.5 py-0 font-mono text-2xs tabular-nums">
             {subflowVersionLabel(props.pinnedVersion)}
           </Badge>
           {props.needs.length > 0 && !far ? (
-            <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-[11px]">{tr('nodes.subflow.needs', { list: props.needs.join(', ') })}</Badge>
+            <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-2xs">{tr('nodes.subflow.needs', { list: props.needs.join(', ') })}</Badge>
           ) : null}
-          {live?.atWork != null ? <Badge tone="info" testId={`subflow-frame-at-work-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">{`${String(live.atWork)} at work`}</Badge> : null}
+          {live?.atWork != null ? <Badge tone="info" testId={`subflow-frame-at-work-${frameId}`} className="px-1.5 py-0 text-2xs tabular-nums">{`${String(live.atWork)} at work`}</Badge> : null}
           {live?.assetCount != null && live.assetCount > 0 ? (
-            <Badge tone="neutral" testId={`subflow-frame-assets-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">
+            <Badge tone="neutral" testId={`subflow-frame-assets-${frameId}`} className="px-1.5 py-0 text-2xs tabular-nums">
               {tr(live.assetCount === 1 ? 'nodes.subflow.assets.one' : 'nodes.subflow.assets.other', { count: live.assetCount })}
             </Badge>
           ) : null}
         </span>
-        {far ? null : <span data-testid={`subflow-frame-interface-${frameId}`} className="block truncate text-[11px] leading-4 text-muted-foreground">{live === undefined ? interfaceLine(props) : live.summary}</span>}
+        {far ? null : <span data-testid={`subflow-frame-interface-${frameId}`} className="block truncate text-2xs leading-4 text-muted-foreground">{live === undefined ? interfaceLine(props) : live.summary}</span>}
       </button>
     </div>
   );
@@ -229,19 +233,21 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
   if (!open) {
     return (
       <div
+        {...part('node-card', { variant: 'standard', kind: 'subflow', state: { selected } })}
         data-testid={`subflow-frame-${frameId}`} data-frame-open="false" style={{ width: `${String(props.width)}px` }} onClick={stopped(props.onSelect)}
         className={joinClassNames('relative rounded-lg border bg-card text-card-foreground shadow-card', selected ? 'border-primary/60' : 'border-border')}
       >
         {handles}
         {header}
         {live === undefined ? null : <LiveParts frameId={frameId} live={{ ...live, nodes: [] }} />}
-        {props.alsoIn !== null ? <p className="px-3 pb-1 text-[11px] text-muted-foreground">{props.alsoIn}</p> : null}
+        {props.alsoIn !== null ? <p className="px-3 pb-1 text-2xs text-muted-foreground">{props.alsoIn}</p> : null}
         <div data-testid={`subflow-frame-preview-${frameId}`} className="px-2.5 pb-2.5 [&_svg]:h-12">{props.preview}</div>
       </div>
     );
   }
   return (
     <div
+      {...part('step-frame', { variant: 'tinted', state: { selected } })}
       data-testid={`subflow-frame-${frameId}`} data-frame-open="true" data-zoom-tier={zoomTier} onClick={stopped(props.onSelect)}
       style={{ width: `${String(props.width)}px`, height: `${String(props.height)}px` }}
       className={joinClassNames(

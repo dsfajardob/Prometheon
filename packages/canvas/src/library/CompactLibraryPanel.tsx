@@ -14,12 +14,13 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
+  Icon,
   Input,
   cn,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { GripVertical, Layers, Search, Sparkles } from 'lucide-react';
 
 export interface CompactLibraryPanelProps {
   readonly items: readonly LibraryScannedItem[];
@@ -98,10 +99,11 @@ export function CompactLibraryPanel(
     return (
       <p
         data-testid="agents-library-callout"
-        className={cn('text-[13px] text-muted-foreground', className)}
+        className={cn('text-mid text-muted-foreground', className)}
       >
         {t('agentsPage.libraryEmpty')}{' '}
         <button
+          {...part('link')}
           type="button"
           data-testid="agents-open-library-link"
           onClick={onOpenLibrary}
@@ -176,6 +178,7 @@ export function CompactLibraryPanel(
 
   return (
     <aside
+      {...part('panel')}
       data-testid="compact-library-panel"
       aria-label={t('compactLibrary.aria')}
       className={cn(
@@ -185,29 +188,30 @@ export function CompactLibraryPanel(
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Sparkles
+          <Icon name="sparkles"
             className="h-3.5 w-3.5 shrink-0 text-primary"
             aria-hidden="true"
           />
           <h2 className="truncate text-xs font-semibold tracking-tight text-foreground">
             {t('compactLibrary.title')}
           </h2>
-          <span className="text-[11px] tabular-nums text-muted-foreground">
+          <span className="text-2xs tabular-nums text-muted-foreground">
             {String(enabledItems.length)}
           </span>
         </div>
         <button
+          {...part('link')}
           type="button"
           data-testid="agents-open-library-link"
           onClick={onOpenLibrary}
-          className="cursor-pointer text-[11px] text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
+          className="cursor-pointer text-2xs text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
         >
           {t('agentsPage.openLibrary')}
         </button>
       </div>
 
       <div className="relative">
-        <Search
+        <Icon name="search"
           className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
           aria-hidden="true"
         />
@@ -225,6 +229,7 @@ export function CompactLibraryPanel(
       </div>
 
       <button
+        {...part('row', { state: { 'drop-target': isAllDropOver } })}
         type="button"
         data-testid="library-attach-all-agents"
         onDragOver={handleAllDragOver}
@@ -245,10 +250,10 @@ export function CompactLibraryPanel(
         )}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="layers" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate font-medium">{t('settingsGeneral.capAll')}</span>
         </span>
-        <span className="shrink-0 text-[11px] tabular-nums">
+        <span className="shrink-0 text-2xs tabular-nums">
           {pickedItem !== null && agentCount > 0
             ? t('compactLibrary.attachTo', { n: agentCount })
             : t('compactLibrary.dropHere', { n: agentCount })}
@@ -265,6 +270,7 @@ export function CompactLibraryPanel(
             const isPicked = pickedItemId === item.id;
             return (
               <div
+                {...part('row', { state: { selected: isPicked } })}
                 key={item.id}
                 draggable={true}
                 data-testid={`compact-library-item-${item.id}`}
@@ -279,7 +285,7 @@ export function CompactLibraryPanel(
                 )}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <GripVertical
+                  <Icon name="grip-vertical"
                     className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground"
                     aria-hidden="true"
                   />

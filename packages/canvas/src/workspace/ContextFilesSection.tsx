@@ -4,11 +4,26 @@ import type { ContextFileRecord, Project } from '@prometheon/contracts';
 import { CONTEXT_FILE_ACCEPT, CONTEXT_FILE_MAX_BYTES, useProjectStore } from '@prometheon/domain';
 import type { ContextFilesApiClient, Spec002ApiClient } from '@prometheon/domain';
 import {
-  ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge,
-  Button, DropdownMenuItem, ErrorBanner, Panel, TermHint, getLocale, translate, useI18n,
+  ActionMenu,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  DropdownMenuItem,
+  ErrorBanner,
+  Icon,
+  Panel,
+  TermHint,
+  getLocale,
+  part,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Paperclip, Pin } from 'lucide-react';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -87,11 +102,12 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
               {tr('contextFiles.pinnedSize', { used: pinnedKb, cap: capKb })}
             </span>
             <input
+              {...part('field')}
               ref={picker} type="file" multiple accept={CONTEXT_FILE_ACCEPT} className="hidden"
               data-testid="context-files-input" onChange={(e): void => { void onPick(e); }}
             />
             <Button type="button" variant="secondary" size="sm" disabled={busy || attaching !== null} testId="context-files-attach" onClick={(): void => { picker.current?.click(); }}>
-              <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="paperclip" className="h-3.5 w-3.5" aria-hidden="true" />
               <span aria-live="polite">
                 {attaching === null ? tr('contextFiles.attach') : attaching.of === 1 ? tr('contextFiles.attaching') : tr('contextFiles.attachingOf', { at: attaching.at, of: attaching.of })}
               </span>
@@ -134,11 +150,12 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
                   <td className="py-1.5">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground">
                       <input
+                        {...part('switch')}
                         type="checkbox" role="switch" aria-checked={f.pinned} checked={f.pinned} disabled={busy || f.text_bytes === 0}
                         aria-label={tr('contextFiles.pin', { name: f.filename })} data-testid={`context-file-${f.id}-pin`} className="size-4 shrink-0 cursor-pointer accent-primary"
                         onChange={(e): void => { void store().updateContextFile(files, project.id, f.id, { pinned: e.currentTarget.checked }); }}
                       />
-                      {f.pinned ? <Pin className="h-3 w-3 text-foreground" aria-hidden="true" /> : null}
+                      {f.pinned ? <Icon name="pin" className="h-3 w-3 text-foreground" aria-hidden="true" /> : null}
                     </label>
                   </td>
                   <td className="py-1.5 text-right">
@@ -164,6 +181,7 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
             <span className="block text-muted-foreground">{tr('contextFiles.specsHint')}</span>
           </span>
           <input
+            {...part('switch')}
             type="checkbox" role="switch" data-testid="context-files-specs-switch" className="size-4 shrink-0 cursor-pointer accent-primary"
             checked={current?.include_specs_as_context ?? project.settings?.include_specs_as_context ?? true}
             aria-checked={current?.include_specs_as_context ?? project.settings?.include_specs_as_context ?? true}

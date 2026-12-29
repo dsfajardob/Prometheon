@@ -3,8 +3,7 @@ import type { ChangeEvent, ReactElement } from 'react';
 import type { FlowConfigFile, FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { FlowApiError, Spec002ApiError, instantiateTemplateWithFallback } from '@prometheon/domain';
 import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
-import { Button, ErrorBanner, Input, useI18n } from '@prometheon/ui';
-import { Plus, Workflow, X } from 'lucide-react';
+import { Button, ErrorBanner, Icon, Input, part, useI18n } from '@prometheon/ui';
 import { FlowTemplateGallery } from './FlowTemplateGallery';
 import { FromFlowsWizardModal } from './FromFlowsWizardModal';
 
@@ -116,20 +115,21 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
 
   return (
     <div data-testid="new-flow-modal" role="dialog" aria-modal="true" aria-labelledby="new-flow-modal-title" className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
+      <div {...part('dialog', { state: 'open' })} className="flex max-h-[85vh] w-full max-w-3xl flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
             <h2 id="new-flow-modal-title" className="text-sm font-semibold tracking-tight text-popover-foreground">{t('flows.newModal.title')}</h2>
             <p className="text-xs text-muted-foreground">{t('flows.newModal.description')}</p>
           </div>
           <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm', state: { disabled: isBusy } })}
             type="button"
             aria-label={t('flows.newModal.close')}
             disabled={isBusy}
             onClick={handleClose}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -152,25 +152,25 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
         ) : null}
 
         <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
-          <section data-testid="new-flow-blank-section" className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground sm:flex-row sm:items-center">
+          <section {...part('card')} data-testid="new-flow-blank-section" className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground sm:flex-row sm:items-center">
             <div className="min-w-0 space-y-0.5">
               <h3 className="text-sm font-semibold tracking-tight text-card-foreground">{t('flows.blank')}</h3>
               <p className="text-xs text-muted-foreground">{t('flows.newModal.blankDescription')}</p>
             </div>
             <Button variant="primary" size="sm" disabled={isBusy} onClick={(): void => { void handleStartBlank(); }} testId="new-flow-start-blank">
-              <Plus aria-hidden="true" />
+              <Icon name="plus" aria-hidden="true" />
               <span>{isCreatingBlank ? t('flows.gallery.creating') : t('flows.newModal.startBlank')}</span>
             </Button>
           </section>
 
           {onCreateFromFlows !== undefined ? (
-            <section data-testid="new-flow-from-flows-section" className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground sm:flex-row sm:items-center">
+            <section {...part('card')} data-testid="new-flow-from-flows-section" className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground sm:flex-row sm:items-center">
               <div className="min-w-0 space-y-0.5">
                 <h3 className="text-sm font-semibold tracking-tight text-card-foreground">{t('flows.newModal.fromFlows')}</h3>
                 <p className="text-xs text-muted-foreground">{t('flows.newModal.fromFlowsDescription')}</p>
               </div>
               <Button variant="secondary" size="sm" disabled={isBusy || flows.length === 0} onClick={(): void => { setIsFromFlowsOpen(true); }} testId="new-flow-from-flows">
-                <Workflow aria-hidden="true" />
+                <Icon name="workflow" aria-hidden="true" />
                 <span>{t('flows.newModal.chooseFlows')}</span>
               </Button>
             </section>
@@ -179,7 +179,7 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
           <section data-testid="new-flow-templates-section" aria-label={t('flows.newModal.starterTemplates')} className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('flows.newModal.starterTemplates')}</h3>
-              <span className="text-[11px] tabular-nums text-muted-foreground">{String(templates.length)}</span>
+              <span className="text-2xs tabular-nums text-muted-foreground">{String(templates.length)}</span>
             </div>
             <FlowTemplateGallery
               templates={templates}

@@ -90,25 +90,9 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
-import {
-  AlertTriangle,
-  ArrowLeft,
-  Check,
-  ChevronDown,
-  Copy,
-  FileText,
-  GitBranch,
-  ImageIcon,
-  MessageCircleQuestionMark,
-  Pause,
-  Pencil,
-  Plus,
-  Undo2,
-  Zap,
-} from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
@@ -812,7 +796,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             onClick={onBackToHome}
             className="-ml-1"
           >
-            <ArrowLeft />
+            <Icon name="arrow-left" />
             {t('shell.page.home')}
           </Button>
 
@@ -830,6 +814,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             >
               <input
                 type="text"
+                {...part('field', { size: 'sm', state: { invalid: titleError !== null } })}
                 data-testid="session-title-input"
                 value={titleDraft}
                 aria-label={t('session.nameLabel')}
@@ -848,9 +833,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 ariaLabel={t('session.saveTitle')}
                 className="text-status-success"
               >
-                <Check />
+                <Icon name="check" />
               </Button>
-              {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-[11px] text-status-error">{titleError}</span> : null}
+              {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-2xs text-status-error">{titleError}</span> : null}
             </form>
           ) : (
             <div className="flex min-w-0 items-center gap-0.5">
@@ -870,9 +855,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   setTitleDraft(session.title);
                   setEditingTitle(true);
                 }}
-                className="[&_svg]:size-3"
+                className="min-w-6 [&_svg]:size-3"
               >
-                <Pencil />
+                <Icon name="pencil" />
               </Button>
             </div>
           )}
@@ -913,8 +898,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.trigger_attribution != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-                  <Zap className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <button type="button" {...part('chip', { tone: 'neutral' })} data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                  <Icon name="zap" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{t('session.startedBy', { name: session.trigger_attribution.trigger_name })}</span>
                   <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
                 </button>
@@ -923,8 +908,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.spec_id != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-linked-spec-link" onClick={handleOpenLinkedSpec} className="inline-flex max-w-60 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-                  <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <button type="button" {...part('chip', { tone: 'neutral' })} data-testid="session-linked-spec-link" onClick={handleOpenLinkedSpec} className="inline-flex max-w-60 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                  <Icon name="file-text" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{linkedSpec?.title ?? session.spec_id}</span>
                   {linkedSpecVersion !== null ? <span className="shrink-0 tabular-nums text-muted-foreground">{`v${String(linkedSpecVersion)}`}</span> : null}
                 </button>
@@ -953,7 +938,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           {/* A session inside never delivers: the flow step that runs it folds its work into the parent. */}
           {isChildSession ? (
             <span data-testid="session-delivered-by-parent" className="inline-flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
-              <GitBranch className="size-3.5" aria-hidden="true" />
+              <Icon name="git-branch" className="size-3.5" aria-hidden="true" />
               {t('session.deliveredByParent')}
             </span>
           ) : (
@@ -963,9 +948,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               ariaLabel={`${t('glossary.delivery.label')}: ${deliveryStateLabel}`}
               variant="ghost"
             >
-              <GitBranch className="size-3.5" />
+              <Icon name="git-branch" className="size-3.5" />
               <span className="tabular-nums">{deliveryStateLabel}</span>
-              <ChevronDown className="size-3 opacity-70" />
+              <Icon name="chevron-down" className="size-3 opacity-70" />
             </PopoverTrigger>
             <PopoverContent
               align="end"
@@ -1008,6 +993,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                     {t('session.commitAuthor')}
                   </span>
                   <select
+                    {...part('field', { size: 'sm' })}
                     aria-label={t('session.commitAuthorMode')}
                     value={session.commit_author_mode}
                     onChange={(e) => {
@@ -1033,26 +1019,28 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 <div className="flex flex-col gap-0.5 border-t border-border pt-2">
                   <button
                     type="button"
+                    {...part('menu-item')}
                     data-testid="session-copy-to-project"
                     onClick={() => { setCopyDialogOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
-                    <Copy className="size-3.5 text-muted-foreground" />
+                    <Icon name="copy" className="size-3.5 text-muted-foreground" />
                     {t('session.copyToProject')}
                   </button>
                   <button
                     type="button"
+                    {...part('menu-item')}
                     data-testid="session-take-back-delivery"
                     onClick={() => { setSessionMenuOpen(false); setDeliveryNotice(null); setTakeBackOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
-                    <Undo2 className="size-3.5 text-muted-foreground" />
+                    <Icon name="undo-2" className="size-3.5 text-muted-foreground" />
                     <span className="truncate">{t('session.takeBack')}</span>
                   </button>
                 </div>
 
                 {deliveryNotice !== null ? (
-                  <span data-testid="session-delivery-notice" className={`text-[11px] tabular-nums ${deliveryNotice.error ? 'text-status-error' : 'text-status-success'}`}>
+                  <span data-testid="session-delivery-notice" className={`text-2xs tabular-nums ${deliveryNotice.error ? 'text-status-error' : 'text-status-success'}`}>
                     {deliveryNotice.text}
                   </span>
                 ) : null}
@@ -1067,7 +1055,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <DropdownMenuItem testId="session-archive" onSelect={toggleArchived}>{archived ? t('retention.unarchive') : t('retention.archive')}</DropdownMenuItem>
             {canMakeTrigger ? (
               <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
-                <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                <Icon name="zap" className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 {t('session.makeTrigger')}
               </DropdownMenuItem>
             ) : null}
@@ -1076,7 +1064,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
                   <span className="flex flex-col">
                     <span>{t('session.finish')}</span>
-                    <span className="text-[11px] text-muted-foreground">{t('session.finishHint')}</span>
+                    <span className="text-2xs text-muted-foreground">{t('session.finishHint')}</span>
                   </span>
                 </DropdownMenuItem>
                 <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
@@ -1106,14 +1094,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             testId="session-add-turn-button"
             onClick={openAddTurnDialog}
           >
-            <Plus />
+            <Icon name="plus" />
             {t('session.addTurn')}
           </Button>
 
           {canPause ? (
             <OfflineGuard control="pause">{(offline) => (
               <Button variant="primary" size="sm" testId="session-pause-resume-toggle" disabled={controlBusy || offline} onClick={() => { runControl('pause'); }}>
-                <Pause />
+                <Icon name="pause" />
                 {t('session.pause')}
               </Button>
             )}</OfflineGuard>
@@ -1137,7 +1125,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {pendingQuestions > 0 ? (
         <div role="status" data-testid="session-questions-banner" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">
           <span className="flex min-w-0 items-center gap-2">
-            <MessageCircleQuestionMark className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+            <Icon name="message-circle-question-mark" className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
             <span className="tabular-nums">{t(pendingQuestions === 1 ? 'session.questions.one' : 'session.questions.other', { count: pendingQuestions })}</span>
           </span>
           <Button variant="ghost" size="sm" testId="session-questions-go-first" onClick={goToFirstQuestion} className="h-6 shrink-0">{t('session.questions.goFirst')}</Button>
@@ -1158,7 +1146,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {waitingPicture !== undefined && !sessionEnded ? (
         <div role="status" data-testid="session-picture-waiting" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
           <span className="flex min-w-0 items-center gap-2">
-            <ImageIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon name="image" className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="font-medium">{t('session.picture.waiting')}</span>
             <span className="truncate text-muted-foreground">{waitingPicture.name}</span>
           </span>
@@ -1180,7 +1168,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {isSpecStale && linkedSpec !== undefined ? (
         <div role="status" data-testid="session-spec-stale-notice" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
           <div className="flex min-w-0 items-center gap-2">
-            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon name="alert-triangle" className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{`${t('session.spec.newer')} `}<span className="font-medium tabular-nums">{t('session.spec.versions', { current: linkedSpec.current_version, linked: String(session.spec_version) })}</span></span>
           </div>
           <Button type="button" variant="ghost" size="sm" testId="session-spec-stale-open" onClick={handleOpenLinkedSpec} className="h-6 shrink-0 text-xs text-status-warning hover:bg-status-warning/15 hover:text-status-warning">{t('session.spec.view')}</Button>
@@ -1215,6 +1203,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <button
               key={view.id}
               type="button"
+              {...part('tab', { state: { selected: isActive } })}
               data-testid={`session-tab-${view.id}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {

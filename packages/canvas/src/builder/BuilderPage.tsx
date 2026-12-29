@@ -11,10 +11,21 @@ import {
 } from '@prometheon/domain';
 import type { BuilderApiClient, VersionsApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
-  ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn, getLocale, toast, translate, useI18n,
+  ActionMenu,
+  Badge,
+  Button,
+  DropdownMenuItem,
+  ErrorBanner,
+  Icon,
+  TokenChip,
+  cn,
+  getLocale,
+  part,
+  toast,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
-import { Plus, RotateCcw, Send } from 'lucide-react';
 import { DedicatedFlowGraphView } from '../flows/DedicatedFlowGraphView';
 import { resolveApiBaseUrl } from '../origin';
 import { UndoBanner } from '../versions/UndoBanner';
@@ -81,6 +92,7 @@ function BuilderMessageCard(props: {
 
   return (
     <article
+      {...part('card')}
       data-testid={`builder-message-${message.id}`}
       className={cn(
         'space-y-2 rounded-lg border p-3',
@@ -90,7 +102,7 @@ function BuilderMessageCard(props: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold text-foreground">{roleLabel}</span>
-          <span className="text-[11px] tabular-nums text-muted-foreground">{formatTimestamp(message.created_at_utc_ms, locale)}</span>
+          <span className="text-2xs tabular-nums text-muted-foreground">{formatTimestamp(message.created_at_utc_ms, locale)}</span>
         </div>
         {message.token_usage !== undefined && message.token_usage !== null ? (
           <TokenChip inputTokens={message.token_usage.input_tokens} outputTokens={message.token_usage.output_tokens} testId={`builder-msg-tokens-${message.id}`} />
@@ -116,7 +128,7 @@ function BuilderMessageCard(props: {
       {canRevert && message.step_id_before !== undefined && message.step_id_before !== null ? (
         <div className="pt-1">
           <Button variant="ghost" size="xs" testId={`builder-revert-btn-${message.id}`} onClick={(): void => { if (message.step_id_before != null) onRevert(message.step_id_before); }}>
-            <RotateCcw aria-hidden="true" />
+            <Icon name="rotate-ccw" aria-hidden="true" />
             <span>{t('builder.revert')}</span>
           </Button>
         </div>
@@ -333,22 +345,23 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   return (
     <div data-testid="builder-page" className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-canvas text-foreground">
       {!hideChatSidebar ? (
-        <aside aria-label={t('builder.chats')} className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
+        <aside {...part('panel')} aria-label={t('builder.chats')} className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">Builder</h2>
           <Button variant="primary" size="sm" testId="builder-new-chat-btn" onClick={(): void => { void handleStartNewChat(); }}>
-            <Plus aria-hidden="true" />
+            <Icon name="plus" aria-hidden="true" />
             <span>{t('builder.newChat')}</span>
           </Button>
         </div>
 
         <label className="flex cursor-pointer items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
           <input
+            {...part('checkbox', { state: { checked: includeArchived } })}
             type="checkbox"
             data-testid="builder-include-archived"
             checked={includeArchived}
             onChange={(event): void => { void useBuilderStore.getState().loadChats(client, projectId, event.currentTarget.checked); }}
-            className="h-3.5 w-3.5 rounded border-input accent-primary"
+            className="h-3.5 w-3.5 rounded-sm border-input accent-primary"
           />
           <span>{t('builder.includeArchived')}</span>
         </label>
@@ -361,10 +374,11 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               const isActive = chat.id === activeChatId;
               const isRenaming = renamingChatId === chat.id;
               return (
-                <div key={chat.id} data-testid={`builder-chat-item-${chat.id}`} className={cn('flex items-start gap-1.5 rounded-lg border p-2 transition-colors', isActive ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-transparent hover:bg-muted/70')}>
+                <div key={chat.id} {...part('row', { state: { current: isActive } })} data-testid={`builder-chat-item-${chat.id}`} className={cn('flex items-start gap-1.5 rounded-lg border p-2 transition-colors', isActive ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-transparent hover:bg-muted/70')}>
                   {isRenaming ? (
                     <div className="flex min-w-0 flex-1 items-center gap-1">
                       <input
+                        {...part('field', { size: 'xs' })}
                         type="text"
                         aria-label={t('builder.chatTitle')}
                         data-testid={`builder-chat-rename-input-${chat.id}`}
@@ -374,21 +388,21 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
                           if (event.key === 'Enter') { event.preventDefault(); void commitRename(chat.id); }
                           else if (event.key === 'Escape') { setRenamingChatId(null); }
                         }}
-                        className="h-7 min-w-0 flex-1 rounded border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:outline-none"
+                        className="h-7 min-w-0 flex-1 rounded-sm border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:outline-none"
                       />
                       <Button variant="secondary" size="xs" testId={`builder-chat-rename-save-${chat.id}`} onClick={(): void => { void commitRename(chat.id); }}>{t('builder.save')}</Button>
                     </div>
                   ) : (
                     <>
-                      <button type="button" onClick={(): void => { void useBuilderStore.getState().selectChat(client, chat.id, projectId); }} className="min-w-0 flex-1 cursor-pointer text-left">
+                      <button {...part('button', { variant: 'ghost' })} type="button" onClick={(): void => { void useBuilderStore.getState().selectChat(client, chat.id, projectId); }} className="min-w-0 flex-1 cursor-pointer text-left">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-xs font-medium text-foreground">{chat.title}</span>
                           {chat.archived ? <Badge variant="outline">{t('builder.archived')}</Badge> : null}
                         </div>
                         {chat.summary !== undefined && chat.summary !== null && chat.summary.trim().length > 0 ? (
-                          <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{chat.summary}</p>
+                          <p className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground">{chat.summary}</p>
                         ) : null}
-                        <span className="mt-1 block text-[10px] tabular-nums text-muted-foreground">{formatTimestamp(chat.updated_at_utc_ms, locale)}</span>
+                        <span className="mt-1 block text-3xs tabular-nums text-muted-foreground">{formatTimestamp(chat.updated_at_utc_ms, locale)}</span>
                       </button>
                       <ActionMenu ariaLabel={t('builder.chatActions', { title: chat.title })} testId={`builder-chat-menu-${chat.id}`}>
                         <DropdownMenuItem testId={`builder-chat-rename-${chat.id}`} onSelect={(): void => { setRenamingChatId(chat.id); setRenameDraftTitle(chat.title); }}>{t('retention.rename')}</DropdownMenuItem>
@@ -411,6 +425,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>{t('glossary.orchestrator.label')}</span>
             <select
+              {...part('field', { size: 'sm' })}
               aria-label={t('builder.orchestratorAgent')}
               data-testid="builder-orchestrator-select"
               value={effectiveOrchestratorId}
@@ -439,7 +454,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
 
         <div data-testid="builder-message-list" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           {messages.length === 0 && !isStreaming ? (
-            <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center text-xs text-muted-foreground">
+            <div {...part('empty')} className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center text-xs text-muted-foreground">
               {t('builder.empty')}
             </div>
           ) : null}
@@ -452,7 +467,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
             />
           ))}
           {isStreaming ? (
-            <article data-testid="builder-streaming-bubble" className="mr-8 space-y-2 rounded-lg border border-primary/40 bg-card p-3 text-card-foreground">
+            <article {...part('card')} data-testid="builder-streaming-bubble" className="mr-8 space-y-2 rounded-lg border border-primary/40 bg-card p-3 text-card-foreground">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-foreground">Builder</span>
@@ -472,7 +487,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           ) : null}
         </div>
 
-        <footer className="border-t border-border bg-card p-3">
+        <footer {...part('panel')} className="border-t border-border bg-card p-3">
           {blockedReason !== null ? (
             <div data-testid="builder-default-cli-blocked" className="mb-2 flex items-center justify-between gap-3 text-xs">
               <p role="status" className="text-status-warning">{blockedReason}</p>
@@ -483,6 +498,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
           ) : null}
           <div className="flex items-end gap-2">
             <textarea
+              {...part('field')}
               data-testid="builder-composer-input"
               aria-label={t('builder.message')}
               rows={3}
@@ -496,14 +512,14 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               className="min-h-[68px] flex-1 resize-none rounded-md border border-input bg-field px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             />
             <Button variant="primary" size="md" testId="builder-send-btn" disabled={isStreaming || composerBlocked || composerText.trim().length === 0} onClick={(): void => { void handleSend(); }}>
-              <Send aria-hidden="true" />
+              <Icon name="send" aria-hidden="true" />
               <span>{t('builder.send')}</span>
             </Button>
           </div>
         </footer>
       </section>
 
-      <aside aria-label={t('builder.draftPreview')} className="flex w-96 shrink-0 flex-col border-l border-border bg-card text-card-foreground">
+      <aside {...part('panel')} aria-label={t('builder.draftPreview')} className="flex w-96 shrink-0 flex-col border-l border-border bg-card text-card-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('builder.draftPreview')}</h2>
           {activeDraft?.edited_by_hand_pending_note === true ? <Badge tone="warning" testId="builder-edited-by-hand-badge">{t('builder.editedByHand')}</Badge> : null}

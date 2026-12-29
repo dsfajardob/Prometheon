@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+import { clearPluginSwitch, getPluginSwitchValue, setPluginSwitch } from '@prometheon/contracts';
 import type {
   AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, DataFieldDef, FlowGraph,
-  FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
+  FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PluginId, PortId, Value,
 } from '@prometheon/contracts';
-import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
-import { Lock, Play, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
+import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Icon, Panel, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
 import { dataFieldErrors } from './dataFieldWords';
 
@@ -85,7 +85,7 @@ function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
 export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const {
     node, apiBaseUrl, onClose, onUpdateNode, graph, onTestRunCodeNode,
-    onMarkCodeNodeReviewed, workspaceRoot, showBrainWriteGrant = false, showKnowledgeGrant = false,
+    onMarkCodeNodeReviewed, workspaceRoot, pluginSwitches = [],
   } = props;
   const { t } = useI18n();
   const [envDraft, setEnvDraft] = useState<string>('');
@@ -113,10 +113,6 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const timeoutSecs = code.timeout_secs ?? 300;
   const writesCode = code.writes_code ?? false;
   const overridePatch = node.ui_meta?.override_patch ?? null;
-  const brainWriteOverridden = overridePatch?.brain_write !== undefined && overridePatch?.brain_write !== null;
-  const brainWrite = brainWriteOverridden ? overridePatch.brain_write === true : false;
-  const knowledgeOverridden = overridePatch?.knowledge_enabled !== undefined && overridePatch?.knowledge_enabled !== null;
-  const knowledgeEnabled = knowledgeOverridden ? overridePatch.knowledge_enabled === true : true;
   const dataFields: readonly DataFieldDef[] = code.data_fields ?? [];
   const liveDataErrors: Record<string, string> =
     code.output_kind === 'Data' && dataFields.length > 0 ? dataFieldErrors(dataFields) : {};
@@ -125,16 +121,13 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
     if (nextCode.data_fields === null || nextCode.data_fields === undefined) delete nextCode.data_fields;
     onUpdateNode?.({ ...node, kind: { Code: nextCode } });
   };
-  const updateGrantOverride = (patch: Partial<Pick<AgentOverride, 'brain_write' | 'knowledge_enabled'>>): void => {
+  const updateSwitchOverride = (pluginId: PluginId, switchId: string, value: boolean | null): void => {
     const nextPatch: AgentOverride = { ...(node.ui_meta?.override_patch ?? {}) };
-    if ('brain_write' in patch) {
-      if (patch.brain_write === undefined || patch.brain_write === null) delete nextPatch.brain_write;
-      else nextPatch.brain_write = patch.brain_write;
-    }
-    if ('knowledge_enabled' in patch) {
-      if (patch.knowledge_enabled === undefined || patch.knowledge_enabled === null) delete nextPatch.knowledge_enabled;
-      else nextPatch.knowledge_enabled = patch.knowledge_enabled;
-    }
+    const nextPlugins = value === null
+      ? clearPluginSwitch(nextPatch.plugins, pluginId, switchId)
+      : setPluginSwitch(nextPatch.plugins, pluginId, switchId, value);
+    if (nextPlugins === undefined) delete nextPatch.plugins;
+    else nextPatch.plugins = nextPlugins;
     const hasKeys = Object.values(nextPatch).some((v) => v !== undefined && v !== null);
     const nextUiMeta: FlowNodeUiMeta = { ...(node.ui_meta ?? {}), override_patch: hasKeys ? nextPatch : null };
     onUpdateNode?.({ ...node, ui_meta: nextUiMeta });
@@ -184,7 +177,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
         {isUnreviewed ? (
           <div role="alert" data-testid="code-node-review-banner" className="space-y-2.5 rounded-lg border border-status-warning/50 bg-status-warning/10 p-3 text-xs">
             <div className="flex items-start gap-2">
-              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
+              <Icon name="lock" className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" aria-hidden="true" />
               <div className="space-y-1">
                 <p className="font-semibold text-foreground">{t('codeInspector.reviewTitle')}</p>
                 <p className="text-muted-foreground">{t('codeInspector.reviewBody')}</p>
@@ -196,8 +189,8 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
           </div>
         ) : null}
 
-        <div data-testid="code-node-safety-notice" className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground">
-          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+        <div {...part('alert', { tone: 'warning' })} data-testid="code-node-safety-notice" className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-2xs text-muted-foreground">
+          <Icon name="shield-alert" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning" aria-hidden="true" />
           <span>{t('codeInspector.safety')}</span>
         </div>
 
@@ -205,13 +198,13 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
           <div className="grid grid-cols-2 gap-3 text-xs">
             <label className="space-y-1">
               <span className="block font-medium text-muted-foreground">{t('inspector.language')}</span>
-              <select aria-label={t('inspector.language')} data-testid="code-node-language-select" value={code.language}
+              <select {...part('field')} aria-label={t('inspector.language')} data-testid="code-node-language-select" value={code.language}
                 onChange={(e): void => { updateCode({ language: e.currentTarget.value === 'Shell' ? 'Shell' : 'Python' }); }} className={cn(FIELD_CLASS, 'w-full')}
               >{CODE_LANGUAGES.map((lang) => <option key={lang} value={lang}>{lang}</option>)}</select>
             </label>
             <label className="space-y-1">
               <span className="block font-medium text-muted-foreground">{t('codeInspector.outputKind')}</span>
-              <select aria-label={t('codeInspector.outputKind')} data-testid="code-node-output-kind-select" value={code.output_kind}
+              <select {...part('field')} aria-label={t('codeInspector.outputKind')} data-testid="code-node-output-kind-select" value={code.output_kind}
                 onChange={(e): void => {
                   const next = CODE_OUTPUT_KINDS.find((k) => k === e.currentTarget.value);
                   if (next !== undefined) updateCode(next === 'Data' ? { output_kind: next } : { output_kind: next, data_fields: null });
@@ -235,55 +228,47 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
             ) : null}
             <label className="space-y-1">
               <span className="block font-medium text-muted-foreground">{t('codeInspector.timeout')}</span>
-              <input type="number" min={1} max={86400} aria-label={t('codeInspector.timeoutAria')} data-testid="code-node-timeout-input" value={timeoutSecs}
+              <input {...part('field')} type="number" min={1} max={86400} aria-label={t('codeInspector.timeoutAria')} data-testid="code-node-timeout-input" value={timeoutSecs}
                 onChange={(e): void => { const n = Number.parseInt(e.currentTarget.value, 10); if (Number.isFinite(n) && n > 0) updateCode({ timeout_secs: n }); }}
                 className={cn(FIELD_CLASS, 'w-full font-mono tabular-nums')}
               />
             </label>
             <label className="flex cursor-pointer items-center gap-2 self-end pb-2 text-xs text-foreground">
-              <input type="checkbox" data-testid="code-node-writes-code-toggle" checked={writesCode}
+              <input {...part('checkbox')} type="checkbox" data-testid="code-node-writes-code-toggle" checked={writesCode}
                 onChange={(e): void => { updateCode({ writes_code: e.currentTarget.checked }); }} className="h-3.5 w-3.5 accent-primary"
               /><span>{t('codeInspector.writesCode')}</span>
             </label>
           </div>
         </Panel>
 
-        {showBrainWriteGrant || showKnowledgeGrant ? (
-          <Panel title={t('codeInspector.pluginPermissions')} testId="code-node-grants-panel">
+        {pluginSwitches.length > 0 ? (
+          <Panel title={t('codeInspector.pluginPermissions')} testId="code-node-switches-panel">
             <div className="space-y-2 text-xs">
-              {[
-                ...(showBrainWriteGrant ? [{
-                  id: `code-node-brain-write-${node.id}`, testId: 'code-node-brain-write-toggle', label: t('codeInspector.brainWrite'),
-                  checked: brainWrite, overridden: brainWriteOverridden, provTestId: 'code-node-brain-write-provenance',
-                  resetTestId: 'code-node-brain-write-reset',
-                  onChange: (v: boolean): void => { updateGrantOverride({ brain_write: v }); },
-                  onReset: (): void => { updateGrantOverride({ brain_write: null }); },
-                }] : []),
-                ...(showKnowledgeGrant ? [{
-                  id: `code-node-knowledge-enabled-${node.id}`, testId: 'code-node-knowledge-enabled-toggle', label: t('codeInspector.knowledge'),
-                  checked: knowledgeEnabled, overridden: knowledgeOverridden, provTestId: 'code-node-knowledge-enabled-provenance',
-                  resetTestId: 'code-node-knowledge-enabled-reset',
-                  onChange: (v: boolean): void => { updateGrantOverride({ knowledge_enabled: v }); },
-                  onReset: (): void => { updateGrantOverride({ knowledge_enabled: null }); },
-                }] : []),
-              ].map((row) => (
-                <div key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
-                  <label htmlFor={row.id} className="flex cursor-pointer items-center gap-2 text-foreground">
-                    <input id={row.id} type="checkbox" data-testid={row.testId} checked={row.checked}
-                      onChange={(e): void => { row.onChange(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
-                    />
-                    <span className="font-medium">{row.label}</span>
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant="outline" testId={row.provTestId}>{row.overridden ? t('codeInspector.flowNode') : t('inspector.default')}</Badge>
-                    {row.overridden ? (
-                      <Button type="button" variant="link" size="xs" testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-[11px]">
-                        <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
-                      </Button>
-                    ) : null}
+              {pluginSwitches.map(({ pluginId, switchDef }) => {
+                const explicit = getPluginSwitchValue(overridePatch?.plugins, pluginId, switchDef.id);
+                const checked = explicit ?? (switchDef.default_on === true);
+                const overridden = explicit !== undefined;
+                const slug = `${pluginId}-${switchDef.id}`;
+                const inputId = `code-node-switch-${slug}-${node.id}`;
+                return (
+                  <div {...part('well')} key={slug} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                    <label htmlFor={inputId} className="flex cursor-pointer items-center gap-2 text-foreground">
+                      <input {...part('checkbox')} id={inputId} type="checkbox" data-testid={`code-node-switch-toggle-${slug}`} checked={checked}
+                        onChange={(e): void => { updateSwitchOverride(pluginId, switchDef.id, e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+                      />
+                      <span className="font-medium">{switchDef.label}</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="outline" testId={`code-node-switch-provenance-${slug}`}>{overridden ? t('codeInspector.flowNode') : t('inspector.default')}</Badge>
+                      {overridden ? (
+                        <Button type="button" variant="link" size="xs" testId={`code-node-switch-reset-${slug}`} onClick={(): void => { updateSwitchOverride(pluginId, switchDef.id, null); }} className="h-auto px-0 py-0 text-2xs">
+                          <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Panel>
         ) : null}
@@ -291,23 +276,23 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
         <Panel title={t('codeInspector.env.title')} testId="code-node-env-panel">
           <div className="space-y-2 text-xs">
             <div className="flex items-center gap-1.5">
-              <input type="text" aria-label={t('codeInspector.env.aria')} data-testid="code-node-env-name-input" value={envDraft}
+              <input {...part('field')} type="text" aria-label={t('codeInspector.env.aria')} data-testid="code-node-env-name-input" value={envDraft}
                 onChange={(e): void => { setEnvDraft(e.currentTarget.value); if (envError !== null) setEnvError(null); }}
                 onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); handleAddEnvName(); } }}
                 placeholder={t('codeInspector.env.placeholder')} className={cn(FIELD_CLASS, 'flex-1 font-mono')}
               />
-              <Button variant="secondary" size="sm" testId="code-node-env-add-button" onClick={handleAddEnvName}><Plus className="h-3 w-3" aria-hidden="true" />{t('codeInspector.env.add')}</Button>
+              <Button variant="secondary" size="sm" testId="code-node-env-add-button" onClick={handleAddEnvName}><Icon name="plus" className="h-3 w-3" aria-hidden="true" />{t('codeInspector.env.add')}</Button>
             </div>
-            {envError !== null ? <p role="alert" data-testid="code-node-env-error" className="text-[11px] text-status-error">{envError}</p> : null}
-            {envNames.length === 0 ? <p className="text-[11px] text-muted-foreground">{t('codeInspector.env.none')}</p> : (
+            {envError !== null ? <p role="alert" data-testid="code-node-env-error" className="text-2xs text-status-error">{envError}</p> : null}
+            {envNames.length === 0 ? <p className="text-2xs text-muted-foreground">{t('codeInspector.env.none')}</p> : (
               <div className="flex flex-wrap gap-1.5" data-testid="code-node-env-list">
                 {envNames.map((name) => (
                   <Badge key={name} tone="neutral" className="gap-1 font-mono" testId={`code-node-env-chip-${name}`}>
                     <span>{name}</span>
-                    <button type="button" aria-label={t('codeInspector.env.remove', { name })} data-testid={`code-node-env-remove-${name}`}
+                    <button {...part('button', { variant: 'ghost', size: 'icon-sm' })} type="button" aria-label={t('codeInspector.env.remove', { name })} data-testid={`code-node-env-remove-${name}`}
                       onClick={(): void => { updateCode({ env_names: envNames.filter((item) => item !== name) }); }}
-                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:text-status-error"
-                    ><X className="h-2.5 w-2.5" aria-hidden="true" /></button>
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm hover:text-status-error"
+                    ><Icon name="x" className="h-2.5 w-2.5" aria-hidden="true" /></button>
                   </Badge>
                 ))}
               </div>
@@ -317,10 +302,10 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
 
         <Panel title={t('codeInspector.script')} testId="code-node-script-panel">
           <div className="space-y-2">
-            <textarea rows={6} aria-label={t('codeInspector.scriptAria')} data-testid="code-node-script-textarea" value={code.script}
+            <textarea {...part('field')} rows={6} aria-label={t('codeInspector.scriptAria')} data-testid="code-node-script-textarea" value={code.script}
               onChange={(e): void => { updateCode({ script: e.currentTarget.value }); }} className={cn(FIELD_CLASS, 'h-auto w-full py-2 font-mono text-xs leading-5')}
             />
-            <pre data-testid="code-node-highlighted-preview" aria-label={t('codeInspector.preview')} className="max-h-48 overflow-auto rounded-md border border-border bg-muted/60 p-2.5 font-mono text-[11px] leading-5">
+            <pre {...part('code')} data-testid="code-node-highlighted-preview" aria-label={t('codeInspector.preview')} className="max-h-48 overflow-auto rounded-md border border-border bg-muted/60 p-2.5 font-mono text-2xs leading-5">
               <code>{highlightedLines.map((lineTokens, lineIdx) => (
                 <div key={`line-${String(lineIdx)}`}>{lineTokens.length === 0 ? '\n' : lineTokens.map((tok, tokIdx) => (
                   <span key={`tok-${String(lineIdx)}-${String(tokIdx)}`} className={getHighlightTokenClassName(tok.kind)}>{tok.text}</span>
@@ -331,39 +316,39 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
         </Panel>
 
         <Panel title={t('codeInspector.testRun')} testId="code-node-test-run-panel"
-          headerRight={<Button variant="primary" size="sm" disabled={isRunning} testId="code-node-test-run-button" onClick={(): void => { void handleTestRun(); }}><Play className="h-3 w-3" aria-hidden="true" />{t(isRunning ? 'codeInspector.running' : 'codeInspector.testRunButton')}</Button>}
+          headerRight={<Button variant="primary" size="sm" disabled={isRunning} testId="code-node-test-run-button" onClick={(): void => { void handleTestRun(); }}><Icon name="play" className="h-3 w-3" aria-hidden="true" />{t(isRunning ? 'codeInspector.running' : 'codeInspector.testRunButton')}</Button>}
         >
           <div className="space-y-3 text-xs">
             <label className="block space-y-1">
               <span className="block font-medium text-muted-foreground">{t('codeInspector.stdin')}</span>
-              <textarea rows={3} aria-label={t('codeInspector.stdin')} data-testid="code-node-test-stdin-input" value={stdinDraft}
-                onChange={(e): void => { setStdinDraft(e.currentTarget.value); if (stdinError !== null) setStdinError(null); }} className={cn(FIELD_CLASS, 'h-auto w-full py-1.5 font-mono text-[11px]')}
+              <textarea {...part('field')} rows={3} aria-label={t('codeInspector.stdin')} data-testid="code-node-test-stdin-input" value={stdinDraft}
+                onChange={(e): void => { setStdinDraft(e.currentTarget.value); if (stdinError !== null) setStdinError(null); }} className={cn(FIELD_CLASS, 'h-auto w-full py-1.5 font-mono text-2xs')}
               />
             </label>
-            {stdinError !== null ? <p role="alert" data-testid="code-node-stdin-error" className="text-[11px] text-status-error">{stdinError}</p> : null}
+            {stdinError !== null ? <p role="alert" data-testid="code-node-stdin-error" className="text-2xs text-status-error">{stdinError}</p> : null}
             {runError !== null ? <ErrorBanner title={t('codeInspector.runError')} messages={[runError]} testId="code-node-test-run-error" /> : null}
             {lastRun !== null ? (
-              <div className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5" data-testid="code-node-test-results">
+              <div {...part('well')} className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5" data-testid="code-node-test-results">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={lastRun.response.ok ? 'success' : 'danger'} testId="code-node-test-result-status">{t(lastRun.response.ok ? 'invocation.passed' : 'invocation.checkFailed')}</Badge>
-                  <span data-testid="code-node-test-result-exit-code" className="font-mono text-[11px] tabular-nums text-foreground">
+                  <span data-testid="code-node-test-result-exit-code" className="font-mono text-2xs tabular-nums text-foreground">
                     {t('agentDialogs.cmd.exit', { code: lastRun.response.exit_code !== null && lastRun.response.exit_code !== undefined ? String(lastRun.response.exit_code) : '—' })}
                   </span>
-                  <span data-testid="code-node-test-result-duration" className="font-mono text-[11px] tabular-nums text-muted-foreground">{`${String(lastRun.response.duration_ms)} ms`}</span>
+                  <span data-testid="code-node-test-result-duration" className="font-mono text-2xs tabular-nums text-muted-foreground">{`${String(lastRun.response.duration_ms)} ms`}</span>
                 </div>
                 <div>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('codeInspector.stdin')}</p>
-                  <pre data-testid="code-node-test-result-stdin" className="max-h-28 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-foreground">{lastRun.stdinJson}</pre>
+                  <p className="mb-1 text-2xs font-medium text-muted-foreground">{t('codeInspector.stdin')}</p>
+                  <pre {...part('code')} data-testid="code-node-test-result-stdin" className="max-h-28 overflow-auto rounded-sm bg-muted p-2 font-mono text-2xs text-foreground">{lastRun.stdinJson}</pre>
                 </div>
                 <div>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('codeInspector.parsed')}</p>
-                  <pre data-testid="code-node-test-result-parsed" className="max-h-36 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-foreground">
+                  <p className="mb-1 text-2xs font-medium text-muted-foreground">{t('codeInspector.parsed')}</p>
+                  <pre {...part('code')} data-testid="code-node-test-result-parsed" className="max-h-36 overflow-auto rounded-sm bg-muted p-2 font-mono text-2xs text-foreground">
                     {lastRun.response.parsed_output !== null && lastRun.response.parsed_output !== undefined ? JSON.stringify(lastRun.response.parsed_output, null, 2) : lastRun.response.stdout || t('inspector.noneParen')}
                   </pre>
                 </div>
                 <div>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t('codeInspector.stderr')}</p>
-                  <pre data-testid="code-node-test-result-stderr" className="max-h-28 overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-muted-foreground">{lastRun.response.stderr.length > 0 ? lastRun.response.stderr : t('codeInspector.emptyParen')}</pre>
+                  <p className="mb-1 text-2xs font-medium text-muted-foreground">{t('codeInspector.stderr')}</p>
+                  <pre {...part('code')} data-testid="code-node-test-result-stderr" className="max-h-28 overflow-auto rounded-sm bg-muted p-2 font-mono text-2xs text-muted-foreground">{lastRun.response.stderr.length > 0 ? lastRun.response.stderr : t('codeInspector.emptyParen')}</pre>
                 </div>
               </div>
             ) : null}

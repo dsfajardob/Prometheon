@@ -1,5 +1,9 @@
 import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from 'react';
-import { cn } from './classNames';
+import type { ThemePartVariant } from '@prometheon/contracts';
+import { CONTROL_HEIGHT_CLASS, CONTROL_SQUARE_CLASS, cn } from './classNames';
+import { useI18n } from './i18n';
+import { part } from './theming/part';
+import { useThemeSlot } from './theming/runtime';
 
 export type ButtonVariant =
   | 'primary'
@@ -30,6 +34,8 @@ export interface ButtonProps {
   readonly testId?: string | undefined;
   /** Takes focus when it mounts, e.g. the safe choice of a confirmation. */
   readonly autoFocus?: boolean | undefined;
+  /** Optional shortcut hint (e.g. `"⌘K"`), shown when `kbd.hints` is `actions`. */
+  readonly shortcut?: string | undefined;
 }
 
 function getVariantClasses(variant: ButtonVariant): string {
@@ -53,18 +59,37 @@ function getVariantClasses(variant: ButtonVariant): string {
   }
 }
 
+/** The variant in the contract's words: `default` and `destructive` are other spellings of `primary` and `danger`. */
+function partVariant(variant: ButtonVariant): ThemePartVariant<'button'> {
+  switch (variant) {
+    case 'primary':
+    case 'default':
+      return 'primary';
+    case 'danger':
+    case 'destructive':
+      return 'danger';
+    case 'secondary':
+    case 'outline':
+    case 'ghost':
+    case 'link':
+      return variant;
+    default:
+      return variant satisfies never;
+  }
+}
+
 function getSizeClasses(size: ButtonSize): string {
   switch (size) {
     case 'xs':
-      return 'h-6 px-2 text-xs rounded-sm';
+      return `${CONTROL_HEIGHT_CLASS.xs} px-2 text-xs rounded-sm`;
     case 'sm':
-      return 'h-7 px-2.5 text-xs rounded-md';
+      return `${CONTROL_HEIGHT_CLASS.sm} px-2.5 text-xs rounded-md`;
     case 'md':
-      return 'h-8 px-3 text-xs rounded-md';
+      return `${CONTROL_HEIGHT_CLASS.md} px-3 text-xs rounded-md`;
     case 'icon-sm':
-      return 'size-7 p-0 rounded-md';
+      return `${CONTROL_SQUARE_CLASS.sm} p-0 rounded-md`;
     case 'icon':
-      return 'size-8 p-0 rounded-md';
+      return `${CONTROL_SQUARE_CLASS.md} p-0 rounded-md`;
     default:
       return size satisfies never;
   }
@@ -86,10 +111,19 @@ export function Button(props: ButtonProps): ReactElement {
     children,
     testId,
     autoFocus,
+    shortcut,
   } = props;
+  const kbdHints = useThemeSlot('kbd.hints');
+  const { t } = useI18n();
+  const normalizedShortcut = shortcut?.trim() ?? '';
+  const showShortcut = kbdHints === 'actions' && normalizedShortcut.length > 0;
+  const showShortcutKbd = showShortcut && size !== 'icon' && size !== 'icon-sm';
+  const resolvedTitle = title ?? (showShortcut ? t('ui.shortcutHint', { keys: normalizedShortcut }) : undefined);
 
   return (
+    // Pressed, busy and disabled stay in their own attributes, which a theme's state rules match.
     <button
+      {...part('button', { variant: partVariant(variant), size })}
       type={type}
       disabled={disabled}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
@@ -98,7 +132,7 @@ export function Button(props: ButtonProps): ReactElement {
       {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
       {...(ariaPressed !== undefined ? { 'aria-pressed': ariaPressed } : {})}
       {...(ariaBusy !== undefined ? { 'aria-busy': ariaBusy } : {})}
-      {...(title !== undefined ? { title } : {})}
+      {...(resolvedTitle !== undefined ? { title: resolvedTitle } : {})}
       {...(autoFocus === true ? { autoFocus } : {})}
       className={cn(
         'inline-flex items-center justify-center gap-1.5 border font-medium whitespace-nowrap select-none transition-[background-color,border-color,color,box-shadow,filter,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none [&_svg]:size-3.5 [&_svg]:shrink-0',
@@ -108,6 +142,16 @@ export function Button(props: ButtonProps): ReactElement {
       )}
     >
       {children}
+      {showShortcutKbd ? (
+        <kbd
+          {...part('kbd')}
+          data-shortcut-hint="true"
+          aria-hidden="true"
+          className="ml-0.5 inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-sm border border-current/25 px-1 font-mono text-4xs font-medium leading-none opacity-80 select-none"
+        >
+          {normalizedShortcut}
+        </kbd>
+      ) : null}
     </button>
   );
 }

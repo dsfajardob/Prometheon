@@ -8,11 +8,29 @@ import type {
 import { useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
 import {
-  AttachmentPasteZone, Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PictureThumbnails, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger, getLocale, translate, useI18n, withAttachmentLinks,
+  AttachmentPasteZone,
+  Badge,
+  Button,
+  ErrorBanner,
+  FieldErrorText,
+  Icon,
+  NativeSelect,
+  PageContainer,
+  Panel,
+  PictureThumbnails,
+  PromptTextarea,
+  SectionHeading,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  getLocale,
+  part,
+  translate,
+  useI18n,
+  withAttachmentLinks,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams, NativeSelectOption, PastedAttachment } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
-import { AlertTriangle, CheckCircle2, Copy, FileText, History, Play, Save, Upload, X } from 'lucide-react';
 import { SpecDiffPanel } from './SpecDiffPanel';
 import { SpecProgressPanel } from './SpecProgressPanel';
 import {
@@ -577,9 +595,9 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
             count={visibleSpecs.length}
             actions={
               <div className="flex items-center gap-2">
-                <input ref={importInputRef} type="file" accept=".md,.markdown,.txt" multiple className="hidden" data-testid="spec-import-input" onChange={(e): void => { void handleImportFiles(e); }} />
+                <input {...part('field')} ref={importInputRef} type="file" accept=".md,.markdown,.txt" multiple className="hidden" data-testid="spec-import-input" onChange={(e): void => { void handleImportFiles(e); }} />
                 <Button variant="secondary" size="sm" onClick={(): void => { importInputRef.current?.click(); }} testId="spec-import-button">
-                  <Upload className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('specsTab.import')}</span>
+                  <Icon name="upload" className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('specsTab.import')}</span>
                 </Button>
                 <Button variant={isCreatingNew || activeSpecDetail !== null ? 'secondary' : 'primary'} size="sm" onClick={handleOpenNewSpecForm} testId="new-spec-button">
                   <span>{tr('specsTab.new')}</span>
@@ -589,7 +607,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
           />
           <p className="truncate text-xs text-muted-foreground">
             {tr('specsTab.intro')}{' '}
-            <span title={targetCopyPath} className="font-mono text-[11px]">
+            <span title={targetCopyPath} className="font-mono text-2xs">
               {targetCopyPath}
             </span>
           </p>
@@ -612,6 +630,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     className="inline-flex cursor-pointer items-center gap-2 text-xs text-secondary-foreground select-none hover:text-foreground"
                   >
                     <input
+                      {...part('checkbox')}
                       id="specs-show-archived"
                       type="checkbox"
                       checked={includeArchived}
@@ -626,7 +645,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     />
                     <span>{tr('specsTab.showArchived')}</span>
                   </label>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-2xs text-muted-foreground">
                     {includeArchived ? tr('specsTab.allStatuses') : tr('specsTab.activeOnly')}
                   </span>
                 </div>
@@ -638,7 +657,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                 ) : visibleSpecs.length === 0 ? (
                   <p
                     data-testid="specs-list-empty"
-                    className="px-1 py-2 text-[13px] text-muted-foreground"
+                    className="px-1 py-2 text-mid text-muted-foreground"
                   >
                     {tr('specsTab.empty')}
                   </p>
@@ -654,6 +673,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       return (
                         <li key={item.id}>
                           <button
+                            {...part('row', { state: isSelected ? 'selected' : undefined })}
                             type="button"
                             onClick={(): void => {
                               void runSelectSpec(item.id);
@@ -672,7 +692,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                               </span>
                               <span
                                 data-testid={`spec-version-pill-${item.id}`}
-                                className="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                                className="shrink-0 text-2xs tabular-nums text-muted-foreground"
                               >
                                 {`v${String(item.current_version)}`}
                               </span>
@@ -684,7 +704,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                               >
                                 {specStatusWord(item.status)}
                               </Badge>
-                              <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+                              <div className="flex items-center gap-2 text-2xs tabular-nums text-muted-foreground">
                                 {progressById[item.id] !== undefined ? (
                                   <span data-testid={`spec-list-progress-${item.id}`}>
                                     {tr('specsTab.listProgress', { sessions: progressById[item.id]?.linked_sessions.length ?? 0, done: progressById[item.id]?.done_cards ?? 0, total: progressById[item.id]?.total_cards ?? 0 })}
@@ -725,6 +745,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       </span>
                     </label>
                     <input
+                      {...part('field')}
                       id="new-spec-title"
                       name="title"
                       type="text"
@@ -783,7 +804,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       disabled={submittingCreate}
                       testId="new-spec-submit"
                     >
-                      <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Icon name="save" className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {submittingCreate
                           ? tr('specsTab.creating')
@@ -809,7 +830,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       <span data-testid="spec-detail-cards-count" className="text-xs tabular-nums text-muted-foreground">{tr('specsTab.cards', { done: activeProgress?.done_cards ?? 0, total: activeProgress?.total_cards ?? 0 })}</span>
                     </div>
                     <Button type="button" variant="primary" size="sm" disabled={isArchivedSpec || startingSession} onClick={(): void => { void handleStartSessionFromSpec(); }} testId="spec-start-session-button">
-                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Icon name="play" className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{startingSession ? tr('specsTab.starting') : tr('specsTab.startSession')}</span>
                     </Button>
                   </div>
@@ -833,7 +854,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       data-testid="spec-archived-banner"
                       className="flex items-start gap-2.5 rounded-md bg-status-warning/10 px-3 py-2.5 text-xs text-status-warning"
                     >
-                      <AlertTriangle
+                      <Icon name="alert-triangle"
                         className="mt-0.5 h-4 w-4 shrink-0 text-status-warning"
                         aria-hidden="true"
                       />
@@ -848,7 +869,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       className="flex items-start justify-between gap-3 rounded-md bg-status-success/10 px-3 py-2.5 text-xs text-foreground"
                     >
                       <div className="flex items-start gap-2">
-                        <CheckCircle2
+                        <Icon name="check-circle-2"
                           className="mt-0.5 h-4 w-4 shrink-0 text-status-success"
                           aria-hidden="true"
                         />
@@ -856,10 +877,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           <p className="font-semibold tabular-nums text-status-success">
                             {tr('specsTab.copied', { version: copyResult.version })}
                           </p>
-                          <p className="font-mono text-[11px] text-foreground break-all">
+                          <p className="font-mono text-2xs text-foreground break-all">
                             {copyResult.written_path}
                           </p>
-                          <p className="text-[11px] tabular-nums text-muted-foreground">
+                          <p className="text-2xs tabular-nums text-muted-foreground">
                             {tr('specsTab.bytesWritten', { n: copyResult.bytes_written })}
                           </p>
                         </div>
@@ -873,7 +894,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         }}
                         className="shrink-0 px-1.5 text-status-success hover:bg-status-success/20"
                       >
-                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Icon name="x" className="h-3.5 w-3.5" aria-hidden="true" />
                       </Button>
                     </div>
                   ) : null}
@@ -899,6 +920,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           </span>
                         </label>
                         <input
+                          {...part('field')}
                           id="spec-editor-title"
                           name="title"
                           type="text"
@@ -957,9 +979,9 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     </div>
 
                     {selectedVersionRecord !== undefined ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-[11px] tabular-nums text-muted-foreground">
+                      <div {...part('well')} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-2xs tabular-nums text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5">
-                          <History
+                          <Icon name="history"
                             className="h-3.5 w-3.5 text-primary"
                             aria-hidden="true"
                           />
@@ -983,7 +1005,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
 
                     <Tabs value={activeDoc.path} onValueChange={(nextPath): void => { setActiveHeadingOffset(null); patchEditorOverride({ activeDocPath: nextPath }); }}>
                       <TabsList data-testid="spec-doc-tabs" className="flex-wrap">
-                        {draftDocs.map((doc) => (<TabsTrigger key={doc.path} value={doc.path} testId={`spec-doc-tab-${doc.path}`}><FileText className="mr-1 inline h-3 w-3" aria-hidden="true" /><span className="font-mono text-[11px]">{doc.path}</span></TabsTrigger>))}
+                        {draftDocs.map((doc) => (<TabsTrigger key={doc.path} value={doc.path} testId={`spec-doc-tab-${doc.path}`}><Icon name="file-text" className="mr-1 inline h-3 w-3" aria-hidden="true" /><span className="font-mono text-2xs">{doc.path}</span></TabsTrigger>))}
                       </TabsList>
                     </Tabs>
 
@@ -994,12 +1016,12 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         <PictureThumbnails text={draftBody} pictureUrl={pictureHost?.url ?? null} testId="spec-editor-picture-lines" />
                         </AttachmentPasteZone>
                       </div>
-                      <aside data-testid="spec-heading-outline" className="rounded-md border border-border bg-muted/30 p-2.5 md:col-span-3">
-                        <div className="mb-2 text-[11px] font-semibold text-muted-foreground">{tr('specsTab.outline')}</div>
-                        {headings.length === 0 ? <p className="text-[11px] text-muted-foreground">{tr('specsTab.noHeadings')}</p> : (
+                      <aside {...part('panel')} data-testid="spec-heading-outline" className="rounded-md border border-border bg-muted/30 p-2.5 md:col-span-3">
+                        <div className="mb-2 text-2xs font-semibold text-muted-foreground">{tr('specsTab.outline')}</div>
+                        {headings.length === 0 ? <p className="text-2xs text-muted-foreground">{tr('specsTab.noHeadings')}</p> : (
                           <ul className="space-y-1">
                             {headings.map((h, idx) => (
-                              <li key={`${String(h.offset)}-${h.text}`}><button type="button" data-testid={`spec-outline-item-${String(idx)}`} aria-current={activeHeadingOffset === h.offset ? 'location' : undefined} onClick={(): void => { handleJumpToHeading(h.offset); }} className={`w-full cursor-pointer truncate rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-accent ${h.level === 2 ? 'pl-3' : h.level === 3 ? 'pl-5' : 'font-medium'} ${activeHeadingOffset === h.offset ? 'bg-primary/14 text-primary' : 'text-foreground'}`}>{h.text}</button></li>
+                              <li key={`${String(h.offset)}-${h.text}`}><button {...part('row', { state: activeHeadingOffset === h.offset ? 'current' : undefined })} type="button" data-testid={`spec-outline-item-${String(idx)}`} aria-current={activeHeadingOffset === h.offset ? 'location' : undefined} onClick={(): void => { handleJumpToHeading(h.offset); }} className={`w-full cursor-pointer truncate rounded-sm px-1.5 py-1 text-left text-2xs transition-colors hover:bg-accent ${h.level === 2 ? 'pl-3' : h.level === 3 ? 'pl-5' : 'font-medium'} ${activeHeadingOffset === h.offset ? 'bg-primary/14 text-primary' : 'text-foreground'}`}>{h.text}</button></li>
                             ))}
                           </ul>
                         )}
@@ -1017,14 +1039,14 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         }}
                         testId="spec-copy-to-project-button"
                       >
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Icon name="copy" className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
                           {copying ? tr('specsTab.copying') : tr('specsTab.copyToProject')}
                         </span>
                       </Button>
 
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] tabular-nums text-muted-foreground">
+                        <span className="text-2xs tabular-nums text-muted-foreground">
                           {tr('specsTab.next', { version: activeSpecDetail.spec.current_version + 1 })}
                         </span>
                         <Button
@@ -1034,7 +1056,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           disabled={submittingUpdate}
                           testId="spec-save-version-button"
                         >
-                          <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                          <Icon name="save" className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
                             {submittingUpdate
                               ? tr('specsTab.saving')
@@ -1050,7 +1072,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
             ) : (
               <p
                 data-testid="spec-editor-empty"
-                className="py-2 text-[13px] leading-relaxed text-muted-foreground"
+                className="py-2 text-mid leading-relaxed text-muted-foreground"
               >
                 {tr('specsTab.select', { path: 'docs/product-spec.md' })}
               </p>

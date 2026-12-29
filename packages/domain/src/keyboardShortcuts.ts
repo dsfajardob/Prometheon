@@ -9,6 +9,7 @@ export type ShortcutAction =
   | { readonly kind: 'palette' }
   | { readonly kind: 'shortcuts' }
   | { readonly kind: 'sidebar' }
+  | { readonly kind: 'safe-theme' }
   | { readonly kind: 'go'; readonly page: AppPage };
 
 export interface KeyboardShortcut {
@@ -34,8 +35,10 @@ const goTo = (letter: string, page: AppPage, label: string): KeyboardShortcut =>
  */
 export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcut[] = [
   { id: 'palette', scope: 'everywhere', keys: ['Mod', 'K'], description: 'Search and jump to anything', singleKey: false, action: { kind: 'palette' } },
+  { id: 'command-line', scope: 'everywhere', keys: ['/'], description: 'Type a command in the command line', singleKey: true },
   { id: 'shortcuts', scope: 'everywhere', keys: ['?'], description: 'Show these shortcuts', singleKey: true, action: { kind: 'shortcuts' } },
   { id: 'sidebar', scope: 'everywhere', keys: ['['], description: 'Fold or open the sidebar', singleKey: true, action: { kind: 'sidebar' } },
+  { id: 'safe-theme', scope: 'everywhere', keys: ['Mod', 'Alt', '⇧', '0'], description: 'Show the built-in theme at once, even while typing', singleKey: false, action: { kind: 'safe-theme' } },
   { id: 'close', scope: 'everywhere', keys: ['Esc'], description: 'Close a dialog or a drawer', singleKey: false },
   goTo('H', 'home', 'Home'),
   goTo('F', 'flows', 'Flows'),
@@ -69,9 +72,11 @@ export function shortcutsByScope(): readonly { readonly scope: ShortcutScope; re
 /** A key press as the shell sees it. */
 export interface ShortcutKeyInput {
   readonly key: string;
+  readonly code?: string | undefined;
   readonly metaKey: boolean;
   readonly ctrlKey: boolean;
   readonly altKey: boolean;
+  readonly shiftKey?: boolean | undefined;
   /** A text field, a select or editable content has the focus (`isEditableElementFocused`). */
   readonly editable: boolean;
   /** A dialog is open: single keys belong to it. */
@@ -91,6 +96,16 @@ export interface ShortcutResolution {
 export function resolveShortcut(input: ShortcutKeyInput, pendingGo: boolean, singleKeysOn: boolean): ShortcutResolution {
   const none: ShortcutResolution = { action: null, pendingGo: false };
   const key = input.key;
+  // Safe theme (Mod+Alt+Shift+0) works everywhere: while typing, over a dialog, and with single keys off.
+  // Check `code === 'Digit0'` too because Alt+Shift+0 produces a dead/symbol character on macOS (`‚`) and `)` on US Shift.
+  if (
+    (input.metaKey || input.ctrlKey) &&
+    input.altKey &&
+    input.shiftKey === true &&
+    (input.code === 'Digit0' || key === '0' || key === ')')
+  ) {
+    return { action: { kind: 'safe-theme' }, pendingGo: false };
+  }
   // A Cmd or Ctrl chord types nothing, so it passes the text-field guard; a single key never does.
   if ((input.metaKey || input.ctrlKey) && !input.altKey) {
     return { action: key.toLowerCase() === 'k' ? { kind: 'palette' } : null, pendingGo: false };

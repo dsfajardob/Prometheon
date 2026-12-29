@@ -1,7 +1,8 @@
 import type { ReactElement } from 'react';
-import type { PortDataType, PortDirection } from '@prometheon/contracts';
+import type { PortDataType, PortDirection, ThemePartKind } from '@prometheon/contracts';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
+import { part } from './theming/part';
 
 export type UiPortDataType = PortDataType;
 
@@ -14,6 +15,7 @@ export interface PortPillProps {
 }
 
 interface PortDataTypeStyle {
+  readonly kind: ThemePartKind<'port-pill'>;
   readonly dotClass: string;
   readonly tagClass: string;
 }
@@ -22,26 +24,31 @@ function getPortDataTypeStyle(dataType: UiPortDataType): PortDataTypeStyle {
   switch (dataType) {
     case 'Text':
       return {
+        kind: 'text',
         dotClass: 'bg-status-running',
         tagClass: 'border-status-running/35 bg-status-running/12 text-status-running',
       };
     case 'Json':
       return {
+        kind: 'json',
         dotClass: 'bg-status-accent',
         tagClass: 'border-status-accent/35 bg-status-accent/12 text-status-accent',
       };
     case 'Asset':
       return {
+        kind: 'asset',
         dotClass: 'bg-status-success',
         tagClass: 'border-status-success/35 bg-status-success/12 text-status-success',
       };
     case 'Workspace':
       return {
+        kind: 'workspace',
         dotClass: 'bg-status-warning',
         tagClass: 'border-status-warning/40 bg-status-warning/12 text-status-warning',
       };
     case 'Any':
       return {
+        kind: 'any',
         dotClass: 'bg-status-idle',
         tagClass: 'border-border bg-secondary text-secondary-foreground',
       };
@@ -75,6 +82,7 @@ export function PortPill(props: PortPillProps): ReactElement {
 
   return (
     <div
+      {...part('port-pill', { kind: typeStyle.kind })}
       data-port-type={dataType}
       data-direction={direction}
       data-loop-feedback={isLoopFeedback ? 'true' : 'false'}
@@ -97,14 +105,14 @@ export function PortPill(props: PortPillProps): ReactElement {
       <span className="truncate font-medium leading-4">{label}</span>
       <span
         className={cn(
-          'rounded-xs border px-1 py-0 font-mono text-[10px] leading-4',
+          'rounded-xs border px-1 py-0 font-mono text-3xs leading-4',
           typeStyle.tagClass,
         )}
       >
         {dataType}
       </span>
       {isLoopFeedback ? (
-        <span className="inline-flex items-center gap-0.5 rounded-xs border border-status-warning/50 bg-status-warning/15 px-1 py-0 font-mono text-[10px] leading-4 text-status-warning">
+        <span className="inline-flex items-center gap-0.5 rounded-xs border border-status-warning/50 bg-status-warning/15 px-1 py-0 font-mono text-3xs leading-4 text-status-warning">
           <svg
             aria-hidden="true"
             viewBox="0 0 16 16"

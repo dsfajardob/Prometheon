@@ -123,7 +123,7 @@ export interface CardEstimateLineProps {
  */
 export function CardEstimateLine(props: CardEstimateLineProps): ReactElement | null {
   const { card, numbers: { estimate, first, actual }, hasForecast, priceInTitle, className } = props;
-  const lineClass = cn('block text-[11px] text-muted-foreground', className);
+  const lineClass = cn('block text-2xs text-muted-foreground', className);
   if (card.column === 'Done') {
     if (actual === undefined) return null;
     const { time, tokens, usd } = actualParts(actual);

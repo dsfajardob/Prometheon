@@ -58,7 +58,6 @@ pub mod folder_rules;
 pub mod git_identity;
 pub mod handover;
 pub mod invocation_rules;
-pub mod lab_scoring;
 pub mod language_pack;
 pub mod library_inject;
 pub mod library_scan;
@@ -72,6 +71,7 @@ pub mod output_checks;
 pub mod overrides;
 pub mod plan_meter;
 pub mod plugin_enablement;
+pub mod plugin_host_rules;
 pub mod plugin_manifest;
 pub mod plugin_notice;
 pub mod preferences;
@@ -82,7 +82,6 @@ pub mod project_rules;
 pub mod prompt_accounting;
 pub mod prompt_composer;
 pub mod prompt_history;
-pub mod prompt_lab;
 pub mod question_rules;
 pub mod replay_keys;
 pub mod retention_rules;
@@ -100,6 +99,15 @@ pub mod sub_runs;
 pub mod subflow_validation;
 pub mod template_instantiate;
 pub mod test_results;
+pub mod theme_compile;
+pub mod theme_contract;
+pub mod theme_contrast;
+pub mod theme_effects;
+pub mod theme_frames;
+pub mod theme_pack;
+pub mod theme_raw_css;
+pub mod theme_sketch;
+pub mod theme_values;
 pub mod timeline;
 pub mod timeline_replay;
 pub mod trial_flow;
@@ -132,9 +140,9 @@ pub use builder_draft::{
 };
 pub use catalog_rules::{
     AgentModelRef, HarnessCatalogView, active_catalog_models, compute_catalog_refresh_diff,
-    compute_harness_catalog_refresh_diff, find_agent_configs_with_removed_models,
-    find_agent_profiles_with_removed_models, find_agents_with_removed_models, merge_catalog_layers,
-    merge_harness_catalog,
+    compute_harness_catalog_refresh_diff, estimate_cost_usd,
+    find_agent_configs_with_removed_models, find_agent_profiles_with_removed_models,
+    find_agents_with_removed_models, merge_catalog_layers, merge_harness_catalog,
 };
 pub use clean_code::{
     PathChange, effective_clean_code_patterns, evaluate_added_paths, parse_clean_code_defaults,
@@ -195,7 +203,7 @@ pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use flow_overview::build_flow_overview;
 pub use flow_portability::{
     collect_secret_pattern_hits, has_secret_line_marker, prepare_flow_export,
-    quarantine_imported_flow, quarantine_imported_graph,
+    quarantine_imported_flow, quarantine_imported_flow_with_switches, quarantine_imported_graph,
 };
 pub use flow_tree_bundle::{
     BundledFlowImportPlan, PlannedBundledFlow, build_flow_tree_bundle, compute_flow_use_counts,
@@ -213,15 +221,11 @@ pub use git_identity::{
     GitConfigEntry, differs_from_global, identity_commands, identity_source, missing_git_identity,
     parse_config_listing, parse_ident, resolve_git_identity,
 };
-pub use lab_scoring::{
-    MIN_SCORED_CASES, RUBRIC_PASS_SCORE, check_rubric_reading, rubric_criteria, score_experiment,
-    validate_rubric,
-};
 pub use language_pack::{
     LanguagePackInstallFiles, check_language_catalog, check_language_pack_file_size,
     check_language_pack_sizes, effective_language_catalog, is_safe_language_tag,
     is_safe_message_key, language_catalog_hash, language_pack_install_files, language_pack_notice,
-    message_placeholders, validate_language_manifest,
+    message_placeholders, read_language_pack_json, validate_language_manifest,
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
@@ -288,11 +292,6 @@ pub use prompt_accounting::{
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
-pub use prompt_lab::{
-    BlindJudgePrompt, LabPlanStep, LabPreflightInput, LabRefusal, baseline_agent,
-    build_lab_execution_plan, compute_lab_preflight, estimate_cost_usd, prepare_blind_judge_prompt,
-    resolve_variant_agent, unblind_judge_verdict,
-};
 pub use question_rules::{
     AcceptedAsking, NO_PROSE_QUESTIONS_RULE, QuestionInputError, answers_part,
     effective_question_policy, is_ask_user_enabled, question_cap, question_dedup_key,
@@ -356,19 +355,6 @@ pub use triggers::{
 pub use validator::{
     hands_on_within_round, plain_run_waits_forever, validate_authored_flow, validate_conditions,
     validate_flow,
-};
-
-pub mod lab_review;
-pub use lab_review::{
-    ReviewDigest, ReviewSnapshot, build_experiment_digest, build_review_digest,
-    compute_review_preflight, prepare_review_prompt,
-};
-
-pub mod lab_proposals;
-pub use lab_proposals::{
-    ImpactSample, PatchedDefinition, ProposalDraft, ProposalRefusal, apply_proposal,
-    compute_proposal_impact, parse_and_validate_proposals, render_proposal_diff, revert_proposal,
-    target_value,
 };
 
 pub mod chat_rules;

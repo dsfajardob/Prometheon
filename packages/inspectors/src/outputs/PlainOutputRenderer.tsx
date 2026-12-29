@@ -1,6 +1,6 @@
 import type { ComponentType, ReactElement } from 'react';
 import type { FlowValue, OutputRendererProps } from '@prometheon/contracts';
-import { translate, getLocale } from '@prometheon/ui';
+import { getLocale, part, translate } from '@prometheon/ui';
 import { buildAssetUrl, formatBytes, formatShortHash } from '../AssetAndDiffPanel';
 import { JsonBlock, OutputFrame, ProseBlock } from './OutputFrame';
 
@@ -13,6 +13,7 @@ export function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: 
         <span className="truncate font-mono text-foreground">{value.Asset.filename}</span>
         <span className="tabular-nums text-muted-foreground">{formatBytes(value.Asset.size_bytes)}</span>
         <a
+          {...part('link')}
           href={buildAssetUrl(apiBaseUrl, value.Asset.hash)}
           target="_blank"
           rel="noopener noreferrer"

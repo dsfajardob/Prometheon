@@ -27,10 +27,10 @@ use flow_contracts::{
     ArtReferenceId, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX,
     FlowGraph, FlowId, FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile,
-    HarnessDetection, HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project,
-    ProjectFlowBinding, ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus,
-    RunDetailsResponse, RunStatus, SceneFile, SceneManifest, Session, StartRunResponse, TurnId,
-    WorkspacePaths, default_ports_for_kind,
+    HarnessDetection, HarnessOverview, InstalledThemePack, LoginState, NodeId, NodeKind,
+    NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail, ReviewComment,
+    ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus, SceneFile, SceneManifest, Session,
+    StartRunResponse, ThemePackPreview, TurnId, WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -452,7 +452,8 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     let shown: serde_json::Value = serde_json::from_slice(&shown)?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let (install_st, _) =
         send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
     assert_eq!(install_st, StatusCode::CREATED);
@@ -466,25 +467,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     assert_eq!(enable_st, StatusCode::NO_CONTENT);
-    // The Prompt Lab's host module on for the project, so its gated GETs are audited too.
-    let lab_pkg = tmp.path().join("lab_pkg");
-    tokio::fs::create_dir_all(&lab_pkg).await?;
-    let lab = json!({ "schema_version": 2, "plugin_id": "prompt-lab", "name": "Lab", "version": "1.0.0",
-        "description": "Lab", "capabilities": [], "env_names": [], "settings_schema": [], "host_module": "prompt_lab" });
-    std::fs::write(lab_pkg.join("prometheon-plugin.json"), lab.to_string())?;
-    let source = json!({ "kind": "local_folder", "path": lab_pkg });
-    let preview = Some(source.clone());
-    let (_, shown) = send_raw(&daemon, Method::POST, "/api/plugins/preview", preview).await?;
-    let shown: serde_json::Value = serde_json::from_slice(&shown)?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
-    let (lab_st, _) =
-        send_raw(&daemon, Method::POST, "/api/plugins/install", Some(install)).await?;
-    assert_eq!(lab_st, StatusCode::CREATED);
-    let enable =
-        json!({ "scope": { "kind": "project", "workspace": project.root_path }, "enabled": true });
-    let lab_on = "/api/plugins/prompt-lab/enablement";
-    let (lab_st, _) = send_raw(&daemon, Method::PUT, lab_on, Some(enable)).await?;
-    assert_eq!(lab_st, StatusCode::NO_CONTENT);
     let plugin_data = WorkspacePaths::of(&project.root_path)
         .plugin_data_dir("echo-plugin")
         .ok_or("plugin data dir")?;
@@ -679,6 +661,96 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .await?;
     seed_db.pool().close().await;
     drop(seed_db);
+
+    // Seed one installed theme pack so all four theme GET routes return 200 OK read-only.
+    let sentinel_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/themes/sentinel");
+    let (theme_prev_st, theme_prev): (_, ThemePackPreview) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes/preview",
+        Some(json!({ "kind": "folder", "path": sentinel_dir })),
+    )
+    .await?;
+    assert_eq!(theme_prev_st, StatusCode::OK);
+    let (theme_inst_st, theme_inst): (_, InstalledThemePack) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes",
+        Some(json!({
+            "source": { "kind": "folder", "path": sentinel_dir },
+            "confirmed_notice_hash": theme_prev.notice.notice_hash,
+        })),
+    )
+    .await?;
+    assert_eq!(theme_inst_st, StatusCode::CREATED);
+    assert_eq!(theme_inst.manifest.id.0, "sentinel");
+    let sentinel_tile_hash = blake3::hash(&std::fs::read(
+        data_dir.join("themes/sentinel/assets/sentinel-tile.png"),
+    )?)
+    .to_hex()
+    .to_string();
+
+    // Seed a theme pack with checked raw CSS + switch + consent so GET /api/themes/{id}/raw/{file}
+    // exercises its full 200 OK read-only path during the audit.
+    let raw_css_text = "[data-part=\"card\"] { letter-spacing: 0.02em; }\n";
+    let raw_pack_inline = json!({
+        "kind": "inline",
+        "pack": {
+            "manifest": {
+                "schema_version": 1,
+                "id": "raw_audit",
+                "name": "Raw Audit",
+                "version": "1.0.0",
+                "author": "Audit",
+                "core": { "min": "0.1.0" },
+                "contract": 1,
+                "modes": ["dark"],
+                "theme": "theme.json",
+                "raw_css": "raw.css",
+                "touches": ["tokens", "raw_css"]
+            },
+            "theme": { "tokens": { "shared": { "radius": { "md": 4 } } } },
+            "raw_css": raw_css_text
+        }
+    });
+    let (raw_sw_st, _) = send_raw(
+        &daemon,
+        Method::PATCH,
+        "/api/settings",
+        Some(json!({ "appearance": { "raw_theme_css": true } })),
+    )
+    .await?;
+    assert_eq!(raw_sw_st, StatusCode::OK);
+    let (raw_prev_st, raw_prev): (_, ThemePackPreview) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes/preview",
+        Some(raw_pack_inline.clone()),
+    )
+    .await?;
+    assert_eq!(raw_prev_st, StatusCode::OK);
+    let raw_notice_hash = raw_prev
+        .notice
+        .raw_css
+        .as_ref()
+        .ok_or("missing raw_css notice")?
+        .notice_hash
+        .clone();
+    let (raw_inst_st, raw_inst): (_, InstalledThemePack) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/themes",
+        Some(json!({
+            "source": raw_pack_inline,
+            "confirmed_notice_hash": raw_prev.notice.notice_hash,
+            "confirmed_raw_css_notice_hash": raw_notice_hash,
+        })),
+    )
+    .await?;
+    assert_eq!(raw_inst_st, StatusCode::CREATED);
+    assert_eq!(raw_inst.manifest.id.0, "raw_audit");
+    let raw_css_hash = blake3::hash(raw_css_text.as_bytes()).to_hex().to_string();
 
     // Remove disk config files so GET /config-file proves it renders in memory without writing.
     let _ = tokio::fs::remove_file(agent_config_path(&data_dir, &agent.id)).await;
@@ -1382,6 +1454,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/invocations",
+            format!("/api/projects/{}/invocations", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/invocations/{id}",
             "/api/invocations/inv_missing".to_owned(),
             StatusCode::NOT_FOUND,
@@ -1435,6 +1512,61 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/plugins/{id}/data-usage",
             "/api/plugins/fixture-notes/data-usage".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/grants",
+            format!("/api/plugins/echo-plugin/grants?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/run-batches",
+            format!(
+                "/api/plugins/echo-plugin/run-batches?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugin-run-batches",
+            format!("/api/plugin-run-batches?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing?project_id={}",
+                project.id
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}/output",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing/output?project_id={}&key=a",
+                project.id
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/plugins/{id}/run-batches/{batch}/ws",
+            format!(
+                "/api/plugins/echo-plugin/run-batches/prb_missing/ws?project_id={}",
+                project.id
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/plugins/{id}/proposals",
+            format!(
+                "/api/plugins/echo-plugin/proposals?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plugin-proposals",
+            format!("/api/plugin-proposals?project_id={}", project.id),
             StatusCode::OK,
         ),
         (
@@ -1615,6 +1747,42 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/previews/prv_missing/logs".to_owned(),
             StatusCode::NOT_FOUND,
         ),
+        ("/api/themes", "/api/themes".to_owned(), StatusCode::OK),
+        (
+            "/api/themes/{id}",
+            "/api/themes/sentinel".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/themes/{id}/compiled",
+            "/api/themes/sentinel/compiled".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/themes/{id}/assets/{file}",
+            format!("/api/themes/sentinel/assets/{sentinel_tile_hash}.png"),
+            StatusCode::OK,
+        ),
+        (
+            "/api/themes/{id}/raw/{file}",
+            format!("/api/themes/raw_audit/raw/{raw_css_hash}.css"),
+            StatusCode::OK,
+        ),
+        (
+            "/api/languages",
+            "/api/languages".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/languages/{tag}",
+            "/api/languages/es".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/languages/{tag}/catalog",
+            "/api/languages/es/catalog".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
     ];
 
     let covered: BTreeSet<String> = cases.iter().map(|(p, _, _)| (*p).to_owned()).collect();
@@ -1623,16 +1791,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         discover_source_get_routes()?,
         "every daemon GET route must be listed"
     );
-    // Host module GETs, behind their module's gate (outside the scan of `src/*.rs` above).
-    let module_cases: Vec<(&str, String, StatusCode)> = vec![(
-        "/api/modules/prompt_lab/proposals",
-        format!(
-            "/api/modules/prompt_lab/proposals?project_id={}&session_id={}",
-            project.id, session.id
-        ),
-        StatusCode::OK,
-    )];
-    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
+    for (pattern, uri, expected) in &cases {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "GET {pattern} ({uri})");
     }
@@ -1684,7 +1843,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .collect();
     assert_eq!(after_project, expected_project, "GET touched project_dir");
     let warm_before_project = snapshot_tree(&project_dir)?;
-    for (pattern, uri, expected) in cases.iter().chain(&module_cases) {
+    for (pattern, uri, expected) in &cases {
         let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
         assert_eq!(status, *expected, "warm GET {pattern} ({uri})");
     }

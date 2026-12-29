@@ -50,18 +50,10 @@ import {
   countAgentTurnsInGraph,
   loadPluginTracePanel,
 } from '@prometheon/inspectors';
+import { activePluginSwitches } from '@prometheon/contracts';
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
-import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, ErrorBoundary, getLocale, toast, translate, trapTab, useFocusReturn, useI18n } from '@prometheon/ui';
-import {
-  ArrowLeftRight,
-  Copy,
-  Plus,
-  SlidersHorizontal,
-  Terminal,
-  Trash2,
-} from 'lucide-react';
+import { Button, DrawerShell, ErrorBoundary, Icon, cn, getLocale, part, toast, translate, trapTab, useFocusReturn, useI18n, useThemeSlot } from '@prometheon/ui';
 
 export interface LazyInspectorHostProps {
   readonly node: FlowNode;
@@ -226,6 +218,7 @@ export function LazyInspectorHost(
   const { t } = useI18n();
 
   const overlay = useOverlaysCanvas();
+  const inspectorSide = useThemeSlot('inspector.side');
   // Overlaying, the whole host is the trapped surface: its mode tabs and actions sit inside it,
   // so the drawers within stay docked (a trap of their own would leave the tabs out).
   const hostRef = useRef<HTMLDivElement>(null);
@@ -242,7 +235,7 @@ export function LazyInspectorHost(
   const storeEdges = useFlowGraphStore((state) => state.edges);
   const storeAgents = useAgentRosterStore((state) => state.agents);
   const installedPlugins = usePluginsStore((state) => state.installed);
-  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
+  const activeSwitches = useMemo(() => activePluginSwitches(installedPlugins), [installedPlugins]);
 
   const [mode, setMode] = useState<InspectorHostMode>('inspect');
   const [selectedInspectorId, setSelectedInspectorId] = useState<string | null>(
@@ -397,7 +390,7 @@ export function LazyInspectorHost(
       <span
         data-testid="same-agent-multi-turn-badge"
         title={sameAgentTurnLabel}
-        className="inline-block h-5 max-w-36 truncate rounded-sm bg-status-warning/14 px-1.5 text-[11px] leading-5 font-medium tabular-nums text-status-warning"
+        className="inline-block h-5 max-w-36 truncate rounded-sm bg-status-warning/14 px-1.5 text-2xs leading-5 font-medium tabular-nums text-status-warning"
       >
         {sameAgentTurnLabel}
       </span>
@@ -411,11 +404,16 @@ export function LazyInspectorHost(
         : {})}
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
+      data-side={inspectorSide}
       className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
     >
       <div
+        {...part('toolbar')}
         data-testid="inspector-host-mode-bar"
-        className="flex flex-wrap items-center justify-between gap-1.5 border-l border-border bg-background px-3 pt-2.5 pb-1"
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-1.5 border-border bg-background px-3 pt-2.5 pb-1',
+          inspectorSide === 'left' ? 'border-r' : 'border-l',
+        )}
       >
         <NodeFallbackBadge
           agent={resolvedRosterAgents.find((a) => a.id === describeNodeAgent(node, resolvedRosterAgents).agentId)}
@@ -425,12 +423,14 @@ export function LazyInspectorHost(
         />
         <div
           role="tablist"
+          {...part('tabs')}
           aria-label={t('lazyInspector.mode')}
           className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
             type="button"
             role="tab"
+            {...part('tab', { state: { selected: effectiveMode === 'inspect' } })}
             aria-selected={effectiveMode === 'inspect'}
             data-testid="inspector-host-tab-inspect"
             onClick={(): void => {
@@ -438,11 +438,11 @@ export function LazyInspectorHost(
             }}
             className={
               effectiveMode === 'inspect'
-                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
-                : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
+                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
+                : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
             }
           >
-            <Terminal className="h-3 w-3" aria-hidden="true" />
+            <Icon name="terminal" className="h-3 w-3" aria-hidden="true" />
             <span>{t('lazyInspector.inspect')}</span>
           </button>
 
@@ -450,6 +450,7 @@ export function LazyInspectorHost(
             <button
               type="button"
               role="tab"
+              {...part('tab', { state: { selected: effectiveMode === 'config' } })}
               aria-selected={effectiveMode === 'config'}
               data-testid="inspector-host-tab-config"
               onClick={(): void => {
@@ -457,11 +458,11 @@ export function LazyInspectorHost(
               }}
               className={
                 effectiveMode === 'config'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
-                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
-              <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+              <Icon name="sliders-horizontal" className="h-3 w-3" aria-hidden="true" />
               <span>{t('lazyInspector.configure')}</span>
             </button>
           ) : null}
@@ -470,6 +471,7 @@ export function LazyInspectorHost(
             <button
               type="button"
               role="tab"
+              {...part('tab', { state: { selected: effectiveMode === 'replace' } })}
               aria-selected={effectiveMode === 'replace'}
               data-testid="inspector-host-tab-replace"
               onClick={(): void => {
@@ -477,11 +479,11 @@ export function LazyInspectorHost(
               }}
               className={
                 effectiveMode === 'replace'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
-                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
-              <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+              <Icon name="arrow-left-right" className="h-3 w-3" aria-hidden="true" />
               <span>{t('nodeReplace.replace')}</span>
             </button>
           ) : null}
@@ -490,13 +492,14 @@ export function LazyInspectorHost(
         <div className="flex shrink-0 items-center gap-0.5">
           {effectiveMode === 'inspect' && matchingInspectors.length > 1 ? (
             <select
+              {...part('field', { size: 'sm' })}
               aria-label={t('lazyInspector.plugin')}
               data-testid="inspector-plugin-select"
               value={activeInspector?.id ?? ''}
               onChange={(event): void => {
                 setSelectedInspectorId(event.target.value);
               }}
-              className="h-7 rounded-md border border-input bg-field px-1.5 text-[11px] text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+              className="h-7 rounded-md border border-input bg-field px-1.5 text-2xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             >
               {matchingInspectors.map((plugin) => (
                 <option key={plugin.id} value={plugin.id}>
@@ -518,7 +521,7 @@ export function LazyInspectorHost(
             title={t('lazyInspector.addAgent')}
             testId="inspector-connect-agent"
           >
-            <Plus aria-hidden="true" />
+            <Icon name="plus" aria-hidden="true" />
           </Button>
 
           <Button
@@ -535,7 +538,7 @@ export function LazyInspectorHost(
             title={t('lazyInspector.duplicateTitle')}
             testId="inspector-duplicate-node"
           >
-            <Copy aria-hidden="true" />
+            <Icon name="copy" aria-hidden="true" />
           </Button>
 
           {onDeleteNode !== undefined ? (
@@ -558,7 +561,7 @@ export function LazyInspectorHost(
               testId="inspector-delete-node"
               className="hover:bg-destructive/12 hover:text-destructive"
             >
-              <Trash2 aria-hidden="true" />
+              <Icon name="trash-2" aria-hidden="true" />
             </Button>
           ) : null}
         </div>
@@ -639,8 +642,7 @@ export function LazyInspectorHost(
               invocationId: runtime?.invocationId ?? null,
               loadInvocation: invocationsClient?.getInvocation ?? null,
               loadPromptParts: promptPartsClient.invocationParts,
-              showBrainWriteGrant: activeGrants.brainWrite,
-              showKnowledgeGrant: activeGrants.knowledgeEnabled,
+              pluginSwitches: activeSwitches,
               availableFlows,
               loadFlowVersions,
               projectFolders,

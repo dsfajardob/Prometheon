@@ -39,8 +39,7 @@ import {
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
@@ -156,7 +155,7 @@ function beforeOutputsFeeding(session: Session, turn: SessionTurn): string[] {
       && step.inputs?.find((input) => input.source === edge.from_node)?.mode !== 'none');
   return flow.turns
     .filter((from) => from.id !== step.id && stepPlace(from) === 'before' && feeds(from))
-    .map((from) => [from.output_name?.trim() ?? '', from.output_kind ?? ''].filter((part) => part.length > 0).join(' · ') || from.title);
+    .map((from) => [from.output_name?.trim() ?? '', from.output_kind ?? ''].filter((item) => item.length > 0).join(' · ') || from.title);
 }
 
 function canReviseSpecForTurn(session: Session, turn: SessionTurn): boolean {
@@ -296,7 +295,7 @@ function FlowStepChildren(props: { readonly session: Session; readonly steps: re
               <>
                 <Button variant="secondary" size="xs" testId={`turn-flow-step-go-on-${step.node_id}`} onClick={open}>{t('turn.goOnInside')}</Button>
                 <Button variant="ghost" size="xs" testId={`turn-flow-step-restart-${step.node_id}`} disabled={busyNode !== null} onClick={() => { restart(step.node_id); }}>
-                  <RotateCcw />
+                  <Icon name="rotate-ccw" />
                   {t('turn.startAgain')}
                 </Button>
               </>
@@ -591,6 +590,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   };
 
   const flowSteps = (session.launch_snapshot?.flow.subflow_nodes ?? []).filter((step) => turn.step_id != null && step.turn_id === turn.step_id && step.enabled !== false);
+  const turnIndex = session.turns.findIndex((item) => item.id === turn.id);
+  const progressAnchor = turnProgressAnchor(turnIndex, session.turns.length);
 
   const hasStateAction =
     turn.status === 'Pending' ||
@@ -606,7 +607,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold tabular-nums text-secondary-foreground">
+            <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold tabular-nums text-secondary-foreground">
               {getTurnBadgeText(turn)}
             </span>
             <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
@@ -618,12 +619,20 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               <span className="size-1.5 rounded-full bg-current" />
               {formatTurnStatusLabel(shownStatus)}
             </span>
+            {progressAnchor !== null ? (
+              <Annotation
+                anchor={progressAnchor}
+                arrow="left"
+                repeatsVisibleText={false}
+                testId={`annotation-turn-${progressAnchor}`}
+              />
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             {canReviseSpec ? (
               <Button variant="secondary" testId="turn-revise-spec-button" onClick={() => { setReviseError(null); setReviseOpen(true); }}>
-                <FileText />
+                <Icon name="file-text" />
                 {t('turn.reviseSpec')}
               </Button>
             ) : null}
@@ -635,7 +644,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 onEditTurn(turn);
               }}
             >
-              <Pencil />
+              <Icon name="pencil" />
               {t('turn.edit')}
             </Button>
 
@@ -647,7 +656,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   handleCompleteTurn(turn.id, null);
                 }}
               >
-                <Check />
+                <Icon name="check" />
                 {t('turn.completeNoOutput')}
               </Button>
             ) : null}
@@ -662,7 +671,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   });
                 }}
               >
-                <Play />
+                <Icon name="play" />
                 {t('turn.start')}
               </Button>
             ) : null}
@@ -676,7 +685,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   handleCompleteTurn(turn.id, null);
                 }}
               >
-                <Check />
+                <Icon name="check" />
                 {t('turn.approveContinue')}
               </Button>
             ) : null}
@@ -692,7 +701,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   });
                 }}
               >
-                <RotateCcw />
+                <Icon name="rotate-ccw" />
                 {t('turn.retry')}
               </Button>
             ) : null}
@@ -725,22 +734,23 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {reviewQueue.length > 0 ? (
           <section data-testid="turn-review-queue" aria-label={t('turn.reviewQueue')} className="space-y-2">
             <SectionHeading title={`${t('turn.reviewQueue')} (${String(reviewQueue.length)})`} hint={t('turn.reviewQueueHint')} />
-            <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+            <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card">
               {reviewQueue.map(({ card }, index) => {
                 const selected = index === activeReviewIndex;
                 return (
                   <li key={card.id}>
                     <button
                       type="button"
+                      {...part('row', { state: { selected } })}
                       data-testid={`turn-review-queue-item-${card.code}`}
                       data-selected={selected ? 'true' : 'false'}
                       aria-current={selected ? 'true' : undefined}
                       onClick={() => { setSelectedReviewIndex(index); useSessionStore.getState().openCardDiff(session.id, card.id); }}
                       className={`flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left text-xs transition-colors ${selected ? 'bg-primary/10 text-foreground' : 'text-card-foreground hover:bg-muted/60'}`}
                     >
-                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{card.code}</span>
+                      <span className="font-mono text-2xs tabular-nums text-muted-foreground">{card.code}</span>
                       <span className="min-w-0 flex-1 truncate font-medium">{card.title}</span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">{t('turn.review')}</span>
+                      <span className="shrink-0 text-2xs text-muted-foreground">{t('turn.review')}</span>
                     </button>
                   </li>
                 );
@@ -761,7 +771,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {/* Metadata */}
         {reviseNotice !== null ? (
           <div role="status" data-testid="turn-revise-spec-notice" className="flex items-center gap-2 rounded-md border border-status-success/30 bg-status-success/10 px-3 py-1.5 text-xs text-status-success">
-            <Check className="size-3.5 shrink-0" aria-hidden="true" />
+            <Icon name="check" className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{reviseNotice}</span>
           </div>
         ) : null}
@@ -796,7 +806,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <div className="col-span-2">
             <dt className="text-xs text-muted-foreground">{t('turn.meta.requires')}</dt>
             <dd className="mt-1 flex items-center gap-1.5 text-foreground">
-              <Check className="size-3.5 text-status-success" />
+              <Icon name="check" className="size-3.5 text-status-success" />
               <span>{turn.requires || t('turn.workspaceReady')}</span>
             </dd>
           </div>
@@ -833,6 +843,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <div className="grid grid-cols-12 gap-2">
             <input
               type="text"
+              {...part('field')}
               data-testid="turn-output-label-input"
               aria-label={t('turn.outputLabel')}
               value={outputLabel}
@@ -843,6 +854,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               className={`${FIELD_CLASS} col-span-4`}
             />
             <select
+              {...part('field')}
               aria-label={t('turn.outputKind')}
               value={outputKind}
               onChange={(e) => {
@@ -863,6 +875,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             </select>
             <input
               type="text"
+              {...part('field')}
               data-testid="turn-output-summary-input"
               aria-label={t('turn.outputSummary')}
               value={outputSummary}
@@ -918,6 +931,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
           <textarea
             rows={6}
+            {...part('field')}
             data-testid="turn-cards-json-input"
             aria-label={t('turn.cardsJson')}
             value={cardsJsonDraft}
@@ -925,7 +939,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               setCardsJsonDraft(e.target.value);
             }}
             placeholder='{"cards":[{"code":"C-1","title":"...","brief":"...","acceptance_criteria":"...","tags":["core"],"depends_on_codes":[],"size":"M"}]}'
-            className="w-full rounded-md border border-input bg-field px-3 py-2 font-mono text-[11px] text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+            className="w-full rounded-md border border-input bg-field px-3 py-2 font-mono text-2xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -935,12 +949,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   data-testid="turn-cards-sync-error"
                   className="inline-flex items-center gap-1.5 text-status-error"
                 >
-                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <Icon name="alert-triangle" className="size-3.5 shrink-0" />
                   <span>{cardsSyncError}</span>
                 </span>
               ) : cardsSyncSuccess !== null ? (
                 <span className="inline-flex items-center gap-1.5 text-status-success">
-                  <Check className="size-3.5 shrink-0" />
+                  <Icon name="check" className="size-3.5 shrink-0" />
                   <span>{cardsSyncSuccess}</span>
                 </span>
               ) : null}
@@ -953,7 +967,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 void handleSyncCards();
               }}
             >
-              <Kanban />
+              <Icon name="kanban" />
               {t('turn.syncCards')}
             </Button>
           </div>
@@ -964,7 +978,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <section className="space-y-1">
         <SectionHeading title={t('turn.outputs')} count={turn.outputs.length} />
         {turn.outputs.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('turn.noOutputs')}
           </p>
         ) : (
@@ -980,7 +994,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       {output.card_code}
                     </span>
                   ) : (
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                    <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                       {output.kind}
                     </span>
                   )}
@@ -988,7 +1002,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     <div className="text-xs font-medium text-foreground">
                       {output.label}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    <div className="mt-0.5 text-2xs text-muted-foreground">
                       {output.summary}
                     </div>
                   </div>
@@ -1007,7 +1021,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   {output.branch_or_path !== null &&
                   output.branch_or_path !== undefined ? (
                     <span
-                      className="max-w-56 truncate font-mono text-[11px] text-muted-foreground"
+                      className="max-w-56 truncate font-mono text-2xs text-muted-foreground"
                       title={output.branch_or_path}
                     >
                       {output.branch_or_path}
@@ -1015,7 +1029,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   ) : null}
                   {output.status_badge !== null &&
                   output.status_badge !== undefined ? (
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                    <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground">
                       {output.status_badge}
                     </span>
                   ) : null}
@@ -1053,7 +1067,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {turn.card_progress != null ? (
         <section className="space-y-1">
           <SectionHeading title={t('palette.kind.card')} />
-          <p data-testid="turn-card-progress" className="text-[13px] tabular-nums text-foreground">
+          <p data-testid="turn-card-progress" className="text-mid tabular-nums text-foreground">
             {t(turn.card_progress.selected === 1 ? 'turn.cardProgress.one' : 'turn.cardProgress.other', { moved: turn.card_progress.moved_on, selected: turn.card_progress.selected })}
           </p>
         </section>
@@ -1061,7 +1075,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <section className="space-y-1">
         <SectionHeading title={t('shell.page.agents')} count={turn.agents.length} />
         {turn.agents.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {shownStatus === 'WaitingForYou'
               ? t('turn.noAgentRunsWaiting')
               : t('turn.noAgentRuns')}
@@ -1080,16 +1094,16 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     <span className="font-medium text-foreground">
                       {exec.agent_name}
                     </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {exec.model_label}
                     </span>
                     {exec.note !== null && exec.note !== undefined ? (
-                      <span className="truncate text-[11px] text-muted-foreground">
+                      <span className="truncate text-2xs text-muted-foreground">
                         {exec.note}
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex min-w-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                  <div className="flex min-w-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
                     <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
                       <span>
                         {exec.duration_ms > 0
@@ -1122,13 +1136,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             const asked = !inv.succeeded && invocationAsked(sessionQuestions, inv.id);
             return (
               <li key={inv.id} className="border-t border-border first:border-t-0">
-                <button type="button" data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
+                <button type="button" {...part('row', { state: { disabled: onInspectInvocation === undefined } })} data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
                   <span className="flex min-w-0 items-center gap-3">
                     <span className="font-medium text-foreground">{agentLabel}</span>
-                    <span className="truncate font-mono text-[11px] text-muted-foreground">{inv.id}</span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{t('turn.iteration', { n: inv.iteration })}</span>
+                    <span className="truncate font-mono text-2xs text-muted-foreground">{inv.id}</span>
+                    <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{t('turn.iteration', { n: inv.iteration })}</span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                  <span className="flex shrink-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
                     <InvocationKpis kpis={inv.custom_kpis ?? []} />
                     <span>{invocationTokens(inv)}</span>
@@ -1146,7 +1160,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <SectionHeading title={t('turn.conversation')} />
         <PersonAnswers questions={turnQuestions} testId="turn-person-answers" />
         {turn.conversation.length === 0 && personAnswered(turnQuestions).length > 0 ? null : turn.conversation.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('turn.noConversation')}
           </p>
         ) : (
@@ -1154,9 +1168,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             {turn.conversation.map((item) => (
               <div
                 key={item.id}
+                {...part('chat-bubble', { kind: item.role === 'Reviewer' ? 'user' : 'agent' })}
                 className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"
               >
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <div className="flex items-center justify-between text-2xs text-muted-foreground">
                   <span className="font-medium text-secondary-foreground">
                     {item.speaker} ({item.role})
                   </span>
@@ -1176,6 +1191,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <form onSubmit={handleSendMessage} className="flex gap-2">
           <input
             type="text"
+            {...part('field')}
             aria-label={t('turn.message')}
             value={messageText}
             onChange={(e) => {
@@ -1189,7 +1205,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             variant="secondary"
             disabled={messageText.trim().length === 0}
           >
-            <Send />
+            <Icon name="send" />
             {t('turn.send')}
           </Button>
         </form>
@@ -1206,14 +1222,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <section className="space-y-2">
         <SectionHeading title={t('turn.activity')} />
         {turn.activity.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('turn.noActivity')}
           </p>
         ) : (
           <div className="space-y-1.5 text-xs">
             {turn.activity.map((entry) => (
               <div key={entry.id} className="flex items-baseline gap-4">
-                <span className="w-20 shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                <span className="w-20 shrink-0 text-2xs tabular-nums text-muted-foreground">
                   {formatRelativeTime(
                     entry.timestamp_utc_ms,
                     Math.max(renderClockMs, session.updated_at_utc_ms),
@@ -1239,14 +1255,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <form onSubmit={(event) => { void handleReviseSpecSubmit(event); }} className="space-y-3 px-5 py-4">
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.comment')}</span>
-              <textarea rows={2} data-testid="revise-spec-note-input" aria-label={t('turn.revise.comment')} value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder={t('turn.revise.commentPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
+              <textarea rows={2} {...part('field')} data-testid="revise-spec-note-input" aria-label={t('turn.revise.comment')} value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder={t('turn.revise.commentPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.markdown')}</span>
-              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`} />
+              <textarea rows={5} {...part('field')} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-2xs`} />
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-              <input type="checkbox" data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
+              <input type="checkbox" {...part('checkbox', { state: { checked: reviseResetCards } })} data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
               <span>{t('turn.revise.resetCards')}</span>
             </label>
             {reviseError !== null ? <p data-testid="revise-spec-error" className="text-xs text-status-error">{reviseError}</p> : null}
@@ -1319,7 +1335,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
     return (
       <div
         data-testid="session-view-turn"
-        className="mx-auto max-w-4xl px-6 py-10 text-center text-[13px] text-muted-foreground"
+        className="mx-auto max-w-4xl px-6 py-10 text-center text-mid text-muted-foreground"
       >
         {translateText('turn.empty')}
       </div>

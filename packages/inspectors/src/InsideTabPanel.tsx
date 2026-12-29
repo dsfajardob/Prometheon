@@ -4,9 +4,8 @@ import type {
   InsideChangedEvent, InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessCommandLineRequest, ProcessCommandLineResponse,
   ProcessKind, RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
 } from '@prometheon/contracts';
-import { Badge, Button, Popover, PopoverContent, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Popover, PopoverContent, cn, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Check, ChevronRight, Copy } from 'lucide-react';
 
 // The Inside tab of a run's inspector: the sub-agents the run started, the questions it asked and
 // the processes it left behind. This package never reads the domain: the host passes the read, the
@@ -117,13 +116,13 @@ function tokensTotal(t: SubRunTokens | null | undefined): number | null {
 function subAgentTokens(usage: InsideUsage | null | undefined, runTokens: number | null): string {
   const sub = tokensTotal(usage?.tokens);
   if (usage == null || sub === null) return tr('insideTab.tokensNotReported');
-  const part = usage.reported < usage.sub_agents ? ` ${tr('insideTab.partReported', { reported: usage.reported, total: usage.sub_agents })}` : '';
+  const partial = usage.reported < usage.sub_agents ? ` ${tr('insideTab.partReported', { reported: usage.reported, total: usage.sub_agents })}` : '';
   const figures = { sub: count(sub), run: count(runTokens ?? 0) };
   switch (usage.accounting) {
     case 'included_in_parent':
-      return `${tr(runTokens === null ? 'insideTab.tokens.includedOnly' : 'insideTab.tokens.included', figures)}${part}`;
+      return `${tr(runTokens === null ? 'insideTab.tokens.includedOnly' : 'insideTab.tokens.included', figures)}${partial}`;
     case 'added_separately':
-      return `${tr(runTokens === null ? 'insideTab.tokens.addedOnly' : 'insideTab.tokens.added', figures)}${part}`;
+      return `${tr(runTokens === null ? 'insideTab.tokens.addedOnly' : 'insideTab.tokens.added', figures)}${partial}`;
     case 'not_reported':
     case null:
       return tr('insideTab.tokensNotReported');
@@ -280,6 +279,7 @@ function SubRunRow(props: RowProps): ReactElement {
   return (
     <li data-testid={testId} data-level={level} className="min-w-0">
       <button
+        {...part('row')}
         type="button" aria-expanded={open} aria-controls={open ? detailId : undefined} data-testid={`${testId}-open`}
         onClick={(): void => { setOpen(!open); if (!open && detail.kind === 'idle') load(); }} className={cn(ROW, 'flex-wrap', indent(level))}
       >
@@ -291,7 +291,7 @@ function SubRunRow(props: RowProps): ReactElement {
         {task !== null ? <span data-testid={`${testId}-task`} title={task} className="basis-full truncate pl-4 text-muted-foreground">{task}</span> : null}
       </button>
       {open ? (
-        <div id={detailId} data-testid={`${testId}-detail`} className={cn('my-1 min-w-0 space-y-2 rounded-md bg-muted/50 py-2 pr-2.5', indent(level + 1))}>
+        <div {...part('well')} id={detailId} data-testid={`${testId}-detail`} className={cn('my-1 min-w-0 space-y-2 rounded-md bg-muted/50 py-2 pr-2.5', indent(level + 1))}>
           <p className="text-muted-foreground">
             {[startedBy, subRun.mode === null ? null : modeWord(subRun.mode)].filter(present).join(' · ')}
             {subRun.model != null ? <span className="ml-2 font-mono">{subRun.model}</span> : null}
@@ -345,10 +345,10 @@ function CommandBody(props: { readonly state: CommandState; readonly testId: str
       <div className="flex min-w-0 items-start gap-1">
         {/* Each argument is its own token: an argument can hold spaces. */}
         <p data-testid={`${testId}-text`} className="max-h-40 min-w-0 flex-1 overflow-y-auto break-words font-mono leading-5 text-foreground">
-          {args.map((arg, i) => <span key={`${String(i)}-${arg}`} className="mr-1 inline-block max-w-full rounded-sm bg-muted px-1 [overflow-wrap:anywhere]">{arg}</span>)}
+          {args.map((arg, i) => <span {...part('code')} key={`${String(i)}-${arg}`} className="mr-1 inline-block max-w-full rounded-sm bg-muted px-1 [overflow-wrap:anywhere]">{arg}</span>)}
         </p>
         <Button variant="ghost" size="icon-sm" ariaLabel={copied ? tr('output.copied') : tr('insideTab.command.copy')} onClick={copy} testId={`${testId}-copy`}>
-          {copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
+          {copied ? <Icon name="check" aria-hidden="true" className="size-3.5" /> : <Icon name="copy" aria-hidden="true" className="size-3.5" />}
         </Button>
       </div>
       {facts.length > 0 ? <p className="tabular-nums text-muted-foreground">{facts.join(' · ')}</p> : null}
@@ -390,6 +390,7 @@ function ProcessCommand(props: { readonly process: InsideProcess; readonly ended
     >
       <Popover open={opened !== null} onOpenChange={(next): void => { if (!next) close(); }} className="min-w-0">
         <button
+          {...part('button', { variant: 'ghost' })}
           type="button" aria-expanded={opened !== null} data-testid={`${testId}-program`}
           onClick={toggle} onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); toggle(); } }}
           className="block max-w-full truncate rounded-sm font-mono text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
@@ -446,8 +447,8 @@ function ProcessList(props: ProcessListProps): ReactElement {
   const left = running ? 0 : processes.filter((p) => processEnd(p) === null).length;
   return (
     <section data-testid="inside-processes" className="space-y-1 border-t border-border pt-3">
-      <button type="button" aria-expanded={open} onClick={(): void => { setOpen(!open); }} data-testid="inside-processes-toggle" className={cn(ROW, 'pl-1')}>
-        <ChevronRight aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open ? 'rotate-90' : '')} />
+      <button {...part('row')} type="button" aria-expanded={open} onClick={(): void => { setOpen(!open); }} data-testid="inside-processes-toggle" className={cn(ROW, 'pl-1')}>
+        <Icon name="chevron-right" aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open ? 'rotate-90' : '')} />
         <span className="font-medium text-foreground">{tr('insideTab.processes')}</span>
         <span className="tabular-nums text-muted-foreground">{count(processes.length + more)}</span>
         {left > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${tr('insideTab.leftRunningCount', { n: count(left) })}`}</span> : null}

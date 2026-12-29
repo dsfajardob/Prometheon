@@ -12,20 +12,26 @@ import type {
   NodeRunStatus,
   NodeRuntimeState,
   PortSpec,
+  ThemePartVariant,
 } from '@prometheon/contracts';
 import {
   Badge,
+  Icon,
   NodeStatusBadge,
   QuotaStatusBadge,
+  Segments,
+  StatusIndicator,
   TokenChip,
   formatNumber,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
-import { ArrowLeftRight, Plus } from 'lucide-react';
+import { DEFAULT_PORT_SHAPE, resolveNodePartStatus } from './NodeCardShell';
+import { resolveNodeStatusShape } from './nodeCard/nodeCardParts';
 import { joinClassNames } from './classNames';
 import { loopEndConditionText } from './loopEndConditionText';
 import {
@@ -45,6 +51,7 @@ export interface LoopPackageContainerProps {
   readonly onAddStepInsideLoop?: (loopNodeId: NodeId) => void;
   /** How many of the loop's members are flow steps: with any, the box frames them and counts passes. */
   readonly subflowMemberCount?: number | undefined;
+  readonly portShape?: ThemePartVariant<'port'> | undefined;
 }
 
 interface PositionedPort {
@@ -189,25 +196,6 @@ function getLoopProgressFillClass(
   return 'bg-status-success';
 }
 
-function getLoopStatusDotClass(
-  status: NodeRunStatus | undefined,
-  quotaKind: UiQuotaKind | undefined,
-): string {
-  if (status === 'Failed' || quotaKind === 'Exhausted') {
-    return 'bg-status-error';
-  }
-  if (status === 'RolledBack' || quotaKind === 'Warning') {
-    return 'bg-status-warning';
-  }
-  if (status === 'Running') {
-    return 'bg-status-running ring-2 ring-status-running/30 animate-pulse';
-  }
-  if (status === 'Succeeded') {
-    return 'bg-status-success';
-  }
-  return 'bg-status-idle';
-}
-
 export function LoopPackageContainer(
   props: LoopPackageContainerProps,
 ): ReactElement {
@@ -220,8 +208,10 @@ export function LoopPackageContainer(
     minHeight,
     onAddStepInsideLoop,
     subflowMemberCount,
+    portShape = DEFAULT_PORT_SHAPE,
   } = props;
   const { t } = useI18n();
+  const partStatus = resolveNodePartStatus(runtime?.status);
 
   const resolvedPorts =
     node.inputs.length === 0 && node.outputs.length === 0
@@ -327,6 +317,7 @@ export function LoopPackageContainer(
 
   return (
     <div
+      {...part('loop-frame', { state: { selected } })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-feedback-active={feedbackActive ? 'true' : undefined}
@@ -347,9 +338,16 @@ export function LoopPackageContainer(
       />
 
       {/* Compact Single-Row 40px Header */}
-      <header className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-border px-3">
+      <header
+        {...part('node-header', {
+          variant: 'standard',
+          kind: 'loop',
+          status: partStatus,
+        })}
+        className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-border px-3"
+      >
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-          <ArrowLeftRight
+          <Icon name="arrow-left-right"
             className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
@@ -367,7 +365,7 @@ export function LoopPackageContainer(
           {flowMemberCount > 0 ? (
             <span
               data-testid={`loop-flow-count-${node.id}`}
-              className="shrink-0 text-[10px] leading-4 tabular-nums text-muted-foreground"
+              className="shrink-0 text-3xs leading-4 tabular-nums text-muted-foreground"
             >
               {t(flowMemberCount === 1 ? 'nodes.loop.flows.one' : 'nodes.loop.flows.other', { count: flowMemberCount })}
             </span>
@@ -378,7 +376,7 @@ export function LoopPackageContainer(
           {activeBreakGuards.length > 0 ? (
             <span
               data-testid={`loop-guards-summary-${node.id}`}
-              className="truncate font-mono text-[10px] leading-4 tabular-nums text-muted-foreground"
+              className="truncate font-mono text-3xs leading-4 tabular-nums text-muted-foreground"
             >
               {activeBreakGuards.join(' · ')}
             </span>
@@ -387,35 +385,43 @@ export function LoopPackageContainer(
           {runtime !== undefined ? (
             <div className="flex shrink-0 items-center gap-1.5">
               {maxIterations !== undefined ? (
-                <div className="inline-flex items-center gap-1.5 rounded border border-border bg-muted px-1.5 py-0.5">
+                <div {...part('pill', { tone: 'neutral' })} className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-muted px-1.5 py-0.5">
                   <span
                     data-testid={`node-iteration-${node.id}`}
-                    className="font-mono text-[10px] font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
+                    className="font-mono text-3xs font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
                   >
                     {`${passWord} ${String(currentIteration)} / ${String(maxIterations)}`}
                   </span>
-                  <div
-                    role="progressbar"
-                    aria-label={t('nodes.loop.progress')}
-                    aria-valuemin={0}
-                    aria-valuemax={maxIterations}
-                    aria-valuenow={Math.min(currentIteration, maxIterations)}
-                    data-testid={`loop-iteration-progress-${node.id}`}
-                    className="h-1 w-10 overflow-hidden rounded-full bg-secondary"
-                  >
-                    <div
-                      className={joinClassNames(
-                        'h-full rounded-full transition-[width] duration-300',
-                        getLoopProgressFillClass(runtime.status, quotaUi?.kind),
-                      )}
-                      style={{ width: `${String(progressPercent)}%` }}
-                    />
-                  </div>
+                  <Segments
+                    total={maxIterations}
+                    completed={
+                      runtime.status === 'Running' && currentIteration > 0
+                        ? Math.min(currentIteration - 1, maxIterations)
+                        : Math.min(currentIteration, maxIterations)
+                    }
+                    currentIndex={
+                      runtime.status === 'Running' && currentIteration > 0 && currentIteration <= maxIterations
+                        ? currentIteration - 1
+                        : undefined
+                    }
+                    valueNow={Math.min(currentIteration, maxIterations)}
+                    valueMax={maxIterations}
+                    progressPercent={progressPercent}
+                    ariaLabel={t('nodes.loop.progress')}
+                    testId={`loop-iteration-progress-${node.id}`}
+                    className="h-1 w-10"
+                    trackClassName="bg-secondary"
+                    fillClassName={joinClassNames(
+                      'transition-[width] duration-300',
+                      getLoopProgressFillClass(runtime.status, quotaUi?.kind),
+                    )}
+                  />
                 </div>
               ) : (
                 <span
+                  {...part('pill', { tone: 'neutral' })}
                   data-testid={`node-iteration-${node.id}`}
-                  className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-4 tabular-nums text-foreground"
+                  className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs leading-4 tabular-nums text-foreground"
                 >
                   {`${passWord} ${String(currentIteration)}`}
                 </span>
@@ -445,6 +451,7 @@ export function LoopPackageContainer(
 
           {onAddStepInsideLoop !== undefined ? (
             <button
+              {...part('button', { variant: 'secondary', size: 'xs' })}
               type="button"
               data-testid={`loop-add-step-${node.id}`}
               onMouseDown={(event) => {
@@ -454,20 +461,16 @@ export function LoopPackageContainer(
                 event.stopPropagation();
                 onAddStepInsideLoop(node.id);
               }}
-              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border bg-secondary px-2 py-0.5 text-3xs font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
             >
-              <Plus className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <Icon name="plus" className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>{t('nodes.loop.agent')}</span>
             </button>
           ) : null}
 
-          <span
-            aria-hidden="true"
-            data-testid={`node-status-dot-${node.id}`}
-            className={joinClassNames(
-              'size-2 shrink-0 rounded-full',
-              getLoopStatusDotClass(runtime?.status, quotaUi?.kind),
-            )}
+          <StatusIndicator
+            shape={resolveNodeStatusShape(runtime?.status, quotaUi?.kind)}
+            testId={`node-status-dot-${node.id}`}
           />
         </div>
 
@@ -540,6 +543,7 @@ export function LoopPackageContainer(
       {/* Inner Execution Well & Accessible 14px Port Handle Rails */}
       <div className="relative flex min-h-0 flex-1">
         <div
+          {...part('well')}
           data-testid={`loop-package-grid-${node.id}`}
           className="relative flex-1 overflow-hidden rounded-b-xl bg-card/40"
         >
@@ -548,7 +552,7 @@ export function LoopPackageContainer(
               data-testid={`loop-empty-grid-hint-${node.id}`}
               className="pointer-events-none absolute inset-0 flex items-center justify-center px-16 py-10"
             >
-              <div className="max-w-sm rounded-xl border border-dashed border-border bg-card/90 px-4 py-3 text-center text-xs leading-relaxed text-muted-foreground">
+              <div {...part('empty')} className="max-w-sm rounded-xl border border-dashed border-border bg-card/90 px-4 py-3 text-center text-xs leading-relaxed text-muted-foreground">
                 {t('nodes.loop.emptyHint')}
               </div>
             </div>
@@ -558,7 +562,7 @@ export function LoopPackageContainer(
             <p
               data-testid={`node-error-${node.id}`}
               title={trimmedError}
-              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded border border-status-error/40 bg-status-error/12 px-2 py-0.5 font-mono text-[10px] leading-4 text-status-error"
+              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded-sm border border-status-error/40 bg-status-error/12 px-2 py-0.5 font-mono text-3xs leading-4 text-status-error"
             >
               {trimmedError}
             </p>
@@ -566,15 +570,15 @@ export function LoopPackageContainer(
         </div>
 
         {/* Outer Left Input Handles */}
-        {positionedInputs.map(({ port, topPercent }) => {
-          const portTitle = `${port.label} (${port.data_type})`;
+        {positionedInputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
           const isFeedback =
-            port.is_loop_feedback || port.id === CANONICAL_PORTS.LOOP_FEEDBACK;
+            portSpec.is_loop_feedback || portSpec.id === CANONICAL_PORTS.LOOP_FEEDBACK;
           const isLit = isFeedback && feedbackActive;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-in-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-in-${portSpec.id}`}
               data-port-rail="outer-left"
               data-feedback-active={isLit ? 'true' : undefined}
               style={{ top: `${String(topPercent)}%` }}
@@ -584,22 +588,23 @@ export function LoopPackageContainer(
               )}
             >
               <Handle
+                {...part('port', { variant: portShape, kind: 'input' })}
                 type="target"
                 position={Position.Left}
-                id={port.id}
+                id={portSpec.id}
                 title={portTitle}
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-port-direction="Input"
                 data-port-node-id={node.id}
-                data-port-id={port.id}
+                data-port-id={portSpec.id}
                 {...(isFeedback ? { 'data-port-feedback': 'true' } : {})}
                 className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-direction="Input"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
               >
                 {portTitle}
               </span>
@@ -608,32 +613,33 @@ export function LoopPackageContainer(
         })}
 
         {/* Inner Left Dispatch Output Handle (continue -> leftmost packaged step) */}
-        {innerLeftOutputs.map(({ port, topPercent }) => {
-          const portTitle = `${port.label} (${port.data_type})`;
+        {innerLeftOutputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-out-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-out-${portSpec.id}`}
               data-port-rail="inner-left"
               style={{ top: `${String(topPercent)}%` }}
               className="pointer-events-none absolute left-2 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center"
             >
               <Handle
+                {...part('port', { variant: portShape, kind: 'output' })}
                 type="source"
                 position={Position.Right}
-                id={port.id}
+                id={portSpec.id}
                 title={portTitle}
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-port-direction="Output"
                 data-port-node-id={node.id}
-                data-port-id={port.id}
+                data-port-id={portSpec.id}
                 className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-direction="Output"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
               >
                 {portTitle}
               </span>
@@ -642,34 +648,35 @@ export function LoopPackageContainer(
         })}
 
         {/* Outer Right Output Handles */}
-        {outerRightOutputs.map(({ port, topPercent }) => {
-          const portTitle = `${port.label} (${port.data_type})`;
-          const isExit = port.id === CANONICAL_PORTS.LOOP_EXIT;
+        {outerRightOutputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
+          const isExit = portSpec.id === CANONICAL_PORTS.LOOP_EXIT;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-out-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-out-${portSpec.id}`}
               data-port-rail="outer-right"
               style={{ top: `${String(topPercent)}%` }}
               className="pointer-events-none absolute right-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center justify-end"
             >
               <Handle
+                {...part('port', { variant: portShape, kind: 'output' })}
                 type="source"
                 position={Position.Right}
-                id={port.id}
+                id={portSpec.id}
                 title={portTitle}
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-port-direction="Output"
                 data-port-node-id={node.id}
-                data-port-id={port.id}
+                data-port-id={portSpec.id}
                 {...(isExit ? { 'data-port-exit': 'true' } : {})}
                 className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
-                data-port-type={port.data_type}
+                data-port-type={portSpec.data_type}
                 data-direction="Output"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
               >
                 {portTitle}
               </span>

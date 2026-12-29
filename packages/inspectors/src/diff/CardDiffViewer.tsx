@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import type {
   AssetCatalogRecord,
   Blake3Hash,
@@ -16,7 +15,7 @@ import type {
   ReviewCommentPatch,
   SpecDiffLine,
 } from '@prometheon/contracts';
-import { Button, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Button, Icon, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, part, useI18n } from '@prometheon/ui';
 import { DIFF_LINE_CLASS, DiffLineRow } from '../outputs/UnifiedDiffViewer';
 import { getHighlightTokenClassName, tokenizeCodeLine } from '../codeHighlight';
 import { CardMediaDiffBlock, isMediaDiffFile, matchCatalogAsset } from './CardMediaDiffBlock';
@@ -479,7 +478,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     const canComment = newLine !== null && onCreateComment !== undefined;
     const selected = newLine !== null && highlight !== null && highlight.path === file.path && newLine >= highlight.startLine && newLine <= highlight.endLine;
     const row = (
-      <DiffLineRow className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}`} numbers={numbers} sign={SIGN[line.kind]}>
+      <DiffLineRow kind={line.kind} className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}`} numbers={numbers} sign={SIGN[line.kind]}>
         {renderText(line, language)}
       </DiffLineRow>
     );
@@ -626,7 +625,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     const canBelow = onLoadLines !== undefined && last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
     return (
-      <div className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-[11px] leading-5">
+      <div {...part('code')} className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-2xs leading-5">
         <div className={mode === 'unified' ? 'w-max min-w-full' : undefined}>
           {merged.map((m, i) => renderHunk(file, extra, merged, buckets, m, i))}
         </div>
@@ -661,13 +660,13 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             const heading = dir !== '' && (before === undefined || dirOf(before.path) !== dir) ? dir : null;
             const [mark, tone] = STATUS_MARK[file.status];
             return [
-              heading !== null ? <li key={`dir:${dir}`} className="truncate pt-2 font-mono text-[11px] text-muted-foreground"><bdi>{dir}</bdi>/</li> : null,
+              heading !== null ? <li key={`dir:${dir}`} className="truncate pt-2 font-mono text-2xs text-muted-foreground"><bdi>{dir}</bdi>/</li> : null,
               <li key={file.path}>
                 <Button variant="ghost" size="xs" className={current === file.path ? 'w-full bg-accent text-accent-foreground' : 'w-full'} title={file.path} onClick={(): void => { goTo(files.indexOf(file)); }}>
                   <span className="flex w-full min-w-0 items-center gap-2">
                     <span className={`font-mono ${tone}`} title={file.status}>{mark}</span>
                     <span className={`truncate text-left ${file.viewed ? 'text-muted-foreground' : ''}`}><bdi>{file.path.slice(slash + 1)}</bdi></span>
-                    <span className="ml-auto text-[11px]">{counts(file.insertions, file.deletions)}</span>
+                    <span className="ml-auto text-2xs">{counts(file.insertions, file.deletions)}</span>
                   </span>
                 </Button>
               </li>,
@@ -685,7 +684,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
           </ToggleGroup>
           {props.hasEarlierReview === true && props.onSinceLastReviewChange !== undefined ? (
             <label className="flex cursor-pointer items-center gap-2">
-              <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview ?? false} onChange={(e): void => { props.onSinceLastReviewChange?.(e.currentTarget.checked); }} />
+              <input {...part('checkbox')} type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview ?? false} onChange={(e): void => { props.onSinceLastReviewChange?.(e.currentTarget.checked); }} />
               {t('cardDiffViewer.sinceReview')}
             </label>
           ) : null}
@@ -717,16 +716,16 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
               <section key={listed.path} aria-label={listed.path} data-path={listed.path}>
                 <header className="sticky top-0 z-10 flex items-center gap-2 bg-background py-1.5">
                   <Button variant="ghost" size="icon-sm" ariaLabel={t(open ? 'cardDiffViewer.collapse' : 'cardDiffViewer.expand', { path: listed.path })} onClick={(): void => { setState((s) => ({ ...s, open: { ...s.open, [listed.path]: !open } })); }}>
-                    {open ? <ChevronDown /> : <ChevronRight />}
+                    {open ? <Icon name="chevron-down" /> : <Icon name="chevron-right" />}
                   </Button>
                   <span className="min-w-0 truncate font-mono text-foreground">
                     {listed.old_path != null && listed.old_path !== listed.path ? <><bdi>{listed.old_path}</bdi>{' → '}</> : null}
                     <bdi>{listed.path}</bdi>
                   </span>
                   <Button variant="ghost" size="icon-sm" ariaLabel={t('cardDiff.copyPath', { path: listed.path })} onClick={(): void => { navigator.clipboard?.writeText(listed.path).catch(() => undefined); }}>
-                    <Copy />
+                    <Icon name="copy" />
                   </Button>
-                  <span className="text-[11px]">{counts(listed.insertions, listed.deletions)}</span>
+                  <span className="text-2xs">{counts(listed.insertions, listed.deletions)}</span>
                   {!open && fileComments.length > 0 ? (
                     <span data-testid={`collapsed-comment-count-${listed.path}`} className="tabular-nums text-muted-foreground">
                       {t(fileComments.length === 1 ? 'cardDiff.comments.one' : 'cardDiff.comments.other', { count: fileComments.length })}
@@ -734,7 +733,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                   ) : null}
                   {onViewedChange !== undefined ? (
                     <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-                      <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={t('cardDiff.viewedPath', { path: listed.path })} onChange={(e): void => {
+                      <input {...part('checkbox')} type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={t('cardDiff.viewedPath', { path: listed.path })} onChange={(e): void => {
                         const viewed = e.currentTarget.checked;
                         setState((s) => { const next = { ...s.open }; delete next[listed.path]; return { ...s, open: next }; });
                         onViewedChange(listed.path, listed.patch_hash, viewed);

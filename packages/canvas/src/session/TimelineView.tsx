@@ -17,8 +17,7 @@ import {
   buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
-import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
-import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatClockTime,
@@ -126,7 +125,7 @@ const LEGEND_KINDS: readonly TimelineSpanKind[] = [
 function AutoApprovedBadge(props: { readonly testId: string }): ReactElement {
   return (
     <Badge tone="warning" variant="outline" testId={props.testId} title={tr('timeline.yoloApproved')} className="gap-1">
-      <Zap className="size-2.5" aria-hidden="true" />
+      <Icon name="zap" className="size-2.5" aria-hidden="true" />
       {tr('board.autoApproved')}
     </Badge>
   );
@@ -313,7 +312,7 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
   if (row.kind === 'note') {
     return (
       <div data-testid={`timeline-sub-note-${row.invocationId}`} className="grid grid-cols-12 items-center border-t border-border px-1 py-2">
-        <p className="col-span-10 col-start-3 h-6 truncate text-[11px] leading-6 text-muted-foreground">{row.text}</p>
+        <p className="col-span-10 col-start-3 h-6 truncate text-2xs leading-6 text-muted-foreground">{row.text}</p>
       </div>
     );
   }
@@ -333,16 +332,16 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
     words.doing,
     `${formatClockTime(subRun.started_at_utc_ms)}–${ended === null ? '…' : formatClockTime(ended)}`,
     node.hiddenBelow > 0 ? translate(getLocale(), 'usage.moreInside', { n: node.hiddenBelow }) : null,
-  ].filter((part): part is string => part !== null).join(' · ');
+  ].filter((item): item is string => item !== null).join(' · ');
   // The words sit after the bar, else before it, else on it.
   const metaPlace = endPct <= 70 ? { left: `${endPct.toFixed(2)}%` } : leftPct >= 30 ? { right: `${(100 - leftPct).toFixed(2)}%` } : { left: `${leftPct.toFixed(2)}%` };
   return (
     <div data-testid={`timeline-sub-${subRun.id}`} data-level={level} className="grid grid-cols-12 items-center border-t border-border px-1 py-2">
       <div className={`col-span-2 flex min-w-0 items-baseline gap-1.5 pr-2 text-xs text-secondary-foreground ${level > 1 ? 'pl-6' : 'pl-3'}`}>
         <span className="truncate">{title}</span>
-        {mode !== null ? <span data-testid={`timeline-sub-mode-${subRun.id}`} className="shrink-0 text-[11px] text-muted-foreground">{mode}</span> : null}
+        {mode !== null ? <span data-testid={`timeline-sub-mode-${subRun.id}`} className="shrink-0 text-2xs text-muted-foreground">{mode}</span> : null}
       </div>
-      <div className="relative col-span-10 h-6 rounded-sm bg-muted/30">
+      <div {...part('well')} className="relative col-span-10 h-6 rounded-sm bg-muted/30">
         <span
           role="img"
           data-testid={`timeline-sub-bar-${subRun.id}`}
@@ -354,7 +353,7 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
         <span
           data-testid={`timeline-sub-meta-${subRun.id}`}
           style={metaPlace}
-          className={`absolute top-1 h-4 whitespace-nowrap px-1 text-[10px] leading-4 tabular-nums ${endPct > 70 && leftPct < 30 ? 'text-foreground' : 'text-muted-foreground'}`}
+          className={`absolute top-1 h-4 whitespace-nowrap px-1 text-3xs leading-4 tabular-nums ${endPct > 70 && leftPct < 30 ? 'text-foreground' : 'text-muted-foreground'}`}
         >
           {meta}
         </span>
@@ -498,7 +497,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       {/* Legend + Zoom */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
-          className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-2xs text-muted-foreground"
           title={t('timeline.legendHint')}
         >
           {LEGEND_KINDS.map((kind) => {
@@ -522,7 +521,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             }}
             disabled={zoomIndex <= 0}
           >
-            <ZoomOut />
+            <Icon name="zoom-out" />
           </Button>
           <span className="min-w-9 text-center text-xs tabular-nums text-muted-foreground">
             {String(zoomFactor)}x
@@ -536,7 +535,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             }}
             disabled={zoomIndex >= ZOOM_LEVELS.length - 1}
           >
-            <ZoomIn />
+            <Icon name="zoom-in" />
           </Button>
         </div>
       </div>
@@ -547,7 +546,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           style={{ minWidth: `${String(Math.round(920 * zoomFactor))}px` }}
         >
           {/* Time axis */}
-          <div className="grid grid-cols-12 px-1 py-2 text-[11px] text-muted-foreground">
+          <div className="grid grid-cols-12 px-1 py-2 text-2xs text-muted-foreground">
             <div className="col-span-2 font-medium text-muted-foreground">
               {t('inspector.kind.Agent')}
             </div>
@@ -561,7 +560,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           </div>
 
           {firstVersionAt !== null ? (
-            <div className="grid grid-cols-12 px-1 pb-1.5 text-[11px]">
+            <div className="grid grid-cols-12 px-1 pb-1.5 text-2xs">
               <div className="col-span-2" />
               <div className="relative col-span-10 h-4">
                 <span
@@ -570,7 +569,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   style={firstVersionPct > 60 ? { right: `${(100 - firstVersionPct).toFixed(2)}%` } : { left: `${firstVersionPct.toFixed(2)}%` }}
                   className="absolute top-0 inline-flex items-center gap-1 whitespace-nowrap font-medium tabular-nums text-status-success"
                 >
-                  <Flag aria-hidden="true" className="size-3" />
+                  <Icon name="flag" aria-hidden="true" className="size-3" />
                   {t('timeline.firstVersion')} · {formatDateTimeStamp(firstVersionAt)}
                 </span>
               </div>
@@ -578,7 +577,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           ) : null}
 
           {agentNames.length === 0 && (session.launch_snapshot?.flow.subflow_nodes ?? []).length === 0 ? (
-            <p className="border-t border-border px-1 py-4 text-[13px] text-muted-foreground">
+            <p className="border-t border-border px-1 py-4 text-mid text-muted-foreground">
               {t('timeline.empty')}
             </p>
           ) : (
@@ -598,7 +597,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   <div className="col-span-2 truncate pr-2 text-xs font-medium text-foreground">
                     {agentName}
                   </div>
-                  <div className="relative col-span-10 h-6 rounded-sm bg-muted/50">
+                  <div {...part('well')} className="relative col-span-10 h-6 rounded-sm bg-muted/50">
                     {agentSpans.map((span) => {
                       const leftPct = Math.max(
                         0,
@@ -622,6 +621,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         <button
                           key={span.id}
                           type="button"
+                          {...part('timeline-item', { state: { selected: isSelected } })}
                           data-testid={`timeline-span-${span.id}`}
                           data-span-kind={span.kind}
                           data-auto-approved={auto ? 'true' : undefined}
@@ -640,7 +640,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           }}
                           className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
                         >
-                          {auto ? <Zap aria-hidden="true" className="size-2.5 shrink-0 text-foreground" /> : null}
+                          {auto ? <Icon name="zap" aria-hidden="true" className="size-2.5 shrink-0 text-foreground" /> : null}
                         </button>
                       );
                     })}
@@ -653,25 +653,27 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         <button
                           key={`sub-${span.id}`}
                           type="button"
+                          {...part('button', { variant: 'ghost', size: 'xs', state: { open } })}
                           data-testid={`timeline-sub-open-${span.id}`}
                           aria-expanded={open}
                           aria-label={t(`timeline.sub${open ? 'Hide' : 'Show'}.${count === 1 ? 'one' : 'other'}`, { n: count, name: `${span.agent_name} · ${span.label}` })}
                           onClick={() => { toggleUnfold(invocationId); }}
                           style={endPct > 95 ? { right: `${(100 - endPct).toFixed(2)}%` } : { left: `${endPct.toFixed(2)}%` }}
-                          className="absolute top-1 z-10 inline-flex h-4 cursor-pointer items-center gap-0.5 rounded-sm px-0.5 text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                          className="absolute top-1 z-10 inline-flex h-4 cursor-pointer items-center gap-0.5 rounded-sm px-0.5 text-3xs tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                         >
                           {String(count)}
-                          <ChevronDown aria-hidden="true" className={`size-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+                          <Icon name="chevron-down" aria-hidden="true" className={`size-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
                         </button>
                       );
                     })}
                     {agentSpans.filter((span) => span.id === hoveredSpanId).map((span) => (
                       <div
                         key={`tip-${span.id}`}
+                        {...part('tooltip')}
                         role="tooltip"
                         data-testid="timeline-tooltip"
                         style={{ left: `${Math.max(0, Math.min(80, ((span.start_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
-                        className="pointer-events-none absolute bottom-full z-20 mb-1 w-max max-w-64 rounded-md bg-popover px-2 py-1 text-[11px] text-popover-foreground shadow-pop"
+                        className="pointer-events-none absolute bottom-full z-20 mb-1 w-max max-w-64 rounded-md bg-popover px-2 py-1 text-2xs text-popover-foreground shadow-pop"
                       >
                         <span className="block font-medium">{`${span.agent_name} · ${getSpanPresentation(span.kind).label}`}</span>
                         <span className="block">{span.label}</span>
@@ -736,12 +738,12 @@ export function TimelineView(props: SessionViewProps): ReactElement {
 
       {/* Selected span inspector */}
       {selectedSpan !== null ? (
-        <div className="flex items-center justify-between gap-4 rounded-md bg-muted/50 px-4 py-3 text-xs">
+        <div {...part('well')} className="flex items-center justify-between gap-4 rounded-md bg-muted/50 px-4 py-3 text-xs">
           <div>
             <div className="font-medium text-foreground">
               {selectedSpan.agent_name} &middot; {selectedSpan.label}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-2xs tabular-nums text-muted-foreground">
               <Badge tone={getSpanPresentation(selectedSpan.kind).tone} testId="timeline-selected-kind-badge">
                 {getSpanPresentation(selectedSpan.kind).label}
               </Badge>
@@ -773,10 +775,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {activityEntries.length > 0 ? (
-        <section data-testid="timeline-activity-section" className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
+        <section {...part('card')} data-testid="timeline-activity-section" className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-foreground">{t('turn.activity')}</h3>
-            <span className="text-[11px] tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
+            <span className="text-2xs tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
           </div>
           <ul className="divide-y divide-border text-xs">
             {activityEntries.map((entry) => (
@@ -794,7 +796,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   ) : null}
                   <span className={entry.isAsset === true ? 'text-muted-foreground' : 'text-foreground'}>{entry.text}</span>
                 </div>
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatDateTimeStamp(entry.timestamp_utc_ms)}</span>
+                <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{formatDateTimeStamp(entry.timestamp_utc_ms)}</span>
               </li>
             ))}
           </ul>
@@ -810,11 +812,11 @@ export function TimelineView(props: SessionViewProps): ReactElement {
 
       {/* Collapsible table */}
       <details className="text-xs">
-        <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
+        <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
           {t('timeline.asTable')}
         </summary>
         <div className="mt-3 overflow-x-auto">
-          <table data-testid="timeline-table" className="w-full border-collapse text-left text-[11px]">
+          <table data-testid="timeline-table" className="w-full border-collapse text-left text-2xs">
             <caption className="sr-only">{t('timeline.caption')}</caption>
             <thead>
               <tr className="text-muted-foreground">

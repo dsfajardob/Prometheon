@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import type { AppPage, KeyboardShortcut } from '@prometheon/domain';
 import { resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
-import { CATALOGS, Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused, isMessageKey, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
@@ -19,6 +19,7 @@ export interface AppShortcutHandlers {
   readonly onShortcuts: () => void;
   readonly onSidebar: () => void;
   readonly onGo: (page: AppPage) => void;
+  readonly onSafeTheme?: (() => void) | undefined;
 }
 
 /**
@@ -37,7 +38,7 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
     };
     const onKey = (event: KeyboardEvent): void => {
       const result = resolveShortcut({
-        key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey,
+        key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey,
         editable: isEditableElementFocused(event.target),
         dialogOpen: isDialogOpen(),
       }, pendingGo, singleKeyShortcutsEnabled());
@@ -52,6 +53,10 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
         case 'palette': h.onPalette(); return;
         case 'shortcuts': h.onShortcuts(); return;
         case 'sidebar': h.onSidebar(); return;
+        case 'safe-theme':
+          event.stopPropagation();
+          h.onSafeTheme?.();
+          return;
         case 'go':
           event.stopPropagation();
           h.onGo(action.page);
@@ -88,16 +93,12 @@ export function ShortcutKeys(props: { readonly keys: readonly string[]; readonly
   return (
     <span className="flex gap-1">
       {props.keys.map((key, i) => (
-        <kbd key={`${key}-${String(i)}`} className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+        <kbd {...part('kbd')} key={`${key}-${String(i)}`} className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
           {key === 'Mod' ? props.mod : key}
         </kbd>
       ))}
     </span>
   );
-}
-
-function isMessageKey(key: string): key is MessageKey {
-  return Object.hasOwn(CATALOGS.en, key);
 }
 
 /** A shortcut's description in the app's language; one the catalog lacks keeps the registry's English. */

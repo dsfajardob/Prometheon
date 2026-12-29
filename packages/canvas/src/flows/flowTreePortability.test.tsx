@@ -26,7 +26,7 @@ const graphOf = (id: string, name: string, children: readonly string[] = []): Fl
 
 const summaryOf = (flow: FlowGraph): FlowSummary => ({ id: flow.id, name: flow.name, description: '', node_count: flow.nodes.length, edge_count: 0, updated_at_ms: 1 });
 const ref = (flow_id: string, name: string): FlowConsumerRef => ({ flow_id, name, is_template: false, direct: true });
-const noQuarantine: ImportQuarantineReport = { unreviewed_code_node_ids: [], requested_brain_write_node_ids: [], required_env_names: [] };
+const noQuarantine: ImportQuarantineReport = { unreviewed_code_node_ids: [], requested_write_switch_node_ids: [], required_env_names: [] };
 
 function harness(extra: Partial<HarnessConfigApiClient>): HarnessConfigApiClient {
   return { listHarnesses: vi.fn(async () => []), refreshHarnesses: vi.fn(async () => []), seedDefaultAgents: vi.fn(async () => []), getAgentConfigFile: vi.fn(), runHarnessCommand: vi.fn(), listFlowGraphTemplates: vi.fn(async () => []), ...extra };
@@ -137,7 +137,7 @@ describe('Flows directory: flows that run flows, exported and imported together 
       flow: graphOf('flw_top', 'Top', ['flw_child_2']),
       flows: [
         { flow_id: 'flw_child_2', name: 'Child 2', quarantine: review ? { ...noQuarantine, unreviewed_code_node_ids: ['lint'], required_env_names: ['GH_HOST'] } : noQuarantine, ...(review ? { remap: { from_flow_id: 'flw_child', to_flow_id: 'flw_child_2', from_name: 'Child', to_name: 'Child 2' } } : {}) },
-        { flow_id: 'flw_top', name: 'Top', quarantine: review ? { ...noQuarantine, requested_brain_write_node_ids: ['notes'], required_env_names: ['GH_HOST'] } : noQuarantine },
+        { flow_id: 'flw_top', name: 'Top', quarantine: review ? { ...noQuarantine, requested_write_switch_node_ids: ['notes'], required_env_names: ['GH_HOST'] } : noQuarantine },
       ],
     };
     const onImportFlowBundle = vi.fn(async (_bundle: FlowTreeBundle) => result);

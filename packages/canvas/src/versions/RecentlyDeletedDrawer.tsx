@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentProfile, FlowGraph, RecentlyDeletedItem } from '@prometheon/contracts';
 import { createVersionsApiClient, useAppSettingsStore, type VersionsApiClient } from '@prometheon/domain';
-import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button, DrawerShell, ErrorBanner, formatDateTime, translate, useI18n } from '@prometheon/ui';
-import { RotateCcw, Trash2 } from 'lucide-react';
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button, DrawerShell, ErrorBanner, Icon, formatDateTime, part, translate, useI18n } from '@prometheon/ui';
 
 export interface RecentlyDeletedDrawerProps {
   readonly apiBaseUrl: string;
@@ -54,23 +53,23 @@ export function RecentlyDeletedDrawer({ apiBaseUrl, versionsClient, onClose, onR
         <div className="space-y-3">
           {errorMessage !== null ? <ErrorBanner title={t('flows.deleted.errorTitle')} messages={[errorMessage]} onDismiss={(): void => { setErrorMessage(null); }} testId="recently-deleted-error" /> : null}
           {items === null ? <p className="text-xs text-muted-foreground">{t('flows.deleted.loading')}</p> : items.length === 0 ? (
-            <div data-testid="recently-deleted-empty" className="rounded-lg border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">{t('flows.deleted.empty')}</div>
+            <div {...part('empty')} data-testid="recently-deleted-empty" className="rounded-lg border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">{t('flows.deleted.empty')}</div>
           ) : (
             <ul data-testid="recently-deleted-list" className="space-y-2">
               {items.map((item) => {
                 const key = `${item.kind}:${item.id}`, isBusy = busyKey === key;
                 return (
-                  <li key={key} data-testid={`deleted-item-${item.kind}-${item.id}`} className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 shadow-card">
+                  <li {...part('card')} key={key} data-testid={`deleted-item-${item.kind}-${item.id}`} className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 shadow-card">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5"><span className="truncate text-xs font-semibold text-card-foreground">{item.name}</span><Badge tone="neutral" variant="outline">{t(item.kind === 'agent' ? 'flowGraph.toolbar.agent' : 'glossary.flow.label')}</Badge></div>
-                        <p className="truncate font-mono text-[11px] text-muted-foreground">{item.id}</p>
+                        <p className="truncate font-mono text-2xs text-muted-foreground">{item.id}</p>
                       </div>
-                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatDateTime(item.deleted_at_utc_ms, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}</span>
+                      <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{formatDateTime(item.deleted_at_utc_ms, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}</span>
                     </div>
                     <div className="flex items-center justify-end gap-1.5">
-                      <Button variant="ghost" size="xs" disabled={isBusy} testId={`purge-deleted-${item.kind}-${item.id}`} onClick={(): void => { setConfirmPurgeItem(item); }}><Trash2 aria-hidden="true" /><span>{t('flows.deleted.purge')}</span></Button>
-                      <Button variant="secondary" size="xs" disabled={isBusy} testId={`restore-deleted-${item.kind}-${item.id}`} onClick={(): void => { void runAction(item, 'restore'); }}><RotateCcw aria-hidden="true" /><span>{isBusy ? t('flows.deleted.working') : t('flows.deleted.restore')}</span></Button>
+                      <Button variant="ghost" size="xs" disabled={isBusy} testId={`purge-deleted-${item.kind}-${item.id}`} onClick={(): void => { setConfirmPurgeItem(item); }}><Icon name="trash-2" aria-hidden="true" /><span>{t('flows.deleted.purge')}</span></Button>
+                      <Button variant="secondary" size="xs" disabled={isBusy} testId={`restore-deleted-${item.kind}-${item.id}`} onClick={(): void => { void runAction(item, 'restore'); }}><Icon name="rotate-ccw" aria-hidden="true" /><span>{isBusy ? t('flows.deleted.working') : t('flows.deleted.restore')}</span></Button>
                     </div>
                   </li>
                 );

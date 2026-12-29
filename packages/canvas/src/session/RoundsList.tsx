@@ -87,7 +87,7 @@ export function RoundsList(props: { readonly answer: SessionRoundsAnswer | null 
       {current?.error != null ? (
         <p role="alert" className="text-xs text-status-error">{current.error}</p>
       ) : current === null ? null : rounds.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">{tr('rounds.noneStarted')}</p>
+        <p className="text-mid text-muted-foreground">{tr('rounds.noneStarted')}</p>
       ) : (
         <ul className="space-y-1">
           {shown.map((round) => <RoundRow key={round.number} round={round} />)}
@@ -111,7 +111,7 @@ export function LatestRoundOutputs(props: { readonly session: Session; readonly 
   useI18n();
   if (answer?.data == null) return null;
   const last = [...answer.data.rounds].reverse().find((r) => r.ended_at_utc_ms != null);
-  if (last === undefined) return <p className="text-[13px] text-muted-foreground">{tr('rounds.noneFinished')}</p>;
+  if (last === undefined) return <p className="text-mid text-muted-foreground">{tr('rounds.noneFinished')}</p>;
   const ended = last.ended_at_utc_ms ?? last.started_at_utc_ms;
   const rows = session.turns.flatMap((turn) => {
     const outputs = turn.outputs.filter((o) => o.created_at_utc_ms >= last.started_at_utc_ms && o.created_at_utc_ms <= ended);
@@ -121,7 +121,7 @@ export function LatestRoundOutputs(props: { readonly session: Session; readonly 
     <div data-testid="summary-round-outputs" className="space-y-1.5">
       <p className="text-xs tabular-nums text-muted-foreground">{tr('rounds.fromLatest', { n: last.number })}</p>
       {rows.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">{tr('rounds.returnedNothing')}</p>
+        <p className="text-mid text-muted-foreground">{tr('rounds.returnedNothing')}</p>
       ) : (
         <ul className="space-y-1.5 text-xs text-secondary-foreground">
           {rows.map(({ turn, outputs }) => (

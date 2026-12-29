@@ -1171,7 +1171,7 @@ mod tests {
                 "output_contract": {"kind": "code", "check_command": null},
                 "budgets": {"timeout_secs": 60, "max_turns": 1, "max_consults": 0},
                 "ui_meta": {"category": "Dev", "archived": false, "icon_glyph": null,
-                    "icon_color": null, "brain_write": false, "stop_on_repeat": false,
+                    "icon_color": null, "stop_on_repeat": false,
                     "fallback_models": [], "fallback_when_judging": false, "quota_windows": []},
                 "created_at_utc_ms": 1, "updated_at_utc_ms": 4});
             let picture = json!({"id": "pic_0", "session_id": "ses_1", "turn_id": "trn_1",

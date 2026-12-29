@@ -2,9 +2,8 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DefinitionUpdate, FlowGraph, FlowId, FlowTemplateListEntry } from '@prometheon/contracts';
 import { getFlowTemplatePrerequisites, shouldConfirm, sortFlowTemplates, turnRoundFlowEngine, useAppSettingsStore, usePluginsStore } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, formatNumber, useI18n } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, Icon, formatNumber, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
-import { Copy, Download, FileCode2, Trash2 } from 'lucide-react';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
@@ -95,7 +94,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
   };
 
   if (sortedTemplates.length === 0) {
-    return <p className="text-[13px] text-muted-foreground">{emptyText ?? t('flows.gallery.empty')}</p>;
+    return <p className="text-mid text-muted-foreground">{emptyText ?? t('flows.gallery.empty')}</p>;
   }
 
   return (
@@ -132,7 +131,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                   <ActionMenu ariaLabel={t('flows.moreActions', { name: tpl.name })} testId={`flow-template-menu-${tpl.id}`}>
                     {offer !== undefined ? (
                       <DropdownMenuItem testId={`install-flow-template-update-${tpl.id}`} onSelect={(): void => { setConfirmState({ open: true, action: 'install_update', template: tpl }); }}>
-                        <span className="inline-flex items-center gap-2"><Download aria-hidden="true" /><span>{t('flows.gallery.install')}</span></span>
+                        <span className="inline-flex items-center gap-2"><Icon name="download" aria-hidden="true" /><span>{t('flows.gallery.install')}</span></span>
                       </DropdownMenuItem>
                     ) : null}
                     {onDuplicateTemplate !== undefined ? (
@@ -141,19 +140,19 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                         if (shouldConfirm('duplicate_flow', settings)) setConfirmState({ open: true, action: 'duplicate', template: tpl });
                         else void onDuplicateTemplate(tpl);
                       }}>
-                        <span className="inline-flex items-center gap-2"><Copy aria-hidden="true" /><span>{t('flows.duplicate')}</span></span>
+                        <span className="inline-flex items-center gap-2"><Icon name="copy" aria-hidden="true" /><span>{t('flows.duplicate')}</span></span>
                       </DropdownMenuItem>
                     ) : null}
                     {onExportTemplate !== undefined ? (
                       <DropdownMenuItem testId={`export-flow-template-${tpl.id}`} onSelect={(): void => { onExportTemplate(tpl); }}>
-                        <span className="inline-flex items-center gap-2"><FileCode2 aria-hidden="true" /><span>{t('flows.exportJson')}</span></span>
+                        <span className="inline-flex items-center gap-2"><Icon name="file-code-2" aria-hidden="true" /><span>{t('flows.exportJson')}</span></span>
                       </DropdownMenuItem>
                     ) : null}
                     {deleteTemplate !== undefined ? (
                       <>
                         {onDuplicateTemplate !== undefined || onExportTemplate !== undefined ? <DropdownMenuSeparator /> : null}
                         <DropdownMenuItem destructive testId={`delete-flow-template-${tpl.id}`} onSelect={(): void => { setConfirmState({ open: true, action: 'delete', template: tpl }); }}>
-                          <span className="inline-flex items-center gap-2"><Trash2 aria-hidden="true" /><span>{t('flows.delete')}</span></span>
+                          <span className="inline-flex items-center gap-2"><Icon name="trash-2" aria-hidden="true" /><span>{t('flows.delete')}</span></span>
                         </DropdownMenuItem>
                       </>
                     ) : null}
@@ -167,7 +166,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                 </div>
               ) : null}
               <div className="flex items-center justify-between gap-2">
-                <p title={configPath} className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">
+                <p title={configPath} className="min-w-0 truncate text-2xs tabular-nums text-muted-foreground">
                   {formatTemplateMeta(tpl, t, locale)}
                   {fromPlugin !== undefined ? <span data-testid={`flow-template-source-${tpl.id}`}> · {t('flows.gallery.fromPlugin', { name: fromPlugin })}</span> : null}
                 </p>

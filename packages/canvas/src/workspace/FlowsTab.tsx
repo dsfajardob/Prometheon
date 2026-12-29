@@ -20,16 +20,17 @@ import {
   Badge,
   Button,
   ErrorBanner,
+  Icon,
   NativeSelect,
   PageContainer,
   Panel,
   SectionHeading,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, NativeSelectOption } from '@prometheon/ui';
-import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
@@ -402,7 +403,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
           />
           <p className="truncate text-xs text-muted-foreground">
             {`${t('flowsTab.lead')} `}
-            <span title={project.root_path} className="font-mono text-[11px]">
+            <span title={project.root_path} className="font-mono text-2xs">
               {project.root_path}
             </span>
           </p>
@@ -427,13 +428,14 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         ) : projectFlows.length === 0 ? (
           <p
             data-testid="flows-empty-state"
-            className="text-[13px] text-muted-foreground"
+            className="text-mid text-muted-foreground"
           >
             {t('flowsTab.empty')}
           </p>
         ) : (
           <>
             <div
+              {...part('card')}
               role="group"
               aria-label={t('flowsTab.aria')}
               data-testid="base-flow-selector-grid"
@@ -449,6 +451,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                 return (
                   <button
                     key={flowView.template.id}
+                    {...part('row', { state: isSelected ? 'selected' : undefined })}
                     type="button"
                     aria-pressed={isSelected}
                     data-testid={`flow-selector-card-${flowView.template.id}`}
@@ -461,7 +464,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                         : 'flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left text-card-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50'
                     }
                   >
-                    <span className="truncate text-[13px] font-medium">
+                    <span className="truncate text-mid font-medium">
                       {flowView.template.name}
                     </span>
 
@@ -529,6 +532,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           {t('flowsTab.brief')}
                         </label>
                         <textarea
+                          {...part('field')}
                           id="single-agent-brief"
                           name="brief"
                           rows={3}
@@ -563,7 +567,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           ) : !activeFlowView.ready_to_run ? (
                             <span
                               data-testid="single-agent-not-ready-hint"
-                              className="text-[11px] text-status-warning"
+                              className="text-2xs text-status-warning"
                             >
                               {t('flowsTab.notReady')}
                             </span>
@@ -575,7 +579,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             disabled={!canRunSelectedFlow}
                             testId="run-single-agent-button"
                           >
-                            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                            <Icon name="play" className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>
                               {launching
                                 ? t('flowsTab.launching')
@@ -594,7 +598,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                       >
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-2">
-                            <CheckCircle2
+                            <Icon name="check-circle-2"
                               className="h-4 w-4 shrink-0 text-status-success"
                               aria-hidden="true"
                             />
@@ -606,7 +610,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             </Badge>
                             <code
                               data-testid="launched-run-id"
-                              className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                              className="font-mono text-2xs tabular-nums text-muted-foreground"
                             >
                               {displayedRun.run_id}
                             </code>
@@ -622,7 +626,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                               testId="watch-launched-run-button"
                             >
                               <span>{t('flowsTab.watch')}</span>
-                              <ExternalLink
+                              <Icon name="external-link"
                                 className="h-3 w-3"
                                 aria-hidden="true"
                               />
@@ -650,7 +654,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                                     {project.linked_folders.find((f) => f.id === b.folderId)?.label ?? b.folderId}
                                   </span>
                                 ) : null}
-                                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                                <code {...part('code')} className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
                                   {b.branch}
                                 </code>
                               </span>

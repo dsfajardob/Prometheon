@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { EffectivePreferences, HarnessCapabilities, HarnessOverview, Project, UpdateProjectRequest } from '@prometheon/contracts';
 import { parseProjectSettings, serializeUpdateProjectRequest, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
-import { setLocale } from '@prometheon/ui';
 import { ProjectSettingsTab } from './ProjectSettingsTab';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -101,21 +100,5 @@ describe('Project settings tab: defaults for this project (1440x900)', () => {
     await waitFor(() => { expect(onUpdateProject).toHaveBeenCalledTimes(1); });
     const req = onUpdateProject.mock.calls[0]?.[0];
     expect(req !== undefined ? serializeUpdateProjectRequest(req).settings : null).toMatchObject(wire);
-  });
-
-  it('speaks Spanish, keeps the project name and env names as given, and refuses a value in Spanish', async () => {
-    setLocale('es');
-    try {
-      setup({ env_names: ['CARGO_HOME'] });
-      expect(screen.getByTestId('project-settings-tab').textContent).toContain('Ajustes del proyecto');
-      expect(screen.getByTestId('project-settings-name')).toHaveProperty('value', 'Demo');
-      expect(screen.getByTestId('project-settings-commit-author-KeepAgentName').textContent).toBe('Mantener el nombre del agente');
-      expect(screen.getByTestId('project-settings-env-remove-CARGO_HOME').getAttribute('aria-label')).toBe('Quitar CARGO_HOME');
-      fireEvent.change(screen.getByTestId('project-settings-env-input'), { target: { value: 'A=1' } });
-      expect(screen.getByTestId('project-settings-env-error').textContent).toBe("Escribe solo el nombre de la variable (sin '=' ni valor).");
-      expect(screen.getByTestId('project-settings-save').textContent).toBe('Guardar ajustes');
-    } finally {
-      setLocale(null);
-    }
   });
 });

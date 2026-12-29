@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardId, SessionCard, YoloConfig } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, Popover, PopoverContent, PopoverTrigger, TermHint, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, Icon, Popover, PopoverContent, PopoverTrigger, TermHint, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { isYoloOn } from '@prometheon/domain';
 import type { YoloSwitchKind } from '@prometheon/domain';
-import { AlertTriangle, Eye, Zap } from 'lucide-react';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -51,7 +50,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
         ariaLabel={tr(enabled ? 'yolo.ariaOn' : 'yolo.ariaOff')}
         className={enabled ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning' : undefined}
       >
-        <Zap className="size-3.5" />
+        <Icon name="zap" className="size-3.5" />
         {tr(flowDefaults ? 'yolo.onFlowDefaults' : enabled ? 'yolo.on' : 'yolo.off')}
       </PopoverTrigger>
       <PopoverContent align={openUp ? 'start' : 'end'} testId={`${testId}-popover`} className={openUp ? 'top-auto! bottom-full! mt-0! mb-1.5 w-[20rem] p-3' : 'w-[20rem] p-3'}>
@@ -70,6 +69,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
                 <input
                   type="checkbox"
                   role="switch"
+                  {...part('switch', { state: { checked } })}
                   aria-checked={checked}
                   data-testid={`${testId}-switch-${s.kind}`}
                   checked={checked}
@@ -123,7 +123,7 @@ export function ReviewLater(props: { readonly cards: readonly SessionCard[] }): 
   return (
     <>
       <Button variant="ghost" size="sm" testId="session-review-later" onClick={() => { setOpen(true); }}>
-        <Eye />
+        <Icon name="eye" />
         <span className="tabular-nums">{`${tr('yolo.reviewLater')} · ${String(approved.length)}`}</span>
       </Button>
       {open ? (
@@ -135,6 +135,7 @@ export function ReviewLater(props: { readonly cards: readonly SessionCard[] }): 
                 <li key={c.id}>
                   <button
                     type="button"
+                    {...part('row')}
                     data-testid={`session-review-later-card-${c.code}`}
                     onClick={() => { setDetailId(c.id); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -176,7 +177,7 @@ export function BlockedBanner(props: {
   return (
     <div role="alert" data-testid="session-blocked-banner" className="mx-4 mt-1 flex flex-col gap-1.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
       <div className="flex items-center gap-2 font-medium">
-        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+        <Icon name="alert-triangle" className="size-3.5 shrink-0" aria-hidden="true" />
         <span>{tr('yolo.blocked')}</span>
       </div>
       {held.length > 0 ? (
@@ -186,6 +187,7 @@ export function BlockedBanner(props: {
               {onOpenBoard !== undefined ? (
                 <button
                   type="button"
+                  {...part('chip', { tone: 'warning' })}
                   data-testid={`session-blocked-card-${c.code}`}
                   onClick={onOpenBoard}
                   className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -193,7 +195,7 @@ export function BlockedBanner(props: {
                   <BlockedCardLabel card={c} />
                 </button>
               ) : (
-                <span data-testid={`session-blocked-card-${c.code}`} className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground">
+                <span {...part('chip', { tone: 'warning' })} data-testid={`session-blocked-card-${c.code}`} className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground">
                   <BlockedCardLabel card={c} />
                 </span>
               )}

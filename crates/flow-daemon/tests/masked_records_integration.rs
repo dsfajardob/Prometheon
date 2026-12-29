@@ -31,11 +31,10 @@ use flow_contracts::{
     CliProviderDetector, ComposedPromptBundle, ComposedPromptPart, ConversationMode, EdgeKind,
     EffectivePlugin, EffortId, FlowEdge, FlowGraph, FlowId, FlowNode, FlowValue, HarnessAdapter,
     HarnessCommandLine, HarnessDescriptor, HarnessDetection, HarnessId, HarnessRegistry,
-    HarnessStreamEvent, InvocationDetailResponse, JudgeVerdict, LabCell, LabExperiment,
-    LibrarySourceId, LogStream, LoginState, NodeId, NodeKind, NodePosition, OutputContract,
-    PluginHostModuleId, PluginId, PluginRunKind, PortId, PromptPartOrigin, QuotaStatus,
-    RawLogChunk, RunId, RunStatus, Session, SessionId, StepId, StreamSource, TokenUsage,
-    ToolCallRecord, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, WorkspacePaths,
+    HarnessStreamEvent, InvocationDetailResponse, LibrarySourceId, LogStream, LoginState, NodeId,
+    NodeKind, NodePosition, OutputContract, PluginId, PluginRunKind, PortId, PromptPartOrigin,
+    QuotaStatus, RawLogChunk, RunId, RunStatus, Session, SessionId, StepId, StreamSource,
+    TokenUsage, ToolCallRecord, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, WorkspacePaths,
     default_ports_for_kind, ports,
     projects_agents::SubmitOutputPayload,
     session_runtime::{ConcurrencySettings, InvocationKind, InvocationPlan},
@@ -53,10 +52,6 @@ use flow_daemon::{
     builder_runner, concurrency_pool, definitions, git_identity_cache,
     limit_holds::{LimitHoldScheduler, LimitProbe, ProbeResult},
     plugin_context::SavedPluginLayers,
-    plugin_modules::{
-        prompt_lab::store::LabStore,
-        test_module::{MODULE_ID, TOOL},
-    },
     run_manager::RunLaunch,
     session_driver::SessionDrivers,
     triggers_service,
@@ -68,10 +63,7 @@ use flow_engine::{
 use flow_harnesses::HeadlessHarnessAdapter;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sqlx::{
-    ConnectOptions, Connection, Row,
-    sqlite::{SqliteConnectOptions, SqliteRow},
-};
+use sqlx::{Row, sqlite::SqliteRow};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -123,9 +115,7 @@ struct RuntimeSecrets {
     cut_64k_key: String,
     builder_key: String,
     trial_key: String,
-    lab_key: String,
     plugin_arg_key: String,
-    module_arg_key: String,
     kpi_key: String,
     var_assign: String,
     pem_block: String,
@@ -181,9 +171,7 @@ fn build_runtime_secrets() -> TestResult<RuntimeSecrets> {
     let cut_64k_key = next_key(10);
     let builder_key = next_key(8);
     let trial_key = next_key(8);
-    let lab_key = next_key(8);
     let plugin_arg_key = next_key(8);
-    let module_arg_key = next_key(8);
     let kpi_key = next_key(8);
 
     let var_body = rng.text(ALNUM, 22, true);
@@ -214,9 +202,7 @@ fn build_runtime_secrets() -> TestResult<RuntimeSecrets> {
         cut_64k_key,
         builder_key,
         trial_key,
-        lab_key,
         plugin_arg_key,
-        module_arg_key,
         kpi_key,
         var_assign,
         pem_block,
@@ -554,7 +540,6 @@ impl HarnessAdapter for HybridAdapter {
 
 struct TestEnv {
     _tmp: TempDir,
-    root: PathBuf,
     data: PathBuf,
     ws: PathBuf,
     scratch: PathBuf,
@@ -621,8 +606,7 @@ async fn setup_env(claude_script: &str) -> TestResult<TestEnv> {
     );
     let _ = detection.get().await;
 
-    let mut tools = AgentToolService::default();
-    tools.host_modules = Arc::new(flow_daemon::plugin_modules::HostModuleRegistry::compiled());
+    let tools = AgentToolService::default();
     let holds = LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(ClearProbe));
     let adapter = Arc::new(HybridAdapter {
         headless: HeadlessHarnessAdapter::new(500),
@@ -688,6 +672,7 @@ async fn setup_env(claude_script: &str) -> TestResult<TestEnv> {
         attention: Arc::default(),
         chat_dispatch: Arc::default(),
         install: Arc::default(),
+        plugin_host: Arc::default(),
         previews: Arc::new(flow_daemon::preview_manager::PreviewManager::new(Arc::new(
             flow_daemon::preview_manager::RecordingPreviewOpener::default(),
         ))),
@@ -708,7 +693,6 @@ async fn setup_env(claude_script: &str) -> TestResult<TestEnv> {
 
     Ok(TestEnv {
         _tmp: tmp,
-        root,
         data,
         ws,
         scratch,
@@ -1678,7 +1662,8 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
         Some(json!({
             "source": echo_src,
             "approved_review_hash": echo_prev["review_hash"],
-            "expected_pin": echo_prev["pin"]
+            "expected_pin": echo_prev["pin"],
+            "confirmed_notice_hash": echo_prev["notice"]["notice_hash"]
         })),
     )
     .await?;
@@ -1699,97 +1684,24 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
     .await?;
     assert!(st.is_success(), "{st}");
 
-    let mod_pkg = env.root.join("mod-pkg");
-    std::fs::create_dir_all(&mod_pkg)?;
-    std::fs::write(
-        mod_pkg.join("prometheon-plugin.json"),
-        json!({
-            "schema_version": 2,
-            "plugin_id": "records-plugin",
-            "name": "Records",
-            "version": "1.0.0",
-            "description": "Test host module",
-            "capabilities": [],
-            "env_names": [],
-            "settings_schema": [],
-            "host_module": MODULE_ID
-        })
-        .to_string(),
-    )?;
-    let mod_src = json!({ "kind": "local_folder", "path": mod_pkg });
-    let (_, mod_prev): (StatusCode, Value) = req_json(
-        &env.router,
-        env.addr,
-        Method::POST,
-        "/api/plugins/preview",
-        Some(mod_src.clone()),
-    )
-    .await?;
-    let (_, mod_inst): (StatusCode, Value) = req_json(
-        &env.router,
-        env.addr,
-        Method::POST,
-        "/api/plugins/install",
-        Some(json!({
-            "source": mod_src,
-            "approved_review_hash": mod_prev["review_hash"],
-            "expected_pin": mod_prev["pin"]
-        })),
-    )
-    .await?;
-    let mod_source_id = mod_inst["record"]["source_id"]
-        .as_str()
-        .ok_or("missing mod source_id")?
-        .to_owned();
-    let (st, _) = req_raw(
-        &env.router,
-        env.addr,
-        Method::PUT,
-        "/api/plugins/records-plugin/enablement",
-        Some(json!({
-            "scope": { "kind": "project", "workspace": env.ws },
-            "enabled": true
-        })),
-    )
-    .await?;
-    assert!(st.is_success(), "{st}");
-
     let plug_run = RunId::new("run_plug_mod");
     let plug_node = NodeId::new("plug_node");
     env.tools.plugin_offers.offer(
         (&plug_run, &plug_node, PluginRunKind::Work),
-        &[
-            RunPlugin {
-                plugin: EffectivePlugin {
-                    plugin_id: PluginId::new("echo-plugin"),
-                    enabled: true,
-                    deciding_layer: None,
-                    settings: Default::default(),
-                    defaulted_keys: Vec::new(),
-                    forced_safe_keys: Vec::new(),
-                },
-                source_id: LibrarySourceId::new(echo_source_id),
+        &[RunPlugin {
+            plugin: EffectivePlugin {
+                plugin_id: PluginId::new("echo-plugin"),
+                enabled: true,
+                deciding_layer: None,
+                settings: Default::default(),
+                defaulted_keys: Vec::new(),
+                forced_safe_keys: Vec::new(),
+                switches: Default::default(),
+                forced_safe_switches: Vec::new(),
             },
-            RunPlugin {
-                plugin: EffectivePlugin {
-                    plugin_id: PluginId::new("records-plugin"),
-                    enabled: true,
-                    deciding_layer: None,
-                    settings: Default::default(),
-                    defaulted_keys: Vec::new(),
-                    forced_safe_keys: Vec::new(),
-                },
-                source_id: LibrarySourceId::new(mod_source_id),
-            },
-        ],
+            source_id: LibrarySourceId::new(echo_source_id),
+        }],
         SavedPluginLayers::default(),
-    );
-    env.tools.host_modules.offer(
-        (&plug_run, &plug_node, PluginRunKind::Work),
-        &[(
-            PluginId::new("records-plugin"),
-            Some(PluginHostModuleId::new(MODULE_ID)),
-        )],
     );
 
     let pm_ticket = env.tools.issue(
@@ -1836,35 +1748,11 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
         "plugin tool must receive argument as given"
     );
 
-    let mod_reply = env
-        .tools
-        .call_module(
-            &env.workspaces,
-            &env.data,
-            pm_ticket.expose(),
-            TOOL,
-            json!({ "forwarded": secrets.module_arg_key }),
-        )
-        .await
-        .ok_or("expected offered module tool")?
-        .map_err(|e| format!("{e:?}"))?;
-    assert!(!mod_reply.is_error, "{:?}", mod_reply.payload);
-    assert_eq!(
-        mod_reply.payload["args"]["forwarded"].as_str(),
-        Some(secrets.module_arg_key.as_str()),
-        "host module tool must receive argument as given"
-    );
-
     let pm_calls = env.store.db().list_tool_calls("inv_plug_mod").await?;
-    assert_eq!(pm_calls.len(), 2);
+    assert_eq!(pm_calls.len(), 1);
     for c in &pm_calls {
-        assert_clean("recorded plugin/module args", &c.args_json, &secrets, true);
-        assert_clean(
-            "recorded plugin/module result",
-            &c.result_preview,
-            &secrets,
-            true,
-        );
+        assert_clean("recorded plugin args", &c.args_json, &secrets, true);
+        assert_clean("recorded plugin result", &c.result_preview, &secrets, true);
     }
     sweep_all_sqlite_text_columns(env.store.db(), &secrets).await?;
     Ok(())
@@ -2331,88 +2219,6 @@ async fn builder_chat_trial_run_and_prompt_lab_store_the_mark() -> TestResult {
         trial_marked > 0,
         "expected masked trial log/file in assets/"
     );
-
-    // 3. Prompt Lab cell and verdict in `<workspace>/.prometheon/plugins/prompt-lab/lab.db`.
-    let lab = LabStore::of(&env.ws, &PluginId::new("prompt-lab")).ok_or("lab store path")?;
-    let exp: LabExperiment = serde_json::from_value(json!({
-        "experiment_id": "lab_mask_1",
-        "name": "Masking Lab",
-        "target": { "kind": "agent_main_prompt", "agent_id": "agt_trial_cli" },
-        "variants": [],
-        "cases": [],
-        "scoring": { "kind": "checks_only" },
-        "limits": { "max_runs": 4 },
-        "created_at_utc_ms": 1
-    }))?;
-    let cell: LabCell = serde_json::from_value(json!({
-        "cell": {
-            "experiment_id": "lab_mask_1",
-            "case_id": "c1",
-            "arm": { "kind": "baseline" }
-        },
-        "status": { "kind": "failed" },
-        "output": {
-            "hash": "a".repeat(64),
-            "kind": "Text",
-            "mime": "text/plain",
-            "size_bytes": 10,
-            "filename": format!("cell {}.txt", secrets.lab_key),
-            "producer_node": "trial"
-        }
-    }))?;
-    let verdict: JudgeVerdict = serde_json::from_value(json!({
-        "experiment_id": "lab_mask_1",
-        "case_id": "c1",
-        "compared": [
-            { "kind": "baseline" },
-            { "kind": "variant", "variant_id": "v1" }
-        ],
-        "outcome": {
-            "kind": "no_verdict",
-            "reason": format!("judge rationale {}", secrets.lab_key)
-        },
-        "judge_agent_id": "agt_trial_cli",
-        "judge_run_id": "run_judge_1",
-        "summary": format!("judge summary {}", secrets.lab_key)
-    }))?;
-    lab.save_experiment(&exp).await?;
-    lab.save_cell(&cell).await?;
-    lab.save_verdict(&verdict).await?;
-
-    let cells = lab.cells(&exp.experiment_id).await?;
-    let verdicts = lab.verdicts(&exp.experiment_id).await?;
-    assert_clean(
-        "LabStore::cells",
-        &serde_json::to_string(&cells)?,
-        &secrets,
-        true,
-    );
-    assert_clean(
-        "LabStore::verdicts",
-        &serde_json::to_string(&verdicts)?,
-        &secrets,
-        true,
-    );
-
-    let lab_db_path = WorkspacePaths::of(&env.ws)
-        .plugin_data_dir("prompt-lab")
-        .ok_or("plugin_data_dir")?
-        .join("lab.db");
-    let mut conn = SqliteConnectOptions::new()
-        .filename(&lab_db_path)
-        .read_only(true)
-        .connect()
-        .await?;
-    for table in ["experiments", "cells", "marks", "verdicts"] {
-        let rows: Vec<String> =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT json FROM {table}")))
-                .fetch_all(&mut conn)
-                .await?;
-        for raw in &rows {
-            assert_clean(&format!("lab.db {table}.json"), raw, &secrets, false);
-        }
-    }
-    conn.close().await?;
     Ok(())
 }
 

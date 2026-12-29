@@ -47,16 +47,18 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
+  Icon,
   Kbd,
   Popover,
   PopoverContent,
   PopoverTrigger,
   TermHint,
   cn,
-  isDialogOpen,
-  isEditableElementFocused,
   formatNumber,
   getLocale,
+  isDialogOpen,
+  isEditableElementFocused,
+  part,
   toast,
   translate,
   useI18n,
@@ -68,11 +70,9 @@ const say = (key: MessageKey, params?: Record<string, string>): string => transl
 const num = (n: number): string => formatNumber(n, getLocale());
 import {
   Background,
-  BackgroundVariant,
   BaseEdge,
   Controls,
   Handle,
-  MarkerType,
   MiniMap,
   Position,
   ReactFlow,
@@ -84,6 +84,7 @@ import type {
   Edge,
   EdgeProps,
   EdgeTypes,
+  FitViewOptions,
   Node,
   NodeProps,
   NodeTypes,
@@ -95,36 +96,10 @@ import type {
   ReactFlowInstance,
   Viewport,
 } from '@xyflow/react';
-import {
-  AlertTriangle,
-  ArrowDownRight,
-  ArrowRight,
-  ArrowUpRight,
-  Bot,
-  Check,
-  ChevronDown,
-  CornerDownRight,
-  Diamond,
-  Eye,
-  EyeOff,
-  FileInput,
-  Flame,
-  LayoutGrid,
-  List,
-  Maximize2,
-  MessageCircle,
-  MessageSquare,
-  Plus,
-  Repeat,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Trash2,
-  Undo2,
-  X,
-} from 'lucide-react';
 import { TalkLineSettingsPopover } from './flows/TalkLineSettingsPopover';
 import { FLOW_EDGE_RENDERERS, buildFlowEdgeRenderData } from './flows/FlowEdgeRenderers';
+import { BASE_GRAPH_SKIN, edgeLabelProps, edgePaint, toolbarPanelPosition, useGraphSkin } from './flows/graphSkin';
+import type { GraphSkin } from './flows/graphSkin';
 import { FLOW_PALETTE_MIME_TYPE } from './flows/FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './flows/FlowGraphPaletteSidebar';
 import {
@@ -330,6 +305,8 @@ export interface FlowCanvasProps {
   /** When provided, the HUD View menu offers a "Hide talk lines" toggle. */
   readonly onToggleHideTalkLines?: (() => void) | undefined;
   readonly fitViewSignal?: number | undefined;
+  /** Optional ReactFlow fitView padding (e.g. to clear floating palette panels). */
+  readonly fitViewPadding?: FitViewOptions['padding'] | undefined;
   readonly onSelectedNodeIdsChange?:
     | ((nodeIds: readonly NodeId[]) => void)
     | undefined;
@@ -342,6 +319,8 @@ export interface ToReactFlowEdgeOptions {
   readonly isInternalLoopEdge?: boolean;
   readonly selected?: boolean;
   readonly executing?: boolean;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin;
 }
 
 interface QuickAddState {
@@ -484,16 +463,16 @@ const QUICK_ADD_NODE_OPTIONS: readonly (QuickAddItem & { readonly label: Message
 ];
 
 const HUD_BUTTON_CLASS =
-  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40';
+  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40';
 
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent';
 
 const HUD_SEGMENT_CLASS =
-  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground';
+  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground';
 
 const HUD_SEGMENT_ACTIVE_CLASS =
-  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm bg-card px-1.5 text-[11px] font-medium text-foreground shadow-card';
+  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm bg-card px-1.5 text-2xs font-medium text-foreground shadow-card';
 
 function isFlowCanvasHeatMode(value: string): value is FlowCanvasHeatMode {
   return value === 'none' || value === 'tokens' || value === 'iterations';
@@ -578,6 +557,7 @@ function AgentDataInputsFooter(
       key={option.nodeId}
       type="button"
       role="checkbox"
+      {...part('menu-item', { tone: 'neutral', state: { checked: option.connected } })}
       aria-checked={option.connected}
       data-testid={`node-data-in-option-${nodeId}-${option.nodeId}`}
       onClick={(event): void => {
@@ -587,7 +567,7 @@ function AgentDataInputsFooter(
           .toggleWirelessDataLink(option.nodeId, nodeId);
       }}
       className={cn(
-        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-2xs transition-colors',
         option.connected
           ? 'bg-status-running/12 text-popover-foreground hover:bg-status-running/18'
           : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
@@ -596,14 +576,15 @@ function AgentDataInputsFooter(
       <span className="flex min-w-0 items-center gap-2">
         <span
           aria-hidden="true"
+          {...part('checkbox', { state: { checked: option.connected } })}
           className={cn(
-            'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+            'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border transition-colors',
             option.connected
               ? 'border-status-running bg-status-running text-primary-foreground'
               : 'border-border-strong bg-background',
           )}
         >
-          {option.connected ? <Check className="h-2.5 w-2.5" /> : null}
+          {option.connected ? <Icon name="check" className="h-2.5 w-2.5" /> : null}
         </span>
         <span
           aria-hidden="true"
@@ -613,11 +594,14 @@ function AgentDataInputsFooter(
         <span className="min-w-0 truncate font-medium">{option.label}</span>
       </span>
       <span className="flex shrink-0 items-center gap-1">
-        <span className="rounded border border-border bg-secondary px-1 py-0 font-mono text-[9px] text-secondary-foreground">
+        <span
+          {...part('badge', { variant: 'secondary', tone: 'neutral' })}
+          className="rounded-sm border border-border bg-secondary px-1 py-0 font-mono text-4xs text-secondary-foreground"
+        >
           {option.dataKindLabel}
         </span>
         {option.turnBadge !== null ? (
-          <span className="text-[9px] text-muted-foreground">
+          <span className="text-4xs text-muted-foreground">
             {option.turnBadge}
           </span>
         ) : null}
@@ -640,12 +624,13 @@ function AgentDataInputsFooter(
     >
       {singleInput !== undefined ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
-          <ArrowDownRight
+          <Icon name="arrow-down-right"
             className="h-2.5 w-2.5 shrink-0 text-status-running/80"
             aria-hidden="true"
           />
           <button
             type="button"
+            {...part('chip', { tone: 'neutral' })}
             data-testid={`node-data-in-source-${nodeId}-${singleInput.nodeId}`}
             title={
               singleInput.turnBadge !== null
@@ -659,7 +644,7 @@ function AgentDataInputsFooter(
                 `${t('flowCanvas.dataInput', { label: singleInput.label, kind: singleInput.dataKindLabel })} → ${nodeLabel}`,
               );
             }}
-            className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 font-mono text-3xs leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <span className="min-w-0 truncate">
               {singleInput.isStepOutput === true
@@ -684,13 +669,13 @@ function AgentDataInputsFooter(
           ariaLabel={t('flowCanvas.configureInputs', { node: nodeLabel })}
           className={
             inputs.length === 0 || showCountOnly
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {inputs.length === 0 ? (
             <>
-              <ArrowDownRight
+              <Icon name="arrow-down-right"
                 className="h-2.5 w-2.5 shrink-0 text-status-running/80"
                 aria-hidden="true"
               />
@@ -699,7 +684,7 @@ function AgentDataInputsFooter(
           ) : showCountOnly ? (
             <span title={t('flowCanvas.dataInputsList', { names: inputNamesTooltip })}>{`⇥ ${String(inputs.length)}`}</span>
           ) : (
-            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+            <Icon name="plus" className="h-2.5 w-2.5" aria-hidden="true" />
           )}
         </PopoverTrigger>
         <PopoverContent
@@ -708,28 +693,28 @@ function AgentDataInputsFooter(
           className="z-50 w-64 rounded-xl p-2"
         >
           <div className="border-b border-border px-1.5 pb-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
-              <ArrowDownRight
+            <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
+              <Icon name="arrow-down-right"
                 className="h-3 w-3 shrink-0 text-status-running"
                 aria-hidden="true"
               />
               <span className="truncate">{t('flowCanvas.dataInputs')}</span>
             </div>
-            <div className="truncate text-[10px] text-muted-foreground">
+            <div className="truncate text-3xs text-muted-foreground">
               {t('flowCanvas.inputsFeeding', { node: nodeLabel })}
             </div>
           </div>
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
-              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+              <div className="px-2 py-3 text-center text-2xs text-muted-foreground">
                 {t('flowCanvas.noUpstream')}
               </div>
             ) : (
               <>
                 {flowInputCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.flowInputs')}
                     </div>
                     {flowInputCandidates.map(renderCandidateRow)}
@@ -737,7 +722,7 @@ function AgentDataInputsFooter(
                 ) : null}
                 {upstreamOutputCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.upstreamOutputs')}
                     </div>
                     {upstreamOutputCandidates.map(renderCandidateRow)}
@@ -798,8 +783,8 @@ function InputDataFeedsFooter(
     >
       {feeds.length > 0 ? (
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[9.5px] leading-none tabular-nums text-muted-foreground">
-            <ArrowUpRight
+          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-3xs leading-none tabular-nums text-muted-foreground">
+            <Icon name="arrow-up-right"
               className={cn(
                 'h-2.5 w-2.5 shrink-0',
                 isWorkspace
@@ -813,6 +798,7 @@ function InputDataFeedsFooter(
           {firstConsumer !== undefined ? (
             <button
               type="button"
+              {...part('chip', { tone: 'neutral' })}
               data-testid={`node-data-feed-target-${nodeId}-${firstConsumer.nodeId}`}
               title={`${t('flowCanvas.feedsNode', { node: firstConsumer.label })}${firstConsumer.turnBadge !== null ? ` (${firstConsumer.turnBadge})` : ''}`}
               onClick={(event): void => {
@@ -822,7 +808,7 @@ function InputDataFeedsFooter(
                   `${nodeLabel} → ${firstConsumer.label} (${t(feeds.length === 1 ? 'flowCanvas.feedsNodes.one' : 'flowCanvas.feedsNodes.other', { n: num(feeds.length) })})`,
                 );
               }}
-              className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+              className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-3xs leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
             >
               <span className="min-w-0 truncate">{firstConsumer.label}</span>
             </button>
@@ -842,13 +828,13 @@ function InputDataFeedsFooter(
           ariaLabel={t('flowCanvas.configureFeeds', { node: nodeLabel })}
           className={
             feeds.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
           {feeds.length === 0 ? (
             <>
-              <ArrowUpRight
+              <Icon name="arrow-up-right"
                 className="h-2.5 w-2.5 shrink-0"
                 aria-hidden="true"
               />
@@ -857,7 +843,7 @@ function InputDataFeedsFooter(
           ) : extraCount > 0 ? (
             <span>{`+${String(extraCount)}`}</span>
           ) : (
-            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+            <Icon name="plus" className="h-2.5 w-2.5" aria-hidden="true" />
           )}
         </PopoverTrigger>
         <PopoverContent
@@ -866,8 +852,8 @@ function InputDataFeedsFooter(
           className="z-50 w-64 rounded-xl p-2"
         >
           <div className="border-b border-border px-1.5 pb-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
-              <ArrowUpRight
+            <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
+              <Icon name="arrow-up-right"
                 className={cn(
                   'h-3 w-3 shrink-0',
                   isWorkspace ? 'text-status-warning' : 'text-status-running',
@@ -876,14 +862,14 @@ function InputDataFeedsFooter(
               />
               <span className="truncate">{t('flowCanvas.nodeFeeds', { node: nodeLabel })}</span>
             </div>
-            <div className="truncate text-[10px] text-muted-foreground">
+            <div className="truncate text-3xs text-muted-foreground">
               {t('flowCanvas.toggleFeeds')}
             </div>
           </div>
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-0.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
-              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+              <div className="px-2 py-3 text-center text-2xs text-muted-foreground">
                 {t('flowCanvas.noTargets')}
               </div>
             ) : (
@@ -892,6 +878,7 @@ function InputDataFeedsFooter(
                   key={option.nodeId}
                   type="button"
                   role="checkbox"
+                  {...part('menu-item', { tone: 'neutral', state: { checked: option.connected } })}
                   aria-checked={option.connected}
                   data-testid={`node-data-feeds-option-${nodeId}-${option.nodeId}`}
                   onClick={(event): void => {
@@ -901,7 +888,7 @@ function InputDataFeedsFooter(
                       .toggleWirelessDataLink(nodeId, option.nodeId);
                   }}
                   className={cn(
-                    'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+                    'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-2xs transition-colors',
                     option.connected
                       ? 'bg-status-running/12 text-popover-foreground hover:bg-status-running/18'
                       : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
@@ -910,15 +897,16 @@ function InputDataFeedsFooter(
                   <span className="flex min-w-0 items-center gap-2">
                     <span
                       aria-hidden="true"
+                      {...part('checkbox', { state: { checked: option.connected } })}
                       className={cn(
-                        'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+                        'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border transition-colors',
                         option.connected
                           ? 'border-status-running bg-status-running text-primary-foreground'
                           : 'border-border-strong bg-background',
                       )}
                     >
                       {option.connected ? (
-                        <Check className="h-2.5 w-2.5" />
+                        <Icon name="check" className="h-2.5 w-2.5" />
                       ) : null}
                     </span>
                     <span
@@ -931,7 +919,10 @@ function InputDataFeedsFooter(
                     </span>
                   </span>
                   {option.turnBadge !== null ? (
-                    <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0 text-[9px] text-muted-foreground">
+                    <span
+                      {...part('badge', { variant: 'secondary', tone: 'neutral' })}
+                      className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 py-0 text-4xs text-muted-foreground"
+                    >
                       {option.turnBadge}
                     </span>
                   ) : null}
@@ -1003,6 +994,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
       <button
         type="button"
         role="checkbox"
+        {...part('menu-item', { tone: 'neutral', state: { checked } })}
         aria-checked={checked}
         data-testid={`node-can-talk-option-${nodeId}-${option.slug}`}
         onClick={(event): void => {
@@ -1012,7 +1004,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
             .toggleNodeConsultPartner(nodeId, option.agentName, option.agentId);
         }}
         className={cn(
-          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-2xs transition-colors',
           checked
             ? 'bg-status-accent/12 text-popover-foreground hover:bg-status-accent/18'
             : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
@@ -1021,14 +1013,15 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
         <span className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
+            {...part('checkbox', { state: { checked } })}
             className={cn(
-              'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+              'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border transition-colors',
               checked
                 ? 'border-status-accent bg-status-accent text-primary-foreground'
                 : 'border-border-strong bg-background',
             )}
           >
-            {checked ? <Check className="h-2.5 w-2.5" /> : null}
+            {checked ? <Icon name="check" className="h-2.5 w-2.5" /> : null}
           </span>
           <span
             aria-hidden="true"
@@ -1040,11 +1033,14 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           </span>
         </span>
         {option.turnBadge !== null ? (
-          <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.2 text-[9px] font-medium text-muted-foreground">
+          <span
+            {...part('badge', { variant: 'secondary', tone: 'neutral' })}
+            className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 py-0.2 text-4xs font-medium text-muted-foreground"
+          >
             {option.turnBadge}
           </span>
         ) : (
-          <span className="shrink-0 text-[9px] text-muted-foreground">
+          <span className="shrink-0 text-4xs text-muted-foreground">
             {option.roleLabel}
           </span>
         )}
@@ -1052,15 +1048,16 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
       {peerNodeId !== null ? (
         <button
           type="button"
+          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
           aria-label={t('flowCanvas.talkSettings', { agent: option.agentName })}
           data-testid={`node-can-talk-settings-${nodeId}-${option.slug}`}
           onClick={(event): void => {
             event.stopPropagation();
             setSettingsPeerId(peerNodeId);
           }}
-          className="shrink-0 cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="shrink-0 cursor-pointer rounded-sm p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          <Icon name="sliders-horizontal" className="h-3 w-3" aria-hidden="true" />
         </button>
       ) : null}
       </div>
@@ -1087,7 +1084,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
     >
       {partners.length > 0 && !compact ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
-          <MessageCircle
+          <Icon name="message-circle"
             className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
             aria-hidden="true"
           />
@@ -1099,13 +1096,14 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
               {idx > 0 ? (
                 <span
                   aria-hidden="true"
-                  className="pr-0.5 text-[9px] text-muted-foreground/60"
+                  className="pr-0.5 text-4xs text-muted-foreground/60"
                 >
                   ,
                 </span>
               ) : null}
               <button
                 type="button"
+                {...part('chip', { tone: 'accent', state: { selected: partner.highlighted } })}
                 data-testid={`node-can-talk-partner-${nodeId}-${partner.slug}`}
                 data-agent-id={partner.agentId ?? ''}
                 data-same-agent-highlight={
@@ -1123,7 +1121,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                   );
                 }}
                 className={cn(
-                  'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none transition-colors',
+                  'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded-sm px-0.5 text-3xs leading-none transition-colors',
                   visiblePartners.length === 1 ? 'max-w-[116px]' : 'max-w-[58px]',
                   partner.highlighted
                     ? 'bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
@@ -1150,20 +1148,20 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ariaLabel={t('flowCanvas.configureTalk', { node: nodeLabel })}
           className={
             partners.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 px-1 font-mono text-3xs font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
               : compact
                 ? cn(
-                    '!border-0 !shadow-none h-[15px] gap-0.5 rounded px-1 text-[9.5px] font-normal leading-none tabular-nums',
+                    '!border-0 !shadow-none h-[15px] gap-0.5 px-1 text-3xs font-normal leading-none tabular-nums',
                     hasHighlightedPartner
                       ? '!bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
                       : '!bg-transparent text-status-accent/90 hover:!bg-status-accent/12 hover:text-status-accent',
                   )
-                : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
+                : '!border-0 !bg-transparent !shadow-none h-[15px] px-0.5 font-mono text-3xs font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
           }
         >
           {partners.length === 0 ? (
             <>
-              <MessageCircle
+              <Icon name="message-circle"
                 className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
                 aria-hidden="true"
               />
@@ -1174,7 +1172,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ) : overflowCount > 0 ? (
             <span>{`+${String(overflowCount)}`}</span>
           ) : (
-            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+            <Icon name="plus" className="h-2.5 w-2.5" aria-hidden="true" />
           )}
         </PopoverTrigger>
         <PopoverContent
@@ -1187,21 +1185,22 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           ) : (<>
           <div className="flex items-center justify-between gap-2 border-b border-border px-1.5 pb-1.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
-                <MessageCircle
+              <div className="flex items-center gap-1 text-2xs font-semibold text-popover-foreground">
+                <Icon name="message-circle"
                   className="h-3 w-3 shrink-0 text-status-accent"
                   aria-hidden="true"
                 />
                 {/* Not truncated: the hint opens below the word and would be clipped. */}
                 <span>{t('flowCanvas.canTalk.before')} <TermHint term="talk-line">{t('flowCanvas.canTalk.word')}</TermHint> {t('flowCanvas.canTalk.after')}</span>
               </div>
-              <div className="truncate text-[10px] text-muted-foreground">
+              <div className="truncate text-3xs text-muted-foreground">
                 {t('flowCanvas.peers', { node: nodeLabel })}
               </div>
             </div>
             {partners.length > 0 ? (
               <button
                 type="button"
+                {...part('button', { variant: 'ghost', size: 'xs' })}
                 data-testid={`node-can-talk-clear-${nodeId}`}
                 onClick={(event): void => {
                   event.stopPropagation();
@@ -1209,7 +1208,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                     .getState()
                     .clearNodeConsultPartners(nodeId);
                 }}
-                className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 {t('flowCanvas.clear')}
               </button>
@@ -1218,14 +1217,14 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
-              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+              <div className="px-2 py-3 text-center text-2xs text-muted-foreground">
                 {t('flowCanvas.noPeers')}
               </div>
             ) : (
               <>
                 {inFlowCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.inThisFlow')}
                     </div>
                     {inFlowCandidates.map(renderCandidateRow)}
@@ -1233,7 +1232,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 ) : null}
                 {rosterCandidates.length > 0 ? (
                   <div className="space-y-0.5">
-                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
                       {t('flowCanvas.roster')}
                     </div>
                     {rosterCandidates.map(renderCandidateRow)}
@@ -1374,7 +1373,7 @@ const PrometheonCanvasNode: ComponentType<
     >
       {alsoInTitles.length > 0 ? (
         <div className="pointer-events-none absolute -top-2.5 left-2 z-20 max-w-[172px]">
-          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={t('flowCanvas.alsoActive', { titles: alsoInTitles.join(', ') })} className="max-w-full truncate px-1.5 py-0 text-[10px]">
+          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={t('flowCanvas.alsoActive', { titles: alsoInTitles.join(', ') })} className="max-w-full truncate px-1.5 py-0">
             {t('flowCanvas.alsoIn', { titles: alsoInTitles.join(', ') })}
           </Badge>
         </div>
@@ -1501,9 +1500,9 @@ function StepOutputEditorPopover(
         <PopoverTrigger
           testId={`step-output-trigger-${turn.id}`}
           ariaLabel={t('flowCanvas.configureOutput', { step: turn.title })}
-          className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 rounded px-1.5 font-mono text-[10px] font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
+          className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 px-1.5 font-mono text-3xs font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
         >
-          <span className="font-sans text-[9.5px] font-normal text-muted-foreground">
+          <span className="font-sans text-3xs font-normal text-muted-foreground">
             {t('flowCanvas.out')}
           </span>
           <span
@@ -1529,22 +1528,23 @@ function StepOutputEditorPopover(
         >
           <div className="flex items-start justify-between gap-2 border-b border-border pb-1.5">
             <div className="min-w-0">
-              <div className="truncate text-[11px] font-semibold text-popover-foreground">
+              <div className="truncate text-2xs font-semibold text-popover-foreground">
                 {t('flowCanvas.stepOutput', { step: turn.title })}
               </div>
-              <div className="text-[10px] text-muted-foreground">
+              <div className="text-3xs text-muted-foreground">
                 {t('flowCanvas.outputHint')}
               </div>
             </div>
             {onOpenStepPanel !== undefined ? (
               <button
                 type="button"
+                {...part('button', { variant: 'link', size: 'xs' })}
                 data-testid={`step-output-open-panel-${turn.id}`}
                 onClick={(): void => {
                   onOpenChange?.(turn.id, false);
                   onOpenStepPanel(turn.id);
                 }}
-                className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium text-primary transition-colors hover:bg-primary/12"
+                className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-3xs font-medium text-primary transition-colors hover:bg-primary/12"
               >
                 Panel →
               </button>
@@ -1554,13 +1554,14 @@ function StepOutputEditorPopover(
           <div className="space-y-1">
             <label
               htmlFor={`step-output-name-${turn.id}`}
-              className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+              className="block text-3xs font-semibold uppercase tracking-wider text-muted-foreground"
             >
               {t('flowCanvas.outputName')}
             </label>
             <input
               id={`step-output-name-${turn.id}`}
               type="text"
+              {...part('field', { size: 'sm' })}
               data-testid={`step-output-name-input-${turn.id}`}
               value={nameDraft}
               onChange={(event): void => {
@@ -1578,12 +1579,12 @@ function StepOutputEditorPopover(
                 }
               }}
               placeholder="e.g. spec, cards, implementation"
-              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
+              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-2xs text-foreground focus:border-ring focus:outline-none"
             />
           </div>
 
           <div className="space-y-1">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
               {t('flowCanvas.outputType')}
             </div>
             <div className="flex flex-wrap gap-1">
@@ -1593,6 +1594,7 @@ function StepOutputEditorPopover(
                   <button
                     key={kind}
                     type="button"
+                    {...part('chip', { tone: 'neutral', state: { pressed: selected } })}
                     data-testid={`step-output-kind-${turn.id}-${kind}`}
                     aria-pressed={selected}
                     onClick={(): void => {
@@ -1605,7 +1607,7 @@ function StepOutputEditorPopover(
                       });
                     }}
                     className={cn(
-                      'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium transition-colors',
+                      'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-3xs font-medium transition-colors',
                       selected
                         ? 'border-primary bg-primary/15 text-primary'
                         : 'border-border bg-secondary text-secondary-foreground hover:border-border-strong hover:bg-accent',
@@ -1622,17 +1624,18 @@ function StepOutputEditorPopover(
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={`step-conv-turns-${turn.id}`}
-                className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground"
               >
                 {t('flowCanvas.conversationTurns')}
               </label>
-              <span className="text-[9.5px] text-muted-foreground">
+              <span className="text-3xs text-muted-foreground">
                 Multi-agent talk
               </span>
             </div>
             <input
               id={`step-conv-turns-${turn.id}`}
               type="number"
+              {...part('field', { size: 'sm' })}
               min={0}
               max={20}
               data-testid={`step-conversation-turns-input-${turn.id}`}
@@ -1651,7 +1654,7 @@ function StepOutputEditorPopover(
               onKeyDown={(event): void => {
                 event.stopPropagation();
               }}
-              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-[11px] tabular-nums text-foreground focus:border-ring focus:outline-none"
+              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-2xs tabular-nums text-foreground focus:border-ring focus:outline-none"
             />
           </div>
         </PopoverContent>
@@ -1742,8 +1745,13 @@ const PrometheonTurnGroupNode: ComponentType<
           title={t('flowCanvas.yoloGate')}
           className="pointer-events-none absolute top-1/2 -right-3 flex -translate-y-1/2 flex-col items-center gap-0.5"
         >
-          <span aria-hidden="true" className="size-3 rotate-45 rounded-[2px] border border-status-warning bg-status-warning/25" />
-          <span className="rounded-sm bg-popover/90 px-1 text-[9px] font-medium text-status-warning">{t('flowCanvas.auto')}</span>
+          <span aria-hidden="true" className="size-3 rotate-45 rounded-xs border border-status-warning bg-status-warning/25" />
+          <span
+            {...part('badge', { variant: 'secondary', tone: 'warning' })}
+            className="rounded-sm bg-popover/90 px-1 text-4xs font-medium text-status-warning"
+          >
+            {t('flowCanvas.auto')}
+          </span>
         </span>
       ) : null}
       {resolvedConsultNames.length > 0 ? (
@@ -1775,6 +1783,7 @@ const PrometheonInputsGroupNode: ComponentType<
 
   return (
     <div
+      {...part('step-frame', { variant: 'plain' })}
       data-testid="flow-entry-inputs-container"
       data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
       style={{
@@ -1792,13 +1801,13 @@ const PrometheonInputsGroupNode: ComponentType<
       />
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold leading-4 text-foreground">
-          <FileInput
+          <Icon name="file-input"
             className="h-3.5 w-3.5 shrink-0 text-status-running"
             aria-hidden="true"
           />
           <span>{t('flowCanvas.inputs')}</span>
         </span>
-        <span className="font-mono text-[10px] leading-4 tabular-nums text-muted-foreground">
+        <span className="font-mono text-3xs leading-4 tabular-nums text-muted-foreground">
           {t(inputCount === 1 ? 'flowCanvas.sources.one' : 'flowCanvas.sources.other', { n: num(inputCount) })}
         </span>
       </div>
@@ -1822,9 +1831,10 @@ const PrometheonVisualLoopRouterNode: ComponentType<
 
   return (
     <div
+      {...part('node-card', { variant: 'standard', kind: 'gate' })}
       data-testid={`visual-loop-router-${data.loopNodeId}`}
       data-turn-faded={data.isTurnFaded === true ? 'true' : undefined}
-      className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-border-strong bg-card px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-card-foreground shadow-xs transition-colors hover:border-primary/60 hover:bg-accent"
+      className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-border-strong bg-card px-2.5 py-1 text-2xs font-medium whitespace-nowrap text-card-foreground shadow-xs transition-colors hover:border-primary/60 hover:bg-accent"
     >
       <Handle
         type="target"
@@ -1868,7 +1878,7 @@ const PrometheonLoopBackEdge: ComponentType<EdgeProps> = memo(
       rawRailY ?? Math.max(sourceY, targetY) + 72,
     );
     const rightX = sourceX + 14;
-    const radius = 8;
+    const radius = useGraphSkin().corners.loopRail;
     const path = [
       `M ${String(sourceX)} ${String(sourceY)}`,
       `L ${String(rightX - radius)} ${String(sourceY)}`,
@@ -1920,11 +1930,11 @@ export function toReactFlowEdge(
   const isInternalLoopEdge = options?.isInternalLoopEdge === true;
   const isSelected = options?.selected === true;
   const isExecuting = options?.executing === true;
+  const { edges: paint, labels } = options?.skin ?? BASE_GRAPH_SKIN;
 
   switch (edge.kind) {
     case 'Forward':
       if (edge.interaction === 'Conversation') {
-        const stroke = 'var(--status-accent)';
         return {
           id: edge.id,
           type: 'default',
@@ -1941,43 +1951,13 @@ export function toReactFlowEdge(
             isExecuting && 'prometheon-edge-executing',
           ),
           ...(isSelected
-            ? {
-                label: say('flowCanvas.talkEdge'),
-                labelStyle: {
-                  fill: 'var(--status-accent)',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  fontFamily: 'var(--font-mono)',
-                },
-                labelBgStyle: {
-                  fill: 'var(--popover)',
-                  fillOpacity: 0.94,
-                  stroke: 'var(--status-accent)',
-                  strokeWidth: 1,
-                },
-                labelBgPadding: [6, 3] as [number, number],
-                labelBgBorderRadius: 4,
-              }
+            ? { label: say('flowCanvas.talkEdge'), ...edgeLabelProps(labels.talk) }
             : {}),
-          style: {
-            stroke,
-            strokeOpacity: isSelected ? 1 : 0.72,
-            strokeWidth: isSelected ? 2 : 1.5,
-            strokeDasharray: '3 4',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 13,
-            height: 13,
-          },
+          ...edgePaint(isSelected ? paint.talk.selected : paint.talk.idle),
           data: { edgeKind: 'Forward', interaction: 'Conversation' },
         };
       }
       if (edge.interaction === 'NextRound') {
-        const stroke = isSelected
-          ? 'var(--edge-active)'
-          : 'var(--edge-internal)';
         return {
           id: edge.id,
           type: 'smoothstep',
@@ -1994,31 +1974,8 @@ export function toReactFlowEdge(
             isExecuting && 'prometheon-edge-executing',
           ),
           label: 'next round',
-          labelStyle: {
-            fill: isSelected ? 'var(--foreground)' : 'var(--muted-foreground)',
-            fontSize: 10,
-            fontWeight: 600,
-            fontFamily: 'var(--font-mono)',
-          },
-          labelBgStyle: {
-            fill: 'var(--popover)',
-            fillOpacity: 0.94,
-            stroke: isSelected ? 'var(--edge-active)' : 'var(--border-strong)',
-            strokeWidth: 1,
-          },
-          labelBgPadding: [6, 3],
-          labelBgBorderRadius: 4,
-          style: {
-            stroke,
-            strokeWidth: isSelected ? 2 : 1.6,
-            strokeDasharray: '6 4',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 14,
-            height: 14,
-          },
+          ...edgeLabelProps(isSelected ? labels.nextRound.selected : labels.nextRound.idle),
+          ...edgePaint(isSelected ? paint.nextRound.selected : paint.nextRound.idle),
           data: { edgeKind: 'Forward', interaction: 'NextRound' },
         };
       }
@@ -2029,11 +1986,6 @@ export function toReactFlowEdge(
             edge.when.trim().length > 0) ||
           edge.is_default === true ||
           edge.fan_out === true;
-        const stroke = isSelected
-          ? 'var(--edge-active)'
-          : isInternalLoopEdge
-            ? 'var(--edge-internal)'
-            : 'var(--edge-default)';
         return {
           id: edge.id,
           type: hasCondition ? 'prometheon-conditional' : 'smoothstep',
@@ -2049,23 +2001,19 @@ export function toReactFlowEdge(
             'prometheon-edge-forward',
             isExecuting && 'prometheon-edge-executing',
           ),
-          style: {
-            stroke,
-            strokeWidth: isSelected ? 2.25 : 1.75,
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 15,
-            height: 15,
-          },
+          ...edgePaint(
+            isSelected
+              ? paint.handoff.selected
+              : isInternalLoopEdge
+                ? paint.handoff.inLoop
+                : paint.handoff.idle,
+          ),
           data: hasCondition
             ? buildFlowEdgeRenderData(edge)
             : { edgeKind: 'Forward' },
         };
       }
     case 'LoopBack': {
-      const stroke = 'var(--status-warning)';
       return {
         id: edge.id,
         type: 'smoothstep',
@@ -2081,37 +2029,8 @@ export function toReactFlowEdge(
           'prometheon-edge-loopback',
           isExecuting && 'prometheon-edge-executing',
         ),
-        style: {
-          stroke,
-          strokeOpacity: isSelected ? 1 : 0.72,
-          strokeWidth: isSelected ? 2.25 : 1.75,
-          strokeDasharray: '5 4',
-        },
-        ...(isSelected
-          ? {
-              label: 'LoopBack',
-              labelStyle: {
-                fill: 'var(--status-warning)',
-                fontSize: 10,
-                fontWeight: 600,
-                fontFamily: 'var(--font-mono)',
-              },
-              labelBgStyle: {
-                fill: 'var(--popover)',
-                fillOpacity: 0.94,
-                stroke: 'var(--status-warning)',
-                strokeWidth: 1,
-              },
-              labelBgPadding: [6, 3] as [number, number],
-              labelBgBorderRadius: 4,
-            }
-          : {}),
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: stroke,
-          width: 15,
-          height: 15,
-        },
+        ...edgePaint(isSelected ? paint.loop.selected : paint.loop.idle),
+        ...(isSelected ? { label: 'LoopBack', ...edgeLabelProps(labels.loop) } : {}),
         data: { edgeKind: 'LoopBack' },
       };
     }
@@ -2359,6 +2278,8 @@ export interface FlowCanvasTopologyInput {
     | ReadonlyMap<string, NodePosition>
     | undefined;
   readonly registry: PluginRegistry;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin | undefined;
   readonly onAddStepInsideLoop?: ((loopNodeId: NodeId) => void) | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
@@ -3556,6 +3477,7 @@ function buildMacroSpineEdges(params: {
   readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
   readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
   readonly availableAgents: readonly AgentProfile[];
+  readonly skin: GraphSkin;
 }): readonly Edge[] {
   const {
     nodes,
@@ -3568,6 +3490,7 @@ function buildMacroSpineEdges(params: {
     loopParentMap,
     liveTurnPositions,
     availableAgents,
+    skin,
   } = params;
 
   if (turnContainers.length === 0) {
@@ -3771,16 +3694,7 @@ function buildMacroSpineEdges(params: {
       deletable: false,
       focusable: false,
       zIndex: 4,
-      style: {
-        stroke: 'var(--edge-default)',
-        strokeWidth: 1.75,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--edge-internal)',
-        width: 14,
-        height: 14,
-      },
+      ...edgePaint(skin.edges.spine),
     });
   }
 
@@ -3838,42 +3752,15 @@ function buildMacroSpineEdges(params: {
       target: next.rfId,
       targetHandle: next.entryHandle,
       type: 'smoothstep',
-      pathOptions: isRowWrap
-        ? { borderRadius: 12, offset: 28 }
-        : { borderRadius: 8, offset: 20 },
+      pathOptions: { ...(isRowWrap ? skin.corners.spineWrap : skin.corners.spine) },
       selectable: false,
       deletable: false,
       focusable: false,
       zIndex: 4,
       ...(payloadLabel !== undefined
-        ? {
-            label: payloadLabel,
-            labelStyle: {
-              fill: 'var(--muted-foreground)',
-              fontSize: 9.5,
-              fontWeight: 500,
-              fontFamily: 'var(--font-mono)',
-            },
-            labelBgStyle: {
-              fill: 'var(--canvas)',
-              fillOpacity: 0.92,
-              stroke: 'transparent',
-              strokeWidth: 0,
-            },
-            labelBgPadding: [4, 1.5] as [number, number],
-            labelBgBorderRadius: 3,
-          }
+        ? { label: payloadLabel, ...edgeLabelProps(skin.labels.spine) }
         : {}),
-      style: {
-        stroke: 'var(--edge-default)',
-        strokeWidth: 1.75,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--edge-internal)',
-        width: 14,
-        height: 14,
-      },
+      ...edgePaint(skin.edges.spine),
     };
     spineEdges.push(stepEdge);
   }
@@ -3890,16 +3777,7 @@ function buildMacroSpineEdges(params: {
       deletable: false,
       focusable: false,
       zIndex: 4,
-      style: {
-        stroke: 'var(--edge-default)',
-        strokeWidth: 1.75,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: 'var(--status-success)',
-        width: 14,
-        height: 14,
-      },
+      ...edgePaint(skin.edges.spineEnd),
     });
   }
 
@@ -3942,6 +3820,7 @@ export function buildFlowCanvasTopology(
     hoveredAgentId = null,
     liveInstancePositions,
     registry,
+    skin = BASE_GRAPH_SKIN,
     onAddStepInsideLoop,
     onSelectTurn,
     onAddAgentToTurn,
@@ -4367,6 +4246,7 @@ export function buildFlowCanvasTopology(
       isInternalLoopEdge: isInternal,
       selected: isSelected,
       executing: isExecuting,
+      skin,
     });
 
     if (!showAllDataWires) {
@@ -4375,25 +4255,12 @@ export function buildFlowCanvasTopology(
         edge.source_port === 'continue' &&
         visualRouterLoopIds.has(edge.source_node)
       ) {
-        const stroke = isSelected
-          ? 'var(--edge-active)'
-          : 'var(--edge-internal)';
         return {
           ...base,
           source: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.source_node}`,
           sourceHandle: 'router-out',
           type: 'smoothstep',
-          style: {
-            stroke,
-            strokeWidth: isSelected ? 2.2 : 1.5,
-            strokeDasharray: '4 3',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 13,
-            height: 13,
-          },
+          ...edgePaint(isSelected ? skin.edges.routerOn.selected : skin.edges.routerOn.idle),
         };
       }
 
@@ -4401,7 +4268,6 @@ export function buildFlowCanvasTopology(
         edge.kind === 'LoopBack' &&
         visualRouterLoopIds.has(edge.target_node)
       ) {
-        const stroke = 'var(--status-warning)';
         const targetGroup = loopGroupByControllerId.get(edge.target_node);
         const returnRailY =
           targetGroup !== undefined
@@ -4417,18 +4283,7 @@ export function buildFlowCanvasTopology(
             ...(base.data ?? {}),
             ...(returnRailY !== undefined ? { returnRailY } : {}),
           },
-          style: {
-            stroke,
-            strokeOpacity: isSelected ? 1 : 0.5,
-            strokeWidth: isSelected ? 2.2 : 1.5,
-            strokeDasharray: '4 4',
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 13,
-            height: 13,
-          },
+          ...edgePaint(isSelected ? skin.edges.routerBack.selected : skin.edges.routerBack.idle),
         };
       }
     }
@@ -4449,6 +4304,7 @@ export function buildFlowCanvasTopology(
       loopParentMap,
       liveTurnPositions,
       availableAgents,
+      skin,
     });
     rfEdges.push(...spineEdges);
   } else {
@@ -4478,17 +4334,7 @@ export function buildFlowCanvasTopology(
         deletable: false,
         focusable: false,
         zIndex: 4,
-        style: {
-          stroke: 'var(--edge-default)',
-          strokeWidth: 1.75,
-          strokeDasharray: '5 4',
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: 'var(--edge-internal)',
-          width: 14,
-          height: 14,
-        },
+        ...edgePaint(skin.edges.anchor),
       });
     }
 
@@ -4504,17 +4350,7 @@ export function buildFlowCanvasTopology(
         deletable: false,
         focusable: false,
         zIndex: 4,
-        style: {
-          stroke: 'var(--edge-default)',
-          strokeWidth: 1.75,
-          strokeDasharray: '5 4',
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: 'var(--status-success)',
-          width: 14,
-          height: 14,
-        },
+        ...edgePaint(skin.edges.anchorEnd),
       });
     }
   }
@@ -4621,6 +4457,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     onChangeEdgeInteraction,
     onToggleHideTalkLines,
     fitViewSignal,
+    fitViewPadding,
     onSelectedNodeIdsChange,
     expandedPipeline = null,
     onOpenSubflow,
@@ -4941,6 +4778,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   );
 
   // Auto-frame viewport on flow load or instance initialization
+  const fitPaddingRef = useRef<NonNullable<FitViewOptions['padding']>>(fitViewPadding ?? 0.16);
+  useEffect(() => {
+    fitPaddingRef.current = fitViewPadding ?? 0.16;
+  }, [fitViewPadding]);
+
   useEffect(() => {
     if (
       flowId.length === 0 ||
@@ -4949,7 +4791,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     ) {
       return;
     }
-    void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
+    void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(220) });
   }, [rfInstance, flowId]);
 
   // Auto-frame viewport when effectiveTurnFilter changes
@@ -4972,7 +4814,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       previous !== null &&
       activeRound === null
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(220) });
     }
   }, [rfInstance, effectiveTurnFilter, activeRound]);
 
@@ -5005,7 +4847,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       previous !== null &&
       (effectiveTurnFilter === undefined || effectiveTurnFilter === null)
     ) {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(220) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(220) });
     }
   }, [rfInstance, activeRoundFilter, activeRound, effectiveTurnFilter]);
 
@@ -5345,6 +5187,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     return null;
   }, [selectedFlowNode, activeConsultTarget]);
 
+  const graphSkin = useGraphSkin();
   const topology = useMemo<FlowCanvasTopologyResult>(
     () =>
       buildFlowCanvasTopology({
@@ -5379,6 +5222,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         hoveredAgentId: activeHoveredAgentId,
         liveInstancePositions,
         registry,
+        skin: graphSkin,
         onAddStepInsideLoop: isLiveMode ? undefined : handleAddStepInsideLoop,
         onSelectTurn: handleSelectTurn,
         onAddAgentToTurn: isLiveMode ? undefined : handleAddAgentToTurn,
@@ -5424,6 +5268,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       activeHoveredAgentId,
       liveInstancePositions,
       registry,
+      graphSkin,
       handleAddStepInsideLoop,
       handleSelectTurn,
       handleAddAgentToTurn,
@@ -6104,13 +5949,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const handleTidyLayout = useCallback((): void => {
     useFlowGraphStore.getState().autoLayoutGraph();
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
   const handleFitView = useCallback((): void => {
     if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
-      void rfInstance.fitView({ padding: 0.16, duration: motionDuration(240) });
+      void rfInstance.fitView({ padding: fitPaddingRef.current, duration: motionDuration(240) });
     }
   }, [rfInstance]);
 
@@ -6518,29 +6363,22 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [rfEdges],
   );
 
-  return (
-    <div
-      ref={canvasContainerRef}
-      data-testid="flow-canvas"
-      data-canvas-mode={isLiveMode ? 'live' : 'edit'}
-      data-focused-turn-id={effectiveTurnFilter ?? ''}
-      data-edge-mode={edgeMode}
-      data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
-      data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
-      data-heat-mode={heatMode}
-      data-visual-end-edge-id={hasVisualEndEdge ? VISUAL_END_EDGE_ID : ''}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      onDoubleClick={handleCanvasDoubleClick}
-      className="@container/canvas relative h-full w-full bg-canvas text-foreground"
-    >
-      {/* Top floating chrome: Quick add on the left, one matte HUD bar on the right */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-1.5">
+  const hudPositionClass =
+    graphSkin.toolbar.position === 'bottom' ? 'bottom-3' : 'top-3';
+  const hudAlignClass =
+    graphSkin.toolbar.align === 'start'
+      ? 'justify-start'
+      : graphSkin.toolbar.align === 'end'
+        ? 'justify-end'
+        : 'justify-center';
+  const useCustomHudLayout = !graphSkin.isBuiltin;
+
+  const quickAddChrome = (
+    <div className="pointer-events-auto flex items-center gap-1.5">
           {!isLiveMode ? (
             <button
               type="button"
+              {...part('button', { variant: 'secondary', size: 'sm' })}
               data-testid="flow-canvas-quick-add-trigger"
               title={t('flowCanvas.quickAddTitle')}
               onClick={(): void => {
@@ -6552,7 +6390,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               }}
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <Icon name="plus" className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
               <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.quickAdd')}</span>
               <Kbd>/</Kbd>
             </button>
@@ -6561,11 +6399,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           {activeFlowCheckLabel !== null ? (
             <div
               data-testid="flow-canvas-check-chip"
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-status-success/14 pr-1 pl-2.5 text-[11px] font-medium text-status-success backdrop-blur-md"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-status-success/14 pr-1 pl-2.5 text-2xs font-medium text-status-success backdrop-blur-md"
             >
               <span>{activeFlowCheckLabel}</span>
               <button
                 type="button"
+                {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                 aria-label={t('flowCanvas.clearFocus')}
                 onClick={(): void => {
                   setFlowCheckNotice(null);
@@ -6575,19 +6414,23 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }}
                 className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-status-success hover:bg-status-success/20"
               >
-                <X className="h-3 w-3" aria-hidden="true" />
+                <Icon name="x" className="h-3 w-3" aria-hidden="true" />
               </button>
             </div>
           ) : null}
         </div>
+  );
 
-        {/* Unified matte canvas HUD */}
+  const hudChrome = (
         <div
+          {...part('hud')}
           data-testid="flow-canvas-hud"
+          data-hud-position={graphSkin.toolbar.position}
+          data-hud-align={graphSkin.toolbar.align}
           className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <span
-            className="inline-flex h-6 items-center gap-1.5 px-1.5 text-[11px]"
+            className="inline-flex h-6 items-center gap-1.5 px-1.5 text-2xs"
             title={
               graphValidationErrorCount === 0
                 ? t('flowCanvas.validTitle')
@@ -6627,11 +6470,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           {!isLiveMode && hasOverlap ? (
             <button
               type="button"
+              {...part('button', { variant: 'ghost', size: 'xs' })}
               data-testid="flow-canvas-fix-overlap"
               onClick={handleTidyLayout}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-[11px] font-medium text-status-warning transition-colors hover:bg-status-warning/24"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-2xs font-medium text-status-warning transition-colors hover:bg-status-warning/24"
             >
-              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              <Icon name="alert-triangle" className="h-3 w-3" aria-hidden="true" />
               <span>{t('flowCanvas.overlapTidy')}</span>
             </button>
           ) : null}
@@ -6640,6 +6484,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             <>
               <button
                 type="button"
+                {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                 data-testid="flow-canvas-undo"
                 disabled={!canUndo}
                 aria-label={t('flowGraph.toolbar.undo')}
@@ -6649,17 +6494,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }}
                 className={HUD_ICON_BUTTON_CLASS}
               >
-                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="undo-2" className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
+                {...part('button', { variant: 'ghost', size: 'xs' })}
                 data-testid="flow-canvas-auto-layout"
                 title={t('flowCanvas.tidyTitle')}
                 onClick={handleTidyLayout}
                 className={HUD_BUTTON_CLASS}
               >
-                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <Icon name="sparkles" className="h-3 w-3" aria-hidden="true" />
                 <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.tidy')}</span>
               </button>
             </>
@@ -6667,21 +6513,23 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
           <button
             type="button"
+            {...part('button', { variant: 'ghost', size: 'xs' })}
             data-testid="flow-canvas-fit-view"
             title={t('flowGraph.toolbar.fitTitle')}
             onClick={handleFitView}
             className={HUD_BUTTON_CLASS}
           >
-            <Maximize2 className="h-3 w-3" aria-hidden="true" />
+            <Icon name="maximize-2" className="h-3 w-3" aria-hidden="true" />
             <span className="@max-4xl/canvas:sr-only">{t('flowGraph.toolbar.fit')}</span>
           </button>
 
           <button
             type="button"
+            {...part('button', { variant: 'ghost', size: 'xs' })}
             data-testid="flow-canvas-zoom-reset"
             title={t('flowCanvas.resetZoom')}
             onClick={handleZoomReset}
-            className="inline-flex h-6 min-w-11 cursor-pointer items-center justify-center rounded-md px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            className="inline-flex h-6 min-w-11 cursor-pointer items-center justify-center rounded-md px-1.5 text-2xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
             {`${String(zoomPercent)}%`}
           </button>
@@ -6691,12 +6539,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
               <div
                 role="group"
+                {...part('toggle-group', { size: 'xs' })}
                 aria-label={t('flowGraph.toolbar.edgeMode')}
                 title={t('flowCanvas.drawAs')}
                 className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
               >
                 <button
                   type="button"
+                  {...part('toggle-item', { size: 'xs', state: { pressed: edgeMode === 'Forward' && (edgeInteraction ?? 'OutputHandoff') === 'OutputHandoff' } })}
                   aria-pressed={
                     edgeMode === 'Forward' &&
                     (edgeInteraction ?? 'OutputHandoff') === 'OutputHandoff'
@@ -6714,11 +6564,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       : HUD_SEGMENT_CLASS
                   }
                 >
-                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  <Icon name="arrow-right" className="h-3 w-3" aria-hidden="true" />
                   <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.output')}</span>
                 </button>
                 <button
                   type="button"
+                  {...part('toggle-item', { size: 'xs', state: { pressed: edgeMode === 'Forward' && edgeInteraction === 'Conversation' } })}
                   aria-pressed={
                     edgeMode === 'Forward' && edgeInteraction === 'Conversation'
                   }
@@ -6734,7 +6585,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       : HUD_SEGMENT_CLASS
                   }
                 >
-                  <MessageSquare
+                  <Icon name="message-square"
                     className={
                       edgeMode === 'Forward' &&
                       edgeInteraction === 'Conversation'
@@ -6747,6 +6598,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 </button>
                 <button
                   type="button"
+                  {...part('toggle-item', { size: 'xs', state: { pressed: edgeMode === 'LoopBack' } })}
                   aria-pressed={edgeMode === 'LoopBack'}
                   data-testid="edge-mode-loopback"
                   title={t('flowCanvas.drawLoop')}
@@ -6759,7 +6611,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       : HUD_SEGMENT_CLASS
                   }
                 >
-                  <Repeat
+                  <Icon name="repeat"
                     className={
                       edgeMode === 'LoopBack'
                         ? 'h-3 w-3 text-status-warning'
@@ -6778,6 +6630,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           <Popover open={isViewMenuOpen} onOpenChange={setIsViewMenuOpen}>
             <button
               type="button"
+              {...part('button', { variant: 'ghost', size: 'xs', state: { open: isViewMenuOpen } })}
               data-testid="flow-canvas-view-menu"
               aria-haspopup="menu"
               aria-expanded={isViewMenuOpen}
@@ -6792,9 +6645,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   : null,
               )}
             >
-              <Eye className="h-3 w-3" aria-hidden="true" />
+              <Icon name="eye" className="h-3 w-3" aria-hidden="true" />
               <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.view')}</span>
-              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              <Icon name="chevron-down" className="h-3 w-3" aria-hidden="true" />
             </button>
             <PopoverContent
               align="end"
@@ -6806,7 +6659,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-popover-foreground"
               >
                 <span className="inline-flex items-center gap-2">
-                  <Flame
+                  <Icon name="flame"
                     className="h-3.5 w-3.5 text-muted-foreground"
                     aria-hidden="true"
                   />
@@ -6814,6 +6667,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 </span>
                 <select
                   id="flow-canvas-heat-select"
+                  {...part('field', { size: 'sm' })}
                   aria-label={t('flowCanvas.heatLabel')}
                   data-testid="flow-canvas-heat-select"
                   value={heatMode}
@@ -6846,18 +6700,19 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               {onToggleHideTalkLines !== undefined ? (
                 <button
                   type="button"
+                  {...part('menu-item', { tone: 'neutral', state: { checked: hideTalkLines } })}
                   data-testid="toggle-talk-lines"
                   aria-pressed={hideTalkLines}
                   onClick={onToggleHideTalkLines}
                   className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                 >
                   {hideTalkLines ? (
-                    <Eye
+                    <Icon name="eye"
                       className="h-3.5 w-3.5 text-status-accent"
                       aria-hidden="true"
                     />
                   ) : (
-                    <EyeOff
+                    <Icon name="eye-off"
                       className="h-3.5 w-3.5 text-muted-foreground"
                       aria-hidden="true"
                     />
@@ -6873,11 +6728,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           {onChangeViewMode !== undefined ? (
             <div
               role="group"
+              {...part('toggle-group', { size: 'xs' })}
               aria-label={t('flowCanvas.viewMode')}
               className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
             >
               <button
                 type="button"
+                {...part('toggle-item', { size: 'xs', state: { pressed: viewMode === 'graph' } })}
                 data-testid="flow-view-mode-graph"
                 aria-pressed={viewMode === 'graph'}
                 onClick={(): void => {
@@ -6889,11 +6746,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     : HUD_SEGMENT_CLASS
                 }
               >
-                <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                <Icon name="layout-grid" className="h-3 w-3" aria-hidden="true" />
                 <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.graph')}</span>
               </button>
               <button
                 type="button"
+                {...part('toggle-item', { size: 'xs', state: { pressed: viewMode === 'list' } })}
                 data-testid="flow-view-mode-list"
                 aria-pressed={viewMode === 'list'}
                 onClick={(): void => {
@@ -6905,18 +6763,74 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     : HUD_SEGMENT_CLASS
                 }
               >
-                <List className="h-3 w-3" aria-hidden="true" />
+                <Icon name="list" className="h-3 w-3" aria-hidden="true" />
                 <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.list')}</span>
               </button>
             </div>
           ) : null}
         </div>
-      </div>
+  );
+
+  return (
+    <div
+      ref={canvasContainerRef}
+      {...part('graph-canvas')}
+      data-testid="flow-canvas"
+      data-canvas-mode={isLiveMode ? 'live' : 'edit'}
+      data-focused-turn-id={effectiveTurnFilter ?? ''}
+      data-edge-mode={edgeMode}
+      data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
+      data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
+      data-heat-mode={heatMode}
+      data-visual-end-edge-id={hasVisualEndEdge ? VISUAL_END_EDGE_ID : ''}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      onDoubleClick={handleCanvasDoubleClick}
+      className="@container/canvas relative h-full w-full bg-canvas text-canvas-foreground"
+    >
+      {useCustomHudLayout ? (
+        <>
+          {graphSkin.toolbar.position === 'top' && graphSkin.toolbar.align === 'start' ? (
+            <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-start gap-2">
+              {quickAddChrome}
+              {hudChrome}
+            </div>
+          ) : (
+            <>
+              <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-wrap items-start gap-2">
+                {quickAddChrome}
+              </div>
+              <div
+                className={cn(
+                  'pointer-events-none absolute inset-x-3 z-20 flex flex-wrap items-start gap-2',
+                  hudPositionClass,
+                  hudAlignClass,
+                  graphSkin.toolbar.position === 'bottom' && graphSkin.toolbar.align === 'start'
+                    ? 'pl-11'
+                    : null,
+                  graphSkin.toolbar.position === 'bottom' && graphSkin.toolbar.align === 'end'
+                    ? 'pr-56'
+                    : null,
+                )}
+              >
+                {hudChrome}
+              </div>
+            </>
+          )}
+        </>
+      ) : (
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
+          {quickAddChrome}
+          {hudChrome}
+        </div>
+      )}
 
       {/* Empty Graph Onboarding Prompt */}
       {!isLiveMode && !hasWorkingNodes ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
           <div
+            {...part('popover', { state: 'open' })}
             data-testid="flow-canvas-empty-onboarding"
             className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-popover/95 p-5 text-center text-popover-foreground shadow-pop backdrop-blur-md"
           >
@@ -6937,7 +6851,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   handleEmptyOnboardingAdd('agent');
                 }}
               >
-                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="bot" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('flowCanvas.addAgent')}</span>
               </Button>
               <Button
@@ -6948,7 +6862,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   handleEmptyOnboardingAdd('input');
                 }}
               >
-                <FileInput className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="file-input" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('flowCanvas.addInput')}</span>
               </Button>
             </div>
@@ -6959,6 +6873,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       {/* Double-Click / Quick-Add Floating Command Popover */}
       {quickAddState !== null ? (
         <div
+          {...part('command')}
           data-testid="flow-canvas-quick-add-popover"
           style={{
             left: `${String(quickAddState.left)}px`,
@@ -6967,12 +6882,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           className="absolute z-40 w-72 overflow-hidden rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <div className="flex items-center gap-2 border-b border-border px-2.5 py-2">
-            <Search
+            <Icon name="search"
               className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
             <input
               type="text"
+              {...part('command-input')}
               autoFocus
               aria-label={t('flowCanvas.quickAddSearch')}
               data-testid="flow-quick-add-search"
@@ -7014,14 +6930,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             />
             <button
               type="button"
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               aria-label={t('flowCanvas.quickAddClose')}
               data-testid="flow-quick-add-close"
               onClick={(): void => {
                 setQuickAddState(null);
               }}
-              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             >
-              <X className="h-3 w-3" aria-hidden="true" />
+              <Icon name="x" className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
           <div
@@ -7041,6 +6958,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     key={item.id}
                     type="button"
                     role="option"
+                    {...part('row', { state: { selected: isActive } })}
                     aria-selected={isActive}
                     data-testid={item.testId}
                     onMouseEnter={(): void => {
@@ -7058,22 +6976,22 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   >
                     {item.kind === 'node' ? (
                       item.nodeKind === 'Input' ? (
-                        <FileInput
+                        <Icon name="file-input"
                           className="h-3.5 w-3.5 shrink-0 text-status-running"
                           aria-hidden="true"
                         />
                       ) : item.nodeKind === 'Agent' ? (
-                        <Bot
+                        <Icon name="bot"
                           className="h-3.5 w-3.5 shrink-0 text-primary"
                           aria-hidden="true"
                         />
                       ) : item.nodeKind === 'LoopController' ? (
-                        <Repeat
+                        <Icon name="repeat"
                           className="h-3.5 w-3.5 shrink-0 text-status-warning"
                           aria-hidden="true"
                         />
                       ) : (
-                        <Diamond
+                        <Icon name="diamond"
                           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                           aria-hidden="true"
                         />
@@ -7088,7 +7006,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                       <div className="truncate text-xs font-medium text-popover-foreground">
                         {item.label}
                       </div>
-                      <div className="truncate text-[10px] text-muted-foreground">
+                      <div className="truncate text-3xs text-muted-foreground">
                         {item.subtitle}
                       </div>
                     </div>
@@ -7103,6 +7021,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       {/* Floating Edge Quick-Action Bar */}
       {!isLiveMode && selectedEdge !== null ? (
         <div
+          {...part('hud')}
           data-testid="flow-edge-quick-bar"
           className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 pl-3 text-popover-foreground shadow-pop backdrop-blur-md"
         >
@@ -7112,6 +7031,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
           <button
             type="button"
+            {...part('toggle-item', { size: 'xs', state: { pressed: selectedEdge.kind === 'Forward' && (selectedEdge.interaction === undefined || selectedEdge.interaction === null || selectedEdge.interaction === 'OutputHandoff') } })}
             data-testid="edge-quick-mode-handoff"
             onClick={(): void => {
               useFlowGraphStore
@@ -7127,16 +7047,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               (selectedEdge.interaction === undefined ||
                 selectedEdge.interaction === null ||
                 selectedEdge.interaction === 'OutputHandoff')
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-primary/15 px-2 text-[11px] font-semibold text-primary'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-primary/15 px-2 text-2xs font-semibold text-primary'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+            <Icon name="arrow-right" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.output')}</span>
           </button>
 
           <button
             type="button"
+            {...part('toggle-item', { size: 'xs', state: { pressed: selectedEdge.kind === 'Forward' && selectedEdge.interaction === 'Conversation' } })}
             data-testid="edge-quick-mode-talk"
             onClick={(): void => {
               useFlowGraphStore
@@ -7150,16 +7071,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={
               selectedEdge.kind === 'Forward' &&
               selectedEdge.interaction === 'Conversation'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-accent/15 px-2 text-[11px] font-semibold text-status-accent'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-accent/15 px-2 text-2xs font-semibold text-status-accent'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <MessageSquare className="h-3 w-3" aria-hidden="true" />
+            <Icon name="message-square" className="h-3 w-3" aria-hidden="true" />
             <span>{t('glossary.talk-line.label')}</span>
           </button>
 
           <button
             type="button"
+            {...part('toggle-item', { size: 'xs', state: { pressed: selectedEdge.kind === 'Forward' && selectedEdge.interaction === 'NextRound' } })}
             data-testid="edge-quick-mode-next-round"
             onClick={(): void => {
               useFlowGraphStore
@@ -7173,16 +7095,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={
               selectedEdge.kind === 'Forward' &&
               selectedEdge.interaction === 'NextRound'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 text-[11px] font-semibold text-secondary-foreground'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 text-2xs font-semibold text-secondary-foreground'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <CornerDownRight className="h-3 w-3" aria-hidden="true" />
+            <Icon name="corner-down-right" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.nextRound')}</span>
           </button>
 
           <button
             type="button"
+            {...part('toggle-item', { size: 'xs', state: { pressed: selectedEdge.kind === 'LoopBack' } })}
             data-testid="edge-quick-mode-loopback"
             onClick={(): void => {
               useFlowGraphStore
@@ -7191,24 +7114,25 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }}
             className={
               selectedEdge.kind === 'LoopBack'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/15 px-2 text-[11px] font-semibold text-status-warning'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/15 px-2 text-2xs font-semibold text-status-warning'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
-            <Repeat className="h-3 w-3" aria-hidden="true" />
+            <Icon name="repeat" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.loopBack')}</span>
           </button>
 
           <button
             type="button"
+            {...part('button', { variant: 'ghost', size: 'xs' })}
             data-testid="edge-quick-delete"
             onClick={(): void => {
               removeEdge(selectedEdge.id);
               setSelectedEdgeId(null);
             }}
-            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
+            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
           >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
+            <Icon name="trash-2" className="h-3 w-3" aria-hidden="true" />
             <span>{t('flowCanvas.deleteEdge')}</span>
           </button>
         </div>
@@ -7284,23 +7208,24 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         snapGrid={SNAP_GRID}
         colorMode={resolvedTheme}
         fitView
+        {...(fitViewPadding !== undefined ? { fitViewOptions: { padding: fitViewPadding } } : {})}
         multiSelectionKeyCode={MULTI_SELECTION_KEYS}
         deleteKeyCode={null}
         proOptions={PRO_OPTIONS}
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={20}
-          size={1.2}
-          color="var(--canvas-dots)"
+        <Background {...graphSkin.background} />
+        <Controls
+          position={toolbarPanelPosition(BASE_GRAPH_SKIN.toolbar)}
+          orientation="vertical"
+          showInteractive={false}
+          showFitView={false}
         />
-        <Controls showInteractive={false} showFitView={false} />
         <MiniMap
           pannable
           zoomable
-          nodeStrokeWidth={2}
+          nodeStrokeWidth={graphSkin.minimap.nodeStrokeWidth}
           nodeColor={getMiniMapNodeColor}
-          maskColor="var(--xy-minimap-mask-background-color)"
+          maskColor={graphSkin.minimap.maskColor}
         />
       </ReactFlow>
     </div>
@@ -7329,6 +7254,7 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         onChangeEdgeInteraction={props.onChangeEdgeInteraction}
         onToggleHideTalkLines={props.onToggleHideTalkLines}
         fitViewSignal={props.fitViewSignal}
+        fitViewPadding={props.fitViewPadding}
         onSelectedNodeIdsChange={props.onSelectedNodeIdsChange}
         expandedPipeline={props.expandedPipeline}
         onOpenSubflow={props.onOpenSubflow}

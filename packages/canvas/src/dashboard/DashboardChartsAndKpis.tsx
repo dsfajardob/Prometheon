@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   BigNumberDelta, DashboardChartMetric, DashboardKpi, DashboardResponse, OmittedRunSummary,
 } from '@prometheon/contracts';
-import { Button, ToggleGroup, ToggleGroupItem, formatNumber, translate, useI18n } from '@prometheon/ui';
+import { Button, ToggleGroup, ToggleGroupItem, formatNumber, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
 import { dollarsIn, moneyFiguresIn, tokensShownIn } from './consumptionWords';
 
@@ -50,7 +50,7 @@ export function BigNumbers(props: { readonly response: DashboardResponse; readon
   return (
     <dl className="grid grid-cols-4 gap-3">
       {tiles.map(([metric, delta]) => (
-        <div key={metric} className="rounded-lg border border-border bg-card p-4" data-testid={`big-${metric}`}>
+        <div key={metric} {...part('stat')} className="rounded-lg border border-border bg-card p-4" data-testid={`big-${metric}`}>
           <dt className="text-xs text-muted-foreground">{t(METRIC_LABEL[metric])}</dt>
           <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{tileValue(r, metric, delta.current, locale)}</dd>
           {props.allTime === true ? null : <dd className="mt-1 text-xs tabular-nums text-muted-foreground">{change(delta, locale)}</dd>}
@@ -89,7 +89,7 @@ export function Disclosures(props: {
         return (
           <li key={o.reason}>
             {ids.length === 0 ? <span className="tabular-nums">{omittedSentence(o, locale)}</span> : (
-              <button type="button" className="tabular-nums underline-offset-2 hover:underline" aria-expanded={open === o.reason}
+              <button {...part('link')} type="button" className="tabular-nums underline-offset-2 hover:underline" aria-expanded={open === o.reason}
                 onClick={() => { setOpen(open === o.reason ? null : o.reason); }}>
                 {omittedSentence(o, locale)}
               </button>
@@ -157,13 +157,13 @@ export function ConsumptionChart(props: {
   const uid = useId().replace(/:/g, '');
   const { locale, t } = useI18n();
   const totals = new Map<string, { label: string; sum: number }>();
-  for (const part of r.chart.flatMap((p) => p.parts)) totals.set(part.key, { label: part.label, sum: (totals.get(part.key)?.sum ?? 0) + part.value });
+  for (const item of r.chart.flatMap((p) => p.parts)) totals.set(item.key, { label: item.label, sum: (totals.get(item.key)?.sum ?? 0) + item.value });
   const series = [...totals.entries()].sort((a, b) => b[1].sum - a[1].sum);
-  const max = Math.max(1, ...r.chart.map((p) => p.parts.reduce((s, part) => s + part.value, 0)));
+  const max = Math.max(1, ...r.chart.map((p) => p.parts.reduce((s, item) => s + item.value, 0)));
   const slot = 300 / Math.max(1, r.chart.length);
   const fillOf = (key: string): string => `url(#${uid}-${String(series.findIndex(([k]) => k === key))})`;
   return (
-    <section className="space-y-3 rounded-lg border border-border bg-card p-4" aria-label={t('dashboard.chart')}>
+    <section {...part('card')} className="space-y-3 rounded-lg border border-border bg-card p-4" aria-label={t('dashboard.chart')}>
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium text-foreground">{t(r.bucket === 'day' ? 'dashboard.byDay' : 'dashboard.byWeek')}</h3>
         <ToggleGroup value={metric} onValueChange={(v) => { const m = METRICS.find((k) => k === v); if (m) props.onMetric(m); }} ariaLabel={t('dashboard.plot')}>
@@ -176,32 +176,32 @@ export function ConsumptionChart(props: {
           let y = 98;
           return (
             <g key={p.start_day}>
-              {p.parts.map((part) => {
-                const h = (part.value / max) * 94;
+              {p.parts.map((item) => {
+                const h = (item.value / max) * 94;
                 y -= h;
-                return <rect key={part.key} x={i * slot + slot * 0.15} y={y} width={Math.max(0.5, slot * 0.7)} height={h} fill={fillOf(part.key)} stroke="currentColor" strokeWidth="0.5" vectorEffect="non-scaling-stroke" />;
+                return <rect key={item.key} x={i * slot + slot * 0.15} y={y} width={Math.max(0.5, slot * 0.7)} height={h} fill={fillOf(item.key)} stroke="currentColor" strokeWidth="0.5" vectorEffect="non-scaling-stroke" />;
               })}
             </g>
           );
         })}
       </svg>
       <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label={t('dashboard.legend')}>
-        {series.map(([key, part], i) => (
+        {series.map(([key, item], i) => (
           <li key={key} className="flex items-center gap-1.5">
             <svg aria-hidden="true" width="12" height="12" className="text-primary"><rect width="12" height="12" fill={`url(#${uid}-${String(i)})`} stroke="currentColor" strokeWidth="1" /></svg>
-            {part.label}
+            {item.label}
           </li>
         ))}
       </ul>
       <details className="text-xs">
-        <summary className="cursor-pointer text-muted-foreground">{t('dashboard.showTable')}</summary>
+        <summary {...part('button', { variant: 'ghost' })} className="cursor-pointer text-muted-foreground">{t('dashboard.showTable')}</summary>
         <table className="mt-2 w-full tabular-nums">
-          <thead><tr><th className="text-left font-medium">{t(r.bucket === 'day' ? 'dashboard.day' : 'dashboard.weekOf')}</th>{series.map(([key, part]) => <th key={key} className="text-right font-medium">{part.label}</th>)}</tr></thead>
+          <thead><tr><th className="text-left font-medium">{t(r.bucket === 'day' ? 'dashboard.day' : 'dashboard.weekOf')}</th>{series.map(([key, item]) => <th key={key} className="text-right font-medium">{item.label}</th>)}</tr></thead>
           <tbody>
             {r.chart.map((p) => (
               <tr key={p.start_day}>
                 <td>{p.start_day}</td>
-                {series.map(([key]) => <td key={key} className="text-right">{formatMetric(metric, p.parts.find((part) => part.key === key)?.value ?? 0, locale)}</td>)}
+                {series.map(([key]) => <td key={key} className="text-right">{formatMetric(metric, p.parts.find((item) => item.key === key)?.value ?? 0, locale)}</td>)}
               </tr>
             ))}
           </tbody>

@@ -5,6 +5,7 @@ import { Button } from './Button';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
 import type { Locale } from './i18n';
+import { part } from './theming/part';
 
 /** The months of a list that is newest first, from each row's time: runs of one month in order. */
 export function groupByMonth(timesUtcMs: readonly number[]): PageMonth[] {
@@ -81,6 +82,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): ReactElement {
   return (
     <div data-testid={props.testId} className={cn('flex min-h-0 flex-col gap-2', props.className)}>
       <div
+        {...part('panel')}
         ref={box}
         role="list"
         aria-label={props.ariaLabel}
@@ -93,7 +95,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): ReactElement {
             const top = (first + i) * rowHeight;
             if (slot.kind === 'month') {
               return (
-                <div key={`m-${slot.month}`} role="presentation" style={{ top, height: rowHeight }} className="absolute inset-x-0 flex items-end border-b border-border bg-muted/40 px-4 pb-1 text-[11px] font-semibold text-muted-foreground">
+                <div {...part('section-heading')} key={`m-${slot.month}`} role="presentation" style={{ top, height: rowHeight }} className="absolute inset-x-0 flex items-end border-b border-border bg-muted/40 px-4 pb-1 text-2xs font-semibold text-muted-foreground">
                   {monthLabel(slot.month, locale)}
                 </div>
               );

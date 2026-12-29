@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DiffFileStatus, ProjectSpecVersion, SpecDiffLineKind, SpecId, SpecVersionDiff } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, NativeSelect, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Icon, NativeSelect, part, useI18n } from '@prometheon/ui';
 import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
-import { GitCompare } from 'lucide-react';
 
 export interface SpecDiffPanelProps {
   readonly specId: SpecId;
@@ -37,11 +36,11 @@ export function SpecDiffPanel(props: SpecDiffPanelProps): ReactElement {
 
   return (
     <div data-testid="spec-diff-panel" className="space-y-3">
-      <div className="flex flex-wrap items-end gap-3 rounded-md border border-border bg-muted/40 p-3">
+      <div {...part('well')} className="flex flex-wrap items-end gap-3 rounded-md border border-border bg-muted/40 p-3">
         <div className="min-w-36 flex-1"><NativeSelect id="spec-diff-from" label={t('specDiff.from')} value={String(fromVersion)} options={opts} disabled={loading || opts.length === 0} testId="spec-diff-from-select" onChange={(v): void => { const n = Number.parseInt(v, 10); if (Number.isInteger(n)) setSel({ key: scopeKey, from: n, to: toVersion }); }} /></div>
         <div className="min-w-36 flex-1"><NativeSelect id="spec-diff-to" label={t('specDiff.to')} value={String(toVersion)} options={opts} disabled={loading || opts.length === 0} testId="spec-diff-to-select" onChange={(v): void => { const n = Number.parseInt(v, 10); if (Number.isInteger(n)) setSel({ key: scopeKey, from: fromVersion, to: n }); }} /></div>
         <Button type="button" variant="secondary" size="sm" disabled={loading || sorted.length === 0} testId="spec-diff-compare-button" onClick={(): void => { lastLoadedRef.current = `${specId}:${String(fromVersion)}:${String(toVersion)}`; void onLoadDiff(specId, fromVersion, toVersion); }}>
-          <GitCompare className="h-3.5 w-3.5" aria-hidden="true" /><span>{loading ? t('specDiff.comparing') : t('assetDetail.compare')}</span>
+          <Icon name="git-compare" className="h-3.5 w-3.5" aria-hidden="true" /><span>{loading ? t('specDiff.comparing') : t('assetDetail.compare')}</span>
         </Button>
       </div>
       {errorMessage != null && errorMessage.trim().length > 0 ? <ErrorBanner title={t('specDiff.error')} messages={[errorMessage]} testId="spec-diff-error" /> : null}
@@ -54,12 +53,12 @@ export function SpecDiffPanel(props: SpecDiffPanelProps): ReactElement {
               <div className="flex items-center gap-2"><span className="text-status-success">{`+${String(diff.total_added_lines)}`}</span><span className="text-status-error">{`-${String(diff.total_removed_lines)}`}</span></div>
             </div>
             {diff.documents.length === 0 ? <p className="py-2 text-xs text-muted-foreground">{t('specDiff.none')}</p> : diff.documents.map((doc) => (
-              <div key={doc.path} data-testid={`spec-diff-doc-${doc.path}`} className="overflow-hidden rounded-md border border-border bg-card">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs">
+              <div key={doc.path} {...part('card')} data-testid={`spec-diff-doc-${doc.path}`} className="overflow-hidden rounded-md border border-border bg-card">
+                <div {...part('card-header')} className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2 text-xs">
                   <div className="flex items-center gap-2"><span className="font-mono font-medium text-foreground">{doc.path}</span><Badge tone={FILE_TONE[doc.status]}>{doc.status}</Badge></div>
-                  <span className="tabular-nums text-[11px]"><span className="text-status-success">{`+${String(doc.added_lines)}`}</span>{' '}<span className="text-status-error">{`-${String(doc.removed_lines)}`}</span></span>
+                  <span className="tabular-nums text-2xs"><span className="text-status-success">{`+${String(doc.added_lines)}`}</span>{' '}<span className="text-status-error">{`-${String(doc.removed_lines)}`}</span></span>
                 </div>
-                <div className="max-h-72 overflow-auto font-mono text-[11px] leading-5">
+                <div className="max-h-72 overflow-auto font-mono text-2xs leading-5">
                   {doc.lines.map((l, idx) => (
                     <div key={`${doc.path}-${String(idx)}`} className={`flex gap-2 px-3 py-0.5 ${LINE_CLASS[l.kind]}`}>
                       <span className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground">{l.old_line != null ? String(l.old_line) : ''}</span>

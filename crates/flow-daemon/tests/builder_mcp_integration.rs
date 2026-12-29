@@ -126,7 +126,6 @@ async fn mcp_tool_call(
 
 fn sample_draft_agent(id: &str, name: &str) -> AgentConfigFile {
     AgentConfigFile {
-        knowledge_enabled: None,
         definition_version: None,
         extra: Default::default(),
         plugins: None,
@@ -165,7 +164,6 @@ fn sample_draft_agent(id: &str, name: &str) -> AgentConfigFile {
         context_mode: None,
         env_names: Some(vec!["SAFE_ENV_NAME".to_owned()]),
         sort_index: None,
-        brain_write: None,
         runtime_kind: None,
         source_path: None,
         approved_hash: None,

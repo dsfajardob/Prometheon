@@ -21,7 +21,7 @@ use crate::{
     flow_context::{ContextRefCheck, check_context_ref, parse_context_ref, resolve_context_ref},
     output_checks::output_check_for,
     prompt_composer::node_output_contract,
-    prompt_lab::backtick_fence,
+    prompt_history::backtick_fence,
     secret_mask::mask_secrets,
     subflow_validation::return_kind_ok,
 };

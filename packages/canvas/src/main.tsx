@@ -5,28 +5,45 @@ import {
   createCatalogApiClient,
   createConversationsApiClient,
   createInvocationsApiClient,
+  createLanguagesApiClient,
   createLimitsApiClient,
   createPluginsApiClient,
   createStorageApiClient,
+  createThemesApiClient,
   createWorkerApiClient,
+  setNotificationSoundUrl,
   startDesktopNotifications,
   useAppSettingsStore,
 } from '@prometheon/domain';
+import { getThemeRuntime, subscribeThemeRuntime } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
 import { NotificationPrompt } from './NotificationPrompt';
 import { resolveApiBaseUrl } from './origin';
 import { ConversationsClientContext } from './session/ConversationThreadsPanel';
 import { startApplyingSettings } from './settings/applySettings';
 import { startPluginsSearch } from './settings/builtinSections';
+import { ThemePackProvider } from './settings/ThemePackProvider';
 import './styles.css';
 
-// One worker client for the app; the preferences load before the first render so every screen
-// can read them without opening Settings. A failed read leaves the app defaults in place.
-const workerClient = createWorkerApiClient(resolveApiBaseUrl());
-startApplyingSettings(workerClient);
+// One worker client, one themes client, and one languages client for the app; preferences, the
+// saved theme copy, and installed language packs apply before the first render so every screen
+// reads them without flashing. A failed read leaves defaults in place.
+const apiBaseUrl = resolveApiBaseUrl();
+const workerClient = createWorkerApiClient(apiBaseUrl);
+const themesClient = createThemesApiClient(apiBaseUrl);
+const languagesClient = createLanguagesApiClient(apiBaseUrl);
+startApplyingSettings(workerClient, { themes: themesClient, languages: languagesClient });
 void useAppSettingsStore.getState().load(workerClient).catch(() => undefined);
 // The plugin list, so the Settings search finds plugins by name from the start.
-startPluginsSearch(createPluginsApiClient(resolveApiBaseUrl()));
+startPluginsSearch(createPluginsApiClient(apiBaseUrl));
+// Hand the active theme's notification sound URL to `@prometheon/domain` so domain stays theme-free.
+const syncThemeNotificationSound = (): void => {
+  const runtime = getThemeRuntime();
+  const soundId = runtime.sounds['notify'];
+  setNotificationSoundUrl(typeof soundId === 'string' && soundId.length > 0 ? runtime.assetUrl(soundId) : null);
+};
+syncThemeNotificationSound();
+subscribeThemeRuntime(syncThemeNotificationSound);
 // Desktop notifications stay silent until the user turns them on (in Settings or the one question).
 startDesktopNotifications();
 
@@ -37,16 +54,19 @@ if (rootElement === null) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <ConversationsClientContext value={createConversationsApiClient(resolveApiBaseUrl())}>
-      <FlowWorkbench
-        artifactsClient={createArtifactsApiClient(resolveApiBaseUrl())}
-        catalogClient={createCatalogApiClient(resolveApiBaseUrl())}
-        invocationsClient={createInvocationsApiClient(resolveApiBaseUrl())}
-        limitsClient={createLimitsApiClient(resolveApiBaseUrl())}
-        storageClient={createStorageApiClient(resolveApiBaseUrl())}
-        workerClient={workerClient}
-      />
-    </ConversationsClientContext>
-    <NotificationPrompt settingsClient={workerClient} />
+    <ThemePackProvider themesClient={themesClient}>
+      <ConversationsClientContext value={createConversationsApiClient(apiBaseUrl)}>
+        <FlowWorkbench
+          artifactsClient={createArtifactsApiClient(apiBaseUrl)}
+          catalogClient={createCatalogApiClient(apiBaseUrl)}
+          invocationsClient={createInvocationsApiClient(apiBaseUrl)}
+          limitsClient={createLimitsApiClient(apiBaseUrl)}
+          storageClient={createStorageApiClient(apiBaseUrl)}
+          themesClient={themesClient}
+          workerClient={workerClient}
+        />
+      </ConversationsClientContext>
+      <NotificationPrompt settingsClient={workerClient} />
+    </ThemePackProvider>
   </StrictMode>,
 );

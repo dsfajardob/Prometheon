@@ -88,7 +88,7 @@ Compile-time `pnpm` workspace micro-modules wired via TypeScript 7 project refer
 | Path | Responsibility |
 | --- | --- |
 | [`tests/fixtures/`](tests/fixtures) | Cross-platform deterministic fake CLI fixtures: `fake-harness` (`fake-harness.cmd`, `fake-harness.mjs`) for SPEC-001 execution/quota/cancellation tests and `fake-cli-provider.mjs` for SPEC-002 6-provider `PATH` detection (`--version`, hangs/timeouts, non-zero exits) and `Single Agent Flow` deliverable execution. Automated tests never invoke paid CLIs. |
-| [`scripts/`](scripts) | `verify-types.mjs` (runs `export-types --check` for CI/local drift verification) and `vitest.setup.ts` (`1440x900` desktop viewport baseline for frontend tests). |
+| [`scripts/`](scripts) | `verify-types.mjs` (runs `export-types --check` for CI/local drift verification), `vitest.setup.ts` (`1440x900` desktop viewport baseline for frontend tests), and `dev/sync-extensions.mjs` (dev-only script that installs sibling `../plugins/*` and `../languages/*` through the public API when `make dev` runs). |
 | [`Makefile`](Makefile) | One-command shortcuts for running dev (`make dev`), production (`make prod`), desktop (`make dev-desktop` / `make prod-desktop`), builds (`make build`), and full checks (`make check`). |
 
 ---
@@ -110,7 +110,7 @@ Compile-time `pnpm` workspace micro-modules wired via TypeScript 7 project refer
 After running `pnpm install`, use the root [`Makefile`](Makefile) for day-to-day dev and prod runs:
 
 ```bash
-make dev           # Build & run flow-daemon (127.0.0.1:8421) + Vite dev server (http://127.0.0.1:5421)
+make dev           # Build & run flow-daemon (127.0.0.1:8421), sync sibling extensions, and start Vite dev server (http://127.0.0.1:5421)
 make prod          # Build frontend + release flow-daemon serving SPA & API at http://127.0.0.1:8421
 make dev-desktop   # Run Vite dev server + Tauri v2 desktop window
 make prod-desktop  # Build frontend + release Tauri v2 desktop window

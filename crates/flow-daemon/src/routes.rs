@@ -71,6 +71,18 @@ use crate::{
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 const SEC_FETCH_SITE: header::HeaderName = header::HeaderName::from_static("sec-fetch-site");
 
+/// Content-Security-Policy sent with the daemon-served app page so neither a theme nor raw CSS
+/// can fetch pictures, fonts, media, stylesheets, scripts, or frames from outside this origin.
+pub const APP_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'; frame-ancestors 'none'";
+
+async fn set_app_csp_header(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| HeaderValue::from_static(APP_CONTENT_SECURITY_POLICY));
+    response
+}
+
 /// Built-in Tauri v2 desktop WebView origins for the current platform:
 /// `http(s)://tauri.localhost` on Windows WebView2 and `tauri://localhost` elsewhere.
 #[cfg(windows)]
@@ -334,8 +346,22 @@ fn single_header<'a>(
 }
 
 fn is_immutable_asset_path(path: &str) -> bool {
-    path.strip_prefix("/api/assets/")
-        .is_some_and(|hash| validate_blake3_hash(&Blake3Hash::new(hash)).is_ok())
+    if let Some(hash) = path.strip_prefix("/api/assets/") {
+        return validate_blake3_hash(&Blake3Hash::new(hash)).is_ok();
+    }
+    let Some(rest) = path.strip_prefix("/api/themes/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(id), Some("assets"), Some(file), None) => {
+            crate::themes_routes::is_theme_asset_file(id, file)
+        }
+        (Some(id), Some("raw"), Some(file), None) => {
+            crate::themes_routes::is_theme_raw_css_file(id, file)
+        }
+        _ => false,
+    }
 }
 
 /// `/api/sessions/<id>/assets/<asset id>/scene/<file>`: a file of a kept scene. Its own page is
@@ -384,7 +410,8 @@ pub fn evaluate_origin_request(
             && !(*method == Method::POST
                 && (path == "/api/builder/mcp"
                     || path == crate::mcp_routes::MCP_PATH
-                    || path == crate::coordinator_tools::COORDINATOR_MCP_PATH))
+                    || path == crate::coordinator_tools::COORDINATOR_MCP_PATH
+                    || path == crate::plugin_host_api::PLUGIN_HOST_PATH))
         {
             return OriginDecision::Reject(
                 "State-changing requests require an allowed Origin header",
@@ -543,7 +570,8 @@ impl HarnessDetectionCache {
 async fn reject_builder_tokens_outside_mcp(req: Request<Body>, next: Next) -> Response {
     let path = req.uri().path();
     let run_ticket_allowed = (path == crate::mcp_routes::MCP_PATH
-        || path == crate::coordinator_tools::COORDINATOR_MCP_PATH)
+        || path == crate::coordinator_tools::COORDINATOR_MCP_PATH
+        || path == crate::plugin_host_api::PLUGIN_HOST_PATH)
         && !req.headers().contains_key("x-builder-token");
     if path != "/api/builder/mcp"
         && !run_ticket_allowed
@@ -609,6 +637,8 @@ pub struct AppState {
     pub chat_dispatch: Arc<std::sync::RwLock<Option<ChatDispatchMaker>>>,
     /// The Git version read at start and the launcher's stop request (`diagnostics`).
     pub install: Arc<crate::diagnostics::InstallState>,
+    /// The plugin host API's memory: live tickets and open run batches (D-093).
+    pub plugin_host: Arc<crate::plugin_host_api::PluginHost>,
 }
 
 /// Builds the chat responder from the state it works on, at each use.
@@ -727,8 +757,10 @@ pub fn build_router(
         .merge(crate::overrides_routes::overrides_router())
         .merge(crate::library_routes::library_router())
         .merge(crate::plugins_routes::plugins_router())
+        .merge(crate::themes_routes::themes_router())
+        .merge(crate::languages_routes::languages_router())
         .merge(crate::plugin_host_routes::plugin_host_router())
-        .merge(crate::plugin_modules::modules_router(&state))
+        .merge(crate::plugin_host_api::plugin_host_api_router())
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
@@ -774,7 +806,10 @@ pub fn build_router(
     {
         let index_html = dir.join("index.html");
         let spa_service = ServeDir::new(dir).fallback(ServeFile::new(index_html));
-        router = router.fallback_service(spa_service);
+        let spa_router = Router::new()
+            .fallback_service(spa_service)
+            .layer(middleware::map_response(set_app_csp_header));
+        router = router.fallback_service(spa_router);
     }
 
     // CORS answers only an Origin the boundary itself allows (never `*`, never mirrored), and
@@ -1597,6 +1632,56 @@ mod tests {
                 Some("same-site"),
                 false,
                 true,
+            ),
+            (
+                "same-site GET theme asset link without Origin",
+                Method::GET,
+                "/api/themes/kiln/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                true,
+            ),
+            (
+                "same-site GET theme compiled without Origin is blocked",
+                Method::GET,
+                "/api/themes/kiln/compiled",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                false,
+            ),
+            (
+                "same-site GET theme asset with bad extension without Origin is blocked",
+                Method::GET,
+                "/api/themes/kiln/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.html",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                false,
+            ),
+            (
+                "same-site GET theme raw CSS without Origin",
+                Method::GET,
+                "/api/themes/kiln/raw/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.css",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                true,
+            ),
+            (
+                "same-site GET theme raw CSS with bad extension without Origin is blocked",
+                Method::GET,
+                "/api/themes/kiln/raw/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.html",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                false,
             ),
             (
                 "DNS rebinding Host on GET asset link",

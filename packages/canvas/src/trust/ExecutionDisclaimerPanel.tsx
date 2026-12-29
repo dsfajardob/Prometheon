@@ -3,8 +3,7 @@ import type { ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentProfile, LinkedFolder } from '@prometheon/contracts';
 import { canAgentRunShell, useDisclaimerStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, useI18n } from '@prometheon/ui';
-import { Terminal } from 'lucide-react';
+import { Button, Dialog, DialogContent, Icon, Protected, part, useArmedConfirm, useI18n } from '@prometheon/ui';
 
 export interface ExecutionDisclaimerPanelProps {
   /** The dialog variant: the confirm button is the one filled action and the box takes focus. */
@@ -17,7 +16,8 @@ export interface ExecutionDisclaimerPanelProps {
 
 /**
  * The local execution disclaimer on one screen: its text, an "I understand" box and the confirm
- * button. Renders nothing until the text is read or once the current version is accepted.
+ * button. Renders nothing until the text is read or once the current version is accepted. Locked
+ * (D-099): it wears the built-in look under every theme.
  */
 export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): ReactElement | null {
   const { primary = false, className = '', onAccepted, showAccepted = false } = props;
@@ -27,6 +27,8 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
   const { t } = useI18n();
+  const confirmSubject = view !== null && view.status.status !== 'accepted' ? view.disclaimer.text_version : null;
+  const { guard } = useArmedConfirm(confirmSubject);
   if (view === null || (view.status.status === 'accepted' && !showAccepted)) return null;
   const accepted = view.status.status === 'accepted';
   const { disclaimer } = view;
@@ -44,6 +46,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
     });
   };
   return (
+    <Protected level="locked">
     <section data-testid="execution-disclaimer-panel" aria-labelledby={titleId} className={`flex flex-col gap-3 text-xs ${className}`}>
       <div className="flex flex-col gap-1">
         <h3 id={titleId} className="text-sm font-semibold tracking-tight text-foreground">{disclaimer.title}</h3>
@@ -64,6 +67,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
       <div className="flex items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-foreground">
           <input
+            {...part('checkbox', { state: { checked: understood } })}
             type="checkbox"
             data-testid="execution-disclaimer-understood"
             className="accent-primary"
@@ -80,7 +84,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
           size="sm"
           testId="execution-disclaimer-confirm"
           disabled={!understood || busy}
-          onClick={confirm}
+          onClick={(event): void => { guard((_e: unknown): void => { confirm(); })(event); }}
         >
           {disclaimer.accept_label}
         </Button>
@@ -88,13 +92,15 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
       )}
       {error !== null ? <p role="alert" className="text-status-error">{error}</p> : null}
     </section>
+    </Protected>
   );
 }
 
 /**
  * The disclaimer in a small dialog, opened only when a launch the person made was refused for it.
  * After accepting, they repeat the action themselves. It sits above other dialogs (a trial form
- * may still be open) and gives focus back to where it was when it closes.
+ * may still be open) and gives focus back to where it was when it closes. Locked as a whole, so its
+ * frame and its reading and error lines wear the built-in look too.
  */
 export function ExecutionDisclaimerDialog(): ReactElement | null {
   const open = useDisclaimerStore((s) => s.promptOpen);
@@ -113,6 +119,7 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
   };
   if (!open) return null;
   return createPortal(
+    <Protected level="locked">
     <div className="relative z-[60]">
     <Dialog open={open} onOpenChange={(next): void => { if (!next) close(); }}>
       <DialogContent testId="execution-disclaimer-dialog" ariaLabel={t('disclaimer.aria')} className="max-w-2xl">
@@ -136,7 +143,8 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
         </div>
       </DialogContent>
     </Dialog>
-    </div>,
+    </div>
+    </Protected>,
     document.body,
   );
 }
@@ -163,7 +171,7 @@ export function ShellFolderWarning(props: ShellFolderWarningProps): ReactElement
   const names = shell.slice(0, NAMED_AGENTS).map((a) => a.name).join(', ');
   return (
     <p role="note" data-testid={testId} className="flex items-start gap-2 rounded-lg bg-status-warning/14 px-3.5 py-2.5 text-xs text-foreground">
-      <Terminal className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+      <Icon name="terminal" className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
       <span>
         {more > 0 ? t('shellWarning.more', { names, n: more }) : t('shellWarning.names', { names })}
       </span>

@@ -3,6 +3,7 @@ import type { ChangeEvent, MouseEvent, ReactElement } from 'react';
 import { cn } from './classNames';
 import { FieldErrorText } from './FieldErrorText';
 import { formatNumber, useI18n } from './i18n';
+import { part } from './theming/part';
 
 export interface PromptTextareaProps {
   readonly id: string;
@@ -198,6 +199,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
     >
       <div className="flex items-center justify-between gap-2">
         <label
+          {...part('field-label', { state: { disabled, invalid: hasError } })}
           htmlFor={id}
           className="flex items-center gap-1 text-xs font-medium text-foreground"
         >
@@ -212,7 +214,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
         {showMetrics ? (
           <span
             data-testid={`${id}-metrics`}
-            className="font-mono text-[11px] leading-4 tabular-nums text-muted-foreground"
+            className="font-mono text-2xs leading-4 tabular-nums text-muted-foreground"
           >
             {t('agentDialogs.prompts.metrics', { chars: charCount, tokens: estimatedTokens })}
           </span>
@@ -220,6 +222,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       </div>
 
       <textarea
+        {...part('field')}
         ref={textareaRef}
         id={id}
         value={value}
@@ -244,19 +247,20 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
 
       {keyedVariables.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-2xs text-muted-foreground">
             {t('agentDialogs.prompts.insert')}
           </span>
           {keyedVariables.map((entry) => (
             <button
               key={entry.key}
+              {...part('chip', { tone: 'neutral' })}
               type="button"
               disabled={disabled}
               onMouseDown={handleChipMouseDown}
               onClick={(): void => {
                 handleInsertVariable(entry.token);
               }}
-              className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-2xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {entry.token}
             </button>
@@ -265,13 +269,14 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       ) : null}
 
       {hasHint ? (
-        <p id={hintId} className="text-[11px] leading-4 text-muted-foreground">
+        <p id={hintId} className="text-2xs leading-4 text-muted-foreground">
           {trimmedHint}
         </p>
       ) : null}
 
       {showWarning ? (
         <div
+          {...part('alert', { tone: 'warning' })}
           id={warningId}
           role="status"
           className="mt-1 flex items-start gap-2 rounded-md border border-status-warning/40 bg-status-warning/12 px-2.5 py-2 text-xs leading-relaxed text-status-warning"

@@ -113,8 +113,8 @@ export function ScopedPluginSlot(props: {
     () => pluginRows(installed, entries).map(({ entry, scope: s }) => ({ entry, effective: s.effective })), [installed, entries],
   );
   const createHost = useCallback(
-    (entry: PluginListEntry): PluginHostApi => createPluginHostApi(resolveApiBaseUrl(), entry.manifest.plugin_id, projectId, () => undefined, refreshTick),
-    [projectId, refreshTick],
+    (entry: PluginListEntry): PluginHostApi => createPluginHostApi(resolveApiBaseUrl(), entry.manifest.plugin_id, projectId, () => undefined, refreshTick, scope),
+    [projectId, refreshTick, scope],
   );
   if (selectPluginSurfaces(sources, slot, scope).length === 0) return null;
   return <div className={className}><PluginSlotHost slot={slot} scope={scope} plugins={sources} createHost={createHost} /></div>;
@@ -172,7 +172,7 @@ export function PluginScopeRow(props: PluginScopeRowProps): ReactElement {
       {fields.map((f) => (
         <div key={f.key} className="space-y-1">
           <PluginSettingsForm schema={[f]} values={{ ...scope.effective.settings, ...draft }} onChange={(k, v): void => { setDraft((d) => ({ ...d, [k]: v })); }} />
-          <p className="text-[11px] text-muted-foreground" data-testid={`${testId}-from-${f.key}`}>
+          <p className="text-2xs text-muted-foreground" data-testid={`${testId}-from-${f.key}`}>
             {draft[f.key] !== undefined ? t('pluginScope.notSaved') : t('pluginScope.from', { layer: settingLayerWord(scope, f.key) })}
           </p>
         </div>

@@ -51,7 +51,6 @@ import {
   selectAttentionCount,
   turnRoundFlowEngine,
   useAgentRosterStore,
-  useAppSettingsStore,
   useAttentionStore,
   useCatalogStore,
   useConnectionStore,
@@ -76,6 +75,7 @@ import type {
   Spec002ApiClient,
   Spec003ApiClient,
   StorageApiClient,
+  ThemesApiClient,
   VersionsApiClient,
   WebSocketConnectionState,
   WorkerApiClient,
@@ -83,17 +83,22 @@ import type {
 import { LimitHoldsProvider } from '@prometheon/nodes';
 import {
   AgentAvatarUrlsContext, ErrorBoundary, GlossaryNavigationProvider, I18nProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
-  TooltipProvider, glossaryTerms, setLocale, translate, useAnnounceTransition, useI18n,
+  TooltipProvider, glossaryTerms, translate, useAnnounceTransition, useI18n,
 } from '@prometheon/ui';
-import type { GlossaryTermId, Locale } from '@prometheon/ui';
+import type { GlossaryTermId } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { connectionErrorText } from './connectionErrorText';
 import { validationErrorText } from './flows/validationWords';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
+import { SafeThemeBanner } from './settings/SafeThemeBanner';
+import { ThemeKeepBar } from './settings/ThemeKeepBar';
+import { useThemesClient } from './settings/ThemePackProvider';
+import { enterSafeTheme } from './settings/themeRuntimeHost';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
-import { AppSidebar, toggleSidebarFromKeyboard } from './AppSidebar';
+import { triggerNavFromKeyboard, useAppNavRegions } from './shell/nav/AppNav';
+import { ShellLayout } from './shell/ShellLayout';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
@@ -128,6 +133,8 @@ export interface FlowWorkbenchProps {
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
   /** Held CLIs (`/api/limits`), injected by `main.tsx`. Without one no hold is shown. */
   readonly limitsClient?: LimitsApiClient | null | undefined;
+  /** Installed theme packs (`/api/themes`), injected by `main.tsx` or `ThemePackProvider`. */
+  readonly themesClient?: ThemesApiClient | null | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -227,12 +234,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     artifactsClient,
     invocationsClient,
     limitsClient,
+    themesClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
     healthClient,
     clientVersion,
   } = props;
+  const contextThemesClient = useThemesClient();
+  const resolvedThemesClient = themesClient ?? contextThemesClient;
 
   const resolvedApiBaseUrl = useMemo<string>(
     () => apiBaseUrl ?? resolveApiBaseUrl(),
@@ -1286,7 +1296,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   useAppShortcuts({
     onPalette: () => { setPaletteOpen((was) => !was); },
     onShortcuts: showShortcuts,
-    onSidebar: toggleSidebarFromKeyboard,
+    onSidebar: triggerNavFromKeyboard,
+    onSafeTheme: enterSafeTheme,
     onGo: setActivePage,
   });
   const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
@@ -1365,10 +1376,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const { locale } = useI18n();
-  const setLanguage = (next: Locale): void => {
-    setLocale(next);
-    if (workerClient != null) void useAppSettingsStore.getState().patch(workerClient, { locale: { language: next } });
-  };
   // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
   const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
     ...flowTemplates.map((template): PaletteEntry => ({
@@ -1389,6 +1396,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
+  const navRegions = useAppNavRegions(chromeless, {
+    savedFlows,
+    activeFlowId: flowId,
+    onSelectFlow: handleSelectSavedFlow,
+    onSelectWorkspaceProject: handleSelectWorkspaceProject,
+    onOpenAgentLibrary: handleOpenAgentLibrary,
+    spec002Client: resolvedSpec002Client,
+  });
 
   return (
     <I18nProvider>
@@ -1399,24 +1414,17 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
         <DashboardClientContext.Provider value={consumptionClient}>
-        <div
-          data-testid="flow-workbench"
-          className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
-        >
-          <SkipToContentLink />
-{chromeless ? null : (
-          <AppSidebar
-            savedFlows={savedFlows}
-            activeFlowId={flowId}
-            onSelectFlow={handleSelectSavedFlow}
-            onSelectWorkspaceProject={handleSelectWorkspaceProject}
-            onOpenAgentLibrary={handleOpenAgentLibrary}
-            spec002Client={resolvedSpec002Client}
-          />
-          )}
-
-          <main id={MAIN_CONTENT_ID} data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
-            <ConnectionStatusStrip />
+        <ShellLayout
+          testId="flow-workbench"
+          mainId={MAIN_CONTENT_ID}
+          mainLive={offline ? 'offline' : 'online'}
+          skipLink={<SkipToContentLink />}
+          {...navRegions}
+          main={
+            <>
+            <SafeThemeBanner themesClient={resolvedThemesClient} workerClient={workerClient ?? null} />
+            <ThemeKeepBar themesClient={resolvedThemesClient} workerClient={workerClient ?? null} />
+              <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
@@ -1525,9 +1533,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
-          </main>
-
-          <NewSessionModal
+            </>
+          }
+          overlays={
+            <>
+              <NewSessionModal
             isOpen={isNewSessionModalOpen}
             projects={workspaceProjects.filter((p) => p.archived_at_utc_ms == null || p.id === activeBackendProjectId)}
             defaultProjectId={activeBackendProjectId}
@@ -1559,7 +1569,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(item.session_id, item.turn_id == null ? undefined : 'turn');
             }}
             onOpenHit={openSearchHit}
-            onSetLanguage={setLanguage}
+            onEnterSafeTheme={enterSafeTheme}
             entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
@@ -1577,7 +1587,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           <Toaster />
           <LiveAnnouncer />
           <ShellAnnouncements />
-        </div>
+            </>
+          }
+        />
         </DashboardClientContext.Provider>
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>

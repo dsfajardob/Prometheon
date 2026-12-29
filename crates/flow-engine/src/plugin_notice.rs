@@ -14,7 +14,7 @@ use flow_contracts::{
 use crate::extension_pack::{PackTextProblem, check_pack_manifest_text};
 
 /// The host grants a manifest asks for, in the order of [`PluginHostGrant::ALL`]. A token that
-/// names no host grant (an agent grant such as `brain_write`) is not one of them.
+/// names no host grant (an agent switch) is not one of them.
 #[must_use]
 pub fn requested_host_grants(manifest: &PrometheonPluginManifest) -> Vec<PluginHostGrant> {
     let asked = manifest
@@ -99,7 +99,7 @@ mod tests {
             "schema_version": 1, "plugin_id": "lab", "name": "Lab", "version": "1.0.0",
             "description": "d", "author": "Someone", "capabilities": [], "env_names": [],
             "settings_schema": [],
-            "permissions": { "uses_grants": ["definitions.propose", "brain_write", "runs.start"] }
+            "permissions": { "uses_grants": ["definitions.propose", "save_notes", "runs.start"] }
         });
         let with_records = {
             let mut raw = raw.clone();

@@ -17,7 +17,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import { PromptSourcesSummary } from '@prometheon/inspectors';
-import { Badge, Button, SectionHeading, StatTile, useI18n } from '@prometheon/ui';
+import { Badge, Button, SectionHeading, StatTile, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatDurationCompact,
@@ -118,7 +118,7 @@ function TotalsTable(props: TotalsTableProps): ReactElement | null {
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
-            <tr className="text-[11px] text-muted-foreground">
+            <tr className="text-2xs text-muted-foreground">
               <th className="px-3 py-2.5 font-medium">{t('agentForm.name')}</th>
               <th className={head}>{t('settings.storage.counts.runs')}</th>
               <th className={head}>{t('inspector.kind.Input')}</th>
@@ -175,7 +175,7 @@ function SmallTable(props: SmallTableProps): ReactElement | null {
       <SectionHeading title={props.title} count={props.rows.length} />
       <table className="w-full border-collapse text-left text-xs">
         <thead>
-          <tr className="text-[11px] text-muted-foreground">
+          <tr className="text-2xs text-muted-foreground">
             {props.headings.map((h, i) => <th key={h} className={i === 0 ? 'px-3 py-2.5 font-medium' : head}>{h}</th>)}
           </tr>
         </thead>
@@ -354,7 +354,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
           <SectionHeading title={tr('usage.sessionsInside')} count={inside.length} />
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="text-[11px] text-muted-foreground">
+              <tr className="text-2xs text-muted-foreground">
                 <th className="px-3 py-2.5 font-medium">{tr('glossary.session.label')}</th>
                 <th className="px-2.5 py-2.5 font-medium">{tr('workspacePages.col.status')}</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">{tr('workspacePages.col.tokens')}</th>
@@ -368,6 +368,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                   <td className="px-3 py-1.5">
                     <button
                       type="button"
+                      {...part('link')}
                       data-testid={`usage-session-inside-${row.session_id}`}
                       onClick={() => { openTreeSession(client, row.session_id, 'usage'); }}
                       className="cursor-pointer rounded-sm py-1 text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -394,7 +395,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
       {report !== null ? (
         <>
           {report.by_agent.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-mid text-muted-foreground">
               {tr(running ? 'usage.agentsRunning' : 'usage.nothingRan')}
             </p>
           ) : null}
@@ -430,7 +431,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="text-[11px] text-muted-foreground">
+              <tr className="text-2xs text-muted-foreground">
                 <th className="px-3 py-2.5 font-medium">{tr('inspector.kind.Agent')}</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.work')}</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.answers')}</th>
@@ -455,7 +456,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                 <tr>
                   <td
                     colSpan={13}
-                    className="border-t border-border px-3 py-4 text-[13px] text-muted-foreground"
+                    className="border-t border-border px-3 py-4 text-mid text-muted-foreground"
                   >
                     {tr('usage.nothingRan')}
                   </td>
@@ -471,7 +472,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                         {row.agentName}
                       </span>
                       {row.incomplete ? (
-                        <span className="ml-2 text-[11px] text-status-warning">
+                        <span className="ml-2 text-2xs text-status-warning">
                           {tr('usage.incompleteBadge')}
                         </span>
                       ) : null}

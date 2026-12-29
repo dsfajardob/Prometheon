@@ -28,14 +28,15 @@ import {
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
+  Icon,
   PageContainer,
   SectionHeading,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { Hourglass, Play, Plus } from 'lucide-react';
 import { TriggerEditorModal } from './TriggerEditorModal';
 
 /** The trigger calls of the daemon client this tab uses. */
@@ -169,7 +170,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
           hint={say('triggersTab.hint')}
           actions={
             <Button variant="primary" size="sm" testId="trigger-new" onClick={(): void => { setEditing('new'); }}>
-              <Plus className="size-3.5" aria-hidden="true" /> {say('triggerEditor.new')}
+              <Icon name="plus" className="size-3.5" aria-hidden="true" /> {say('triggerEditor.new')}
             </Button>
           }
         />
@@ -188,10 +189,11 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
           const allowed = canEnableTrigger(t);
           const first = next[0];
           return (
-            <section key={t.id} id={`trigger-card-${t.id}`} tabIndex={-1} data-testid={`trigger-${t.id}`} data-highlighted={highlighted === t.id ? 'true' : undefined} className={`flex flex-col gap-2 rounded-lg border bg-card p-4 text-xs focus-visible:outline-none ${highlighted === t.id ? 'border-primary ring-2 ring-ring/40' : 'border-border'}`}>
+            <section key={t.id} {...part('card', { state: highlighted === t.id ? 'attention' : undefined })} id={`trigger-card-${t.id}`} tabIndex={-1} data-testid={`trigger-${t.id}`} data-highlighted={highlighted === t.id ? 'true' : undefined} className={`flex flex-col gap-2 rounded-lg border bg-card p-4 text-xs focus-visible:outline-none ${highlighted === t.id ? 'border-primary ring-2 ring-ring/40' : 'border-border'}`}>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-2" title={allowed ? undefined : say('triggersTab.needCeiling')}>
                   <input
+                    {...part('switch')}
                     type="checkbox"
                     role="switch"
                     data-testid={`trigger-enabled-${t.id}`}
@@ -206,12 +208,12 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
                 <span className="tabular-nums text-muted-foreground">{allowed ? say('triggersTab.upTo', { n: t.daily_ceiling }) : say('triggersTab.noCeiling')}</span>
                 {history.some((r) => r.outcome === 'queued') ? (
                   <span data-testid={`trigger-waiting-${t.id}`} className="inline-flex items-center gap-1 text-status-running">
-                    <Hourglass className="size-3" aria-hidden="true" /> {say('triggersTab.waiting')}
+                    <Icon name="hourglass" className="size-3" aria-hidden="true" /> {say('triggersTab.waiting')}
                   </span>
                 ) : null}
                 <div className="ml-auto flex gap-1.5">
                   <Button variant="outline" size="sm" testId={`trigger-start-${t.id}`} disabled={!t.enabled} onClick={(): void => { void act(t, async () => { const r = await client?.runTrigger?.(t.id, { idempotency_key: `ui-${String(Date.now())}` }); return r === undefined ? undefined : translate(getLocale(), OUTCOME[r.outcome].label); }); }}>
-                    <Play className="size-3" aria-hidden="true" /> {say('triggersTab.startNow')}
+                    <Icon name="play" className="size-3" aria-hidden="true" /> {say('triggersTab.startNow')}
                   </Button>
                   <Button variant="ghost" size="sm" testId={`trigger-try-${t.id}`} onClick={(): void => { void act(t, async () => { const d = await client?.dryRunTrigger?.(t.id, {}); if (d !== undefined) setPreviews((p) => ({ ...p, [t.id]: d })); return undefined; }); }}>{say('triggersTab.try')}</Button>
                   <ActionMenu ariaLabel={say('triggersTab.more', { name: t.name })} testId={`trigger-menu-${t.id}`} align="end">
@@ -232,7 +234,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
                   const title = `${new Date(r.fired_at_utc_ms).toLocaleString(locale)} · ${say(look.label)}${r.detail != null ? ` · ${r.detail}` : ''}`;
                   const sid = r.session_id;
                   return sid != null ? (
-                    <button key={r.idempotency_key} type="button" title={title} aria-label={title} data-outcome={r.outcome} data-testid={`trigger-run-link-${sid}`} className={`size-3 cursor-pointer rounded-sm ${look.className}`} onClick={(): void => { onOpenSession?.(sid); }} />
+                    <button key={r.idempotency_key} {...part('chip')} type="button" title={title} aria-label={title} data-outcome={r.outcome} data-testid={`trigger-run-link-${sid}`} className={`size-3 cursor-pointer rounded-sm ${look.className}`} onClick={(): void => { onOpenSession?.(sid); }} />
                   ) : (
                     <span key={r.idempotency_key} title={title} aria-label={title} data-outcome={r.outcome} className={`size-3 rounded-sm ${look.className}`} />
                   );
@@ -240,7 +242,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
                 {history.length === 0 ? <span className="text-muted-foreground">{say('triggersTab.noStarts')}</span> : null}
               </div>
               {preview !== undefined ? (
-                <div data-testid={`trigger-preview-${t.id}`} className="rounded-md border border-border bg-muted p-2">
+                <div {...part('well')} data-testid={`trigger-preview-${t.id}`} className="rounded-md border border-border bg-muted p-2">
                   <p className="font-medium text-foreground">{`${preview.outcome != null ? say('triggersTab.would', { what: say(OUTCOME[preview.outcome].label).toLowerCase() }) : say('triggersTab.wouldNot')}${preview.detail != null ? `: ${preview.detail}` : ''}`}</p>
                   <p className="text-muted-foreground">{say('triggersTab.session', { title: preview.launch.title })}</p>
                   {preview.launch.brief.length > 0 ? <p className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">{preview.launch.brief}</p> : null}

@@ -6,7 +6,7 @@ import {
   selectVersionMismatch,
   useConnectionStore,
 } from '@prometheon/domain';
-import { Button, Tooltip, TooltipContent, TooltipTrigger, formatRelative, toast, translate, useI18n } from '@prometheon/ui';
+import { Button, Protected, Tooltip, TooltipContent, TooltipTrigger, formatRelative, toast, translate, useI18n } from '@prometheon/ui';
 
 /** The version this page was built as (`VITE_PROMETHEON_VERSION`, set by vite.config.ts); `null` in tests and dev. */
 export function readBuildVersion(): string | null {
@@ -43,6 +43,7 @@ export function ConnectionStatusStrip(): ReactElement | null {
   if (reach === 'offline') {
     const retry = seconds === null || seconds === 0 ? t('connection.retryNow') : t('connection.retryIn', { seconds });
     return (
+      <Protected level="guarded">
       <div data-testid="connection-offline-strip" className={STRIP_CLASS}>
         <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warning" />
         <span className="font-medium">{t('connection.offline')}</span>
@@ -50,10 +51,12 @@ export function ConnectionStatusStrip(): ReactElement | null {
           {lastSeen === null ? t('connection.notReached') : t('connection.lastSeen', { time: formatRelative(lastSeen, now, locale) })} · {retry}
         </span>
       </div>
+      </Protected>
     );
   }
   if (mismatch) {
     return (
+      <Protected level="guarded">
       <div role="status" data-testid="connection-version-strip" className={STRIP_CLASS}>
         <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-accent" />
         <span>{t('connection.versionChanged', { version: daemonVersion ?? '' })}</span>
@@ -61,6 +64,7 @@ export function ConnectionStatusStrip(): ReactElement | null {
           {t('connection.reload')}
         </Button>
       </div>
+      </Protected>
     );
   }
   return null;

@@ -44,24 +44,17 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   ErrorBanner,
+  Icon,
   PageContainer,
   PageHeader,
   RelativeTime,
   SectionHeading,
   cn,
   formatNumber,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
-import {
-  Archive,
-  ArchiveRestore,
-  ArrowUpRight,
-  Copy,
-  FileCode2,
-  Trash2,
-  Upload,
-} from 'lucide-react';
 import { FlowConfigModal } from './FlowConfigModal';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
@@ -202,7 +195,7 @@ export function FlowRunFacts(props: FlowRunFactsProps): ReactElement | null {
   const lastRun = summary?.last_run_at_utc_ms ?? null;
   if (agentIds.length === 0 && runs === 0 && lastRun === null) return null;
   return (
-    <span data-testid={`flow-run-facts-${flowId}`} className="flex min-w-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+    <span data-testid={`flow-run-facts-${flowId}`} className="flex min-w-0 items-center gap-2 text-2xs tabular-nums text-muted-foreground">
       <AgentAvatarStack agentIds={agentIds} testId={`flow-agents-${flowId}`} />
       {runs > 0 ? <span data-testid={`flow-runs-${flowId}`}>{pluralize(t, locale, runs, 'flows.runs.one', 'flows.runs.other')}</span> : null}
       {lastRun !== null ? (
@@ -487,10 +480,10 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           actions={
             <div className="flex items-center gap-2">
               <Button variant="ghost" size="md" onClick={(): void => { setIsRecentlyDeletedOpen(true); }} testId="flows-recently-deleted-button">
-                <Trash2 aria-hidden="true" /><span>{t('flows.recentlyDeleted')}</span>
+                <Icon name="trash-2" aria-hidden="true" /><span>{t('flows.recentlyDeleted')}</span>
               </Button>
               <Button variant="ghost" size="md" onClick={onOpenActiveGraph} title={t('flows.openCurrentTitle', { name: activeFlowGraph.name })} testId="flows-open-active-graph">
-                <ArrowUpRight aria-hidden="true" /><span>{t('flows.openCurrent')}</span>
+                <Icon name="arrow-up-right" aria-hidden="true" /><span>{t('flows.openCurrent')}</span>
               </Button>
             </div>
           }
@@ -518,7 +511,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             actions={
               <>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-                  <input type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
+                  <input {...part('checkbox', { state: { checked: showArchived } })} type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
                   {t('shell.sidebar.showArchived')}
                 </label>
                 <Button
@@ -529,7 +522,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                   }}
                   testId="flows-import-json-button"
                 >
-                  <Upload aria-hidden="true" />
+                  <Icon name="upload" aria-hidden="true" />
                   <span>{t('flows.importJson')}</span>
                 </Button>
 
@@ -557,7 +550,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           />
 
           {visibleItems.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-mid text-muted-foreground">
               {t('flows.empty')}
             </p>
           ) : (
@@ -607,7 +600,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           }}
                         >
                           <span className="inline-flex items-center gap-2">
-                            <Copy aria-hidden="true" />
+                            <Icon name="copy" aria-hidden="true" />
                             <span>{t('flows.duplicate')}</span>
                           </span>
                         </DropdownMenuItem>
@@ -621,7 +614,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             }}
                           >
                             <span className="inline-flex items-center gap-2">
-                              <FileCode2 aria-hidden="true" />
+                              <Icon name="file-code-2" aria-hidden="true" />
                               <span>{t('flows.exportJson')}</span>
                             </span>
                           </DropdownMenuItem>
@@ -634,7 +627,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             }}
                           >
                             <span className="inline-flex items-center gap-2">
-                              {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
+                              {archived ? <Icon name="archive-restore" aria-hidden="true" /> : <Icon name="archive" aria-hidden="true" />}
                               <span>{archived ? t('retention.unarchive') : t('flows.archive')}</span>
                             </span>
                           </DropdownMenuItem>
@@ -648,7 +641,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           }}
                         >
                           <span className="inline-flex items-center gap-2">
-                            <Trash2 aria-hidden="true" />
+                            <Icon name="trash-2" aria-hidden="true" />
                             <span>{t('flows.delete')}</span>
                           </span>
                         </DropdownMenuItem>
@@ -665,7 +658,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                     <div className="flex items-center justify-between gap-2">
                       <p
                         title={`${configPath} → ${turnRoundFlowEngine.className}`}
-                        className="flex min-w-0 items-center gap-1.5 truncate text-[11px] tabular-nums text-muted-foreground"
+                        className="flex min-w-0 items-center gap-1.5 truncate text-2xs tabular-nums text-muted-foreground"
                       >
                         {isActive ? (
                           <span

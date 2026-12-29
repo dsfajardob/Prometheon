@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import type { LinkedFolder, Session, SessionDocumentItem, SessionDocumentKind } from '@prometheon/contracts';
 import type { GitDeliveryApiClient } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -105,14 +105,14 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
             <div className="grid grid-cols-2 gap-3">
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-muted-foreground">{tr('dashboard.folder')}</span>
-                <select data-testid="copy-to-project-folder-select" disabled={busy} value={folderId} onChange={(e) => { const v = e.target.value; changed(() => setFolderId(v)); }} className={FIELD_CLASS}>
+                <select {...part('field')} data-testid="copy-to-project-folder-select" disabled={busy} value={folderId} onChange={(e) => { const v = e.target.value; changed(() => setFolderId(v)); }} className={FIELD_CLASS}>
                   {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                 </select>
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-muted-foreground">{tr('copyDocs.subfolder')}</span>
-                <input type="text" data-testid="copy-to-project-subdir-input" disabled={busy} value={subdir} onChange={(e) => { const v = e.target.value; changed(() => setSubdir(v)); }} className={FIELD_CLASS} />
-                {target.length === 0 ? <span data-testid="copy-to-project-subdir-hint" className="text-[11px] text-muted-foreground">{tr('copyDocs.subfolderHint')}</span> : null}
+                <input {...part('field')} type="text" data-testid="copy-to-project-subdir-input" disabled={busy} value={subdir} onChange={(e) => { const v = e.target.value; changed(() => setSubdir(v)); }} className={FIELD_CLASS} />
+                {target.length === 0 ? <span data-testid="copy-to-project-subdir-hint" className="text-2xs text-muted-foreground">{tr('copyDocs.subfolderHint')}</span> : null}
               </label>
             </div>
           )}
@@ -130,7 +130,7 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
                     <legend className="text-xs font-medium text-muted-foreground">{tr(KIND_LABELS[kind])}</legend>
                     {items.map((d) => (
                       <label key={d.relative_path} className="flex items-center gap-2 text-sm text-foreground">
-                        <input type="checkbox" disabled={busy} data-testid={`copy-to-project-item-${d.relative_path}`} checked={selected.has(d.relative_path)} onChange={() => toggle(d.relative_path)} className="size-4 accent-primary" />
+                        <input {...part('checkbox', { state: { checked: selected.has(d.relative_path), disabled: busy } })} type="checkbox" disabled={busy} data-testid={`copy-to-project-item-${d.relative_path}`} checked={selected.has(d.relative_path)} onChange={() => toggle(d.relative_path)} className="size-4 accent-primary" />
                         <span className="min-w-0 truncate">{d.title}</span>
                       </label>
                     ))}
@@ -142,7 +142,7 @@ export function CopyToProjectModal(props: CopyToProjectModalProps): ReactElement
           {existing !== null ? (
             <div data-testid="copy-to-project-overwrite" className="space-y-1 rounded-md bg-status-warning/14 px-3 py-2 text-xs text-foreground">
               <p>{tr(existing.length === 1 ? 'copyDocs.exists.one' : 'copyDocs.exists.other', { n: existing.length })}</p>
-              <ul className="font-mono text-[11px] text-muted-foreground">{existing.map((p) => <li key={p} className="truncate">{p}</li>)}</ul>
+              <ul className="font-mono text-2xs text-muted-foreground">{existing.map((p) => <li key={p} className="truncate">{p}</li>)}</ul>
             </div>
           ) : null}
           {error !== null ? <p data-testid="copy-to-project-error" className="text-xs text-status-error">{error}</p> : null}

@@ -162,7 +162,7 @@ mod tests {
             "budgets": { "timeout_secs": 300, "max_turns": 8, "max_consults": 2 },
             "ui_meta": {
                 "category": "Dev", "archived": false, "icon_glyph": null, "icon_color": null,
-                "brain_write": false, "stop_on_repeat": false,
+                "stop_on_repeat": false,
                 "fallback_models": ["claude-haiku-4-5"], "fallback_when_judging": false, "quota_windows": []
             },
             "created_at_utc_ms": 1, "updated_at_utc_ms": 1

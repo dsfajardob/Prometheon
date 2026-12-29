@@ -22,6 +22,7 @@ import {
   ErrorBanner,
   FIELD_CLASS,
   FieldErrorText,
+  Icon,
   Input,
   PageContainer,
   Panel,
@@ -31,10 +32,10 @@ import {
   ToggleGroup,
   ToggleGroupItem,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
-import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginScopeRow, ScopedPluginSlot, defaultPluginsClient, pluginFields, pluginRows, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
@@ -182,6 +183,7 @@ function SettingsCheckbox(props: {
   return (
     <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
       <input
+        {...part('checkbox')}
         type="checkbox"
         checked={props.checked}
         disabled={props.disabled}
@@ -435,7 +437,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
               <Badge tone="warning" testId="project-settings-dirty-badge">{t('projectSettings.unsaved')}</Badge>
             ) : savedFeedback ? (
               <Badge tone="success" testId="project-settings-saved-badge">
-                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                <Icon name="check-circle-2" className="h-3 w-3" aria-hidden="true" />
                 <span>{t('projectSettings.saved')}</span>
               </Badge>
             ) : undefined
@@ -498,7 +500,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             >
               {(control) => (
                 <select
-                  {...control} data-testid="project-settings-default-cli-select" disabled={isBusy}
+                  {...control} {...part('field')} data-testid="project-settings-default-cli-select" disabled={isBusy}
                   value={shownCli?.harness_id ?? ''}
                   onChange={(e): void => { const id = e.currentTarget.value; updateDraft({ cli: id.length > 0 ? { harness_id: id } : null }); }}
                   className={`${FIELD_CLASS} max-w-48`}
@@ -516,7 +518,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             >
               {(control) => (
                 <input
-                  {...control} type="number" min={1} step={1} placeholder={t('projectSettings.auto')} data-testid="project-settings-cards-input" disabled={isBusy}
+                  {...control} {...part('field')} type="number" min={1} step={1} placeholder={t('projectSettings.auto')} data-testid="project-settings-cards-input" disabled={isBusy}
                   value={draft.cardsText ?? (userCards.value !== null ? String(userCards.value) : '')} aria-invalid={cardsError !== undefined}
                   onChange={(e): void => { updateDraft({ cardsText: e.currentTarget.value }); }}
                   className={`${FIELD_CLASS} w-20 tabular-nums`}
@@ -535,7 +537,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
           </Panel>
 
           <Panel title={t('projectSettings.gitSession')} testId="project-settings-git-session">
-            <p className="mb-3 text-[11px] text-muted-foreground">{t('projectSettings.deliveryElsewhere')}</p>
+            <p className="mb-3 text-2xs text-muted-foreground">{t('projectSettings.deliveryElsewhere')}</p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium text-foreground">{t('projectSettings.commits')}</span>
@@ -551,7 +553,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   <ToggleGroupItem value="KeepAgentName" disabled={isBusy} testId="project-settings-commit-author-KeepAgentName">{t('projectSettings.keepAgentName')}</ToggleGroupItem>
                   <ToggleGroupItem value="UseGitConfig" disabled={isBusy} testId="project-settings-commit-author-UseGitConfig">{t('projectSettings.squashMine')}</ToggleGroupItem>
                 </ToggleGroup>
-                <p className="text-[11px] text-muted-foreground">{t('projectSettings.yourName')}</p>
+                <p className="text-2xs text-muted-foreground">{t('projectSettings.yourName')}</p>
               </div>
 
               <SettingsField htmlFor="project-settings-note-limit" label={t('projectSettings.noteLimit')} error={noteError}>
@@ -595,9 +597,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   testId="project-settings-clean-code-patterns"
                   onChange={(e): void => { updateDraft({ cleanCodePatternsText: e.target.value }); }}
                 />
-                <p className="text-[11px] text-muted-foreground">{t('projectSettings.patternHint')}</p>
+                <p className="text-2xs text-muted-foreground">{t('projectSettings.patternHint')}</p>
                 {normalizePatterns(draft.cleanCodePatternsText).length === 0 ? (
-                  <p className="text-[11px] text-muted-foreground" data-testid="project-settings-clean-code-default">
+                  <p className="text-2xs text-muted-foreground" data-testid="project-settings-clean-code-default">
                     {t(project.settings?.clean_code_patterns?.length === 0 ? 'projectSettings.patternsOff' : 'projectSettings.patternsBuiltIn')}
                   </p>
                 ) : null}
@@ -628,12 +630,12 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                     testId="project-settings-env-add"
                     onClick={handleAddEnvName}
                   >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t('projectSettings.add')}</span>
                   </Button>
                 </div>
                 <FieldErrorText id="project-settings-env-error" testId="project-settings-env-error" message={effectiveEnvError} />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   {t('projectSettings.envHint')}
                 </p>
 
@@ -643,6 +645,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                       <Badge key={envName} variant="outline" testId={`project-settings-env-chip-${envName}`} className="gap-1 font-mono">
                         <span>{envName}</span>
                         <button
+                          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                           type="button"
                           aria-label={t('ui.attachment.remove', { name: envName })}
                           data-testid={`project-settings-env-remove-${envName}`}
@@ -650,7 +653,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                           onClick={(): void => { updateDraft({ envNames: draft.envNames.filter((item) => item !== envName) }); }}
                           className="inline-flex size-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:text-foreground"
                         >
-                          <X className="size-2.5" aria-hidden="true" />
+                          <Icon name="x" className="size-2.5" aria-hidden="true" />
                         </button>
                       </Badge>
                     ))}
@@ -662,18 +665,18 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Button type="button" variant="ghost" size="sm" disabled={isBusy || !isDirty} testId="project-settings-discard" onClick={handleDiscard}>
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="rotate-ccw" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('projectSettings.discard')}</span>
             </Button>
             <div className="flex items-center gap-2.5">
               {savedFeedback ? (
                 <span role="status" data-testid="project-settings-saved-feedback" className="inline-flex items-center gap-1.5 text-xs text-status-success">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon name="check-circle-2" className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t('projectSettings.settingsSaved')}</span>
                 </span>
               ) : null}
               <Button type="submit" variant="primary" size="sm" disabled={isBusy || !isDirty} testId="project-settings-save">
-                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon name="save" className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t(isBusy ? 'agentForm.saving' : 'pluginScope.saveSettings')}</span>
               </Button>
             </div>

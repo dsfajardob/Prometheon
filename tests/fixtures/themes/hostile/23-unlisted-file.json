@@ -1,0 +1,13 @@
+{
+  "why": "A file the manifest does not list.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "notes.txt",
+    "cause": "unlisted"
+  },
+  "patch": {
+    "notes.txt": {
+      "$text": "hello"
+    }
+  }
+}

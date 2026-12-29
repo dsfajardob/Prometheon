@@ -67,7 +67,9 @@ describe('Flow editor: a step that runs another flow (1440x900)', () => {
     expect(screen.getByTestId('subflow-node-version-badge-flow-step').textContent).toBe(badge);
     expect(screen.getByTestId('subflow-node-output-pill-flow-step').textContent).toBe('text');
     expect(screen.getByTestId('subflow-node-step-badge-flow-step').textContent).toBe('Step: turn_1');
-    expect(screen.getByTestId('node-status-dot-flow-step').className).toContain('rounded-full');
+    const statusDot = screen.getByTestId('node-status-dot-flow-step');
+    expect(statusDot.getAttribute('data-part')).toBe('status-glyph');
+    expect(statusDot.getAttribute('data-variant')).toBe('dot');
     const handles = container.querySelectorAll('.prometheon-port-handle');
     expect(handles.length).toBe(node.inputs.length + node.outputs.length);
     for (const handle of handles) expect(handle.parentElement?.className).toContain('h-3.5 w-3.5');

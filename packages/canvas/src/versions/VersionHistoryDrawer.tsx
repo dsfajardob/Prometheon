@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   EntityVersionDetail,
   EntityVersionSummary,
+  PromptTarget,
   VersionDiffResponse,
   VersionedEntityKind,
 } from '@prometheon/contracts';
@@ -13,15 +14,18 @@ import {
   Button,
   DrawerShell,
   ErrorBanner,
+  Icon,
   NativeSelect,
   cn,
   formatDateTime,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { History, RotateCcw } from 'lucide-react';
+import { PromptHistoryPanel } from '../workspace/PromptHistoryPanel';
+import type { PromptHistoryClient } from '../workspace/PromptHistoryPanel';
 
 const EMPTY_VERSIONS: readonly EntityVersionSummary[] = [];
 
@@ -86,6 +90,49 @@ export function VersionHistoryDrawer(
   const [diffError, setDiffError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [promptHistoryReloadKey, setPromptHistoryReloadKey] =
+    useState<number>(0);
+
+  const promptTargets = useMemo<readonly PromptTarget[]>(
+    () =>
+      kind === 'agent'
+        ? [
+            { kind: 'agent_system_prompt', agent_id: entityId },
+            { kind: 'agent_main_prompt', agent_id: entityId },
+          ]
+        : [],
+    [entityId, kind],
+  );
+
+  const promptHistoryClient = useMemo<PromptHistoryClient | null>(() => {
+    if (kind !== 'agent' || client.listPromptHistory === undefined) {
+      return null;
+    }
+    return {
+      promptHistory: (target: PromptTarget) =>
+        client.listPromptHistory !== undefined
+          ? client.listPromptHistory(target)
+          : Promise.resolve([]),
+      restoreVersion: async (_target, revision, ifMatch): Promise<void> => {
+        const detail = await client.restoreVersion(
+          kind,
+          entityId,
+          revision,
+          ifMatch,
+        );
+        const refreshed = await client.listVersions(kind, entityId);
+        setVersionsState({ key: targetKey, items: refreshed });
+        const newLatest = refreshed[0];
+        const previous = refreshed[1];
+        if (newLatest !== undefined) {
+          setSelectedRevision(newLatest.revision);
+          setFromRevision(previous?.revision ?? newLatest.revision);
+          setToRevision(newLatest.revision);
+        }
+        await onRestored?.(detail);
+      },
+    };
+  }, [client, entityId, kind, onRestored, targetKey]);
 
   const versions =
     versionsState !== null && versionsState.key === targetKey
@@ -250,6 +297,7 @@ export function VersionHistoryDrawer(
         setFromRevision(previous?.revision ?? newLatest.revision);
         setToRevision(newLatest.revision);
       }
+      setPromptHistoryReloadKey((prev) => prev + 1);
       await onRestored?.(detail);
     } catch (err: unknown) {
       setErrorMessage(
@@ -293,6 +341,7 @@ export function VersionHistoryDrawer(
           </p>
         ) : versions.length === 0 ? (
           <div
+            {...part('empty')}
             data-testid="version-history-empty"
             className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground"
           >
@@ -306,7 +355,7 @@ export function VersionHistoryDrawer(
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <History className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <Icon name="history" className="size-3.5 text-muted-foreground" aria-hidden="true" />
                   <span>{t('versionHistory.saved')}</span>
                   <span className="tabular-nums text-muted-foreground">
                     ({String(versions.length)})
@@ -324,6 +373,7 @@ export function VersionHistoryDrawer(
                   return (
                     <li key={ver.revision}>
                       <button
+                        {...part('row', { state: { selected: isSelected } })}
                         type="button"
                         data-testid={`version-item-${String(ver.revision)}`}
                         data-selected={isSelected ? 'true' : 'false'}
@@ -348,7 +398,7 @@ export function VersionHistoryDrawer(
                               {`v${String(ver.revision)}`}
                             </Badge>
                             {isLatest ? (
-                              <span className="text-[11px] font-medium text-status-running">
+                              <span className="text-2xs font-medium text-status-running">
                                 {t('versionHistory.current')}
                               </span>
                             ) : null}
@@ -356,13 +406,13 @@ export function VersionHistoryDrawer(
                             ver.restored_from !== null ? (
                               <span
                                 data-testid={`version-restored-from-${String(ver.revision)}`}
-                                className="text-[11px] tabular-nums text-status-accent"
+                                className="text-2xs tabular-nums text-status-accent"
                               >
                                 {t('versionHistory.restoredFrom', { n: ver.restored_from })}
                               </span>
                             ) : null}
                           </div>
-                          <time className="text-[11px] tabular-nums text-muted-foreground">
+                          <time className="text-2xs tabular-nums text-muted-foreground">
                             {formatVersionTimestamp(ver.saved_at_utc_ms)}
                           </time>
                         </div>
@@ -377,6 +427,7 @@ export function VersionHistoryDrawer(
             </section>
 
             <section
+              {...part('card')}
               aria-label={t('versionHistory.restoreSelected')}
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
             >
@@ -396,7 +447,7 @@ export function VersionHistoryDrawer(
                 }}
                 testId="version-restore-button"
               >
-                <RotateCcw className="size-3.5" aria-hidden="true" />
+                <Icon name="rotate-ccw" className="size-3.5" aria-hidden="true" />
                 <span>
                   {restoring ? t('versionHistory.restoring') : t('versionHistory.restore')}
                 </span>
@@ -447,6 +498,7 @@ export function VersionHistoryDrawer(
                 </p>
               ) : diff === null || diff.entries.length === 0 ? (
                 <p
+                  {...part('well')}
                   data-testid="version-diff-empty"
                   className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
                 >
@@ -461,17 +513,19 @@ export function VersionHistoryDrawer(
                 >
                   {diff.entries.map((entry) => (
                     <li
+                      {...part('card')}
                       key={entry.field}
                       data-testid={`version-diff-entry-${entry.field}`}
                       className="rounded-lg border border-border bg-card p-2.5"
                     >
                       <div className="mb-2 flex items-center justify-between gap-2">
-                        <code className="truncate font-mono text-[11px] font-medium text-foreground">
+                        <code className="truncate font-mono text-2xs font-medium text-foreground">
                           {entry.field}
                         </code>
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-xs">
                         <div
+                          {...part('code')}
                           className={cn(
                             'min-w-0 rounded-md border p-2',
                             entry.before !== undefined && entry.before !== null
@@ -479,14 +533,15 @@ export function VersionHistoryDrawer(
                               : 'border-border bg-muted/30',
                           )}
                         >
-                          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          <div className="mb-1 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
                             {t('mediaCompare.before')}
                           </div>
-                          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                          <pre className="whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
                             {entry.before ?? '—'}
                           </pre>
                         </div>
                         <div
+                          {...part('code')}
                           className={cn(
                             'min-w-0 rounded-md border p-2',
                             entry.after !== undefined && entry.after !== null
@@ -494,10 +549,10 @@ export function VersionHistoryDrawer(
                               : 'border-border bg-muted/30',
                           )}
                         >
-                          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          <div className="mb-1 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
                             {t('mediaCompare.after')}
                           </div>
-                          <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                          <pre className="whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
                             {entry.after ?? '—'}
                           </pre>
                         </div>
@@ -509,6 +564,23 @@ export function VersionHistoryDrawer(
             </section>
           </>
         )}
+
+        {promptHistoryClient !== null ? (
+          <section
+            aria-label={t('versionHistory.promptChanges')}
+            data-testid="version-history-prompt-section"
+            className="flex flex-col gap-2 border-t border-border pt-3"
+          >
+            <h3 className="text-xs font-medium text-foreground">
+              {t('versionHistory.promptChanges')}
+            </h3>
+            <PromptHistoryPanel
+              client={promptHistoryClient}
+              targets={promptTargets}
+              reloadKey={promptHistoryReloadKey}
+            />
+          </section>
+        ) : null}
       </div>
     </DrawerShell>
   );

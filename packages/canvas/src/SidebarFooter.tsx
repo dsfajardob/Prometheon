@@ -1,9 +1,8 @@
 import type { ReactElement, ReactNode } from 'react';
 import { useConnectionStore, useDisclaimerStore, useNavigationStore } from '@prometheon/domain';
 import type { ConnectionReach } from '@prometheon/domain';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, StatusIndicator, ThemeToggle, useI18n } from '@prometheon/ui';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, StatusIndicator, ThemeToggle, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, StatusShape } from '@prometheon/ui';
-import { CircleQuestionMark, Gauge, Settings } from 'lucide-react';
 import { openKeyboardShortcuts } from './search/KeyboardShortcutsModal';
 
 const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; readonly label: MessageKey }>> = {
@@ -12,9 +11,9 @@ const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; rea
   offline: { shape: 'failed', label: 'shell.server.offline' },
 };
 
-const PLANS_LINK = { page: 'plans', label: 'shell.page.plans', testId: 'nav-item-plans', icon: <Gauge className="h-4 w-4" aria-hidden="true" /> } as const;
+const PLANS_LINK = { page: 'plans', label: 'shell.page.plans', testId: 'nav-item-plans', icon: <Icon name="gauge" className="h-4 w-4" aria-hidden="true" /> } as const;
 
-const SETTINGS_LINK = { page: 'settings', label: 'shell.page.settings', testId: 'nav-item-settings', icon: <Settings className="h-4 w-4" aria-hidden="true" /> } as const;
+const SETTINGS_LINK = { page: 'settings', label: 'shell.page.settings', testId: 'nav-item-settings', icon: <Icon name="settings" className="h-4 w-4" aria-hidden="true" /> } as const;
 
 export interface SidebarFooterProps {
   readonly compact: boolean;
@@ -30,7 +29,9 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
   const { t } = useI18n();
   const link = (item: typeof PLANS_LINK | typeof SETTINGS_LINK): ReactElement => (
     <button
-      key={item.page} type="button" data-testid={item.testId} aria-label={t(item.label)} title={t(item.label)}
+      key={item.page} type="button"
+      {...part('nav-item', { variant: 'sidebar', state: { current: activePage === item.page } })}
+      data-testid={item.testId} aria-label={t(item.label)} title={t(item.label)}
       {...(activePage === item.page ? { 'aria-current': 'page' as const } : {})}
       onClick={(): void => { useNavigationStore.getState().setActivePage(item.page); }}
       className={activePage === item.page
@@ -60,7 +61,7 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
           variant="ghost" ariaLabel={t('shell.help')} testId="nav-help-menu"
           className={`size-8! justify-center px-0! ${activePage === 'glossary' ? 'bg-primary/14 text-primary' : 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'}`}
         >
-          <CircleQuestionMark className="h-4 w-4" aria-hidden="true" />
+          <Icon name="help-circle" className="h-4 w-4" aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent testId="nav-help-menu-content" className="top-auto! bottom-full mt-0! mb-1.5">
           <div role="menu" aria-label={t('shell.help')} className="flex flex-col gap-0.5">

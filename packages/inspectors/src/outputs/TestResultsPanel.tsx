@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { TestCaseEntry, TestCaseState, TestIterationDelta, TestRunReport } from '@prometheon/contracts';
-import { formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
 
 export interface TestResultsPanelProps {
   readonly runs: readonly TestRunReport[];
@@ -85,7 +85,7 @@ function TestRunBlock(props: {
         const msg = entry.message?.trim() ?? '';
         return (
           <li key={`${entry.name}-${String(idx)}`} data-testid={`${prefix}-entry-${run.id}-${String(idx)}`} data-state={entry.state} className="space-y-1">
-            <div className="flex items-center gap-2 text-[11px]">
+            <div className="flex items-center gap-2 text-2xs">
               <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
               <span className="min-w-0 flex-1 truncate font-mono text-foreground" title={entry.name}>{entry.name}</span>
               <span className={`shrink-0 font-medium ${meta.textClass}`}>{meta.label}</span>
@@ -94,7 +94,7 @@ function TestRunBlock(props: {
               ) : null}
             </div>
             {msg.length > 0 ? (
-              <pre data-testid={`${prefix}-entry-message-${run.id}-${String(idx)}`} className="ml-3.5 overflow-x-auto whitespace-pre-wrap break-words rounded-sm bg-muted/50 px-2 py-1 font-mono text-[11px] text-muted-foreground">{msg}</pre>
+              <pre {...part('code')} data-testid={`${prefix}-entry-message-${run.id}-${String(idx)}`} className="ml-3.5 overflow-x-auto whitespace-pre-wrap break-words rounded-sm bg-muted/50 px-2 py-1 font-mono text-2xs text-muted-foreground">{msg}</pre>
             ) : null}
           </li>
         );
@@ -103,7 +103,7 @@ function TestRunBlock(props: {
   );
 
   const rawOutputBlock = (
-    <pre data-testid={`${prefix}-raw-${run.id}`} className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2.5 font-mono text-[11px] text-foreground">
+    <pre {...part('code')} data-testid={`${prefix}-raw-${run.id}`} className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2.5 font-mono text-2xs text-foreground">
       {run.raw_output !== null && run.raw_output !== undefined && run.raw_output.length > 0 ? run.raw_output : t('testResults.noOutput')}
     </pre>
   );
@@ -111,27 +111,27 @@ function TestRunBlock(props: {
   return (
     <div data-testid={`${prefix}-run-${run.id}`} className={`space-y-1.5 ${separated ? 'border-t border-border pt-2' : ''}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span data-testid={`${prefix}-status-${run.id}`} className={`rounded-sm px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${run.passed ? 'bg-status-success/14 text-status-success' : 'bg-status-error/14 text-status-error'}`}>
+        <span data-testid={`${prefix}-status-${run.id}`} className={`rounded-sm px-1.5 py-0.5 text-2xs font-medium tabular-nums ${run.passed ? 'bg-status-success/14 text-status-success' : 'bg-status-error/14 text-status-error'}`}>
           {statusLabel}
         </span>
         {deltaLabel !== null ? (
-          <span data-testid={`${prefix}-delta-${run.id}`} className={`rounded-sm px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${deltaHasBreakage ? 'bg-status-warning/14 text-status-warning' : 'bg-status-success/14 text-status-success'}`}>
+          <span data-testid={`${prefix}-delta-${run.id}`} className={`rounded-sm px-1.5 py-0.5 text-2xs font-medium tabular-nums ${deltaHasBreakage ? 'bg-status-warning/14 text-status-warning' : 'bg-status-success/14 text-status-success'}`}>
             {deltaLabel}
           </span>
         ) : null}
         {run.parsed ? (
-          <span data-testid={`${prefix}-counts-${run.id}`} className="text-[11px] tabular-nums text-muted-foreground">
+          <span data-testid={`${prefix}-counts-${run.id}`} className="text-2xs tabular-nums text-muted-foreground">
             {run.failed_count > 0 ? <><span className="font-medium text-status-error">{t('testResults.failedCount', { count: run.failed_count })}</span>{' · '}</> : null}
             {t('testResults.passedOf', { passed: run.passed_count, total: run.total_count })}
             {run.skipped_count > 0 ? ` · ${t('testResults.skippedCount', { count: run.skipped_count })}` : null}
           </span>
         ) : null}
-        <span data-testid={`${prefix}-run-id-${run.id}`} title={t('testResults.originRun', { id: run.run_id })} className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+        <span data-testid={`${prefix}-run-id-${run.id}`} title={t('testResults.originRun', { id: run.run_id })} className="ml-auto font-mono text-2xs tabular-nums text-muted-foreground">
           {run.run_id}
         </span>
       </div>
       {!compact && run.command.trim().length > 0 ? (
-        <p className="truncate font-mono text-[11px] tabular-nums text-muted-foreground" title={run.command}>
+        <p className="truncate font-mono text-2xs tabular-nums text-muted-foreground" title={run.command}>
           {run.command}
           {run.runner_format !== null && run.runner_format !== undefined ? ` · ${run.runner_format}` : ''}
           {run.iteration > 0 ? ` · ${t('testResults.iter', { n: run.iteration })}` : ''}
@@ -140,15 +140,15 @@ function TestRunBlock(props: {
       {run.parsed ? (
         sortedEntries.length > 0 ? (
           compact ? (
-            <details className="text-[11px]">
-              <summary className="cursor-pointer tabular-nums text-muted-foreground">{t(sortedEntries.length === 1 ? 'testResults.tests.one' : 'testResults.tests.other', { count: sortedEntries.length })}</summary>
+            <details className="text-2xs">
+              <summary {...part('row')} className="cursor-pointer tabular-nums text-muted-foreground">{t(sortedEntries.length === 1 ? 'testResults.tests.one' : 'testResults.tests.other', { count: sortedEntries.length })}</summary>
               <div className="mt-1.5">{entriesList}</div>
             </details>
           ) : entriesList
         ) : null
       ) : compact ? (
-        <details className="text-[11px]">
-          <summary className="cursor-pointer text-muted-foreground">{t('testResults.raw')}</summary>
+        <details className="text-2xs">
+          <summary {...part('row')} className="cursor-pointer text-muted-foreground">{t('testResults.raw')}</summary>
           <div className="mt-1.5">{rawOutputBlock}</div>
         </details>
       ) : rawOutputBlock}
@@ -170,7 +170,7 @@ export function TestResultsPanel(props: TestResultsPanelProps): ReactElement {
       ))}
       {!compact && previous.length > 0 ? (
         <details data-testid={`${testIdPrefix}-previous`} className="border-t border-border pt-2">
-          <summary className="cursor-pointer text-[11px] tabular-nums text-muted-foreground">{t('testResults.previous', { count: previous.length })}</summary>
+          <summary {...part('row')} className="cursor-pointer text-2xs tabular-nums text-muted-foreground">{t('testResults.previous', { count: previous.length })}</summary>
           <div className="mt-2 space-y-2">
             {previous.map((run, idx) => (
               <TestRunBlock key={run.id} run={run} compact={false} prefix={testIdPrefix} separated={idx > 0} />

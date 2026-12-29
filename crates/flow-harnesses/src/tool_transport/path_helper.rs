@@ -186,6 +186,32 @@ pub fn run_plugin_command(
     }
 }
 
+/// `prometheon-tool host`: posts one host API call (`{ "method", "params" }`, D-093) to the URL
+/// with the plugin's ticket, both from its server's environment. Prints the `PluginHostAnswer`
+/// as the host wrote it; exits 1 when it is a refusal or the host cannot be reached, 2 on a call
+/// that is not a JSON object.
+#[must_use]
+pub fn run_host_command(call_json: &str, url: &str, ticket: &str) -> (i32, String) {
+    match serde_json::from_str::<Value>(call_json) {
+        Ok(Value::Object(_)) => {}
+        Ok(_) | Err(_) => {
+            let usage = format!(
+                "usage: echo '{{\"method\":\"runs.list\",\"params\":{{}}}}' | {HELPER_NAME} host"
+            );
+            return (2, usage);
+        }
+    }
+    match post_mcp(url, ticket, call_json) {
+        Ok((_, body)) => {
+            let answer: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let kind = answer.get("answer").and_then(Value::as_str);
+            let refused = kind.is_none_or(|k| k == "refused");
+            (i32::from(refused), body)
+        }
+        Err(err) => (1, err.to_string()),
+    }
+}
+
 /// The plugin form's ids, checked before anything is read: both must be plain ids.
 pub fn check_plugin_ids(plugin_id: &str, tool: &str) -> Result<(), String> {
     if is_plain_id(plugin_id) && is_plain_id(tool) {

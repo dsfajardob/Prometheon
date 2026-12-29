@@ -48,7 +48,7 @@ const coder: AgentProfile = {
   runtime: { runtime_kind: 'cli_harness', provider: 'fake', model: 'fake-small', effort: 'low', system_prompt: '', main_prompt: '', tools: { read: true, edit: true, shell: false, web: false, library_item_ids: [] } },
   output_contract: { kind: 'code' },
   budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
-  ui_meta: { category: 'Dev', archived: false, icon_glyph: null, icon_color: 'blue', brain_write: false, stop_on_repeat: true, fallback_models: [], fallback_when_judging: false, quota_windows: [], avatar_file: null },
+  ui_meta: { category: 'Dev', archived: false, icon_glyph: null, icon_color: 'blue', stop_on_repeat: true, fallback_models: [], fallback_when_judging: false, quota_windows: [], avatar_file: null },
   created_at_utc_ms: 1, updated_at_utc_ms: 1,
 };
 const dev: FlowGraph = {

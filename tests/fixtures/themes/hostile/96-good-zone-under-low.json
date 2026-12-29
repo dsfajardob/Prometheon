@@ -1,0 +1,21 @@
+{
+  "why": "A good zone under the low zone (at_least on meter.good-zone).",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/slots/meter.good-zone"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "layout"
+      ]
+    },
+    "theme.json": {
+      "slots": {
+        "meter.low-zone": 0.3,
+        "meter.good-zone": 0.25
+      }
+    }
+  }
+}

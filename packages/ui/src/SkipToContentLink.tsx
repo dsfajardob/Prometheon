@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { useI18n } from './i18n';
+import { part } from './theming/part';
 
 /** The id of the element the skip link jumps to: the app's main content landmark. */
 export const MAIN_CONTENT_ID = 'main-content';
@@ -12,6 +13,7 @@ export function SkipToContentLink(): ReactElement {
   const { t } = useI18n();
   return (
     <a
+      {...part('link')}
       href={`#${MAIN_CONTENT_ID}`}
       onClick={(event): void => {
         const main = document.getElementById(MAIN_CONTENT_ID);

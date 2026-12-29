@@ -13,12 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { Spec002ApiError, createEventStreamClient, describeSessionStand, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, parsePluginManifest, useConnectionStore, useDisclaimerStore, useNavigationStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createEventStreamClient, describeSessionStand, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useConnectionStore, useDisclaimerStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
-import { DrawerShell, setLocale } from '@prometheon/ui';
+import { DrawerShell } from '@prometheon/ui';
 import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
@@ -31,7 +31,7 @@ import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
-import { formatBoardColumnLabel, formatBreakReasonText, formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatSessionStand, formatTokensInteger, formatTurnStatusLabel, formatUsd } from './sessionFormatters';
+import { formatBreakReasonText, formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatSessionStand } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -275,49 +275,19 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(onBackToHome).toHaveBeenCalledTimes(1);
   });
 
-  it('speaks Spanish in the header, tabs, views and formatters, and keeps the brief as written', async () => {
-    setLocale('es');
-    try {
-      render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
-      const brief = useSessionStore.getState().sessions.find((s) => s.id === 'ses_01JCALC_ROUND3')?.brief ?? '';
-      expect(await screen.findByText('Lo que se pidió')).toBeTruthy();
-      expect(screen.getAllByText(brief).length).toBeGreaterThan(0);
-      const text = (id: string): string => screen.getByTestId(id).textContent ?? '';
-      const cases: readonly (readonly [string, RegExp])[] = [
-        [text('session-back-home'), /^Inicio$/u],
-        [text('session-tab-summary'), /^Resumen$/u],
-        [text('session-tab-board'), /^Tablero$/u],
-        [text('session-add-turn-button'), /^Añadir turno$/u],
-        [formatTurnStatusLabel('WaitingForYou'), /^Te espera$/u],
-        [formatBoardColumnLabel('InProgress'), /^En curso$/u],
-        [formatDateTimeStamp(new Date(2026, 0, 5, 21, 7).getTime()), /^5 ene 2026, 21:07$/u],
-        [formatTokensInteger(1_234_567), /^1\.234\.567$/u],
-        [formatUsd(12.5), /^12,50\sUS\$$/u],
-      ];
-      for (const [written, expected] of cases) expect(written).toMatch(expected);
-    } finally {
-      setLocale(null);
-    }
-  });
-
-  it('words the stand, loop breaks, card moves and the new-session form in Spanish', () => {
+  it('words the stand, loop breaks, card moves and the new-session form from the catalog', () => {
     const session = makeSession({ current_round: 2, turns: [makeTurn({ status: 'Running', title: 'Build' })], cards: [makeCard({ id: 'crd_a', code: 'C-1', column: 'Done' }), makeCard({ id: 'crd_b', code: 'C-2', column: 'Backlog' })] });
     expect(describeSessionStand(session)).toBe('Round 2 · Running Build · 1 of 2 cards done');
-    setLocale('es');
-    try {
-      render(<NewSessionModal isOpen projects={[]} agents={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
-      const cases: readonly (readonly [string, string])[] = [
-        [formatSessionStand(session), 'Ronda 2 · Ejecutando Build · 1 de 2 tarjetas hechas'],
-        [formatBreakReasonText('TimeoutReached'), 'Se agotó el tiempo'],
-        [formatBreakReasonText({ DataConditionMet: { predicate_index: 1 } }), 'Se cumplió la condición de datos n.º 1'],
-        [moveReasonWords('returned'), 'Devuelta a Backlog'],
-        [screen.getByTestId('new-session-brief').getAttribute('placeholder') ?? '', '¿Qué debe lograr esta sesión?'],
-        [screen.getByText('Elige un proyecto').tagName, 'OPTION'],
-      ];
-      for (const [written, expected] of cases) expect(written).toBe(expected);
-    } finally {
-      setLocale(null);
-    }
+    render(<NewSessionModal isOpen projects={[]} agents={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
+    const cases: readonly (readonly [string, string])[] = [
+      [formatSessionStand(session), 'Round 2 · Running Build · 1 of 2 cards done'],
+      [formatBreakReasonText('TimeoutReached'), 'Timeout reached'],
+      [formatBreakReasonText({ DataConditionMet: { predicate_index: 1 } }), 'Data condition #1 met'],
+      [moveReasonWords('returned'), 'Returned to the Backlog'],
+      [screen.getByTestId('new-session-brief').getAttribute('placeholder') ?? '', 'What should this session accomplish?'],
+      [screen.getByText('Choose a project').tagName, 'OPTION'],
+    ];
+    for (const [written, expected] of cases) expect(written).toBe(expected);
   });
 
   it('supports header rename and YOLO toggle', async () => {
@@ -331,7 +301,9 @@ describe('SessionWorkspace & 9 Views', () => {
       ).toContain('YOLO on');
     });
 
-    fireEvent.click(screen.getByTestId('session-rename-button'));
+    const renameButton = screen.getByTestId('session-rename-button');
+    expect(renameButton.className).toContain('min-w-6');
+    fireEvent.click(renameButton);
     const titleInput = screen.getByTestId('session-title-input');
     fireEvent.change(titleInput, {
       target: { value: 'Calculator Plotter v2' },
@@ -353,7 +325,9 @@ describe('SessionWorkspace & 9 Views', () => {
     const updateSession = vi.fn(() => Promise.reject(new Spec002ApiError(409, 'A session named Calculator already exists.')));
     useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), updateSession });
     render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
-    fireEvent.click(screen.getByTestId('session-rename-button'));
+    const renameButton = screen.getByTestId('session-rename-button');
+    expect(renameButton.className).toContain('min-w-6');
+    fireEvent.click(renameButton);
     const titleInput = screen.getByTestId('session-title-input');
     fireEvent.change(titleInput, { target: { value: 'Calculator' } });
     const form = titleInput.closest('form');
@@ -2263,57 +2237,6 @@ describe('BOARD-06: held Backlog card return, two-step commit delete, and 422 re
     expect(err.textContent).not.toContain(forbiddenCode);
     expect(screen.getByTestId('card-edit-dialog')).toBeTruthy();
     expect(inputValue(screen.getByPlaceholderText('Card title...'))).toBe('Draft with disallowed text');
-  });
-});
-
-describe('Coach proposals in the Summary view (prompt-lab plugin on)', () => {
-  const raw = Object.values(import.meta.glob<string>('../../../../plugins/prompt-lab/prometheon-plugin.json', { query: '?raw', import: 'default', eager: true }))[0] ?? '';
-  const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
-  const effective = { plugin_id: 'prompt-lab', enabled: true, deciding_layer: 'project', settings: {}, defaulted_keys: [], forced_safe_keys: [] };
-  const proposals = {
-    coach: { coach_agent_id: 'agt_coach', trigger: 'manual' }, reviews: [],
-    proposals: [{ proposal: {
-      proposal_id: 'p1', review_id: 'rv1', target: { kind: 'agent_main_prompt', agent_id: 'agt_starter_pm' }, before: 'Plan it.', proposed: 'Plan it in steps.',
-      diff: '@@ -1 +1 @@\n-Plan it.\n+Plan it in steps.', reason: 'The plan was sent back twice.', evidence: { kind: 'session', session_id: 'ses_01JCALC_ROUND3', run_ids: [] },
-      author_agent_id: 'agt_coach', status: 'pending', created_at_utc_ms: 1,
-    } }],
-  };
-
-  beforeEach(() => {
-    useSessionStore.getState().reset();
-    useSessionStore.getState().setSessions(makeWorkspaceFixtureSessions(1_765_000_000_000));
-    useProjectStore.setState({ projects: [makeStarterProject()], activeProjectId: 'prj_01JCALCULADORA' });
-    usePluginsStore.setState({ installed: [{
-      manifest: parsePluginManifest(JSON.parse(raw), 'manifest'), state: 'on', compatibility: { status: 'compatible' }, review_hash: 'h', env: [],
-      trust_review: { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: true, script_files: [] },
-    }] });
-    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
-      const url = urlOf(input);
-      if (url.includes('/api/plugins/scopes?')) return Promise.resolve(json({ project_id: 'prj_01JCALCULADORA', plugins: [{ plugin_id: 'prompt-lab', effective }] }));
-      if (url.includes('/api/modules/prompt_lab/proposals?')) return Promise.resolve(json(proposals));
-      return Promise.resolve(new Response('{}', { status: 404 }));
-    }));
-  });
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-    usePluginsStore.setState({ installed: [] });
-    useProjectStore.getState().reset();
-    useSessionStore.getState().reset();
-  });
-
-  it('mounts the panel in Summary only, reading this session\'s proposals, while the views stay nine and none is Retrospective', async () => {
-    render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
-    expect(await screen.findByText('Coach proposals')).toBeTruthy();
-    expect(await screen.findByTestId('proposal-diff-p1')).toBeTruthy();
-    expect(screen.getByTestId('coach-review').textContent).toBe('Review this session');
-    expect(vi.mocked(fetch).mock.calls.map(([input]) => urlOf(input)).some((u) => u.includes('/proposals?project_id=prj_01JCALCULADORA&session_id=ses_01JCALC_ROUND3'))).toBe(true);
-    expect(screen.getByTestId('session-menu-tabs').querySelectorAll('button')).toHaveLength(9);
-    expect(screen.queryByText(/retrospective/i)).toBeNull();
-    fireEvent.click(screen.getByTestId('session-tab-board'));
-    expect(await screen.findByTestId('session-view-board')).toBeDefined();
-    expect(screen.queryByTestId('coach-proposals')).toBeNull();
   });
 });
 

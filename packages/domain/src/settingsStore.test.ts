@@ -37,12 +37,13 @@ describe('useAppSettingsStore', () => {
   it('parses every settings key, including the ones it dropped before', () => {
     const raw = {
       after_restart: 'auto_resume', concurrency: { global_max_workers: 2, per_harness_caps: { claude: 1 } }, keep_awake_while_running: true,
-      profile: { display_name: 'Ada' }, locale: { hour_cycle: 'h24', date_style: 'iso' }, start_page: 'flows',
+      profile: { display_name: 'Ada' }, locale: { language: 'qps', hour_cycle: 'h24', date_style: 'iso' }, start_page: 'flows',
       default_cli: { harness_id: 'claude', model: null }, default_yolo: { auto_resolve_gates: ['approve_card'] },
-      appearance: { theme: 'dark', density: 'compact' }, notifications: { enabled: true, kinds: ['needs_you'] }, confirmations: { skip: ['delete_flow'] },
+      appearance: { theme: 'dark', density: 'compact', theme_pack: 'kiln', effects: 'reduced', raw_theme_css: false }, notifications: { enabled: true, kinds: ['needs_you'] }, confirmations: { skip: ['delete_flow'] },
     };
     expect(parseAppSettings(raw, 'settings')).toEqual(raw);
     expect(() => parseAppSettings({ appearance: { theme: 'neon' } }, 'settings')).toThrow('settings.appearance.theme');
+    expect(() => parseAppSettings({ appearance: { effects: 'turbo' } }, 'settings')).toThrow('settings.appearance.effects');
   });
 
   it('loads settings and effective preferences, and keeps a project beside the user', async () => {

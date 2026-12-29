@@ -3,8 +3,7 @@ import type { ReactElement } from 'react';
 import type { Project, ProjectId, SettingsSectionProps } from '@prometheon/contracts';
 import { useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
-import { Button, FIELD_CLASS, FolderPickerModal, SectionHeading, SettingRow, getLocale, translate, useI18n } from '@prometheon/ui';
-import { FolderOpen } from 'lucide-react';
+import { Button, FIELD_CLASS, FolderPickerModal, Icon, SectionHeading, SettingRow, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** How many of the three defaults a project sets itself: default CLI, auto-decide and cards at once (D-066). */
@@ -60,13 +59,13 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
           {(control) => (
             <div className="flex items-center gap-2">
               <input
-                {...control} type="text" readOnly disabled={disabled} value={root ?? ''} placeholder={t('settings.projects.choose')}
+                {...control} {...part('field', { size: 'sm', state: { invalid: fieldErrors['workspace_root'] !== undefined } })} type="text" readOnly disabled={disabled} value={root ?? ''} placeholder={t('settings.projects.choose')}
                 data-testid="settings-workspace-root-input" aria-invalid={fieldErrors['workspace_root'] !== undefined}
                 className={`${FIELD_CLASS} w-64 font-mono`}
               />
               {onBrowseDirectory !== undefined ? (
                 <Button type="button" variant="secondary" size="sm" disabled={disabled} testId="settings-workspace-root-browse" onClick={(): void => { setPickerOpen(true); }}>
-                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span>
+                  <Icon name="folder-open" className="h-3.5 w-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span>
                 </Button>
               ) : null}
               {root !== null ? (
@@ -88,6 +87,7 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
               return (
                 <li key={project.id}>
                   <button
+                    {...part('row')}
                     type="button" data-testid={`settings-project-${project.id}`} disabled={spec002Client === undefined}
                     onClick={(): void => { if (spec002Client !== undefined) openProjectSettings(spec002Client, project.id); }}
                     className="flex w-full items-center justify-between gap-6 rounded-md py-3 text-left transition-colors outline-none enabled:hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"

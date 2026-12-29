@@ -5,6 +5,18 @@ import type { BadgeTone } from './Badge';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
 import type { MessageKey } from './i18n';
+import {
+  STATUS_GLYPH_FAMILIES,
+  STATUS_SHAPES,
+  StatusGlyph,
+  statusShapeToStatus,
+} from './statusGlyphs';
+import type { StatusGlyphFamily, StatusGlyphProps, StatusShape } from './statusGlyphs';
+import { part } from './theming/part';
+import { useEffectsLevel, useThemeSlot } from './theming/runtime';
+
+export { STATUS_GLYPH_FAMILIES, STATUS_SHAPES, StatusGlyph };
+export type { StatusGlyphFamily, StatusGlyphProps, StatusShape };
 
 export type UiRunStatus = RunStatus;
 
@@ -28,10 +40,12 @@ export interface QuotaStatusBadgeProps {
   readonly testId?: string | undefined;
 }
 
-interface StatusPresentation {
+interface QuotaPresentation {
   readonly tone: BadgeTone;
   readonly label: MessageKey;
   readonly dotClass: string;
+  readonly textClass: string;
+  readonly shape: StatusShape;
 }
 
 interface ShapedPresentation {
@@ -40,92 +54,26 @@ interface ShapedPresentation {
   readonly shape: StatusShape;
 }
 
-/** One geometric shape per state, so a state reads without its color. */
-export type StatusShape =
-  | 'running'
-  | 'done'
-  | 'waiting'
-  | 'blocked'
-  | 'failed'
-  | 'skipped'
-  | 'stuck'
-  | 'idle';
-
 export interface StatusIndicatorProps {
   readonly shape: StatusShape;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
 }
 
-const STROKE = {
-  fill: 'none',
-  stroke: 'currentColor',
-  strokeWidth: 2,
-  strokeLinecap: 'round',
-  strokeLinejoin: 'round',
-} as const;
-
-function shapeColor(shape: StatusShape): string {
-  switch (shape) {
-    case 'running':
-      return 'text-status-running animate-pulse';
-    case 'done':
-      return 'text-status-success';
-    case 'failed':
-      return 'text-status-error';
-    case 'blocked':
-    case 'stuck':
-      return 'text-status-warning';
-    case 'waiting':
-    case 'skipped':
-    case 'idle':
-      return 'text-status-idle';
-    default:
-      return shape satisfies never;
-  }
-}
-
-function shapeArt(shape: StatusShape): ReactElement {
-  switch (shape) {
-    case 'running':
-      return <circle cx={6} cy={6} r={5} fill="currentColor" />;
-    case 'done':
-      return <path d="M2 6.5 4.8 9.2 10 3" {...STROKE} />;
-    case 'waiting':
-      return (
-        <>
-          <circle cx={6} cy={6} r={4.5} {...STROKE} strokeWidth={1.5} />
-          <path d="M6 1.5a4.5 4.5 0 0 0 0 9Z" fill="currentColor" />
-        </>
-      );
-    case 'blocked':
-      return <rect x={1.5} y={1.5} width={9} height={9} rx={1.5} fill="currentColor" />;
-    case 'failed':
-      return <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" {...STROKE} />;
-    case 'skipped':
-      return <rect x={1.5} y={5} width={9} height={2} rx={1} fill="currentColor" />;
-    case 'stuck':
-      return <path d="M6 1.2 11 10.5H1Z" fill="currentColor" />;
-    case 'idle':
-      return <circle cx={6} cy={6} r={4.25} {...STROKE} strokeWidth={1.5} />;
-    default:
-      return shape satisfies never;
-  }
-}
-
-/** A small shape in its semantic status color; only `running` pulses. */
+/** A small status glyph following `status.glyph` and `data-effects`; only `running` pulses. */
 export function StatusIndicator(props: StatusIndicatorProps): ReactElement {
   const { shape, className, testId } = props;
+  const family = useThemeSlot('status.glyph');
+  const effectsLevel = useEffectsLevel();
   return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 12 12"
-      data-shape={shape}
-      {...(testId !== undefined ? { 'data-testid': testId } : {})}
-      className={cn('size-2.5 shrink-0', shapeColor(shape), className)}
-    >
-      {shapeArt(shape)}
-    </svg>
+    <StatusGlyph
+      family={family}
+      shape={shape}
+      effectsLevel={effectsLevel}
+      partAttrs={part('status-glyph', { variant: family, status: statusShapeToStatus(shape) })}
+      className={className}
+      testId={testId}
+    />
   );
 }
 
@@ -221,25 +169,31 @@ function getNodeStatusPresentation(status: UiNodeStatus): ShapedPresentation {
   }
 }
 
-function getQuotaPresentation(kind: UiQuotaKind): StatusPresentation {
+function getQuotaPresentation(kind: UiQuotaKind): QuotaPresentation {
   switch (kind) {
     case 'Healthy':
       return {
         tone: 'success',
         label: 'status.quotaHealthy',
         dotClass: 'bg-status-success',
+        textClass: 'text-status-success',
+        shape: 'done',
       };
     case 'Warning':
       return {
         tone: 'warning',
         label: 'status.quotaWarning',
         dotClass: 'bg-status-warning',
+        textClass: 'text-status-warning',
+        shape: 'blocked',
       };
     case 'Exhausted':
       return {
         tone: 'danger',
         label: 'status.quotaExhausted',
         dotClass: 'bg-status-error',
+        textClass: 'text-status-error',
+        shape: 'failed',
       };
     default:
       return kind satisfies never;
@@ -249,15 +203,18 @@ function getQuotaPresentation(kind: UiQuotaKind): StatusPresentation {
 export function RunStatusBadge(props: RunStatusBadgeProps): ReactElement {
   const { status, testId } = props;
   const { t } = useI18n();
+  const labelMode = useThemeSlot('status.label');
   const presentation = getRunStatusPresentation(status);
+  const foldedStatus = statusShapeToStatus(presentation.shape);
 
   return (
     <Badge
       tone={presentation.tone}
+      part={part('status', { status: foldedStatus })}
       {...(testId !== undefined ? { testId } : {})}
     >
       <StatusIndicator shape={presentation.shape} />
-      <span>{t(presentation.label)}</span>
+      <span data-status-label={labelMode}>{t(presentation.label)}</span>
     </Badge>
   );
 }
@@ -265,15 +222,18 @@ export function RunStatusBadge(props: RunStatusBadgeProps): ReactElement {
 export function NodeStatusBadge(props: NodeStatusBadgeProps): ReactElement {
   const { status, testId } = props;
   const { t } = useI18n();
+  const labelMode = useThemeSlot('status.label');
   const presentation = getNodeStatusPresentation(status);
+  const foldedStatus = statusShapeToStatus(presentation.shape);
 
   return (
     <Badge
       tone={presentation.tone}
+      part={part('status', { status: foldedStatus })}
       {...(testId !== undefined ? { testId } : {})}
     >
       <StatusIndicator shape={presentation.shape} />
-      <span>{t(presentation.label)}</span>
+      <span data-status-label={labelMode}>{t(presentation.label)}</span>
     </Badge>
   );
 }
@@ -281,6 +241,9 @@ export function NodeStatusBadge(props: NodeStatusBadgeProps): ReactElement {
 export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
   const { kind, detail, testId } = props;
   const { t } = useI18n();
+  const family = useThemeSlot('status.glyph');
+  const labelMode = useThemeSlot('status.label');
+  const effectsLevel = useEffectsLevel();
   const presentation = getQuotaPresentation(kind);
   const trimmedDetail = detail?.trim();
 
@@ -289,17 +252,28 @@ export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
       tone={presentation.tone}
       {...(testId !== undefined ? { testId } : {})}
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          'size-2 shrink-0 rounded-full',
-          presentation.dotClass,
-        )}
-      />
-      <span>{t(presentation.label)}</span>
+      {family === 'dot' ? (
+        <span
+          aria-hidden="true"
+          {...part('status-glyph', { variant: 'dot', tone: presentation.tone })}
+          className={cn(
+            'size-2 shrink-0 rounded-full',
+            presentation.dotClass,
+          )}
+        />
+      ) : (
+        <StatusGlyph
+          family={family}
+          shape={presentation.shape}
+          effectsLevel={effectsLevel}
+          partAttrs={part('status-glyph', { variant: family, tone: presentation.tone })}
+          colorClass={presentation.textClass}
+        />
+      )}
+      <span data-status-label={labelMode}>{t(presentation.label)}</span>
       {trimmedDetail !== undefined && trimmedDetail.length > 0 ? (
         <span
-          className="max-w-[180px] truncate font-mono text-[10px] opacity-85"
+          className="max-w-[180px] truncate font-mono text-3xs opacity-85"
           title={trimmedDetail}
         >
           {trimmedDetail}

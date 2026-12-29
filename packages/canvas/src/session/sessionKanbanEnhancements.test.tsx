@@ -103,7 +103,6 @@ function makeCustomAgent(params: {
       archived: false,
       icon_glyph: 'AG',
       icon_color: '#38bdf8',
-      brain_write: true,
       stop_on_repeat: true,
       fallback_models: [],
       fallback_when_judging: false,

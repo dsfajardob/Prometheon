@@ -1,0 +1,48 @@
+{
+  "why": "Seven shadow layers.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "theme.json#/tokens/shared/elevation/card",
+    "items": true
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "elevation": {
+            "card": [
+              {
+                "y": 1,
+                "color": "#000"
+              },
+              {
+                "y": 1,
+                "color": "#000"
+              },
+              {
+                "y": 1,
+                "color": "#000"
+              },
+              {
+                "y": 1,
+                "color": "#000"
+              },
+              {
+                "y": 1,
+                "color": "#000"
+              },
+              {
+                "y": 1,
+                "color": "#000"
+              },
+              {
+                "y": 1,
+                "color": "#000"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

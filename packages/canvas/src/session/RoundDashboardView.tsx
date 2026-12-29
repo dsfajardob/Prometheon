@@ -4,10 +4,25 @@ import type { DashboardPointRecord, SessionDashboardPin, SessionDashboardRespons
 import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient, UpdateSessionPinsRequest } from '@prometheon/domain';
 import {
-  Badge, Button, Card, CardContent, CardHeader, CardTitle, Field, FieldLabel,
-  Input, Popover, PopoverContent, PopoverTrigger, SectionHeading, formatNumber, getLocale, translate, useI18n,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Field,
+  FieldLabel,
+  Icon,
+  Input,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  SectionHeading,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
-import { Pin, PinOff, Plus } from 'lucide-react';
 import { formatDateTimeStamp } from './sessionFormatters';
 
 export type RoundDashboardApiClient = Pick<Spec003ApiClient, 'getSessionDashboard' | 'updateSessionPins'>;
@@ -115,7 +130,7 @@ function PinCard(props: { readonly pin: SessionDashboardPin; readonly points: re
         </div>
         {canMutate ? (
           <Button variant="ghost" size="icon-sm" disabled={busy} ariaLabel={t('roundDash.unpin', { label })} title={t('roundDash.unpin', { label })} testId={`dashboard-unpin-${pin.pin_name}`} onClick={(): void => { onUnpin(pin.pin_name); }}>
-            <PinOff className="size-3.5" aria-hidden="true" />
+            <Icon name="pin-off" className="size-3.5" aria-hidden="true" />
           </Button>
         ) : null}
       </CardHeader>
@@ -128,13 +143,13 @@ function PinCard(props: { readonly pin: SessionDashboardPin; readonly points: re
           <ul data-testid={`pin-list-${pin.pin_name}`} className="space-y-1 text-xs text-secondary-foreground">
             {recent.map((pt) => (
               <li key={`${pin.pin_name}-r${String(pt.round)}-${String(pt.recorded_at_utc_ms)}`} className="flex items-baseline justify-between gap-2 border-t border-border pt-1 first:border-t-0 first:pt-0">
-                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{`R${String(pt.round)}`}</span>
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">{`R${String(pt.round)}`}</span>
                 <span className="min-w-0 flex-1 truncate text-foreground">{formatPoint(pt, unit)}</span>
               </li>
             ))}
           </ul>
         )}
-        <p data-testid={`pin-changed-${pin.pin_name}`} className="text-[11px] tabular-nums text-muted-foreground">
+        <p data-testid={`pin-changed-${pin.pin_name}`} className="text-2xs tabular-nums text-muted-foreground">
           {changedMs !== null ? t('roundDash.changed', { when: formatDateTimeStamp(changedMs) }) : t('roundDash.pinned', { when: formatDateTimeStamp(pin.pinned_at_utc_ms) })}
         </p>
       </CardContent>
@@ -238,7 +253,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
         {canMutate ? (
           <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
             <PopoverTrigger variant="secondary" testId="dashboard-pin-custom-trigger">
-              <Plus className="size-3.5" aria-hidden="true" /><span>{t('roundDash.pinMetric')}</span>
+              <Icon name="plus" className="size-3.5" aria-hidden="true" /><span>{t('roundDash.pinMetric')}</span>
             </PopoverTrigger>
             <PopoverContent align="end" testId="dashboard-pin-popover" className="w-72 p-3">
               <form onSubmit={handleCustomSubmit} className="space-y-2.5">
@@ -273,7 +288,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
           <span className="text-xs text-muted-foreground">{t('roundDash.available')}</span>
           {availableUnpinned.map((kpi) => (
             <Button key={kpi} variant="secondary" size="sm" disabled={busyPin === kpi} testId={`dashboard-pin-kpi-${kpi}`} onClick={(): void => { void mutatePins(kpi, { pin_name: kpi, pinned: true }); }}>
-              <Pin className="size-3" aria-hidden="true" /><span>{kpi}</span>
+              <Icon name="pin" className="size-3" aria-hidden="true" /><span>{kpi}</span>
             </Button>
           ))}
         </div>

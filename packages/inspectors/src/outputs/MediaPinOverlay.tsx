@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from 'react';
 import { validateMediaAnchor } from '@prometheon/contracts';
 import type { AssetMeasures, MediaCommentAnchor } from '@prometheon/contracts';
-import { Button, useI18n } from '@prometheon/ui';
+import { Button, part, useI18n } from '@prometheon/ui';
 import { mediaAnchorDetailText } from '../diff/mediaAnchorText';
 
 export interface MediaPinItem {
@@ -107,11 +107,12 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
           if (pin.anchor.kind === 'image_point') {
             return (
               <button
+                {...part('button', { variant: 'primary', size: 'icon-sm' })}
                 key={pin.id} type="button" data-media-pin={pin.id} data-testid={`media-pin-${pin.id}`}
                 aria-label={t('mediaPin.pin', { n: idx + 1, desc })} title={desc}
                 onClick={(): void => { onSelectPin?.(pin.id); }}
                 style={{ left: pct(pin.anchor.x_norm), top: pct(pin.anchor.y_norm) }}
-                className={`absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-background bg-primary-solid text-[10px] font-semibold tabular-nums text-primary-solid-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active}`}
+                className={`absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-background bg-primary-solid text-3xs font-semibold tabular-nums text-primary-solid-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active}`}
               >
                 {String(idx + 1)}
               </button>
@@ -120,13 +121,14 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
           if (pin.anchor.kind === 'image_box') {
             return (
               <button
+                {...part('button', { variant: 'outline' })}
                 key={pin.id} type="button" data-media-pin={pin.id} data-testid={`media-pin-${pin.id}`}
                 aria-label={t('mediaPin.box', { n: idx + 1, desc })} title={desc}
                 onClick={(): void => { onSelectPin?.(pin.id); }}
                 style={{ left: pct(pin.anchor.x_norm), top: pct(pin.anchor.y_norm), width: pct(pin.anchor.width_norm), height: pct(pin.anchor.height_norm) }}
                 className={`absolute rounded-sm border-2 border-primary bg-primary/15 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active}`}
               >
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-br-sm bg-primary-solid px-1 text-[10px] font-semibold tabular-nums text-primary-solid-foreground">
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-br-sm bg-primary-solid px-1 text-3xs font-semibold tabular-nums text-primary-solid-foreground">
                   {String(idx + 1)}
                 </span>
               </button>
@@ -150,7 +152,7 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
               <Button key={c.index} variant={isActive ? 'primary' : 'secondary'} size="xs" ariaPressed={isActive} testId={`media-candidate-${String(c.index)}`} onClick={(): void => { onSelectCandidate?.(c.index); }} className="tabular-nums">
                 {c.previewUrl !== undefined ? <img src={c.previewUrl} alt="" className="h-4 w-4 rounded-xs object-cover" /> : null}
                 <span>{c.label ?? t('mediaDiff.candidate', { n: c.index + 1 })}</span>
-                {c.selected === true ? <span className="text-[10px] opacity-80">{t('mediaDiff.taken')}</span> : null}
+                {c.selected === true ? <span className="text-3xs opacity-80">{t('mediaDiff.taken')}</span> : null}
               </Button>
             );
           })}

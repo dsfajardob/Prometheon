@@ -7,7 +7,7 @@ import {
   canListModelsFromClis, catalogEntriesForEditor, findRemovedModelWarnings, useCatalogStore,
 } from '@prometheon/domain';
 import type { CatalogApiClient } from '@prometheon/domain';
-import { Badge, Button, Input, useI18n } from '@prometheon/ui';
+import { Badge, Button, Input, part, useI18n } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 const PROVENANCE: Record<CatalogEntryProvenance, { readonly label: MessageKey; readonly tone: BadgeTone }> = {
@@ -33,7 +33,7 @@ function DiffPreview(props: { readonly diffs: readonly CatalogRefreshDiff[]; rea
     ];
   });
   return (
-    <div data-testid="catalog-diff-preview" className="flex flex-col gap-3 rounded-md border border-border bg-card p-4">
+    <div {...part('card')} data-testid="catalog-diff-preview" className="flex flex-col gap-3 rounded-md border border-border bg-card p-4">
       <p className="text-xs font-medium text-foreground">{rows.length === 0 ? t('modelsCatalog.noChanges') : t('modelsCatalog.changesLead')}</p>
       {rows.length > 0 ? (
         <ul className="flex flex-col gap-1">
@@ -100,7 +100,7 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
               <span className="text-xs font-semibold text-foreground">{descriptor.display_name}</span>
               <Badge tone={login.tone} testId={`catalog-login-${descriptor.harness_id}`}>{t(login.label)}</Badge>
             </div>
-            {capabilities.length > 0 ? <p className="text-[11px] text-muted-foreground">{capabilities.join(' · ')}</p> : null}
+            {capabilities.length > 0 ? <p className="text-2xs text-muted-foreground">{capabilities.join(' · ')}</p> : null}
             <ul className="flex flex-col gap-1.5">
               {entries.map(({ model, provenance, removed }) => (
                 <li key={model.id} className="flex items-center gap-3">
@@ -108,9 +108,9 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
                     value={model.label} ariaLabel={t('modelsCatalog.labelFor', { id: model.id })} testId={`catalog-label-${model.id}`} className="h-8 max-w-56 text-xs"
                     onChange={(event): void => { editModel(descriptor.harness_id, { ...model, label: event.target.value }); }}
                   />
-                  <span className="font-mono text-[11px] text-muted-foreground">{model.id}</span>
+                  <span className="font-mono text-2xs text-muted-foreground">{model.id}</span>
                   <Badge tone={PROVENANCE[provenance].tone} testId={`catalog-provenance-${model.id}`}>{t(PROVENANCE[provenance].label)}</Badge>
-                  {model.efforts.length > 0 ? <span className="text-[11px] text-muted-foreground">{model.efforts.join(' / ')}</span> : null}
+                  {model.efforts.length > 0 ? <span className="text-2xs text-muted-foreground">{model.efforts.join(' / ')}</span> : null}
                   {removed === true ? <Badge tone="warning">{t('modelsCatalog.noLongerListed')}</Badge> : null}
                 </li>
               ))}

@@ -1,0 +1,12 @@
+{
+  "why": "A24: theme.json naming one slot twice, the first a key.",
+  "expect": {
+    "code": "unreadable",
+    "detail": "theme.json names one key twice in an object."
+  },
+  "patch": {
+    "theme.json": {
+      "$text": "{\"tokens\": {\"shared\": {\"radius\": {\"md\": 6}}}, \"slots\": {\"nav.model\": \"sk-a1a1a1a1a1a1a1a1a1a1\", \"nav.model\": \"rail\"}}"
+    }
+  }
+}

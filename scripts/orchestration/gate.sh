@@ -370,16 +370,31 @@ else
   echo "== ts/vitest skipped (--fast: no packages/ or definitions/ changes)"
 fi
 
-# 3. Always-run fast static invariant checks (<1s): DESIGN.md tokens, HC2 credentials, definitions bundle.
-n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all" packages/ui/src packages/nodes/src packages/inspectors/src packages/canvas/src --exclude="*.test.ts" --exclude="*.test.tsx" --exclude="styles.css" | wc -l | tr -d ' ')
-[ "$n" = "0" ] && echo "== design token grep ok" || { fail=1; echo "== design token grep: $n matches (must be 0)"; }
+# 3. Always-run fast static invariant checks (<1s): theme contract lint (replaces DESIGN.md token grep), HC2 credentials, definitions bundle.
+if [ -f scripts/theme-lint.mjs ]; then
+  node scripts/theme-lint.mjs > "$tmp.themelint" 2>&1 && echo "== $(tail -1 "$tmp.themelint")" || { fail=1; echo "== theme lint FAILED"; tail -40 "$tmp.themelint"; }
+else
+  n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all" packages/ui/src packages/nodes/src packages/inspectors/src packages/canvas/src --exclude="*.test.ts" --exclude="*.test.tsx" --exclude="styles.css" | wc -l | tr -d ' ')
+  [ "$n" = "0" ] && echo "== design token grep ok" || { fail=1; echo "== design token grep: $n matches (must be 0)"; }
+fi
 
 c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|access[_-]?token|client[_-]?secret" crates/*/src packages/*/src --include="*.rs" --include="*.ts" --include="*.tsx" 2>/dev/null | grep -viE "\.test\.|/tests/|never store|no api key|zero[- ]credential|secret[-_ ]scan|forbidden|SECRET_PATTERN|looks like a secret|redact" | wc -l | tr -d ' ')
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
 
 node scripts/sync-definitions.mjs --check > "$tmp.sync" 2>&1 && echo "== definitions bundle ok" || { fail=1; echo "== definitions bundle STALE (run: node scripts/sync-definitions.mjs)"; tail -10 "$tmp.sync"; }
+# The English catalog the daemon checks language packs against (definitions/languages/en.json),
+# exported from packages/ui/src/i18n/en.ts. Skipped in a checkout made before it existed.
+if [ -f definitions/languages/en.json ]; then
+  node scripts/export-english-catalog.mjs --check > "$tmp.en" 2>&1 && echo "== english catalog ok" || { fail=1; echo "== english catalog STALE (run: node scripts/export-english-catalog.mjs)"; tail -5 "$tmp.en"; }
+fi
 if [ -f scripts/theme-tools/theme-tools.test.mjs ]; then
   node --test scripts/theme-tools/theme-tools.test.mjs > "$tmp.themetools" 2>&1 && echo "== theme tools tests ok" || { fail=1; echo "== theme tools tests FAILED"; tail -15 "$tmp.themetools"; }
+fi
+if [ -f scripts/codemods/type-scale.test.mjs ]; then
+  node --test scripts/codemods/type-scale.test.mjs > "$tmp.typescale" 2>&1 && echo "== type-scale codemod tests ok" || { fail=1; echo "== type-scale codemod tests FAILED"; tail -15 "$tmp.typescale"; }
+fi
+if [ -f scripts/codemods/icons.test.mjs ]; then
+  node --test scripts/codemods/icons.test.mjs > "$tmp.iconscodemod" 2>&1 && echo "== icons codemod tests ok" || { fail=1; echo "== icons codemod tests FAILED"; tail -15 "$tmp.iconscodemod"; }
 fi
 if [ -f scripts/sync-builtin-theme.mjs ]; then
   node scripts/sync-builtin-theme.mjs --verify-css > "$tmp.basetheme" 2>&1 && echo "== base theme matches styles.css" || { fail=1; echo "== base theme DIFFERS from styles.css (node scripts/sync-builtin-theme.mjs --verify-css)"; tail -15 "$tmp.basetheme"; }

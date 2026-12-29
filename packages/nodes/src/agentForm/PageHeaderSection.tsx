@@ -7,9 +7,10 @@ import {
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  Icon,
+  part,
   useI18n,
 } from '@prometheon/ui';
-import { Archive, FlaskConical, History, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentFormValues } from './shared';
 
 const SAMPLE_PROMPT_VARIABLES: Readonly<Record<string, string>> = {
@@ -134,14 +135,14 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
         <div className="flex flex-wrap items-center gap-1.5">
           {onOpenBuilder !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>
-              <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon name="sparkles" className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{t('agentForm.askBuilder')}</span>
             </Button>
           ) : null}
 
           {isEditing && onTestAgent !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>
-              <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
+              <Icon name="flask-conical" className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{t('agentForm.test')}</span>
             </Button>
           ) : null}
@@ -180,7 +181,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                 }}
               >
                 <span>{t('agentForm.versions')}</span>
-                <History aria-hidden="true" />
+                <Icon name="history" aria-hidden="true" />
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem
@@ -190,7 +191,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
             >
               <span>{t(isPromptLabOpen ? 'agentForm.hideLab' : 'agentForm.lab')}</span>
-              <FlaskConical aria-hidden="true" />
+              <Icon name="flask-conical" aria-hidden="true" />
             </DropdownMenuItem>
             <DropdownMenuItem
               testId="agent-editor-builder-btn"
@@ -199,7 +200,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
             >
               <span>{t('agentForm.roleTemplates')}</span>
-              <Sparkles aria-hidden="true" />
+              <Icon name="sparkles" aria-hidden="true" />
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -209,7 +210,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
             >
               <span>{t(values.archived ? 'agentForm.unarchive' : 'agentForm.archive')}</span>
-              <Archive aria-hidden="true" />
+              <Icon name="archive" aria-hidden="true" />
             </DropdownMenuItem>
             {isEditing && onDelete !== undefined ? (
               <DropdownMenuItem
@@ -220,7 +221,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                 }}
               >
                 <span>{t('agentForm.delete')}</span>
-                <Trash2 aria-hidden="true" />
+                <Icon name="trash-2" aria-hidden="true" />
               </DropdownMenuItem>
             ) : null}
           </ActionMenu>
@@ -230,6 +231,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
       {/* Builder Presets Popover */}
       {isBuilderOpen ? (
         <div
+          {...part('panel')}
           data-testid="agent-builder-popover"
           className="rounded-md bg-muted/50 p-3 text-foreground"
         >
@@ -238,6 +240,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               {t('agentForm.roleTemplates')}
             </span>
             <button
+              {...part('button', { variant: 'ghost', size: 'xs' })}
               type="button"
               onClick={(): void => {
                 setIsBuilderOpen(false);
@@ -251,6 +254,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
             <div className="flex flex-wrap gap-1.5">
               {roleTemplates.map((template) => (
                 <button
+                  {...part('chip', { tone: 'neutral' })}
                   key={template.id}
                   type="button"
                   data-testid={`agent-builder-preset-${template.id}`}
@@ -281,6 +285,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
       {/* Prompt Lab Live Preview */}
       {isPromptLabOpen ? (
         <div
+          {...part('panel')}
           data-testid="agent-prompt-lab-panel"
           className="space-y-2 rounded-md bg-muted/50 p-3.5 text-xs text-foreground"
         >
@@ -289,6 +294,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               {t('agentForm.labTitle')}
             </span>
             <button
+              {...part('button', { variant: 'ghost', size: 'xs' })}
               type="button"
               onClick={(): void => {
                 setIsPromptLabOpen(false);
@@ -300,20 +306,20 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="min-w-0">
-              <p className="mb-1 text-[11px] font-medium text-muted-foreground">
+              <p className="mb-1 text-2xs font-medium text-muted-foreground">
                 {t('agentForm.systemPrompt')}
               </p>
-              <pre className="whitespace-pre-wrap font-mono text-[11px] text-foreground">
+              <pre className="whitespace-pre-wrap font-mono text-2xs text-foreground">
                 {values.systemPrompt.trim().length > 0
                   ? renderSamplePrompt(values.systemPrompt)
                   : t('agentForm.cliDefault')}
               </pre>
             </div>
             <div className="min-w-0">
-              <p className="mb-1 text-[11px] font-medium text-muted-foreground">
+              <p className="mb-1 text-2xs font-medium text-muted-foreground">
                 {t('agentForm.mainPrompt')}
               </p>
-              <pre className="whitespace-pre-wrap font-mono text-[11px] text-foreground">
+              <pre className="whitespace-pre-wrap font-mono text-2xs text-foreground">
                 {values.mainPrompt.trim().length > 0
                   ? renderSamplePrompt(values.mainPrompt)
                   : t('agentForm.briefDirect')}

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "starter-theme",
+  "name": "Starter Theme",
+  "description": "A token-only starter theme based on kiln's palette, type scale, radii, elevations, and motion. Copy this folder, pick your own id and values, and check it with flow-daemon theme check --strict.",
+  "version": "0.1.0",
+  "author": "Your name or group",
+  "license": "MIT",
+  "core": { "min": "0.1.0" },
+  "contract": 1,
+  "modes": ["light", "dark"],
+  "theme": "theme.json",
+  "touches": ["tokens", "fonts"]
+}

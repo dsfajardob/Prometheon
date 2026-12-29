@@ -6,9 +6,8 @@ import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallStream } fr
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { LimitRing } from '@prometheon/nodes';
-import { Button, IdenticonAvatar, PageContainer, PageHeader, useI18n } from '@prometheon/ui';
+import { Button, Icon, IdenticonAvatar, PageContainer, PageHeader, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, UseI18nResult } from '@prometheon/ui';
-import { Maximize2, Minimize2 } from 'lucide-react';
 import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from '../session/sessionFormatters';
 import { useLiveClock } from '../session/useLiveClock';
 
@@ -116,6 +115,7 @@ function WallTile(props: {
   const elapsed = Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms);
   return (
     <button
+      {...part('card')}
       type="button"
       data-testid={`wall-tile-${id}`}
       onClick={props.onOpen}
@@ -151,6 +151,7 @@ function WallTile(props: {
         </div>
       ) : null}
       <div
+        {...part('well')}
         data-testid={`wall-tail-${id}`}
         className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden rounded-md bg-muted/50 p-2 font-mono text-xs leading-relaxed text-muted-foreground"
       >
@@ -244,7 +245,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
       testId="wall-second-screen"
       onClick={(): void => { onSecondScreenChange(!secondScreen); }}
     >
-      {secondScreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+      {secondScreen ? <Icon name="minimize-2" aria-hidden="true" /> : <Icon name="maximize-2" aria-hidden="true" />}
       <span>{t(secondScreen ? 'watch.leaveSecondScreen' : 'watch.secondScreen')}</span>
     </Button>
   );
@@ -287,10 +288,11 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
             </div>
           )}
           {overflow.length > 0 ? (
-            <ul data-testid="wall-overflow" aria-label={t('watch.more')} className="divide-y divide-border rounded-lg border border-border bg-card">
+            <ul {...part('card')} data-testid="wall-overflow" aria-label={t('watch.more')} className="divide-y divide-border rounded-lg border border-border bg-card">
               {overflow.map((agent) => (
                 <li key={agent.running.invocation_id}>
                   <button
+                    {...part('row')}
                     type="button"
                     data-testid={`wall-row-${agent.running.invocation_id}`}
                     onClick={(): void => { setInspected(agent.running.invocation_id); }}

@@ -1,0 +1,20 @@
+{
+  "why": "A critical zone above the low zone.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/slots/meter.critical-zone"
+  },
+  "patch": {
+    "theme.json": {
+      "slots": {
+        "meter.critical-zone": 0.25
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "layout"
+      ]
+    }
+  }
+}

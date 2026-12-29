@@ -9,7 +9,7 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import { turnRoundFlowEngine, useFlowGraphStore } from '@prometheon/domain';
-import { Badge, Tabs, TabsContent, TabsList, TabsTrigger, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Tabs, TabsContent, TabsList, TabsTrigger, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { FlowCanvas } from '../FlowCanvas';
 
@@ -84,7 +84,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
   if (draft === null) {
     return (
-      <div data-testid="builder-preview-empty" className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 p-6 text-center text-xs text-muted-foreground">
+      <div {...part('empty')} data-testid="builder-preview-empty" className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 p-6 text-center text-xs text-muted-foreground">
         {t('builder.preview.empty')}
       </div>
     );
@@ -105,28 +105,28 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
       <TabsContent value="team" testId="builder-preview-panel-team" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {compiled.graph !== null ? (
-          <div data-testid="builder-team-flow-preview" aria-label={t('builder.preview.flowPreview')} className="pointer-events-none relative h-64 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none">
+          <div {...part('well')} data-testid="builder-team-flow-preview" aria-label={t('builder.preview.flowPreview')} className="pointer-events-none relative h-64 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none">
             <FlowCanvas registry={registry} edgeMode="Forward" />
           </div>
         ) : compiled.error !== null ? (
           <div className="rounded-lg border border-status-error/40 bg-status-error/10 p-3 text-xs text-status-error">{compiled.error}</div>
         ) : (
-          <div className="rounded-lg border border-dashed border-border bg-muted/40 p-4 text-xs text-muted-foreground">
+          <div {...part('empty')} className="rounded-lg border border-dashed border-border bg-muted/40 p-4 text-xs text-muted-foreground">
             {t('builder.preview.noFlow')}
           </div>
         )}
 
         <section data-testid="builder-team-rationales" className="space-y-2">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.rationales')}</h4>
+          <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.rationales')}</h4>
           {rationales.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t('builder.preview.noRationales')}</p>
           ) : (
             <ul className="space-y-2">
               {rationales.map((item, idx) => (
-                <li key={`${item.target_kind}:${item.target_id}:${String(idx)}`} data-testid={`builder-rationale-${item.target_id}`} className="rounded-lg border border-border bg-card p-2.5 text-card-foreground">
+                <li key={`${item.target_kind}:${item.target_id}:${String(idx)}`} {...part('card')} data-testid={`builder-rationale-${item.target_id}`} className="rounded-lg border border-border bg-card p-2.5 text-card-foreground">
                   <div className="mb-1 flex items-center gap-1.5">
                     <Badge variant="outline">{item.target_kind}</Badge>
-                    <span className="truncate font-mono text-[11px] font-medium text-foreground">{item.target_id}</span>
+                    <span className="truncate font-mono text-2xs font-medium text-foreground">{item.target_id}</span>
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">{item.rationale}</p>
                 </li>
@@ -138,19 +138,19 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
       <TabsContent value="agents" testId="builder-preview-panel-agents" className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
         {agents.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border bg-muted/40 p-4 text-xs text-muted-foreground">{t('builder.preview.noAgents')}</div>
+          <div {...part('empty')} className="rounded-lg border border-dashed border-border bg-muted/40 p-4 text-xs text-muted-foreground">{t('builder.preview.noAgents')}</div>
         ) : (
           agents.map((agent) => (
-            <article key={agent.agent_id} data-testid={`builder-draft-agent-${agent.agent_id}`} className="space-y-1.5 rounded-lg border border-border bg-card p-3 text-card-foreground">
+            <article key={agent.agent_id} {...part('card')} data-testid={`builder-draft-agent-${agent.agent_id}`} className="space-y-1.5 rounded-lg border border-border bg-card p-3 text-card-foreground">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h4 className="truncate text-xs font-semibold text-foreground">{agent.config.name}</h4>
-                  <p className="truncate text-[11px] text-muted-foreground">{agent.config.role}</p>
+                  <p className="truncate text-2xs text-muted-foreground">{agent.config.role}</p>
                 </div>
                 <Badge tone={agent.is_new ? 'info' : 'warning'}>{t(agent.is_new ? 'builder.preview.new' : 'builder.preview.modified')}</Badge>
               </div>
-              <div className="font-mono text-[11px] text-muted-foreground">{`${agent.config.provider} · ${agent.config.model}`}</div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="font-mono text-2xs text-muted-foreground">{`${agent.config.provider} · ${agent.config.model}`}</div>
+              <div className="text-2xs text-muted-foreground">
                 <span className="font-medium text-foreground">{t('builder.preview.toolsLabel')} </span>
                 <span>{summarizeAgentTools(agent.config.tools, locale)}</span>
               </div>
@@ -161,11 +161,11 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
       <TabsContent value="changes" testId="builder-preview-panel-changes" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         <section className="space-y-1.5">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.proposed')}</h4>
+          <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.proposed')}</h4>
           {changeSummary.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t('builder.preview.noChanges')}</p>
           ) : (
-            <ul data-testid="builder-changes-summary" className="space-y-1 rounded-lg border border-border bg-card p-2.5 text-xs text-card-foreground">
+            <ul {...part('card')} data-testid="builder-changes-summary" className="space-y-1 rounded-lg border border-border bg-card p-2.5 text-xs text-card-foreground">
               {changeSummary.map((line, idx) => (
                 <li key={`${String(idx)}:${line}`} className="flex items-start gap-1.5">
                   <span aria-hidden="true" className="text-primary">•</span>
@@ -176,8 +176,8 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
           )}
         </section>
         <section className="space-y-1.5">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.configDiff')}</h4>
-          <pre data-testid="builder-changes-json-diff" className="max-h-80 overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
+          <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.configDiff')}</h4>
+          <pre {...part('code')} data-testid="builder-changes-json-diff" className="max-h-80 overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground">
             {jsonDiff}
           </pre>
         </section>

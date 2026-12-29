@@ -11,7 +11,8 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{
-    DefaultCliStatus, EffectivePreferences, HarnessId, ProjectId, ProjectPreferenceOverrides,
+    AppearancePreferences, BUILTIN_THEME_ID, DefaultCliStatus, EffectivePreferences, HarnessId,
+    ProjectId, ProjectPreferenceOverrides, SettingSource, ThemePackId,
 };
 use flow_engine::resolve_preferences;
 use serde::Deserialize;
@@ -85,12 +86,33 @@ pub(crate) async fn effective_preferences(
         .filter(|detection| detection.installed)
         .map(|detection| detection.harness_id)
         .collect();
-    Ok(resolve_preferences(
+    let mut effective = resolve_preferences(
         &user,
         project,
         &state.harness_registry.descriptors(),
         &installed,
-    ))
+    );
+    let data_dir = state.data_dir.clone();
+    let chosen_pack = user.appearance.as_ref().and_then(|a| a.theme_pack.clone());
+    let (effective_pack, pack_source) = tokio::task::spawn_blocking(move || {
+        crate::themes_routes::resolve_effective_theme_pack(&data_dir, chosen_pack.as_ref())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            ThemePackId::new(BUILTIN_THEME_ID),
+            SettingSource::AppDefault,
+        )
+    });
+    effective
+        .settings
+        .appearance
+        .get_or_insert_with(AppearancePreferences::default)
+        .theme_pack = Some(effective_pack);
+    effective
+        .sources
+        .insert("appearance.theme_pack".to_owned(), pack_source);
+    Ok(effective)
 }
 
 /// The user's default CLI when it is chosen and installed, else `None` so the caller keeps its

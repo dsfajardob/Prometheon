@@ -248,12 +248,17 @@ export {
   NodeStatusBadge,
   QuotaStatusBadge,
   RunStatusBadge,
+  STATUS_GLYPH_FAMILIES,
+  STATUS_SHAPES,
+  StatusGlyph,
   StatusIndicator,
 } from './StatusBadge';
 export type {
   NodeStatusBadgeProps,
   QuotaStatusBadgeProps,
   RunStatusBadgeProps,
+  StatusGlyphFamily,
+  StatusGlyphProps,
   StatusIndicatorProps,
   StatusShape,
   UiNodeStatus,
@@ -306,12 +311,13 @@ export { AttachmentHostContext, AttachmentPasteZone, PICTURE_TYPES, useAttachmen
 export type { AttachmentHost, AttachmentPasteZoneProps, AttachmentUpload, PastedAttachment } from './AttachmentPasteZone';
 
 export {
-  CATALOGS,
+  ENGLISH,
+  ENGLISH_CATALOG,
+  ENGLISH_NAME,
   I18nProvider,
-  LOCALE_NAMES,
+  LANGUAGE_PACK_STORAGE_KEY,
   LOCALE_STORAGE_KEY,
   LanguagePicker,
-  detectBrowserLocale,
   formatCurrency,
   formatDate,
   formatDateTime,
@@ -319,9 +325,13 @@ export {
   formatNumber,
   formatRelative,
   formatTime,
+  getLanguagePack,
   getLocale,
   getStoredLocale,
-  localeForSavedLanguage,
+  isLanguageTag,
+  isMessageKey,
+  pickBrowserLanguage,
+  setLanguagePack,
   setLocale,
   subscribeLocale,
   syncLocaleFromStorage,
@@ -329,12 +339,21 @@ export {
   useI18n,
 } from './i18n';
 export type {
+  ActiveLanguagePack,
   Catalog,
   DateTimeOptions,
   I18nProviderProps,
+  LanguageChoice,
+  LanguagePackMessages,
   LanguagePickerProps,
   Locale,
   MessageKey,
   MessageParams,
   UseI18nResult,
 } from './i18n';
+
+// The theme contract in the components: part names, protected surfaces and icons (EPC-025).
+// Whole-module exports, so the tasks that fill these folders never edit this file.
+export * from './theming';
+export * from './meters';
+export * from './effects';

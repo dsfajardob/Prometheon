@@ -1,0 +1,19 @@
+{
+  "why": "Two colors that refer to each other.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/color/primary"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "color": {
+            "primary": "{color.ring}",
+            "ring": "{color.primary}"
+          }
+        }
+      }
+    }
+  }
+}

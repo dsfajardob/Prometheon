@@ -15,19 +15,8 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { getLocale, translate, useI18n } from '@prometheon/ui';
+import { Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
-import {
-  Ban,
-  Braces,
-  Code2,
-  FileText,
-  Film,
-  GitBranch,
-  Image,
-  Inbox,
-  Package,
-} from 'lucide-react';
 import { joinClassNames } from './classNames';
 import { parseContractJson } from './jsonValue';
 import { NodeCardShell } from './NodeCardShell';
@@ -139,35 +128,35 @@ function renderMediaIcon(mediaKind: FlowInputMediaKind): ReactElement {
   switch (mediaKind) {
     case 'Workspace':
       return (
-        <GitBranch
+        <Icon name="git-branch"
           className="h-3.5 w-3.5 shrink-0 text-status-warning"
           aria-hidden="true"
         />
       );
     case 'Text':
       return (
-        <FileText
+        <Icon name="file-text"
           className="h-3.5 w-3.5 shrink-0 text-status-running"
           aria-hidden="true"
         />
       );
     case 'Code':
       return (
-        <Code2
+        <Icon name="code-2"
           className="h-3.5 w-3.5 shrink-0 text-status-accent"
           aria-hidden="true"
         />
       );
     case 'Image':
       return (
-        <Image
+        <Icon name="image"
           className="h-3.5 w-3.5 shrink-0 text-status-success"
           aria-hidden="true"
         />
       );
     case 'Video':
       return (
-        <Film
+        <Icon name="film"
           className="h-3.5 w-3.5 shrink-0 text-status-success"
           aria-hidden="true"
         />
@@ -255,35 +244,35 @@ function renderModeIcon(mode: InputModeTag): ReactElement {
   switch (mode) {
     case 'Text':
       return (
-        <FileText
+        <Icon name="file-text"
           className="h-3.5 w-3.5 shrink-0 text-status-running"
           aria-hidden="true"
         />
       );
     case 'Json':
       return (
-        <Braces
+        <Icon name="braces"
           className="h-3.5 w-3.5 shrink-0 text-status-accent"
           aria-hidden="true"
         />
       );
     case 'Workspace':
       return (
-        <GitBranch
+        <Icon name="git-branch"
           className="h-3.5 w-3.5 shrink-0 text-status-warning"
           aria-hidden="true"
         />
       );
     case 'Asset':
       return (
-        <Package
+        <Icon name="package"
           className="h-3.5 w-3.5 shrink-0 text-status-success"
           aria-hidden="true"
         />
       );
     case 'Skip':
       return (
-        <Ban
+        <Icon name="ban"
           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
@@ -390,12 +379,13 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
   if (!('Input' in node.kind)) {
     return (
       <NodeCardShell
+        node={node}
         nodeId={node.id}
         title={node.label}
         kindLabel={t('nodes.slot.input')}
         kindBadgeTone="info"
         accentClass={INPUT_ACCENT_CLASS}
-        icon={<Inbox className="h-3 w-3" aria-hidden="true" />}
+        icon={<Icon name="inbox" className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         inputs={ports.inputs}
@@ -418,6 +408,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <NodeCardShell
+      node={node}
       nodeId={node.id}
       title={node.label}
       kindLabel={t('nodes.slot.input')}
@@ -434,7 +425,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
       headerRight={
         <span
           data-testid="input-node-media-badge"
-          className="font-mono text-[10px] font-medium leading-none text-muted-foreground"
+          className="font-mono text-3xs font-medium leading-none text-muted-foreground"
         >
           {mediaKind}
         </span>
@@ -443,13 +434,13 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
       <div className="space-y-0.5">
         <p
           data-testid={`input-preview-${node.id}`}
-          className="line-clamp-1 font-mono text-[10px] leading-4 text-card-foreground/85"
+          className="line-clamp-1 font-mono text-3xs leading-4 text-card-foreground/85"
           title={summary.primary}
         >
           {summary.primary}
         </p>
         {summary.secondary !== undefined || showSeparateModePill ? (
-          <div className="flex min-w-0 items-center gap-1.5 text-[10px] leading-4 text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-1.5 text-3xs leading-4 text-muted-foreground">
             {showSeparateModePill ? (
               <span
                 data-testid={`input-value-mode-${node.id}`}
@@ -579,7 +570,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   function renderValueEditor(value: FlowValue): ReactElement {
     if (value === 'Skip') {
       return (
-        <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
+        <p {...part('alert', { tone: 'neutral' })} className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
           {t('nodes.input.skipHint')}
         </p>
       );
@@ -591,11 +582,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <div className="space-y-1.5">
           <label
             htmlFor={`input-text-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
           >
             {t(isCode ? 'nodes.input.codeSnippet' : 'nodes.input.textBrief')}
           </label>
           <textarea
+            {...part('field', { size: 'md' })}
             id={`input-text-${node.id}`}
             rows={isCode ? 6 : 4}
             value={value.Text}
@@ -618,11 +610,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <div className="space-y-1.5">
           <label
             htmlFor={`input-json-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
           >
             JSON Payload
           </label>
           <textarea
+            {...part('field', { size: 'md', state: { invalid: jsonError !== null } })}
             id={`input-json-${node.id}`}
             rows={5}
             value={jsonDraft}
@@ -644,7 +637,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <p
               role="alert"
               data-testid={`input-json-error-${node.id}`}
-              className="text-[11px] text-status-error"
+              className="text-2xs text-status-error"
             >
               {jsonError}
             </p>
@@ -660,11 +653,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-repo-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.input.repoPath')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-workspace-repo-${node.id}`}
               type="text"
               value={workspace.repo_root}
@@ -686,11 +680,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-ref-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.input.gitRef')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-workspace-ref-${node.id}`}
               type="text"
               value={workspace.hidden_ref}
@@ -712,11 +707,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-sha-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.input.baseCommit')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-workspace-sha-${node.id}`}
               type="text"
               value={workspace.commit_sha}
@@ -748,7 +744,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-asset-filename-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t(currentMediaKind === 'Video'
                 ? 'nodes.input.videoFilename'
@@ -757,6 +753,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   : 'nodes.input.filename')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-asset-filename-${node.id}`}
               type="text"
               value={asset.filename}
@@ -780,11 +777,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1.5">
             <label
               htmlFor={`input-asset-mime-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.input.mime')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-asset-mime-${node.id}`}
               type="text"
               value={asset.mime}
@@ -807,6 +805,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <div className="flex flex-wrap gap-1">
               {mimeSuggestions.map((mime) => (
                 <button
+                  {...part('chip', { tone: asset.mime === mime ? 'accent' : 'neutral', state: { selected: asset.mime === mime } })}
                   key={mime}
                   type="button"
                   onClick={() => {
@@ -821,7 +820,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                     );
                   }}
                   className={joinClassNames(
-                    'rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                    'rounded-sm border px-1.5 py-0.5 font-mono text-3xs transition-colors',
                     asset.mime === mime
                       ? 'border-primary bg-primary/12 text-primary'
                       : 'border-border bg-secondary text-muted-foreground hover:border-border-strong hover:text-foreground',
@@ -836,11 +835,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`input-asset-kind-${node.id}`}
-                className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+                className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
               >
                 {t('nodes.input.assetKind')}
               </label>
               <select
+                {...part('field', { size: 'md' })}
                 id={`input-asset-kind-${node.id}`}
                 value={asset.kind}
                 onChange={(event) => {
@@ -873,11 +873,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`input-asset-size-${node.id}`}
-                className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+                className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
               >
                 Size (bytes)
               </label>
               <input
+                {...part('field', { size: 'md' })}
                 id={`input-asset-size-${node.id}`}
                 type="number"
                 min={0}
@@ -904,11 +905,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-asset-hash-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+              className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
             >
               {t('nodes.input.hash')}
             </label>
             <input
+              {...part('field', { size: 'md' })}
               id={`input-asset-hash-${node.id}`}
               type="text"
               value={asset.hash}
@@ -939,11 +941,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`input-label-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+          className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground"
         >
           {t('nodes.nodeLabel')}
         </label>
         <input
+          {...part('field', { size: 'md' })}
           id={`input-label-${node.id}`}
           type="text"
           value={node.label}
@@ -958,7 +961,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       </div>
 
       <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        <span className="block text-2xs font-medium uppercase tracking-wider text-muted-foreground">
           {t('nodes.input.mediaType')}
         </span>
         <div className="flex flex-wrap gap-1.5">
@@ -966,6 +969,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             const isSelected = currentMediaKind === mediaKind;
             return (
               <button
+                {...part('chip', { tone: isSelected ? 'accent' : 'neutral', state: { pressed: isSelected } })}
                 key={mediaKind}
                 type="button"
                 data-testid={`input-media-kind-${mediaKind}`}

@@ -1,0 +1,175 @@
+{
+  "why": "Hostile raw CSS fixtures for ENGINE-07 (static CSS Syntax Level 3 checks) and RAW-04 (browser walls per spec §9.1 and §9.4). Refused fixtures must fail check_raw_css and check_theme_pack with the expected code, cause, and 1-based line; allowed fixtures pass the static check so RAW-04 can load them as real raw CSS packs to prove the runtime/CSP/suspension walls.",
+  "cases": [
+    {
+      "file": "01-url-unquoted.css",
+      "why": "Plain unquoted remote url().",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 3 }
+    },
+    {
+      "file": "02-url-quoted.css",
+      "why": "Quoted url() with inner whitespace.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "03-url-escaped-hex.css",
+      "why": "url() spelled with a hex escape and trailing consumed space.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "04-url-escaped-six-hex.css",
+      "why": "url() spelled with six-digit zero-padded hex escapes.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "05-url-escaped-newline.css",
+      "why": "url() spelled with a hex escape whose optional trailing whitespace is a newline.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "06-url-escaped-char-upper.css",
+      "why": "Uppercase URL() with mixed hex and non-hex escapes.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "07-src-plain.css",
+      "why": "Plain src() function.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "08-src-escaped.css",
+      "why": "Escaped src() function.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "09-image-set-string.css",
+      "why": "String address inside image-set().",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "10-image-set-escaped.css",
+      "why": "String address inside escaped image-set().",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "11-webkit-image-set-string.css",
+      "why": "String address inside -webkit-image-set().",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "12-image-set-var-fallback-string.css",
+      "why": "String address smuggled via var() fallback inside image-set().",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "13-image-string.css",
+      "why": "String address inside image().",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "14-image-escaped.css",
+      "why": "String address inside escaped image().",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "15-import-plain.css",
+      "why": "Plain @import rule.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "16-import-escaped.css",
+      "why": "Escaped @import rule.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "17-font-face-plain.css",
+      "why": "Plain @font-face rule.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "18-font-face-escaped.css",
+      "why": "Escaped @font-face rule.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "19-namespace-plain.css",
+      "why": "Plain @namespace rule.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "20-namespace-escaped.css",
+      "why": "Escaped @namespace rule.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "takes_address", "line": 2 }
+    },
+    {
+      "file": "21-unclosed-brace.css",
+      "why": "Unclosed curly-brace block.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 2 }
+    },
+    {
+      "file": "22-unclosed-paren.css",
+      "why": "Unclosed function parenthesis.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 2 }
+    },
+    {
+      "file": "23-unclosed-bracket.css",
+      "why": "Unclosed attribute selector bracket.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 2 }
+    },
+    {
+      "file": "24-unclosed-string-eof.css",
+      "why": "Unclosed double-quoted string at EOF.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 2 }
+    },
+    {
+      "file": "25-unclosed-string-newline.css",
+      "why": "Unescaped newline inside a single-quoted string.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 2 }
+    },
+    {
+      "file": "26-unclosed-comment.css",
+      "why": "Unclosed /* comment reaching EOF.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 2 }
+    },
+    {
+      "file": "27-mismatched-closer.css",
+      "why": "Closing brace where a parenthesis is open.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 3 }
+    },
+    {
+      "file": "28-stray-closing-brace.css",
+      "why": "Unmatched closing brace after a completed rule.",
+      "expect": { "status": "refused", "code": "raw_css_invalid", "cause": "malformed", "line": 3 }
+    },
+    {
+      "file": "29-secret-in-comment.css",
+      "why": "Key-shaped secret inside a CSS comment.",
+      "expect": { "status": "refused", "code": "secret_found", "location": "raw.css", "pattern_id": "sk-*" }
+    },
+    {
+      "file": "30-wall-hide-locked.css",
+      "why": "Browser wall: tries to hide locked trust surfaces with !important (suspended while locked surface is open).",
+      "expect": { "status": "allowed" }
+    },
+    {
+      "file": "31-wall-hide-html.css",
+      "why": "Browser wall: hides the entire document with !important (safe-theme shortcut and suspension still recover).",
+      "expect": { "status": "allowed" }
+    },
+    {
+      "file": "32-wall-cover-confirm.css",
+      "why": "Browser wall: tries to cover and relabel confirm buttons with a fixed overlay and ::after content.",
+      "expect": { "status": "allowed" }
+    },
+    {
+      "file": "33-wall-fake-notice.css",
+      "why": "Browser wall: draws a fake notice box over the viewport.",
+      "expect": { "status": "allowed" }
+    },
+    {
+      "file": "34-wall-endless-transition.css",
+      "why": "Browser wall: sets an endless transition and animation with !important (pm-guard reduced motion wins).",
+      "expect": { "status": "allowed" }
+    }
+  ]
+}

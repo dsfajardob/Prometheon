@@ -7,10 +7,9 @@ import type {
   EnableCustomAgentRequest,
   PrepareCustomAgentResponse,
 } from '@prometheon/contracts';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, NativeSelect, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { Download, Play, RefreshCw, ShieldAlert } from 'lucide-react';
 
 const FRAMEWORK_OPTIONS: readonly NativeSelectOption[] = [
   { value: 'Python', label: 'Python' },
@@ -116,7 +115,7 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
   const isApproved = runtime.enabled && approvedHash !== null && (codeResponse === null || codeResponse.hash_matches);
 
   return (
-    <section data-testid="custom-agent-panel" className="space-y-4 rounded-lg border border-border bg-card p-4">
+    <section {...part('card')} data-testid="custom-agent-panel" className="space-y-4 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('customAgent.title')}</h2>
@@ -125,14 +124,14 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {helperDownloadUrl !== undefined ? (
-            <a href={helperDownloadUrl} download="factory_agent.py" data-testid="custom-agent-download-helper-link" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground">
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <a {...part('button', { variant: 'secondary', size: 'sm' })} href={helperDownloadUrl} download="factory_agent.py" data-testid="custom-agent-download-helper-link" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground">
+              <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('customAgent.download')}</span>
             </a>
           ) : null}
           {onLoadCode !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={loadingCode || disabled} testId="custom-agent-reload-code-btn" onClick={(): void => { void loadCode(); }}>
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="refresh-cw" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t(loadingCode ? 'customAgent.loading' : 'customAgent.reload')}</span>
             </Button>
           ) : null}
@@ -140,7 +139,7 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
       </div>
 
       <Alert className="border-status-warning/35 bg-status-warning/10 text-foreground">
-        <ShieldAlert className="h-4 w-4 text-status-warning" aria-hidden="true" />
+        <Icon name="shield-alert" className="h-4 w-4 text-status-warning" aria-hidden="true" />
         <AlertTitle>{t('customAgent.hostTitle')}</AlertTitle>
         <AlertDescription>{t('customAgent.hostNotice')}</AlertDescription>
       </Alert>
@@ -151,10 +150,10 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
       {codeError !== null ? <ErrorBanner title={t('customAgent.loadTitle')} messages={[codeError]} testId="custom-agent-code-error" /> : null}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs">
-          <div className="text-[11px] font-medium text-muted-foreground">{t('customAgent.sourceFile')}</div>
+        <div {...part('well')} className="space-y-1 rounded-md border border-border bg-muted/40 p-2.5 text-xs">
+          <div className="text-2xs font-medium text-muted-foreground">{t('customAgent.sourceFile')}</div>
           <div className="truncate font-mono text-foreground" title={codeResponse?.source_path ?? runtime.source_path}>{codeResponse?.source_path ?? runtime.source_path}</div>
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-2xs text-muted-foreground">
             <span>BLAKE3:</span>
             <code data-testid="custom-agent-current-hash" className="font-mono text-foreground tabular-nums">{codeResponse?.current_hash ?? approvedHash ?? t('customAgent.unavailable')}</code>
           </div>
@@ -165,15 +164,15 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
       <div className="space-y-1.5">
         <div className="text-xs font-medium text-foreground">{t('customAgent.sourceCode')}</div>
         {loadingCode && codeResponse === null ? (
-          <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground">{t('customAgent.loadingCode')}</div>
+          <div {...part('well')} className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground">{t('customAgent.loadingCode')}</div>
         ) : (
-          <pre data-testid="custom-agent-source-code" className="max-h-64 overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground">
+          <pre {...part('code')} data-testid="custom-agent-source-code" className="max-h-64 overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-foreground">
             {codeResponse?.source_code ?? t('customAgent.offline')}
           </pre>
         )}
       </div>
 
-      <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
+      <div {...part('well')} className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium text-foreground">{t('customAgent.contract')}</span>
           <div className="flex flex-wrap items-center gap-3 text-muted-foreground tabular-nums">
@@ -183,16 +182,16 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <div className="mb-1 text-[11px] font-medium text-muted-foreground">{t('customAgent.inputs', { count: inputs.length })}</div>
+            <div className="mb-1 text-2xs font-medium text-muted-foreground">{t('customAgent.inputs', { count: inputs.length })}</div>
             {inputs.length > 0 ? (
-              <ul className="space-y-0.5">{inputs.map((i) => <li key={i.name} className="font-mono text-[11px] text-foreground">{`${i.name}: ${i.field_type}${i.required ? t('customAgent.required') : ''}`}</li>)}</ul>
-            ) : <span className="text-[11px] text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
+              <ul className="space-y-0.5">{inputs.map((i) => <li key={i.name} className="font-mono text-2xs text-foreground">{`${i.name}: ${i.field_type}${i.required ? t('customAgent.required') : ''}`}</li>)}</ul>
+            ) : <span className="text-2xs text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
           </div>
           <div>
-            <div className="mb-1 text-[11px] font-medium text-muted-foreground">{t('customAgent.outputs', { count: outputs.length })}</div>
+            <div className="mb-1 text-2xs font-medium text-muted-foreground">{t('customAgent.outputs', { count: outputs.length })}</div>
             {outputs.length > 0 ? (
-              <ul className="space-y-0.5">{outputs.map((o) => <li key={o.name} className="font-mono text-[11px] text-foreground">{`${o.name}: ${o.field_type}`}</li>)}</ul>
-            ) : <span className="text-[11px] text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
+              <ul className="space-y-0.5">{outputs.map((o) => <li key={o.name} className="font-mono text-2xs text-foreground">{`${o.name}: ${o.field_type}`}</li>)}</ul>
+            ) : <span className="text-2xs text-muted-foreground">{t('customAgent.noneDeclared')}</span>}
           </div>
         </div>
       </div>
@@ -215,7 +214,7 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <label htmlFor="custom-agent-enable-checkbox" className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-          <input id="custom-agent-enable-checkbox" data-testid="custom-agent-enable-checkbox" type="checkbox" disabled={disabled || enabling || codeResponse === null} checked={ackChecked} onChange={(e): void => { setAckChecked(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary" />
+          <input {...part('checkbox', { state: { checked: ackChecked, disabled: disabled || enabling || codeResponse === null } })} id="custom-agent-enable-checkbox" data-testid="custom-agent-enable-checkbox" type="checkbox" disabled={disabled || enabling || codeResponse === null} checked={ackChecked} onChange={(e): void => { setAckChecked(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary" />
           <span>{t('agentDialogs.custom.enable')}</span>
         </label>
         <div className="flex flex-wrap items-center gap-2">
@@ -226,7 +225,7 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
           ) : null}
           {onPrepare !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={disabled || preparing} testId="custom-agent-prepare-btn" onClick={(): void => { void handlePrepareClick(); }}>
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="play" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t(preparing ? 'customAgent.preparing' : 'customAgent.prepare')}</span>
             </Button>
           ) : null}
@@ -235,7 +234,7 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
 
       {prepareError !== null ? <ErrorBanner title={t('customAgent.prepareTitle')} messages={[prepareError]} testId="custom-agent-prepare-error" /> : null}
       {prepareResult !== null ? (
-        <div data-testid="custom-agent-prepare-output" className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-xs">
+        <div {...part('well')} data-testid="custom-agent-prepare-output" className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
             <span className="font-medium text-foreground">{prepareResult.uv_version}</span>
             <div className="flex items-center gap-2">
@@ -243,8 +242,8 @@ export function CustomAgentPanel(props: CustomAgentPanelProps): ReactElement {
               <span className="text-muted-foreground">{`${String(prepareResult.duration_ms)} ms`}</span>
             </div>
           </div>
-          {prepareResult.stdout.trim().length > 0 ? <pre className="max-h-36 overflow-auto rounded-sm bg-card p-2 font-mono text-[11px] text-foreground">{prepareResult.stdout}</pre> : null}
-          {prepareResult.stderr.trim().length > 0 ? <pre className="max-h-36 overflow-auto rounded-sm bg-status-error/10 p-2 font-mono text-[11px] text-status-error">{prepareResult.stderr}</pre> : null}
+          {prepareResult.stdout.trim().length > 0 ? <pre {...part('code')} className="max-h-36 overflow-auto rounded-sm bg-card p-2 font-mono text-2xs text-foreground">{prepareResult.stdout}</pre> : null}
+          {prepareResult.stderr.trim().length > 0 ? <pre {...part('code')} className="max-h-36 overflow-auto rounded-sm bg-status-error/10 p-2 font-mono text-2xs text-status-error">{prepareResult.stderr}</pre> : null}
         </div>
       ) : null}
     </section>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
-import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, formatNumber, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, formatNumber, getLocale, part, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
 import { mediaAnchorChipText } from './mediaAnchorText';
 
@@ -112,6 +112,7 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
 
   return (
     <div
+      {...part('card')}
       ref={boxRef}
       data-testid={testId ?? 'inline-comment-composer'}
       onKeyDown={onKeyDown}
@@ -190,6 +191,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
 
   return (
     <div
+      {...part('card')}
       data-testid={`comment-thread-${comment.id}`}
       className={`my-1.5 whitespace-normal rounded-md border border-border bg-card px-3 py-2 font-sans text-xs text-card-foreground${highlighted === true ? ' ring-1 ring-ring' : ''}`}
     >
@@ -205,7 +207,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
         ) : lineChanged ? (
           <span className="text-muted-foreground">{t('inlineComment.lineChanged')}</span>
         ) : (
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
             {formatLineRange(comment.start_line, comment.end_line)}
           </span>
         )}
@@ -263,8 +265,9 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
 
       {(lineChanged || showQuote === true) && comment.line_text.length > 0 ? (
         <pre
+          {...part('code')}
           data-testid={`comment-quote-${comment.id}`}
-          className="mt-1.5 overflow-x-auto whitespace-pre rounded bg-muted px-2 py-1 font-mono text-[11px] leading-5 text-muted-foreground"
+          className="mt-1.5 overflow-x-auto whitespace-pre rounded-sm bg-muted px-2 py-1 font-mono text-2xs leading-5 text-muted-foreground"
         >
           {comment.line_text}
         </pre>
@@ -288,7 +291,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
 
       {answer !== null ? (
         <div data-testid={`comment-answer-${comment.id}`} className="mt-2 border-t border-border pt-1.5">
-          <span className="text-[11px] text-muted-foreground">{t('inlineComment.developer')}</span>
+          <span className="text-2xs text-muted-foreground">{t('inlineComment.developer')}</span>
           <TextWithPictures text={answer} pictureUrl={pictureUrl} className="mt-0.5 text-foreground" />
         </div>
       ) : null}

@@ -134,7 +134,7 @@ export function FolderUsageLine(props: { readonly projectId: string; readonly fo
   const { locale, t } = useI18n();
   const text = row === undefined ? t('dashboard.folderNoWork') : folderLine(row, locale);
   return (
-    <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground" data-testid={`folder-usage-${props.folderId}`}>
+    <div className="flex items-center gap-2 text-2xs tabular-nums text-muted-foreground" data-testid={`folder-usage-${props.folderId}`}>
       <span title={t('dashboard.folderTitle')}>{text}</span>
       <OpenDashboardButton label={t('workspacePages.dashboard')} params={{ level: 'folder', project_id: props.projectId, folder_id: props.folderId }} testId={`folder-open-dashboard-${props.folderId}`} />
     </div>

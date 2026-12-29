@@ -11,8 +11,7 @@ import type {
   PortSchema,
   RouterBranchRule,
 } from '@prometheon/contracts';
-import { Badge, Button, FIELD_CLASS, getLocale, translate, useI18n } from '@prometheon/ui';
-import { GitFork, Plus, X } from 'lucide-react';
+import { Badge, Button, FIELD_CLASS, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
 
 const ROUTER_ACCENT_CLASS: string = 'border-status-accent/40 bg-status-accent/12 text-status-accent';
@@ -52,7 +51,7 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
         kindLabel={t('nodes.router.kind')}
         kindBadgeTone="accent"
         accentClass={ROUTER_ACCENT_CLASS}
-        icon={<GitFork className="h-3.5 w-3.5" aria-hidden="true" />}
+        icon={<Icon name="git-fork" className="h-3.5 w-3.5" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         disabled={isDisabled}
@@ -60,7 +59,7 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
         inputs={ports.inputs}
         outputs={ports.outputs}
       >
-        <p className="text-[11px] text-status-error">Mismatched node kind for Router plugin.</p>
+        <p className="text-2xs text-status-error">Mismatched node kind for Router plugin.</p>
       </NodeCardShell>
     );
   }
@@ -68,7 +67,7 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
   const { routeField, routes } = getRouterPayload(node.kind);
   const fieldBadge =
     routeField !== null ? (
-      <Badge tone="accent" testId={`router-route-field-${node.id}`} className="max-w-full truncate px-1.5 py-0 font-mono text-[11px]">
+      <Badge tone="accent" testId={`router-route-field-${node.id}`} className="max-w-full truncate px-1.5 py-0 font-mono text-2xs">
         {t('nodes.router.field', { field: routeField })}
       </Badge>
     ) : null;
@@ -81,7 +80,7 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
       kindLabel={t('nodes.router.kind')}
       kindBadgeTone="accent"
       accentClass={ROUTER_ACCENT_CLASS}
-      icon={<GitFork className="h-3.5 w-3.5" aria-hidden="true" />}
+      icon={<Icon name="git-fork" className="h-3.5 w-3.5" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
       disabled={isDisabled}
@@ -92,18 +91,19 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
       minHeightClass="min-h-[78px]"
       headerRight={
         <span
+          {...part('pill', { tone: 'neutral' })}
           data-testid={`router-branch-count-${node.id}`}
-          className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-muted-foreground"
+          className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs leading-none tabular-nums text-muted-foreground"
         >
           {t('nodes.router.outCount', { count: ports.outputs.length })}
         </span>
       }
-      middleSlot={fieldBadge ?? <Badge tone="neutral" className="px-1.5 py-0 text-[11px]">{t('nodes.router.kind')}</Badge>}
+      middleSlot={fieldBadge ?? <Badge tone="neutral" className="px-1.5 py-0 text-2xs">{t('nodes.router.kind')}</Badge>}
     >
       <div className="space-y-1">
         {fieldBadge}
         {routes.length === 0 ? (
-          <p data-testid={`router-empty-hint-${node.id}`} className="text-[11px] leading-4 text-muted-foreground">
+          <p data-testid={`router-empty-hint-${node.id}`} className="text-2xs leading-4 text-muted-foreground">
             Passthrough (out)
           </p>
         ) : (
@@ -112,12 +112,12 @@ function RouterNodeCard(props: NodeCardProps): ReactElement {
               const branchLabel = (rule.label?.trim().length ?? 0) > 0 ? (rule.label?.trim() ?? rule.id) : rule.is_default ? t('modelControl.default') : rule.id;
               const whenText = rule.when?.trim() ?? '';
               return (
-                <li key={rule.id} data-testid={`router-card-branch-${node.id}-${rule.id}`} className="flex min-w-0 items-center justify-between gap-1.5 text-[11px] leading-4">
+                <li key={rule.id} data-testid={`router-card-branch-${node.id}-${rule.id}`} className="flex min-w-0 items-center justify-between gap-1.5 text-2xs leading-4">
                   <span className="truncate font-medium text-card-foreground">{branchLabel}</span>
                   {whenText.length > 0 ? (
-                    <span className="max-w-[104px] truncate font-mono text-[11px] text-muted-foreground">{whenText}</span>
+                    <span className="max-w-[104px] truncate font-mono text-2xs text-muted-foreground">{whenText}</span>
                   ) : rule.is_default ? (
-                    <Badge tone="warning" className="px-1.5 py-0 text-[11px]">default</Badge>
+                    <Badge tone="warning" className="px-1.5 py-0 text-2xs">default</Badge>
                   ) : null}
                 </li>
               );
@@ -160,6 +160,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label htmlFor={`router-label-input-${node.id}`} className={EDITOR_LABEL_CLASS}>{t('nodes.nodeLabel')}</label>
         <input
+          {...part('field', { size: 'md' })}
           id={`router-label-input-${node.id}`}
           data-testid={`router-label-input-${node.id}`}
           type="text"
@@ -172,6 +173,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label htmlFor={`router-route-field-input-${node.id}`} className={EDITOR_LABEL_CLASS}>{t('nodes.router.routeField')}</label>
         <input
+          {...part('field', { size: 'md' })}
           id={`router-route-field-input-${node.id}`}
           data-testid={`router-route-field-input-${node.id}`}
           type="text"
@@ -200,32 +202,34 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               emitRouterUpdate(routeField, [...routes, { id: nextId, label: `Branch ${String(routes.length + 1)}`, when: null, is_default: false, target_port: nextId }]);
             }}
           >
-            <Plus className="h-3 w-3" aria-hidden="true" />
+            <Icon name="plus" className="h-3 w-3" aria-hidden="true" />
             {t('nodes.router.addBranch')}
           </Button>
         </div>
 
         {routes.length === 0 ? (
-          <p className="rounded-md border border-dashed border-border bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground">
+          <p {...part('alert', { tone: 'neutral' })} className="rounded-md border border-dashed border-border bg-muted/40 px-2.5 py-2 text-2xs text-muted-foreground">
             {t('nodes.router.noBranches')}
           </p>
         ) : (
           <div className="space-y-2">
             {routes.map((rule, index) => (
-              <div key={rule.id} data-testid={`router-branch-row-${rule.id}`} className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
+              <div {...part('well')} key={rule.id} data-testid={`router-branch-row-${rule.id}`} className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] text-muted-foreground">{`#${String(index + 1)} · port ${rule.target_port ?? rule.id}`}</span>
+                  <span className="font-mono text-2xs text-muted-foreground">{`#${String(index + 1)} · port ${rule.target_port ?? rule.id}`}</span>
                   <button
+                    {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                     type="button"
                     data-testid={`router-remove-branch-${rule.id}`}
                     aria-label={t('nodes.router.removeBranch', { n: index + 1 })}
                     onClick={(): void => emitRouterUpdate(routeField, routes.filter((_, ruleIndex) => ruleIndex !== index))}
-                    className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-card hover:text-status-error"
+                    className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-card hover:text-status-error"
                   >
-                    <X className="h-3 w-3" aria-hidden="true" />
+                    <Icon name="x" className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </div>
                 <input
+                  {...part('field', { size: 'md' })}
                   id={`router-branch-label-${rule.id}`}
                   data-testid={`router-branch-label-${rule.id}`}
                   aria-label={t('nodes.router.branchLabel', { n: index + 1 })}
@@ -236,6 +240,7 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   className={EDITOR_INPUT_CLASS}
                 />
                 <input
+                  {...part('field', { size: 'md' })}
                   id={`router-branch-when-${rule.id}`}
                   data-testid={`router-branch-when-${rule.id}`}
                   aria-label={t('nodes.router.branchWhen', { n: index + 1 })}
@@ -245,8 +250,9 @@ function RouterNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   placeholder={t('nodes.router.whenPlaceholder')}
                   className={`${EDITOR_INPUT_CLASS} font-mono`}
                 />
-                <label className="flex cursor-pointer items-center gap-2 text-[11px] text-foreground">
+                <label className="flex cursor-pointer items-center gap-2 text-2xs text-foreground">
                   <input
+                    {...part('checkbox', { state: { checked: rule.is_default } })}
                     type="checkbox"
                     data-testid={`router-branch-default-${rule.id}`}
                     aria-label={t('nodes.router.branchDefault', { n: index + 1 })}

@@ -7,17 +7,9 @@ import type {
   HarnessOverview,
   SlotReadiness,
 } from '@prometheon/contracts';
-import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
-import {
-  CircleAlert,
-  CircleCheck,
-  FileText,
-  FolderOutput,
-  Repeat,
-  TriangleAlert,
-} from 'lucide-react';
 import { AgentCard } from './AgentCard';
 import { getOutputKindBadgeStyle, isAgentCliMissing } from './agentHelpers';
 import { joinClassNames } from './classNames';
@@ -198,6 +190,12 @@ export function BaseFlowSlotNode(
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: 'agent',
+        state: { selected, disabled },
+        status: isReady ? 'done' : hasBlockingError ? 'failed' : hasWarning ? 'blocked' : 'idle',
+      })}
       data-slot-key={slot.slot_key}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`base-flow-slot-${slot.slot_key}`}
@@ -208,6 +206,7 @@ export function BaseFlowSlotNode(
     >
       {/* Standard Left Target & Right Source Handles */}
       <Handle
+        {...part('port', { variant: 'dot', kind: 'input' })}
         type="target"
         position={Position.Left}
         id="in"
@@ -217,6 +216,7 @@ export function BaseFlowSlotNode(
         className="prometheon-port-handle !pointer-events-auto"
       />
       <Handle
+        {...part('port', { variant: 'dot', kind: 'output' })}
         type="source"
         position={Position.Right}
         id="out"
@@ -230,6 +230,7 @@ export function BaseFlowSlotNode(
       {isLoopMember ? (
         <>
           <Handle
+            {...part('port', { variant: 'dot', kind: 'input' })}
             type="target"
             position={Position.Top}
             id="loop-in"
@@ -240,6 +241,7 @@ export function BaseFlowSlotNode(
             className="prometheon-port-handle !pointer-events-auto"
           />
           <Handle
+            {...part('port', { variant: 'dot', kind: 'output' })}
             type="source"
             position={Position.Bottom}
             id="loop-out"
@@ -257,9 +259,10 @@ export function BaseFlowSlotNode(
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
+              {...part('badge', { tone: isLoopMember ? 'accent' : 'neutral' })}
               data-testid={`base-flow-step-badge-${slot.slot_key}`}
               className={joinClassNames(
-                'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-sm px-1.5 text-[11px] font-semibold tabular-nums',
+                'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-sm px-1.5 text-2xs font-semibold tabular-nums',
                 isLoopMember
                   ? 'bg-status-accent/14 text-status-accent'
                   : 'bg-secondary text-secondary-foreground',
@@ -280,7 +283,7 @@ export function BaseFlowSlotNode(
                 tone="accent"
                 testId={`base-flow-loop-badge-${slot.slot_key}`}
               >
-                <Repeat className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <Icon name="repeat" className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                 <span>{t('glossary.loop.label')}</span>
               </Badge>
             ) : null}
@@ -290,7 +293,7 @@ export function BaseFlowSlotNode(
                 tone="success"
                 testId={`base-flow-ready-${slot.slot_key}`}
               >
-                <CircleCheck
+                <Icon name="check-circle-2"
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
@@ -301,7 +304,7 @@ export function BaseFlowSlotNode(
                 tone="danger"
                 testId={`base-flow-status-${slot.slot_key}`}
               >
-                <CircleAlert
+                <Icon name="alert-circle"
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
@@ -312,7 +315,7 @@ export function BaseFlowSlotNode(
                 tone="warning"
                 testId={`base-flow-status-${slot.slot_key}`}
               >
-                <TriangleAlert
+                <Icon name="alert-triangle"
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
@@ -329,7 +332,7 @@ export function BaseFlowSlotNode(
           </div>
         </div>
 
-        <p className="text-[11px] leading-4 text-muted-foreground">
+        <p className="text-2xs leading-4 text-muted-foreground">
           {slot.description}
         </p>
 
@@ -338,7 +341,7 @@ export function BaseFlowSlotNode(
             <span
               data-testid={`base-flow-required-output-${slot.slot_key}`}
               className={joinClassNames(
-                'inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap',
+                'inline-flex items-center rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap',
                 requiredBadgeStyle.className,
               )}
             >
@@ -346,8 +349,9 @@ export function BaseFlowSlotNode(
             </span>
           ) : (
             <span
+              {...part('badge', { tone: 'neutral' })}
               data-testid={`base-flow-required-output-${slot.slot_key}`}
-              className="inline-flex items-center rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium leading-4 text-secondary-foreground"
+              className="inline-flex items-center rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium leading-4 text-secondary-foreground"
             >
               {t('nodes.slot.anyOutput')}
             </span>
@@ -368,6 +372,7 @@ export function BaseFlowSlotNode(
             {t('nodes.slot.assigned')}
           </label>
           <select
+            {...part('field', { size: 'md', state: { disabled } })}
             id={selectId}
             data-testid={`base-flow-slot-select-${slot.slot_key}`}
             value={selectValue}
@@ -402,7 +407,7 @@ export function BaseFlowSlotNode(
         ) : displayIssues.length === 0 ? (
           <p
             data-testid={`base-flow-slot-empty-${slot.slot_key}`}
-            className="text-[11px] leading-4 text-muted-foreground"
+            className="text-2xs leading-4 text-muted-foreground"
           >
             {t('nodes.slot.empty')}
           </p>
@@ -418,19 +423,19 @@ export function BaseFlowSlotNode(
               <li
                 key={issue.key}
                 className={joinClassNames(
-                  'flex items-start gap-1.5 text-[11px] leading-4',
+                  'flex items-start gap-1.5 text-2xs leading-4',
                   issue.severity === 'error'
                     ? 'text-status-error'
                     : 'text-status-warning',
                 )}
               >
                 {issue.severity === 'error' ? (
-                  <CircleAlert
+                  <Icon name="alert-circle"
                     className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-error"
                     aria-hidden="true"
                   />
                 ) : (
-                  <TriangleAlert
+                  <Icon name="alert-triangle"
                     className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning"
                     aria-hidden="true"
                   />
@@ -465,7 +470,7 @@ export function BaseFlowTerminalNode(
       accentBorderClass = selected
         ? 'border-border ring-1 ring-primary/50'
         : 'border-border hover:border-border-strong';
-      icon = <FileText className="h-4 w-4" aria-hidden="true" />;
+      icon = <Icon name="file-text" className="h-4 w-4" aria-hidden="true" />;
       break;
     case 'output':
       badgeLabel = t('outputEditor.title');
@@ -474,7 +479,7 @@ export function BaseFlowTerminalNode(
       accentBorderClass = selected
         ? 'border-border ring-1 ring-primary/50'
         : 'border-border hover:border-border-strong';
-      icon = <FolderOutput className="h-4 w-4" aria-hidden="true" />;
+      icon = <Icon name="folder-output" className="h-4 w-4" aria-hidden="true" />;
       break;
     default:
       return terminalKind satisfies never;
@@ -482,6 +487,11 @@ export function BaseFlowTerminalNode(
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: terminalKind === 'input' ? 'input' : 'end',
+        state: { selected },
+      })}
       data-terminal-kind={terminalKind}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`base-flow-terminal-${terminalKind}`}
@@ -532,7 +542,7 @@ export function BaseFlowTerminalNode(
             {title}
           </h3>
           {subtitle !== undefined && subtitle.trim().length > 0 ? (
-            <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+            <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
               {subtitle}
             </p>
           ) : null}
@@ -542,7 +552,7 @@ export function BaseFlowTerminalNode(
       {detail !== undefined && detail.trim().length > 0 ? (
         <p
           title={detail}
-          className="truncate font-mono text-[11px] text-muted-foreground"
+          className="truncate font-mono text-2xs text-muted-foreground"
         >
           {detail}
         </p>

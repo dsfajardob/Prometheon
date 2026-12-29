@@ -9,8 +9,7 @@ import type {
   ExportSecretWarning,
   HarnessConfigApiClient,
 } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, formatNumber, useI18n } from '@prometheon/ui';
-import { AlertTriangle, Check, Copy, Download, X } from 'lucide-react';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
 
 export interface FlowConfigModalProps {
   readonly isOpen: boolean;
@@ -235,7 +234,7 @@ export function FlowConfigModal(
       aria-labelledby="flow-config-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
+      <div {...part('dialog', { state: 'open' })} className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
         <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
           <div className="min-w-0">
             <h2
@@ -245,7 +244,7 @@ export function FlowConfigModal(
               {t('flows.config.title')}
             </h2>
             {bundle !== null ? (
-              <p data-testid="flow-config-bundle-note" title={bundle.error ?? undefined} className="truncate text-[11px] tabular-nums text-muted-foreground">
+              <p data-testid="flow-config-bundle-note" title={bundle.error ?? undefined} className="truncate text-2xs tabular-nums text-muted-foreground">
                 {bundle.bundle !== null
                   ? t(bundle.bundle.flows.length === 2 ? 'flows.config.bundle.one' : 'flows.config.bundle.other', { count: formatNumber(bundle.bundle.flows.length - 1, locale) })
                   : t('flows.config.bundleFailed', { error: bundle.error ?? '' })}
@@ -253,7 +252,7 @@ export function FlowConfigModal(
             ) : configDocument !== null ? (
               <p
                 title={`${configDocument.file_path} → ${configDocument.engine_class}`}
-                className="truncate font-mono text-[11px] text-muted-foreground"
+                className="truncate font-mono text-2xs text-muted-foreground"
               >
                 {`${configDocument.file_path} → ${configDocument.engine_class}`}
               </p>
@@ -275,7 +274,7 @@ export function FlowConfigModal(
                   onClick={handleExportJson}
                   testId="flow-config-export-json"
                 >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon name="download" className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t('flows.config.export')}</span>
                 </Button>
                 <Button
@@ -286,22 +285,23 @@ export function FlowConfigModal(
                   testId="flow-config-copy-json"
                 >
                   {copied ? (
-                    <Check className="h-3.5 w-3.5 text-status-success" />
+                    <Icon name="check" className="h-3.5 w-3.5 text-status-success" />
                   ) : (
-                    <Copy className="h-3.5 w-3.5" />
+                    <Icon name="copy" className="h-3.5 w-3.5" />
                   )}
                   <span>{t(copied ? 'flows.config.copied' : 'flows.config.copy')}</span>
                 </Button>
               </>
             ) : null}
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               type="button"
               aria-label={t('flows.config.close')}
               data-testid="flow-config-close"
               onClick={handleClose}
               className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <X className="h-4 w-4" aria-hidden="true" />
+              <Icon name="x" className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -310,7 +310,7 @@ export function FlowConfigModal(
           <div className="border-b border-border px-5 py-3">
             <Alert variant="warning" testId="flow-config-secret-warnings">
               <AlertTitle className="flex items-center gap-2">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <Icon name="alert-triangle" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{t('flows.config.secretTitle')}</span>
                 <Badge tone="warning" className="tabular-nums">
                   {warnings.length}
@@ -327,7 +327,7 @@ export function FlowConfigModal(
                       data-testid={`flow-config-secret-warning-${String(idx)}`}
                       className="flex flex-wrap items-center gap-1.5 text-xs"
                     >
-                      <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                      <code {...part('code')} className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">
                         {warning.location}
                       </code>
                       <Badge tone="warning">{warning.pattern_id}</Badge>
@@ -337,6 +337,7 @@ export function FlowConfigModal(
                 </ul>
                 <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-foreground">
                   <input
+                    {...part('checkbox', { state: { checked: isAcknowledged } })}
                     type="checkbox"
                     data-testid="flow-config-acknowledge-secrets"
                     checked={isAcknowledged}
@@ -345,7 +346,7 @@ export function FlowConfigModal(
                         event.currentTarget.checked ? currentExportKey : null,
                       );
                     }}
-                    className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring"
+                    className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-ring"
                   />
                   <span>{t('flows.config.secretAck')}</span>
                 </label>
@@ -358,7 +359,7 @@ export function FlowConfigModal(
           {exportJson !== null ? (
             <pre
               data-testid="flow-config-json-content"
-              className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground"
+              className="font-mono text-2xs leading-relaxed whitespace-pre-wrap break-words text-foreground"
             >
               {exportJson}
             </pre>

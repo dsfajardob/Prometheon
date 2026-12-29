@@ -5,6 +5,10 @@
 //! Settings only (hard constraint 8): nothing here reads a workspace store. An import is checked
 //! key by key like a `PATCH` and applied through the one write path of `settings.rs`. Reset stays
 //! `PUT /api/settings` with an empty object.
+//!
+//! One setting is never turned on by a file: the developer switch for raw theme CSS
+//! (`appearance.raw_theme_css`, D-104). It is turned on in Settings, behind its warning. Where
+//! it is off, a file that holds `true` is applied without it and the preview names it.
 
 use std::collections::BTreeSet;
 
@@ -113,6 +117,22 @@ fn imported_settings(body: &Value) -> Result<&Map<String, Value>, Spec002ApiErro
         })
 }
 
+/// Takes `appearance.raw_theme_css: true` out of an imported group, and answers whether it did.
+/// `false` stays: a file may turn the switch off.
+fn drop_raw_css_switch(key: &str, value: &mut Value) -> bool {
+    if key != "appearance" {
+        return false;
+    }
+    let Some(group) = value.as_object_mut() else {
+        return false;
+    };
+    if group.get("raw_theme_css") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    group.remove("raw_theme_css");
+    true
+}
+
 fn not_a_setting(path: &str) -> FieldValidationError {
     FieldValidationError {
         field: path.to_owned(),
@@ -212,12 +232,29 @@ async fn import_settings(
 
     let mut preview = SettingsImportPreview::default();
     let mut accepted = Map::new();
+    let switch_is_on = current
+        .get("appearance")
+        .and_then(|group| group.get("raw_theme_css"))
+        == Some(&Value::Bool(true));
     for (key, value) in carried.iter().filter(|(_, v)| !v.is_null()) {
-        if KNOWN_KEYS.contains(&key.as_str()) {
-            accepted.insert(key.clone(), value.clone());
-        } else {
+        if !KNOWN_KEYS.contains(&key.as_str()) {
             preview.refused.push(not_a_setting(key));
+            continue;
         }
+        let mut value = value.clone();
+        // Where the switch is on already, `true` in the file changes nothing and stays.
+        if !switch_is_on && drop_raw_css_switch(key, &mut value) {
+            preview.refused.push(FieldValidationError {
+                field: "appearance.raw_theme_css".to_owned(),
+                code: "not_imported".to_owned(),
+                message: "Raw theme CSS is turned on in Settings, never by an imported file."
+                    .to_owned(),
+            });
+            if value.as_object().is_some_and(Map::is_empty) {
+                continue;
+            }
+        }
+        accepted.insert(key.clone(), value);
     }
     // Checked like a PATCH of the keys still accepted; a key a refusal names is set aside and
     // the rest checked again, so one bad key never refuses the others. Every accepted key ends

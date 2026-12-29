@@ -4,7 +4,7 @@ import { CANONICAL_PORTS, STEP_NAME_MAX_CHARS, returnKindOk, trimStepText } from
 import type { FlowConfigFile, FlowConnectionDef, FlowGraph, FlowId, FlowSubFlowBindingDef, FlowSummary, FlowTurnDef } from '@prometheon/contracts';
 import { createBlankTurnAwareFlow, turnRoundFlowEngine } from '@prometheon/domain';
 import {
-  Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, Input, cn, formatNumber, useI18n,
+  Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, Input, cn, formatNumber, part, useI18n,
 } from '@prometheon/ui';
 
 // New flow ▸ From flows (v5 s9.12): flows chosen in an order become a custom flow with one step each,
@@ -41,7 +41,7 @@ export function FlowChoiceList(props: FlowChoiceListProps): ReactElement {
           const refused = choice.reason != null;
           return (
             <li key={choice.id}>
-              <button type="button" disabled={refused} aria-pressed={choice.order != null} data-testid={`${testId}-${choice.id}`}
+              <button {...part('row', { state: { selected: choice.order != null, disabled: refused } })} type="button" disabled={refused} aria-pressed={choice.order != null} data-testid={`${testId}-${choice.id}`}
                 onClick={(): void => { onChoose(choice.id); }}
                 className={cn(
                   'flex w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
@@ -49,7 +49,7 @@ export function FlowChoiceList(props: FlowChoiceListProps): ReactElement {
                 )}>
                 <span className="min-w-0">
                   <span className="block truncate text-xs font-medium text-foreground">{choice.name}</span>
-                  {refused ? <span className="block text-[11px] leading-4 text-muted-foreground">{choice.reason}</span> : null}
+                  {refused ? <span className="block text-2xs leading-4 text-muted-foreground">{choice.reason}</span> : null}
                 </span>
                 {choice.order != null ? <Badge tone="neutral" className="tabular-nums">{String(choice.order)}</Badge> : null}
               </button>

@@ -85,7 +85,7 @@ export const PERSONAL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'display-name', get label() { return L('settings.personal.displayName'); }, keywords: ['name', 'profile', 'author', 'you'] },
   { id: 'time-format', get label() { return L('settings.personal.timeFormat'); }, keywords: ['time', 'clock', '12-hour', '24-hour'] },
   { id: 'date-format', get label() { return L('settings.personal.dateFormat'); }, keywords: ['date', 'day', 'month', 'iso'] },
-  { id: 'language', get label() { return L('language.label'); }, keywords: ['language', 'idioma', 'english', 'spanish', 'español'] },
+  { id: 'language', get label() { return L('language.label'); }, keywords: ['language', 'locale', 'translation', 'language pack'] },
   { id: 'start-screen', get label() { return L('settings.personal.startScreen'); }, keywords: ['start', 'open', 'home', 'first screen'] },
   { id: 'ask-duplicate_flow', get label() { return L('settings.entry.ask-duplicate_flow'); }, keywords: ['confirm', 'ask', 'duplicate', 'copy'] },
   { id: 'ask-delete_flow', get label() { return L('settings.entry.ask-delete_flow'); }, keywords: ['confirm', 'ask', 'delete', 'remove', 'undo'] },
@@ -103,9 +103,12 @@ export const personalSectionPlugin: SettingsSectionPlugin = {
 
 /** The rows of Appearance the search finds. */
 export const APPEARANCE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
-  { id: 'theme', get label() { return L('settings.entry.theme'); }, keywords: ['dark', 'light', 'color', 'mode'] },
+  { id: 'theme', get label() { return L('settings.entry.theme'); }, keywords: ['pack', 'look', 'skin', 'install'] },
+  { id: 'mode', get label() { return L('settings.entry.mode'); }, keywords: ['dark', 'light', 'color', 'system'] },
+  { id: 'effects', get label() { return L('settings.entry.effects'); }, keywords: ['blur', 'glow', 'backdrop', 'reduced', 'auto', 'full'] },
   { id: 'density', get label() { return L('settings.entry.density'); }, keywords: ['compact', 'comfortable', 'spacing'] },
   { id: 'motion', get label() { return L('settings.entry.motion'); }, keywords: ['animation', 'reduced motion', 'reduce'] },
+  { id: 'raw-theme-css', get label() { return L('settings.entry.raw-theme-css'); }, keywords: ['raw', 'css', 'stylesheet', 'developer', 'custom'] },
 ];
 
 export const appearanceSectionPlugin: SettingsSectionPlugin = {

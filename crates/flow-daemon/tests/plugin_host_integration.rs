@@ -80,7 +80,8 @@ async fn actions_data_and_traces_answer_only_for_an_effective_plugin() -> TestRe
     std::fs::write(pkg.join("start.sh"), start)?;
     let source = json!({ "kind": "local_folder", "path": pkg });
     let (_, shown) = call(Method::POST, "/api/plugins/preview", Some(source.clone())).await?;
-    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"] });
+    let install = json!({ "source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"],
+        "confirmed_notice_hash": shown["notice"]["notice_hash"] });
     let (status, body) = call(Method::POST, "/api/plugins/install", Some(install)).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 

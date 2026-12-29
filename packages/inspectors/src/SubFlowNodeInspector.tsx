@@ -5,9 +5,8 @@ import type {
   EntityVersionSummary, FolderAccessMode, InspectorPanelProps, LinkedFolder, NodeKind, OutputKind, SessionGuardLimits,
   SubFlowFolderAccess, SubFlowGiven, SubFlowYolo,
 } from '@prometheon/contracts';
-import { Button, DrawerShell, FIELD_CLASS, Input, NativeSelect, Textarea, ToggleGroup, ToggleGroupItem, cn, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, FIELD_CLASS, Icon, Input, NativeSelect, Textarea, ToggleGroup, ToggleGroupItem, cn, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { Plus, X } from 'lucide-react';
 
 type SubFlowFields = Extract<NodeKind, { SubFlow: unknown }>['SubFlow'];
 type FolderChoice = FolderAccessMode | 'none';
@@ -26,7 +25,7 @@ function Section(props: { readonly title: string; readonly hint?: string; readon
     <section data-testid={props.testId} className="space-y-2">
       <div className="space-y-0.5">
         <h3 className="text-xs font-medium text-foreground">{props.title}</h3>
-        {props.hint !== undefined ? <p className="text-[11px] text-muted-foreground">{props.hint}</p> : null}
+        {props.hint !== undefined ? <p className="text-2xs text-muted-foreground">{props.hint}</p> : null}
       </div>
       {props.children}
     </section>
@@ -145,7 +144,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
               value={template} rows={4} ariaLabel={t('subflowInspector.asked')} testId="subflow-inspector-input-template"
               onChange={(e): void => { update({ input_template: e.currentTarget.value.length > 0 ? e.currentTarget.value : null }); }}
             />
-            <p data-testid="subflow-inspector-input-count" className={cn('text-right text-[11px] tabular-nums', templateChars > SUBFLOW_INPUT_TEMPLATE_MAX_CHARS ? 'text-status-error' : 'text-muted-foreground')}>
+            <p data-testid="subflow-inspector-input-count" className={cn('text-right text-2xs tabular-nums', templateChars > SUBFLOW_INPUT_TEMPLATE_MAX_CHARS ? 'text-status-error' : 'text-muted-foreground')}>
               {`${String(templateChars)} / ${String(SUBFLOW_INPUT_TEMPLATE_MAX_CHARS)}`}
             </p>
           </Section>
@@ -157,7 +156,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
                 <div key={String(index)} data-testid={`subflow-given-row-${String(index)}`} className="flex items-center gap-1.5">
                   <Input value={row.name} ariaLabel={t('subflowInspector.name')} placeholder="name" className="w-24 font-mono" testId={`subflow-given-name-${String(index)}`}
                     onChange={(e): void => { changeGiven(index, { ...row, name: e.currentTarget.value }); }} />
-                  <select aria-label={t('subflowInspector.comesFrom')} value={row.value.from} data-testid={`subflow-given-from-${String(index)}`} className={cn(FIELD_CLASS, 'w-24 px-1.5')}
+                  <select {...part('field')} aria-label={t('subflowInspector.comesFrom')} value={row.value.from} data-testid={`subflow-given-from-${String(index)}`} className={cn(FIELD_CLASS, 'w-24 px-1.5')}
                     onChange={(e): void => { changeGiven(index, { ...row, value: e.currentTarget.value === 'context' ? { from: 'context', source: text } : { from: 'text', text } }); }}>
                     <option value="context">{t('subflowInspector.from.context')}</option>
                     <option value="text">{t('subflowInspector.from.text')}</option>
@@ -165,13 +164,13 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
                   <Input value={text} ariaLabel={t('subflowInspector.value')} placeholder={row.value.from === 'context' ? 'input' : 'text'} className="min-w-0 flex-1" testId={`subflow-given-value-${String(index)}`}
                     onChange={(e): void => { const v = e.currentTarget.value; changeGiven(index, { ...row, value: row.value.from === 'context' ? { from: 'context', source: v } : { from: 'text', text: v } }); }} />
                   <Button variant="ghost" size="icon-sm" ariaLabel={t('subflowInspector.removeValue')} testId={`subflow-given-remove-${String(index)}`}
-                    onClick={(): void => { setGiven(given.filter((_, i) => i !== index)); }}><X aria-hidden="true" /></Button>
+                    onClick={(): void => { setGiven(given.filter((_, i) => i !== index)); }}><Icon name="x" aria-hidden="true" /></Button>
                 </div>
               );
             })}
             <Button variant="secondary" size="sm" testId="subflow-given-add" disabled={given.length >= MAX_GIVEN_BINDINGS}
               onClick={(): void => { setGiven([...given, { name: '', value: { from: 'context', source: 'input' } }]); }}>
-              <Plus className="size-3" aria-hidden="true" />Add a value
+              <Icon name="plus" className="size-3" aria-hidden="true" />Add a value
             </Button>
           </Section>
 
@@ -182,7 +181,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
             {projectFolders.length === 0 ? <p className="text-muted-foreground">{t('subflowInspector.folders.none')}</p> : projectFolders.map((f) => (
               <label key={f.id} className="flex items-center justify-between gap-2">
                 <span className="truncate text-foreground" title={f.path}>{f.label || f.path}</span>
-                <select aria-label={t('subflowInspector.folders.useOf', { name: f.label || f.path })} value={choices.get(f.id) ?? 'none'} data-testid={`subflow-folder-${f.id}`}
+                <select {...part('field')} aria-label={t('subflowInspector.folders.useOf', { name: f.label || f.path })} value={choices.get(f.id) ?? 'none'} data-testid={`subflow-folder-${f.id}`}
                   className={cn(FIELD_CLASS, 'w-32 px-1.5')}
                   onChange={(e): void => { const v = e.currentTarget.value; chooseFolder(f.id, v === 'ReadWrite' || v === 'ReadOnly' ? v : 'none'); }}>
                   <option value="ReadWrite" disabled={f.access === 'ReadOnly'}>{t('subflowInspector.folders.write')}</option>
@@ -208,9 +207,9 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
           <label className="flex cursor-pointer items-center justify-between gap-3">
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="font-medium text-foreground">{t('subflowInspector.skipSpec')}</span>
-              <span className="text-[11px] text-muted-foreground">{t('subflowInspector.skipSpecHint')}</span>
+              <span className="text-2xs text-muted-foreground">{t('subflowInspector.skipSpecHint')}</span>
             </span>
-            <input type="checkbox" role="switch" checked={sub.skip_spec_if_card_is_spec === true} data-testid="subflow-inspector-skip-spec"
+            <input {...part('switch')} type="checkbox" role="switch" checked={sub.skip_spec_if_card_is_spec === true} data-testid="subflow-inspector-skip-spec"
               onChange={(e): void => { update({ skip_spec_if_card_is_spec: e.currentTarget.checked ? true : null }); }} className="size-3.5 shrink-0 accent-primary" />
           </label>
 
@@ -220,7 +219,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
                 const value = limits[f.key];
                 return (
                   <label key={f.key} className="space-y-1">
-                    <span className="block text-[11px] text-muted-foreground">{t(f.label)}</span>
+                    <span className="block text-2xs text-muted-foreground">{t(f.label)}</span>
                     <Input type="number" min={1} value={value == null ? '' : String(Math.round(value / f.scale))} ariaLabel={t('subflowInspector.limitInside', { name: t(f.label) })}
                       className="w-full font-mono tabular-nums" testId={`subflow-limit-${f.key}`}
                       onChange={(e): void => { setLimit(f.key, f.scale, e.currentTarget.value); }} />

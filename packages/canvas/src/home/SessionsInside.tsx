@@ -2,8 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
-import { useI18n } from '@prometheon/ui';
-import { ChevronRight } from 'lucide-react';
+import { Icon, part, useI18n } from '@prometheon/ui';
 import { formatSessionStatusDotClass } from '../session/sessionFormatters';
 
 /** The sessions inside one top session, every child right after its parent, and how many of them wait. */
@@ -102,13 +101,14 @@ export function SessionsInsideCount(props: {
   }
   return (
     <button
+      {...part('button', { variant: 'ghost', size: 'xs' })}
       type="button"
       data-testid={testId}
       aria-expanded={open}
       onClick={onToggle}
-      className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-sm text-[11px] tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-sm text-2xs tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
-      <ChevronRight aria-hidden="true" className={`size-3 transition-transform ${open ? 'rotate-90' : ''}`} />
+      <Icon name="chevron-right" aria-hidden="true" className={`size-3 transition-transform ${open ? 'rotate-90' : ''}`} />
       <span>{count}</span>
       {waiting}
     </button>
@@ -133,12 +133,13 @@ export function FlowStepSegments(props: { readonly top: Session; readonly inside
         const words = runs.length === 0 ? t('home.inside.notStarted', { label }) : t('home.inside.done', { label, done, total: runs.length });
         return (
           <span
+            {...part('pill')}
             key={step.node_id}
             role="img"
             data-testid={`home-continue-flow-${top.id}-${step.node_id}`}
             aria-label={words}
             title={words}
-            className="inline-flex h-4 items-center gap-0.5 rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground"
+            className="inline-flex h-4 items-center gap-0.5 rounded-full bg-muted px-1.5 text-3xs tabular-nums text-muted-foreground"
           >
             {runs.length === 0 ? <span aria-hidden="true" className="size-1.5 rounded-full ring-1 ring-inset ring-border-strong" /> : null}
             {runs.slice(0, 4).map((s) => (

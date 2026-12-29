@@ -14,6 +14,7 @@ import {
   NativeSelect,
   Textarea,
   getLocale,
+  part,
   translate,
   useI18n,
 } from '@prometheon/ui';
@@ -117,7 +118,7 @@ export function TriggerEditorModal(props: TriggerEditorModalProps): ReactElement
                   <div className="flex flex-wrap gap-2" aria-label={t('triggerEditor.weekdays')}>
                     {WEEKDAYS.map((d) => (
                       <label key={d} className="inline-flex items-center gap-1 capitalize text-muted-foreground">
-                        <input type="checkbox" className="accent-primary" checked={weekdays.includes(d)} onChange={(e): void => { const on = e.currentTarget.checked; setWeekdays((w) => (on ? [...w, d] : w.filter((x) => x !== d))); }} />
+                        <input {...part('checkbox')} type="checkbox" className="accent-primary" checked={weekdays.includes(d)} onChange={(e): void => { const on = e.currentTarget.checked; setWeekdays((w) => (on ? [...w, d] : w.filter((x) => x !== d))); }} />
                         {t(`triggerEditor.day.${d}`)}
                       </label>
                     ))}
@@ -135,7 +136,7 @@ export function TriggerEditorModal(props: TriggerEditorModalProps): ReactElement
               <Input testId="trigger-pattern-input" ariaLabel={t('triggerEditor.pattern')} placeholder={t('triggerEditor.patternPlaceholder')} value={pattern} onChange={(e): void => { setPattern(e.currentTarget.value); }} />
               <p className="text-muted-foreground">{t('triggerEditor.settle')}</p>
               <label className="inline-flex items-center gap-2">
-                <input type="checkbox" role="switch" data-testid="trigger-include-existing" className="accent-primary" checked={includeExisting} onChange={(e): void => { setIncludeExisting(e.currentTarget.checked); }} />
+                <input {...part('switch')} type="checkbox" role="switch" data-testid="trigger-include-existing" className="accent-primary" checked={includeExisting} onChange={(e): void => { setIncludeExisting(e.currentTarget.checked); }} />
                 {t('triggerEditor.existing')}
               </label>
             </div>

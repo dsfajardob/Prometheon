@@ -5,7 +5,7 @@ import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, PromptPartOrigin, PromptPartRecord,
   PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
@@ -60,8 +60,8 @@ function heldBackWords(reason: EnvAudit['held_back'][number]['reason']): string 
   }
 }
 
-const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
-const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-2xs leading-5 text-foreground';
+const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
 
 type DetailLoadState =
   | { readonly kind: 'idle' }
@@ -137,7 +137,7 @@ function detailHoldsSecretMark(detail: InvocationDetailResponse, promptParts: re
 
 function SecretRemovedNotice(): ReactElement {
   return (
-    <p role="note" data-testid="invocation-secret-removed-notice" className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+    <p {...part('alert', { tone: 'neutral' })} role="note" data-testid="invocation-secret-removed-notice" className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
       {tr('invocation.secretRemoved')}
     </p>
   );
@@ -180,11 +180,11 @@ function BlobPayloadNotice(props: {
         </span>
         <div className="flex items-center gap-1.5">
           <Button variant="secondary" size="xs" onClick={handleToggle} testId={`${testId}-preview-btn`}>{t(open ? 'invocation.blob.hide' : 'invocation.blob.show')}</Button>
-          <a href={href} download data-testid={`${testId}-download`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
+          <a {...part('button', { variant: 'secondary', size: 'xs' })} href={href} download data-testid={`${testId}-download`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
         </div>
       </div>
-      {open && preview.kind === 'loading' ? <p className="font-mono text-[11px] text-muted-foreground">{t('invocation.blob.loading')}</p> : null}
-      {open && preview.kind === 'error' ? <p className="text-[11px] text-status-error">{preview.message}</p> : null}
+      {open && preview.kind === 'loading' ? <p className="font-mono text-2xs text-muted-foreground">{t('invocation.blob.loading')}</p> : null}
+      {open && preview.kind === 'error' ? <p className="text-2xs text-status-error">{preview.message}</p> : null}
       {open && preview.kind === 'loaded' ? <pre data-testid={`${testId}-preview`} className={cn(CODE_WELL, 'max-h-60 break-words')}>{preview.content}</pre> : null}
     </div>
   );
@@ -249,18 +249,18 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
     return (
       <div className="space-y-2" data-testid={`invocation-prompt-${section}`}>
         <h4 className="text-xs font-medium text-muted-foreground">{heading}</h4>
-        {items.length === 0 ? <p className="text-xs text-muted-foreground">{t('invocation.noneRecorded')}</p> : items.map((part, idx) => {
-          const [originLabel, originTone] = [promptOriginLabel(part.origin, locale), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
+        {items.length === 0 ? <p className="text-xs text-muted-foreground">{t('invocation.noneRecorded')}</p> : items.map((item, idx) => {
+          const [originLabel, originTone] = [promptOriginLabel(item.origin, locale), ORIGIN_TONE[item.origin]], sourceLabel = formatPartSource(item.origin, item.source, names);
           const partId = `invocation-prompt-${section}-${String(idx)}`;
-          const partBlob = makeHashBlob(part.blob_hash, part.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, part.truncated === true || (part.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
+          const partBlob = makeHashBlob(item.blob_hash, item.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, item.truncated === true || (item.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
           return (
-            <div key={partId} data-testid={partId} className="space-y-1.5 rounded-md bg-muted/40 p-2.5">
+            <div {...part('well')} key={partId} data-testid={partId} className="space-y-1.5 rounded-md bg-muted/40 p-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge tone={originTone} testId={`${partId}-origin`}>{originLabel}</Badge>
                 {sourceLabel !== null ? <Badge tone="neutral" testId={`${partId}-source`}>{sourceLabel}</Badge> : null}
-                {part.size_bytes != null ? <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">{formatBytes(part.size_bytes)}</span> : null}
+                {item.size_bytes != null ? <span className="ml-auto font-mono text-2xs tabular-nums text-muted-foreground">{formatBytes(item.size_bytes)}</span> : null}
               </div>
-              <pre className={CODE_WELL}>{part.content}</pre>
+              <pre className={CODE_WELL}>{item.content}</pre>
               {partBlob !== null ? <BlobPayloadNotice blob={partBlob} label={sourceLabel ?? originLabel} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`${partId}-truncation`} /> : null}
             </div>
           );
@@ -365,7 +365,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   <div data-testid="invocation-consultations" className="mt-4 space-y-2 border-t border-border pt-3">
                     <h4 className="text-xs font-medium text-muted-foreground">{t('invocation.consultMessages')}</h4>
                     {messages.map((msg) => (
-                      <div key={msg.id} data-testid={`consultation-msg-${msg.id}`} className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
+                      <div {...part('well')} key={msg.id} data-testid={`consultation-msg-${msg.id}`} className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5"><Badge tone={msg.kind === 'question' ? 'accent' : 'success'}>{msg.kind}</Badge><span className="font-medium text-foreground">{`${resolveName(msg.sender, names)} → ${resolveName(msg.recipient, names)}`}</span></div>
                         <p className="whitespace-pre-wrap text-muted-foreground">{msg.content}</p>
                       </div>
@@ -383,9 +383,9 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                     <div data-testid="invocation-output-validation" className="space-y-2 border-t border-border pt-2.5">
                       <h4 className="font-medium text-muted-foreground">{t('invocation.validation')}</h4>
                       {validations.map((val, idx) => (
-                        <div key={`val-${String(val.attempt)}-${String(idx)}`} data-testid={`output-validation-${String(idx)}`} className="space-y-1 rounded-md bg-muted/40 p-2">
+                        <div {...part('well')} key={`val-${String(val.attempt)}-${String(idx)}`} data-testid={`output-validation-${String(idx)}`} className="space-y-1 rounded-md bg-muted/40 p-2">
                           <div className="flex flex-wrap items-center gap-1.5"><Badge tone={val.passed ? 'success' : 'danger'}>{t(val.passed ? 'invocation.passed' : 'invocation.checkFailed')}</Badge><span className="font-mono tabular-nums text-muted-foreground">{t('invocation.attempt', { n: val.attempt })}</span><span className="font-mono text-foreground">{`${val.expected_kind} → ${val.delivered_kind ?? t('invocation.noneLower')}`}</span></div>
-                          {val.errors.map((f, fIdx) => <p key={`finding-${String(fIdx)}`} className={cn('text-[11px]', f.severity === 'error' ? 'text-status-error' : 'text-status-warning')}>{f.path != null ? `${f.path}: ${f.message}` : f.message}</p>)}
+                          {val.errors.map((f, fIdx) => <p key={`finding-${String(fIdx)}`} className={cn('text-2xs', f.severity === 'error' ? 'text-status-error' : 'text-status-warning')}>{f.path != null ? `${f.path}: ${f.message}` : f.message}</p>)}
                         </div>
                       ))}
                     </div>
@@ -399,12 +399,12 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   {artifacts.length > 0 ? (
                     <ul className="space-y-1.5">
                       {artifacts.map((art) => (
-                        <li key={art.id} data-testid={`invocation-artifact-${art.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-2">
+                        <li {...part('well')} key={art.id} data-testid={`invocation-artifact-${art.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-2">
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5"><span className="truncate font-mono font-medium text-foreground">{art.name}</span><Badge tone="neutral">{art.type}</Badge><span className="font-mono tabular-nums text-muted-foreground">{formatBytes(art.size_bytes)}</span></div>
-                            <p className="truncate font-mono text-[11px] text-muted-foreground">{art.relative_path}</p>
+                            <p className="truncate font-mono text-2xs text-muted-foreground">{art.relative_path}</p>
                           </div>
-                          <a href={buildAssetUrl(apiBaseUrl, art.blake3_hash)} download={art.name} data-testid={`invocation-artifact-download-${art.id}`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
+                          <a {...part('button', { variant: 'secondary', size: 'xs' })} href={buildAssetUrl(apiBaseUrl, art.blake3_hash)} download={art.name} data-testid={`invocation-artifact-download-${art.id}`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
                         </li>
                       ))}
                     </ul>

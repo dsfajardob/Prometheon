@@ -6,17 +6,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
-import {
-  CheckCircle2,
-  Maximize2,
-  Minus,
-  Pause,
-  Play,
-  Plus,
-  Square,
-  User,
-} from 'lucide-react';
-import { Button, SectionHeading, useI18n } from '@prometheon/ui';
+import { Button, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
 import { formatBoardColumnLabel, formatClockTime, formatSubRunState, formatSubRunTitle } from './sessionFormatters';
@@ -160,7 +150,7 @@ function subAgentLightClass(state: SubRunState | null, ended: boolean): string {
 }
 
 const HUD_BUTTON_CLASS =
-  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
@@ -269,18 +259,19 @@ export function ReplayView(props: SessionViewProps): ReactElement {
         >
           {isPlaying ? (
             <>
-              <Pause />
+              <Icon name="pause" />
               {tr('session.pause')}
             </>
           ) : (
             <>
-              <Play />
+              <Icon name="play" />
               {tr('replay.play')}
             </>
           )}
         </Button>
 
         <input
+          {...part('field')}
           type="range"
           min={0}
           max={100}
@@ -305,15 +296,16 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           {formatClockTime(frames === null ? snapshot.currentTimestampMs : atMs)}
         </span>
 
-        <div role="group" aria-label={tr('replay.speed')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
+        <div {...part('toggle-group')} role="group" aria-label={tr('replay.speed')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
           {REPLAY_SPEEDS.map((s) => (
             <button
+              {...part('toggle-item', { state: { pressed: speed === s } })}
               key={s}
               type="button"
               data-testid={`replay-speed-${String(s)}`}
               aria-pressed={speed === s}
               onClick={() => { setSpeed(s); }}
-              className={`h-6 rounded px-1.5 text-[11px] font-medium tabular-nums transition-colors ${speed === s ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground'}`}
+              className={`h-6 rounded-sm px-1.5 text-2xs font-medium tabular-nums transition-colors ${speed === s ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground'}`}
             >
               {`${String(s)}x`}
             </button>
@@ -322,7 +314,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       </div>
 
       {stored !== null ? (
-        <section data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-[11px]">
+        <section {...part('panel')} data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-2xs">
           <div>
             <SectionHeading title={tr('flowGraph.toolbar.nodes')} count={stored.nodes.size} className="mb-1" />
             <ul className="space-y-1">
@@ -403,20 +395,22 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       {/* Split panel */}
       <div className="grid grid-cols-12 gap-5">
         {/* Left: Visual Session Graph mini-map */}
-        <div className="relative col-span-8 min-h-[420px] overflow-hidden rounded-lg border border-border bg-canvas p-4">
-          <div className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-pop backdrop-blur-md">
+        <div {...part('graph-canvas')} className="relative col-span-8 min-h-[420px] overflow-hidden rounded-lg border border-border bg-canvas p-4">
+          <div {...part('hud')} className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-pop backdrop-blur-md">
             <button
+              {...part('button', { variant: 'ghost', size: 'xs' })}
               type="button"
               onClick={() => {
                 setZoomScale(1);
               }}
               className={HUD_BUTTON_CLASS}
             >
-              <Maximize2 className="size-3" />
+              <Icon name="maximize-2" className="size-3" />
               {tr('flowGraph.toolbar.fit')}
             </button>
             <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               type="button"
               aria-label={tr('graph.zoomOut')}
               onClick={() => {
@@ -424,12 +418,13 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               }}
               className={HUD_ICON_BUTTON_CLASS}
             >
-              <Minus className="size-3" />
+              <Icon name="minus" className="size-3" />
             </button>
-            <span className="min-w-9 text-center text-[11px] tabular-nums text-muted-foreground">
+            <span className="min-w-9 text-center text-2xs tabular-nums text-muted-foreground">
               {`${String(Math.round(zoomScale * 100))}%`}
             </span>
             <button
+              {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               type="button"
               aria-label={tr('graph.zoomIn')}
               onClick={() => {
@@ -437,7 +432,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               }}
               className={HUD_ICON_BUTTON_CLASS}
             >
-              <Plus className="size-3" />
+              <Icon name="plus" className="size-3" />
             </button>
           </div>
 
@@ -448,8 +443,8 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             }}
             className="flex flex-wrap items-center gap-3 pt-12"
           >
-            <div className="flex h-8 w-14 items-center justify-center rounded-lg border border-border bg-card text-[10px] text-muted-foreground shadow-card">
-              <Play className="mr-1 h-2.5 w-2.5" />
+            <div {...part('node-card', { variant: 'standard', kind: 'start' })} className="flex h-8 w-14 items-center justify-center rounded-lg border border-border bg-card text-3xs text-muted-foreground shadow-card">
+              <Icon name="play" className="mr-1 h-2.5 w-2.5" />
             </div>
 
             {snapshot.turns.map((entry, idx) => (
@@ -463,7 +458,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                       {entry.turn.title}
                     </span>
                     {entry.state === 'done' ? (
-                      <CheckCircle2 className="h-3 w-3 text-status-success" />
+                      <Icon name="check-circle-2" className="h-3 w-3 text-status-success" />
                     ) : entry.state === 'active' ? (
                       <span className="h-2 w-2 rounded-full bg-status-warning" />
                     ) : (
@@ -472,14 +467,15 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                   </div>
 
                   {entry.turn.human_gate ? (
-                    <div className="mt-2 flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-[10px] text-muted-foreground">
-                      <User className="h-3 w-3" />
+                    <div {...part('chip')} className="mt-2 flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-3xs text-muted-foreground">
+                      <Icon name="user" className="h-3 w-3" />
                       <span>{tr('newSession.humanGate')}</span>
                     </div>
                   ) : (
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {entry.turn.agents.map((exec) => (
                         <div
+                          {...part('chip')}
                           key={`${entry.turn.id}-${exec.agent_name}`}
                           onMouseEnter={() => {
                             setHoveredAgent(
@@ -489,7 +485,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                           onMouseLeave={() => {
                             setHoveredAgent(null);
                           }}
-                          className="flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-1 text-[10px] text-secondary-foreground"
+                          className="flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-1 text-3xs text-secondary-foreground"
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
@@ -510,8 +506,8 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                 {idx === snapshot.turns.length - 1 ? (
                   <>
                     <span className="h-px w-4 bg-border-strong" />
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-card">
-                      <Square className="h-3 w-3" />
+                    <div {...part('node-card', { variant: 'standard', kind: 'end' })} className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-card">
+                      <Icon name="square" className="h-3 w-3" />
                     </div>
                   </>
                 ) : null}
@@ -520,7 +516,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           </div>
 
           {hoveredAgent !== null ? (
-            <div className="mt-4 inline-block rounded-md border border-border bg-popover px-2.5 py-1 text-[11px] text-popover-foreground shadow-pop">
+            <div {...part('tooltip')} className="mt-4 inline-block rounded-md border border-border bg-popover px-2.5 py-1 text-2xs text-popover-foreground shadow-pop">
               {hoveredAgent}
             </div>
           ) : null}
@@ -548,7 +544,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                       <span>{agent.agentName}</span>
                     </span>
                     {agent.currentLabel !== null ? (
-                      <span className="truncate text-[10px] text-muted-foreground">
+                      <span className="truncate text-3xs text-muted-foreground">
                         {agent.currentLabel}
                       </span>
                     ) : null}
@@ -564,7 +560,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               count={snapshot.cardsDoneCount}
               className="mb-1"
             />
-            <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1 text-[11px]">
+            <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1 text-2xs">
               {snapshot.completedCards.length === 0 ? (
                 <p className="text-muted-foreground">
                   {tr('replay.noCompleted')}

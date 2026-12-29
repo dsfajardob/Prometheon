@@ -1,0 +1,33 @@
+{
+  "why": "A view box past the contract's sides.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "vectors.json#/drawings/corner/view_box/2"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "vectors": "vectors.json",
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "vectors.json": {
+      "drawings": {
+        "corner": {
+          "view_box": [
+            0,
+            0,
+            100000,
+            32
+          ],
+          "paths": [
+            {
+              "d": "M0 0 H32"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

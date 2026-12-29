@@ -1,0 +1,26 @@
+{
+  "why": "A custom token the theme does not give.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/border/color"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "border": {
+              "color": "{custom.nope}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

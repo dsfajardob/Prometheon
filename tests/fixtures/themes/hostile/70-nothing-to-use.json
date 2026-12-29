@@ -1,0 +1,17 @@
+{
+  "why": "Only names this core does not know.",
+  "expect": {
+    "code": "nothing_to_use"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": null,
+      "future": {
+        "x": 1
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": []
+    }
+  }
+}

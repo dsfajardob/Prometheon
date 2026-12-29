@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
+import { part } from './theming/part';
+import { useThemeSlot } from './theming/runtime';
 
 export interface IdenticonCellsResult {
   readonly color: string;
@@ -22,20 +24,23 @@ const FNV1A_32_PRIME = 0x01000193;
 const GRID_SIZE = 5;
 const CENTER_CELL_INDEX = 12;
 const DEFAULT_SIZE = 36;
-const DEFAULT_COLOR = 'oklch(0.585 0.145 238)';
+const DEFAULT_COLOR = 'var(--avatar-0)';
 
+/** The avatar colors of the theme (`avatars.colors` of the contract), picked by a hash of the seed. */
 const IDENTICON_PALETTE: readonly string[] = [
-  'oklch(0.585 0.145 238)',
-  'oklch(0.600 0.145 162)',
-  'oklch(0.555 0.185 288)',
-  'oklch(0.660 0.165 68)',
-  'oklch(0.575 0.200 22)',
-  'oklch(0.540 0.195 268)',
-  'oklch(0.610 0.135 185)',
-  'oklch(0.520 0.230 272)',
-  'oklch(0.590 0.175 340)',
-  'oklch(0.640 0.160 132)',
+  'var(--avatar-0)',
+  'var(--avatar-1)',
+  'var(--avatar-2)',
+  'var(--avatar-3)',
+  'var(--avatar-4)',
+  'var(--avatar-5)',
+  'var(--avatar-6)',
+  'var(--avatar-7)',
+  'var(--avatar-8)',
+  'var(--avatar-9)',
 ];
+
+const WORD_TOKEN_RE = /[\p{L}\p{N}]+/gu;
 
 function fnv1a32(input: string): number {
   let hash = FNV1A_32_OFFSET;
@@ -51,6 +56,31 @@ function sanitizeSize(size: number | undefined): number {
     return DEFAULT_SIZE;
   }
   return Math.max(16, Math.round(size));
+}
+
+function monogramTextClass(size: number): string {
+  if (size <= 20) return 'text-4xs';
+  if (size <= 24) return 'text-3xs';
+  if (size <= 32) return 'text-2xs';
+  if (size <= 40) return 'text-xs';
+  if (size <= 52) return 'text-sm';
+  return 'text-base';
+}
+
+/** Extracts one or two uppercase letters/digits for `avatar.model: monogram`. */
+export function computeMonogram(name: string | undefined, seed: string): string {
+  const source = name !== undefined && name.trim().length > 0 ? name.trim() : seed.trim();
+  const words = source.match(WORD_TOKEN_RE) ?? [];
+  if (words.length >= 2) {
+    const first = Array.from(words[0] ?? '')[0] ?? '';
+    const second = Array.from(words[1] ?? '')[0] ?? '';
+    return `${first}${second}`.toUpperCase() || '?';
+  }
+  if (words.length === 1) {
+    const chars = Array.from(words[0] ?? '');
+    return chars.slice(0, 2).join('').toUpperCase() || '?';
+  }
+  return '?';
 }
 
 export function computeIdenticonCells(seed: string): IdenticonCellsResult {
@@ -88,12 +118,13 @@ export function computeIdenticonCells(seed: string): IdenticonCellsResult {
 export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
   const { seed, name, avatarUrl, size, className, testId } = props;
   const { t } = useI18n();
+  const avatarModel = useThemeSlot('avatar.model');
 
   const safeSize = sanitizeSize(size);
   const altText =
     name !== undefined && name.trim().length > 0 ? name.trim() : t('ui.avatar.unnamed');
   const trimmedAvatarUrl = avatarUrl?.trim() ?? '';
-  // A picture that fails to load falls back to the identicon of the same seed.
+  // A picture that fails to load falls back to the identicon or monogram of the same seed.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   if (trimmedAvatarUrl.length > 0 && failedUrl !== trimmedAvatarUrl) {
@@ -104,6 +135,7 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
         width={safeSize}
         height={safeSize}
         data-seed={seed}
+        {...part('avatar')}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         onError={(): void => {
           setFailedUrl(trimmedAvatarUrl);
@@ -118,10 +150,36 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
 
   const { color, cells } = computeIdenticonCells(seed);
 
+  if (avatarModel === 'monogram') {
+    const monogram = computeMonogram(name, seed);
+    return (
+      <span
+        role="img"
+        aria-label={altText}
+        {...part('avatar', { variant: 'monogram' })}
+        data-testid={testId ?? 'identicon-avatar'}
+        data-seed={seed}
+        style={{
+          width: `${String(safeSize)}px`,
+          height: `${String(safeSize)}px`,
+          backgroundColor: color,
+        }}
+        className={cn(
+          'inline-flex shrink-0 items-center justify-center rounded-md border border-border font-mono font-semibold leading-none tracking-tight text-avatar-foreground select-none',
+          monogramTextClass(safeSize),
+          className,
+        )}
+      >
+        {monogram}
+      </span>
+    );
+  }
+
   return (
     <svg
       role="img"
       aria-label={altText}
+      {...part('avatar', { variant: 'identicon' })}
       data-testid={testId ?? 'identicon-avatar'}
       data-seed={seed}
       width={safeSize}

@@ -1,0 +1,26 @@
+{
+  "why": "An extended WebP flagged still that holds an animation frame.",
+  "expect": {
+    "code": "bad_asset",
+    "asset": "pic",
+    "cause": "animated"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "pic",
+          "kind": "image",
+          "file": "pic.webp"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "pic.webp": {
+      "$hex": "524946462600000057454250565038580a00000000000000000000000000414e4d46000000005650382000000000"
+    }
+  }
+}

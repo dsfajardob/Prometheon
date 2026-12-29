@@ -12,9 +12,8 @@ import type {
 } from '@prometheon/contracts';
 import { PROJECT_MEASURES } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
-import { Button, Input, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Icon, Input, NativeSelect, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Download, Plus, Trash2 } from 'lucide-react';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -66,7 +65,7 @@ function PatternSwatch(props: { readonly index: number }): ReactElement {
 function Legend(props: { readonly view: ProjectTileView }): ReactElement {
   const { series } = props.view;
   return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-2xs text-muted-foreground">
       {series.map((s, i) => (
         <li key={`${s.name}-${s.flow_version_id ?? ''}`} className="flex items-center gap-1.5">
           <PatternSwatch index={i} />
@@ -156,7 +155,7 @@ function BigNumber(props: { readonly view: ProjectTileView; readonly bucket: Das
             {last !== undefined && before !== undefined ? (
               <span className="text-xs tabular-nums text-muted-foreground">{tr(props.bucket === 'week' ? 'projectDash.changeWeek' : 'projectDash.changeDay', { change: `${last - before >= 0 ? '+' : '−'}${formatValue(Math.abs(last - before), null)}` })}</span>
             ) : null}
-            {view.series.length > 1 ? <span className="text-[11px] text-muted-foreground">{seriesLabel(s, view.series.length)}</span> : null}
+            {view.series.length > 1 ? <span className="text-2xs text-muted-foreground">{seriesLabel(s, view.series.length)}</span> : null}
           </li>
         );
       })}
@@ -221,22 +220,22 @@ function Tile(props: {
   const { view } = props;
   const id = view.tile.id;
   return (
-    <section data-testid={`dashboard-tile-${id}`} aria-label={view.tile.title} className="space-y-3 rounded-lg border border-border bg-card p-4 shadow-card">
+    <section {...part('card')} data-testid={`dashboard-tile-${id}`} aria-label={view.tile.title} className="space-y-3 rounded-lg border border-border bg-card p-4 shadow-card">
       <div className="flex items-start justify-between gap-2">
-        <h3 className="text-[13px] font-medium text-foreground">{view.tile.title}</h3>
+        <h3 className="text-mid font-medium text-foreground">{view.tile.title}</h3>
         <div className="flex items-center gap-0.5">
           {MODES.map((m) => (
             <Button key={m.id} variant="ghost" size="sm" testId={`dashboard-mode-${id}-${m.id}`} ariaPressed={view.tile.mode === m.id} onClick={() => { props.onMode(m.id); }}>
               {m.label}
             </Button>
           ))}
-          <Button variant="ghost" size="sm" testId={`dashboard-remove-${id}`} ariaLabel={tr('projectDash.remove', { title: view.tile.title })} onClick={props.onRemove}><Trash2 /></Button>
+          <Button variant="ghost" size="sm" testId={`dashboard-remove-${id}`} ariaLabel={tr('projectDash.remove', { title: view.tile.title })} onClick={props.onRemove}><Icon name="trash-2" /></Button>
         </div>
       </div>
       <TileBody view={view} bucket={props.bucket} />
       {view.series.length > 0 && view.tile.mode !== 'table' ? <Legend view={view} /> : null}
       {(view.other_units ?? []).length > 0 ? (
-        <p data-testid={`dashboard-other-units-${id}`} className="text-[11px] text-muted-foreground">
+        <p data-testid={`dashboard-other-units-${id}`} className="text-2xs text-muted-foreground">
           {tr('projectDash.otherUnits', { units: (view.other_units ?? []).join(', ') })}
         </p>
       ) : null}
@@ -255,7 +254,7 @@ function AddTileForm(props: { readonly onAdd: (title: string, source: string, pi
   };
   const options = [...Object.keys(PROJECT_MEASURES).map((k) => ({ value: k, label: measureLabel(k) })), { value: 'pin', label: tr('projectDash.pinned') }];
   return (
-    <form data-testid="dashboard-add-form" onSubmit={submit} className="grid grid-cols-1 items-end gap-3 rounded-lg border border-border bg-card p-4 md:grid-cols-5">
+    <form {...part('panel')} data-testid="dashboard-add-form" onSubmit={submit} className="grid grid-cols-1 items-end gap-3 rounded-lg border border-border bg-card p-4 md:grid-cols-5">
       <label className="space-y-1 text-xs text-muted-foreground">
         {tr('projectDash.title')}
         <Input testId="dashboard-add-title" value={title} onChange={(e) => { setTitle(e.currentTarget.value); }} placeholder={tr('projectDash.titlePlaceholder')} />
@@ -268,7 +267,7 @@ function AddTileForm(props: { readonly onAdd: (title: string, source: string, pi
         </label>
       ) : <span />}
       <NativeSelect id="dashboard-add-mode" label={tr('projectDash.drawnAs')} testId="dashboard-add-mode" value={mode} onChange={(v) => { const m = MODES.find((x) => x.id === v); if (m !== undefined) setMode(m.id); }} options={MODES.map((m) => ({ value: m.id, label: m.label }))} />
-      <Button type="submit" testId="dashboard-add-submit" disabled={title.trim().length === 0 || (source === 'pin' && pin.trim().length === 0)}><Plus />{tr('projectDash.addTile')}</Button>
+      <Button type="submit" testId="dashboard-add-submit" disabled={title.trim().length === 0 || (source === 'pin' && pin.trim().length === 0)}><Icon name="plus" />{tr('projectDash.addTile')}</Button>
     </form>
   );
 }
@@ -332,7 +331,7 @@ export function ProjectDashboardTab(props: ProjectDashboardTabProps): ReactEleme
             onChange={(v) => { setFilter((f) => ({ ...f, bucket: v === 'week' ? 'week' : 'day' })); }} />
           {download !== undefined ? (
             <Button type="button" variant="ghost" size="sm" testId="dashboard-csv" onClick={downloadCsv}>
-              <Download className="size-3.5" aria-hidden="true" />CSV
+              <Icon name="download" className="size-3.5" aria-hidden="true" />CSV
             </Button>
           ) : null}
         </div>

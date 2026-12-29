@@ -17,13 +17,20 @@ import type {
 import { useTheme } from '@prometheon/ui';
 import {
   Background,
-  BackgroundVariant,
   Controls,
-  MarkerType,
   ReactFlow,
   ReactFlowProvider,
 } from '@xyflow/react';
 import type { Edge, NodeTypes } from '@xyflow/react';
+import {
+  BASE_GRAPH_SKIN,
+  edgeLabelProps,
+  edgePaint,
+  toolbarPanelPosition,
+  useGraphSkin,
+} from '../flows/graphSkin';
+import type { GraphSkin } from '../flows/graphSkin';
+import { FLOW_EDGE_RENDERERS } from '../flows/FlowEdgeRenderers';
 import { resolveOutputSinkPreview } from './shared';
 
 export type BaseFlowCanvasNode =
@@ -52,7 +59,12 @@ const BASE_FLOW_NODE_TYPES: NodeTypes = {
   'base-flow-terminal': BaseFlowTerminalNode,
 };
 
-function createForwardEdge(id: string, source: string, target: string): Edge {
+function createForwardEdge(
+  id: string,
+  source: string,
+  target: string,
+  skin: GraphSkin,
+): Edge {
   return {
     id,
     source,
@@ -61,16 +73,7 @@ function createForwardEdge(id: string, source: string, target: string): Edge {
     targetHandle: 'in',
     animated: false,
     className: 'prometheon-edge-forward',
-    style: {
-      stroke: 'var(--edge-default)',
-      strokeWidth: 2,
-    },
-    markerEnd: {
-      type: MarkerType.ArrowClosed,
-      color: 'var(--edge-default)',
-      width: 16,
-      height: 16,
-    },
+    ...edgePaint(skin.project.handoff),
     data: { edgeKind: 'Forward' },
   };
 }
@@ -80,6 +83,7 @@ function createReviewLoopEdge(
   source: string,
   target: string,
   label: string,
+  skin: GraphSkin,
 ): Edge {
   return {
     id,
@@ -90,32 +94,9 @@ function createReviewLoopEdge(
     targetHandle: 'loop-in',
     animated: true,
     className: 'prometheon-edge-loopback',
-    style: {
-      stroke: 'var(--status-warning)',
-      strokeWidth: 2,
-      strokeDasharray: '6 4',
-    },
     label,
-    labelStyle: {
-      fill: 'var(--foreground)',
-      fontSize: 10,
-      fontWeight: 600,
-      fontFamily: 'var(--font-mono)',
-    },
-    labelBgStyle: {
-      fill: 'var(--card)',
-      fillOpacity: 0.94,
-      stroke: 'var(--status-warning)',
-      strokeWidth: 1,
-    },
-    labelBgPadding: [6, 3],
-    labelBgBorderRadius: 4,
-    markerEnd: {
-      type: MarkerType.ArrowClosed,
-      color: 'var(--status-warning)',
-      width: 16,
-      height: 16,
-    },
+    ...edgeLabelProps(skin.project.loopLabel),
+    ...edgePaint(skin.project.loop),
     data: { edgeKind: 'LoopBack' },
   };
 }
@@ -149,6 +130,8 @@ export function buildBaseFlowTopology(params: {
   readonly harnesses: readonly HarnessOverview[];
   readonly disabled: boolean;
   readonly onAssignSlot: (slotKey: string, agentId: AgentId | null) => void;
+  /** The paint; `BASE_GRAPH_SKIN` when not given. */
+  readonly skin?: GraphSkin | undefined;
 }): BaseFlowTopology {
   const {
     project,
@@ -157,6 +140,7 @@ export function buildBaseFlowTopology(params: {
     harnesses,
     disabled,
     onAssignSlot,
+    skin = BASE_GRAPH_SKIN,
   } = params;
 
   const readinessBySlot = new Map<string, SlotReadiness>();
@@ -287,7 +271,9 @@ export function buildBaseFlowTopology(params: {
     const key = `${source}->${target}`;
     if (!seenForward.has(key)) {
       seenForward.add(key);
-      edges.push(createForwardEdge(`edge-${source}-${target}`, source, target));
+      edges.push(
+        createForwardEdge(`edge-${source}-${target}`, source, target, skin),
+      );
     }
   };
 
@@ -333,6 +319,7 @@ export function buildBaseFlowTopology(params: {
           sourceId,
           targetId,
           lb.label,
+          skin,
         ),
       );
     }
@@ -356,6 +343,7 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
   } = props;
 
   const { resolvedTheme } = useTheme();
+  const graphSkin = useGraphSkin();
 
   const topology = useMemo<BaseFlowTopology>(
     () =>
@@ -366,8 +354,17 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         harnesses,
         disabled,
         onAssignSlot,
+        skin: graphSkin,
       }),
-    [project, flowView, availableAgents, harnesses, disabled, onAssignSlot],
+    [
+      project,
+      flowView,
+      availableAgents,
+      harnesses,
+      disabled,
+      onAssignSlot,
+      graphSkin,
+    ],
   );
 
   const nodes = useMemo<BaseFlowCanvasNode[]>(
@@ -376,14 +373,26 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
   );
   const edges = useMemo<Edge[]>(() => [...topology.edges], [topology.edges]);
 
+  const bgSurfaceClass =
+    graphSkin.backgroundMeta.pattern === 'transparent'
+      ? 'bg-transparent'
+      : 'bg-canvas';
+
+  const controlsOrientation =
+    graphSkin.toolbar.position === 'top' || graphSkin.toolbar.align === 'center'
+      ? 'horizontal'
+      : 'vertical';
+
   return (
     <div
       data-testid="base-flow-canvas"
       data-flow-template-id={flowView.template.id}
+      data-hud-position={graphSkin.toolbar.position}
+      data-hud-align={graphSkin.toolbar.align}
       className={
         className !== undefined && className.length > 0
-          ? `relative h-[430px] w-full overflow-hidden rounded-lg border border-border bg-canvas ${className}`
-          : 'relative h-[430px] w-full overflow-hidden rounded-lg border border-border bg-canvas'
+          ? `relative h-[430px] w-full overflow-hidden rounded-lg border border-border ${bgSurfaceClass} ${className}`
+          : `relative h-[430px] w-full overflow-hidden rounded-lg border border-border ${bgSurfaceClass}`
       }
     >
       <ReactFlow<BaseFlowCanvasNode>
@@ -391,6 +400,8 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         nodes={nodes}
         edges={edges}
         nodeTypes={BASE_FLOW_NODE_TYPES}
+        edgeTypes={FLOW_EDGE_RENDERERS}
+        data-port-shape={graphSkin.ports.shape}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable={false}
@@ -399,13 +410,12 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         colorMode={resolvedTheme}
         proOptions={PRO_OPTIONS}
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={20}
-          size={1.2}
-          color="var(--canvas-dots)"
+        <Background {...graphSkin.background} />
+        <Controls
+          position={toolbarPanelPosition(graphSkin.toolbar)}
+          orientation={controlsOrientation}
+          showInteractive={false}
         />
-        <Controls showInteractive={false} />
       </ReactFlow>
     </div>
   );

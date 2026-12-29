@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import type { AgentProfile, CreateSessionCardRequest, LinkedFolder, Session, SessionCard, UpdateSessionCardRequest } from '@prometheon/contracts';
 import { ownerRoutesKey, useAppSettingsStore, useSessionStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ownerLabel } from './sessionFormatters';
 
@@ -148,31 +148,31 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
           <div className="grid grid-cols-2 gap-3 overflow-y-auto px-5 py-4">
             <div className="col-span-2">
               <Row label={tr('cardEdit.title')}>
-                <input required autoFocus value={title} onChange={(e) => { setTitle(e.target.value); }} placeholder={tr('cardEdit.titlePlaceholder')} className={FIELD_CLASS} />
+                <input {...part('field')} required autoFocus value={title} onChange={(e) => { setTitle(e.target.value); }} placeholder={tr('cardEdit.titlePlaceholder')} className={FIELD_CLASS} />
               </Row>
             </div>
             <div className="col-span-2">
               <Row label={tr('glossary.brief.label')}>
-                <textarea rows={3} value={brief} onChange={(e) => { setBrief(e.target.value); }} placeholder={tr('cardEdit.briefPlaceholder')} className={`${FIELD_CLASS} min-h-16 py-1.5`} />
+                <textarea {...part('field')} rows={3} value={brief} onChange={(e) => { setBrief(e.target.value); }} placeholder={tr('cardEdit.briefPlaceholder')} className={`${FIELD_CLASS} min-h-16 py-1.5`} />
               </Row>
             </div>
             <div className="col-span-2">
               <Row label={tr('cardEdit.acceptance')}>
-                <textarea rows={3} data-testid="board-add-card-ac" value={criteria} onChange={(e) => { setCriteria(e.target.value); }} className={`${FIELD_CLASS} min-h-16 py-1.5`} />
+                <textarea {...part('field')} rows={3} data-testid="board-add-card-ac" value={criteria} onChange={(e) => { setCriteria(e.target.value); }} className={`${FIELD_CLASS} min-h-16 py-1.5`} />
               </Row>
             </div>
             <Row label={tr('cardEdit.tags')}>
-              <input value={tags} onChange={(e) => { setTags(e.target.value); }} placeholder={tr('cardEdit.commaSeparated')} className={FIELD_CLASS} />
+              <input {...part('field')} value={tags} onChange={(e) => { setTags(e.target.value); }} placeholder={tr('cardEdit.commaSeparated')} className={FIELD_CLASS} />
             </Row>
             <Row label={tr('cardEdit.waitsFor')}>
-              <input data-testid="board-add-card-deps" value={deps} onChange={(e) => { setDeps(e.target.value); }} placeholder="C-1, C-2" className={`${FIELD_CLASS} tabular-nums`} />
+              <input {...part('field')} data-testid="board-add-card-deps" value={deps} onChange={(e) => { setDeps(e.target.value); }} placeholder="C-1, C-2" className={`${FIELD_CLASS} tabular-nums`} />
             </Row>
             <Row label={tr('cardEdit.group')}>
-              <input value={group} onChange={(e) => { setGroup(e.target.value); }} className={FIELD_CLASS} />
+              <input {...part('field')} value={group} onChange={(e) => { setGroup(e.target.value); }} className={FIELD_CLASS} />
             </Row>
             {folders.length > 0 ? (
               <Row label={tr('dashboard.folder')}>
-                <select data-testid="board-add-card-folder" value={folder} onChange={(e) => { setFolder(e.target.value); setOwner(''); }} className={FIELD_CLASS}>
+                <select {...part('field')} data-testid="board-add-card-folder" value={folder} onChange={(e) => { setFolder(e.target.value); setOwner(''); }} className={FIELD_CLASS}>
                   <option value="">{tr('cardEdit.defaultFolder')}</option>
                   {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                 </select>
@@ -180,7 +180,7 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
             ) : null}
             {card === null ? (
               <Row label={tr('plan.owner')}>
-                <select data-testid="board-add-card-owner" value={owner} onChange={(e) => { setOwner(e.target.value); }} className={FIELD_CLASS}>
+                <select {...part('field')} data-testid="board-add-card-owner" value={owner} onChange={(e) => { setOwner(e.target.value); }} className={FIELD_CLASS}>
                   <option value="">{tr('plan.anyOwner')}</option>
                   {ownersChecked
                     ? routes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)
@@ -188,8 +188,8 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
                 </select>
               </Row>
             ) : null}
-            {card === null && ownersChecked && routes.length === 0 ? <p data-testid="board-add-card-no-owner" className="col-span-2 text-[11px] text-muted-foreground">No agent can take cards in this folder.</p> : null}
-            {ownerRefusal !== null ? <p role="alert" data-testid="board-add-card-owner-error" className="col-span-2 text-[11px] text-status-error">{ownerRefusal}</p> : null}
+            {card === null && ownersChecked && routes.length === 0 ? <p data-testid="board-add-card-no-owner" className="col-span-2 text-2xs text-muted-foreground">No agent can take cards in this folder.</p> : null}
+            {ownerRefusal !== null ? <p role="alert" data-testid="board-add-card-owner-error" className="col-span-2 text-2xs text-status-error">{ownerRefusal}</p> : null}
             {error !== null ? <p role="alert" data-testid="card-edit-error" className="col-span-2 text-xs text-status-error">{error}</p> : null}
           </div>
           <DialogFooter>

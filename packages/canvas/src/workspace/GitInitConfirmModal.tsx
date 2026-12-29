@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { GitInitPreview, LinkedFolder } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
 import {
-  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, getLocale, translate, useI18n,
+  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, getLocale, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -94,7 +94,7 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
                 {tr('gitInit.firstCommit', { files: preview.file_count, branch: preview.proposed_branch, ignored: preview.ignored_count })}
               </p>
               {preview.sample_files.length > 0 ? (
-                <ul className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
+                <ul className="space-y-0.5 font-mono text-2xs text-muted-foreground">
                   {preview.sample_files.slice(0, SHOWN_FILES).map((f) => <li key={f}>{f}</li>)}
                   {moreFiles > 0 ? <li className="font-sans tabular-nums">{tr('gitInit.more', { n: moreFiles })}</li> : null}
                 </ul>
@@ -107,6 +107,7 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
               {proposal.map((line) => (
                 <label key={line} className="flex cursor-pointer items-center gap-2">
                   <input
+                    {...part('checkbox')}
                     type="checkbox"
                     checked={!unchecked.has(line)}
                     disabled={saving}
@@ -114,7 +115,7 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
                     onChange={(): void => toggleLine(line)}
                     className="size-3.5 accent-primary"
                   />
-                  <code className="font-mono text-[11px]">{line}</code>
+                  <code className="font-mono text-2xs">{line}</code>
                 </label>
               ))}
             </fieldset>
@@ -123,7 +124,7 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
           {error?.missingIdentity === true ? (
             <div className="space-y-1">
               <p className="text-muted-foreground">{tr('gitInit.identity')}</p>
-              <pre data-testid="git-init-identity-commands" className="select-all rounded-md bg-muted p-2 font-mono text-[11px]">{IDENTITY_COMMANDS}</pre>
+              <pre {...part('code')} data-testid="git-init-identity-commands" className="select-all rounded-md bg-muted p-2 font-mono text-2xs">{IDENTITY_COMMANDS}</pre>
             </div>
           ) : null}
         </div>

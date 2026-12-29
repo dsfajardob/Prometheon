@@ -10,9 +10,9 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
-import { getLocale, translate, useI18n } from '@prometheon/ui';
-import { Square } from 'lucide-react';
+import { Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
+import { resolveNodePartStatus } from './NodeCardShell';
 
 function EndNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
@@ -21,6 +21,12 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <div
+      {...part('node-card', {
+        variant: 'standard',
+        kind: 'end',
+        state: { selected },
+        status: resolveNodePartStatus(runtime?.status),
+      })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
@@ -33,13 +39,14 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
       )}
     >
       <Handle
+        {...part('port', { variant: 'dot', kind: 'input', state: { disabled: true } })}
         type="target"
         position={Position.Left}
         id="visual-end-in"
         isConnectable={false}
         className="!pointer-events-none !h-2 !w-2 !min-h-0 !min-w-0 !border !border-status-success/60 !bg-card"
       />
-      <Square
+      <Icon name="square"
         className={joinClassNames(
           'h-3 w-3 shrink-0',
           isSucceeded ? 'text-status-success' : 'text-muted-foreground',

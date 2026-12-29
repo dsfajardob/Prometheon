@@ -13,7 +13,7 @@ use specta::Type;
 
 use crate::{
     AppSettings, DEFAULT_KEPT_ROUNDS, EffortId, FieldValidationError, HarnessId, LanguageTag,
-    YoloConfig,
+    ThemePackId, YoloConfig,
     session_runtime::{AfterRestartPolicy, ConcurrencySettings},
     settings::{
         DEFAULT_MAX_PARALLEL_CARDS, DEFAULT_STALL_STOP_MINUTES, DEFAULT_STALL_WARN_MINUTES,
@@ -115,14 +115,47 @@ pub enum MotionPreference {
     Reduced,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// How much of a theme's effects the app draws: blur, glow, a drifting backdrop, sprites and
+/// animation. `auto` draws them all unless the system asks for less motion or transparency, or
+/// the app measured that this computer draws them too slowly. The safe theme is always
+/// `reduced`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectsPreference {
+    Auto,
+    Full,
+    Reduced,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AppearancePreferences {
+    /// The mode: light, dark or the system's. A theme pack with one mode decides the mode while
+    /// it is active and leaves this alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<ThemePreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub density: Option<DensityPreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<MotionPreference>,
+    /// The theme pack the app wears (D-102), or `base` for the built-in look. While it was
+    /// never set, the app wears the configured default pack if that one is installed and
+    /// usable, else the built-in look (D-108).
+    ///
+    /// An id whose pack is not installed, or cannot be used by this core, shows the built-in
+    /// look and the setting is kept, so installing the pack later brings the theme back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_pack: Option<ThemePackId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<EffectsPreference>,
+    /// The developer switch for raw theme CSS (D-104). Off when missing. On, a pack's raw CSS
+    /// is still unused until the user confirms that pack version's raw CSS notice; turning it
+    /// off drops raw CSS from every pack at once.
+    ///
+    /// It is turned on in Settings, behind its warning, and never by a file: where it is off,
+    /// an imported settings file that holds `true` is applied without it, and the import says
+    /// so. A file may turn it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_theme_css: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
@@ -165,8 +198,9 @@ pub struct ConfirmationPreferences {
 /// from. A stored group keeps unset fields absent, so a value's source is told per dotted path.
 ///
 /// Left unset because no app default exists: `profile.display_name`, `locale.language` (the
-/// browser's language is used), `default_cli` (no CLI is chosen until the user or a project
-/// chooses one), and the user's own folders, address, command and orchestrator
+/// browser's language is used), `appearance.theme_pack` (the configured default pack is used
+/// when it is installed), `default_cli` (no CLI is chosen until the user or a project chooses
+/// one), and the user's own folders, address, command and orchestrator
 /// (`workspace_root`, `skill_library_path`, `local_model_server_url`,
 /// `legacy_code_check_command`, `default_orchestrator_harness`).
 #[must_use]
@@ -192,6 +226,9 @@ pub fn preference_app_defaults() -> AppSettings {
             theme: Some(ThemePreference::Light),
             density: Some(DensityPreference::Comfortable),
             motion: Some(MotionPreference::System),
+            theme_pack: None,
+            effects: Some(EffectsPreference::Auto),
+            raw_theme_css: Some(false),
         }),
         // Desktop notifications start off: turning them on asks the browser's permission once.
         // The sound plays by default once they are on (D-090).
@@ -353,7 +390,9 @@ mod tests {
         let mut expected = vec![
             "after_restart",
             "appearance.density",
+            "appearance.effects",
             "appearance.motion",
+            "appearance.raw_theme_css",
             "appearance.theme",
             "concurrency.global_max_workers",
             "concurrency.local_model_max_workers",

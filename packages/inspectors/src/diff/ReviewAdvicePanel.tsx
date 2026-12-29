@@ -43,7 +43,7 @@ export function ReviewAdvicePanel(props: ReviewAdvicePanelProps): ReactElement |
                 {!entry.stops_yolo ? (
                   <span className="text-muted-foreground">{t('reviewAdvice.noYolo')}</span>
                 ) : null}
-                <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">
+                <span className="ml-auto text-2xs tabular-nums text-muted-foreground">
                   {t('reviewAdvice.attempt', { n: entry.attempt })}
                 </span>
               </div>

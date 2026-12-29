@@ -3,9 +3,8 @@ import type { ReactElement } from 'react';
 import type { DeliveryWaitInfo, FolderDeliveryStatus, LinkedFolder, Session } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { ChevronDown, GitBranch } from 'lucide-react';
 import { folderHasGit } from '../workspace/TargetBranchPicker';
 import { formatDeliveryNotice } from './sessionFormatters';
 
@@ -83,13 +82,14 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
     return (
       <div key={id}>
         <button
+          {...part('row')}
           type="button"
           data-testid={`delivery-folder-${id}`}
           aria-expanded={open}
           onClick={() => { setOpenFolder(open ? null : id); }}
           className="flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-0.5 text-left text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="git-branch" className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="shrink-0 font-medium text-foreground">{labelOf(id)}</span>
           <span className="shrink-0 tabular-nums">{tr('deliveryBar.delivered', { n: status.delivered.length })}</span>
           {waiting > 0 ? (
@@ -103,14 +103,14 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
               {tr('deliveryBar.unverified')}
             </span>
           ) : null}
-          <ChevronDown className={`ml-auto size-3 shrink-0 opacity-70 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+          <Icon name="chevron-down" className={`ml-auto size-3 shrink-0 opacity-70 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
         </button>
         {open ? (
           <div data-testid={`delivery-folder-details-${id}`} className="ml-6 flex flex-col gap-1 py-1 text-muted-foreground">
             {waiting > 0 ? <p>{tr('deliveryBar.waitingFor', { what: waitingOf(status) })}</p> : <p>{tr('deliveryBar.allDelivered')}</p>}
             {wait !== null && wait.wait === 'refused' && files.length > 0 ? <p data-testid={`delivery-refused-reason-${id}`}>{wait.reason}</p> : null}
             {files.length > 0 ? (
-              <ul className="font-mono text-[11px]">
+              <ul className="font-mono text-2xs">
                 {files.map((f) => <li key={f} className="truncate">{f}</li>)}
               </ul>
             ) : null}

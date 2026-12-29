@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { HarnessEnvFacts, HarnessOverview } from '@prometheon/contracts';
 import { useAppSettingsStore } from '@prometheon/domain';
-import { FieldErrorText, SectionHeading, cn, useI18n } from '@prometheon/ui';
+import { FieldErrorText, SectionHeading, cn, part, useI18n } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** The setting, and the prefix of the fields a refused write names (`builder_billing_opt_in[0]`). */
@@ -58,6 +58,7 @@ export function BuilderKeysSettings(props: { readonly harnesses: readonly Harnes
   const row = (key: string, name: string, detail: ReactNode): ReactElement => (
     <label key={key} className="flex cursor-pointer items-start gap-2 text-xs">
       <input
+        {...part('checkbox', { state: { checked: isOn(name) } })}
         type="checkbox" checked={isOn(name)} disabled={workerClient == null} data-testid={`settings-builder-key-${name}`} className="mt-0.5 size-3.5 accent-primary"
         onChange={(e): void => { tick(name, e.target.checked); }}
       />
@@ -77,7 +78,7 @@ export function BuilderKeysSettings(props: { readonly harnesses: readonly Harnes
         {stale.map((name) => row(`stale:${name}`, name, <span className="block text-status-warning">{t('builderKeys.stale')}</span>))}
       </div>
       {rows.length > 0 ? (
-        <button type="button" aria-expanded={open} data-testid="settings-builder-keys-more" onClick={(): void => { setOpen(!open); }} className={cn(QUIET_CONTROL, 'self-start')}>
+        <button {...part('button', { variant: 'ghost', size: 'xs' })} type="button" aria-expanded={open} data-testid="settings-builder-keys-more" onClick={(): void => { setOpen(!open); }} className={cn(QUIET_CONTROL, 'self-start')}>
           {open ? t('builderKeys.showTicked') : t('builderKeys.choose')}
           <span className="tabular-nums">{` · ${String(rows.length)}`}</span>
         </button>

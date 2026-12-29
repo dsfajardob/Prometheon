@@ -7,8 +7,7 @@
 //! Line C (D-093, D-094): the core holds no code of any plugin. What a plugin needs from the
 //! host it asks for through the host API of [`crate::plugin_host`] (runs, proposals, behind
 //! grants the user gives), and every screen it has is a declared view, whose parts are in
-//! [`crate::plugin_views`]. `host_module` and `ui_module` are read until the tasks that remove
-//! the compiled modules land; nothing new may use them.
+//! [`crate::plugin_views`]. `host_module` and `ui_module` are gone from host API 2.
 //!
 //! Zero credentials (HC2): no type here holds a secret value. Every environment entry is a
 //! variable NAME that the manifest validator checks as an identifier (`[A-Za-z_][A-Za-z0-9_]*`);
@@ -38,7 +37,7 @@ use crate::{
 
 /// The host's plugin API version. Raised only on a breaking change; a plugin declares the range
 /// it supports in `PrometheonPluginManifest::host_api`.
-pub const PLUGIN_HOST_API_VERSION: u32 = 1;
+pub const PLUGIN_HOST_API_VERSION: u32 = 2;
 
 /// Token budget of a context provider that declares no `max_tokens`.
 pub const PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS: u32 = 2000;
@@ -48,13 +47,6 @@ pub const PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS: u32 = 2000;
 #[serde(transparent)]
 pub struct PluginId(pub String);
 impl_branded_id!(PluginId);
-
-/// The name of a first-party feature compiled into the daemon. Going away with the host
-/// modules (D-093): the host API of [`crate::plugin_host`] replaces them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
-#[serde(transparent)]
-pub struct PluginHostModuleId(pub String);
-impl_branded_id!(PluginHostModuleId);
 
 /// The range of host plugin API versions a plugin supports, both ends included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -79,9 +71,8 @@ pub struct PluginPermissions {
     pub network_hosts: Vec<String>,
     /// Host grants it asks for, by token: `runs.start`, `records.read` and
     /// `definitions.propose` ([`PluginHostGrant`]). Asking grants nothing: the user gives each
-    /// one after install. The two older tokens `brain_write` and `knowledge_enabled` are agent
-    /// switches, not host grants; a plugin declares its own in `contributes.agent_switches`
-    /// ([`PluginAgentSwitchDef`]).
+    /// one after install. Per-agent yes-or-no switches belong in `contributes.agent_switches`
+    /// ([`PluginAgentSwitchDef`]), not host grants.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses_grants: Vec<String>,
     /// It starts CLI runs, which spend the user's CLI subscription quota.
@@ -123,8 +114,7 @@ pub const PLUGIN_AGENT_SWITCHES_VAR: &str = "PROMETHEON_AGENT_SWITCHES_JSON";
 /// The most switches one plugin may declare.
 pub const PLUGIN_AGENT_SWITCHES_MAX: usize = 8;
 
-/// A yes-or-no switch a plugin adds to every agent: what the core's two fixed switches
-/// `brain_write` and `knowledge_enabled` become, so that the core knows no plugin's words.
+/// A yes-or-no switch a plugin adds to every agent, so that the core knows no plugin's words.
 ///
 /// The host draws the switch in the agent editor while the plugin is on, resolves it through
 /// the same layers as any agent setting (agent, flow step, project, session), hands the result
@@ -133,10 +123,9 @@ pub const PLUGIN_AGENT_SWITCHES_MAX: usize = 8;
 /// business; the host only stores and delivers a boolean.
 ///
 /// Where the answers are kept: on each layer's change to the plugin, as
-/// `PluginOverride::switches` (switch id to boolean), added with the task that moves the two
-/// fixed switches. Until then `brain_write` and `knowledge_enabled` keep their own fields on
-/// agents and overrides, and are read as the switches of those ids of the plugin that declares
-/// them.
+/// `PluginOverride::switches` (switch id to boolean). Older files that wrote top-level boolean
+/// fields on agents or overrides are read as the switches of those ids of the plugin that
+/// declares them, and written back in `PluginOverride::switches`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginAgentSwitchDef {
     /// 1 to 64 of `a-z 0-9 _`, unique in the plugin. Also the marker of the skill-text parts
@@ -498,11 +487,8 @@ pub struct PluginTrustReview {
     /// `default_value` as JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permission_settings: Vec<PluginKeyValue>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_module: Option<PluginHostModuleId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_module: Option<String>,
-    /// Each action and context provider as `<kind>:<id>-><tool>`.
+    /// Each action and context provider as `<kind>:<id>-><tool>`, and the host listener as
+    /// `host_listener:-><tool>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
     /// Contributed agent, flow and session template files.
@@ -568,6 +554,11 @@ pub struct InstalledPluginRecord {
     /// as needing approval until the user confirms it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_notice_hash: Option<Blake3Hash>,
+    /// The confirmed notice hash of the version at `previous_pin`, kept for a roll back: that
+    /// version's notice counts as confirmed again only when it is this hash. None when that
+    /// version's notice was never confirmed (installed before the notice existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_confirmed_notice_hash: Option<Blake3Hash>,
     /// The user's answers to the plugin's host grants for the whole app
     /// (`PUT /api/plugins/{id}/grants`, app scope). Installing gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -592,8 +583,9 @@ pub enum PluginIncompatibility {
         max: u32,
         host: u32,
     },
-    UnknownHostModule {
-        host_module: PluginHostModuleId,
+    /// A manifest field this host no longer supports (such as `host_module` or `ui_module`).
+    UnsupportedManifestField {
+        field: String,
     },
     /// A capability this host does not know, read from the raw manifest.
     UnknownCapability {
@@ -603,11 +595,6 @@ pub enum PluginIncompatibility {
     /// secret, a file over the caps, a manifest that does not validate); `detail` says which.
     PackageUnreadable {
         detail: String,
-    },
-    /// Another installed plugin already names this host module: one module, one plugin.
-    HostModuleTaken {
-        host_module: PluginHostModuleId,
-        plugin_id: PluginId,
     },
 }
 
@@ -661,6 +648,10 @@ pub struct PluginOverride {
     /// Context providers (by `PluginContextProviderDef::id`) this layer opts in to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_providers: Option<Vec<String>>,
+    /// This layer's answers to the plugin's declared agent switches (`contributes.agent_switches`),
+    /// by switch id. A switch left out is inherited from the layer below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switches: Option<PluginAgentSwitchValues>,
 }
 
 /// A plugin with every layer applied, for one run or screen.
@@ -676,6 +667,13 @@ pub struct EffectivePlugin {
     pub defaulted_keys: Vec<String>,
     /// Permission settings forced to their safe value (consult and trial runs).
     pub forced_safe_keys: Vec<String>,
+    /// Resolved values for this plugin's declared `agent_switches`, by switch id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub switches: BTreeMap<String, bool>,
+    /// Switch ids with `writes: true` forced to `false` (consult, trial, plugin-started run, or
+    /// unapproved imported definition).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forced_safe_switches: Vec<String>,
 }
 
 /// What kind of run a plugin's settings are resolved for: permission settings are forced safe
@@ -1101,13 +1099,17 @@ mod tests {
 
     #[test]
     fn manifests_v1_and_v2_round_trip_unchanged() {
-        let shipped: Value = serde_json::from_str(include_str!(
-            "../../../plugins/knowledge/prometheon-plugin.json"
-        ))
-        .unwrap_or(Value::Null);
-        let mut v2 = shipped.clone();
+        let v1 = json!({
+            "schema_version": 1, "plugin_id": "sample", "name": "Sample", "version": "1.0.0",
+            "description": "D", "capabilities": ["mcp_tools", "skill", "inspector_trace"],
+            "env_names": [], "settings_schema": [], "skill_file": "SKILL.md",
+            "mcp_server": { "command": "node", "args": ["server.mjs"], "transport": "stdio" },
+            "inspector_trace": { "label": "Lookup trace", "relative_glob": "paths/*.json" }
+        });
+        let mut v2 = v1.clone();
         if let Some(m) = v2.as_object_mut() {
-            m.insert("host_api".into(), json!({ "min": 1, "max": 1 }));
+            m.insert("schema_version".into(), json!(2));
+            m.insert("host_api".into(), json!({ "min": 2, "max": 2 }));
             m.insert(
                 "settings_schema".into(),
                 json!([
@@ -1120,7 +1122,7 @@ mod tests {
             m.insert(
                 "permissions".into(),
                 json!({ "runs": ["node"], "reads_env": ["HOME"], "writes": ["docs"],
-                        "network_hosts": ["example.org"], "uses_grants": ["brain_write"],
+                        "network_hosts": ["example.org"], "uses_grants": ["runs.start"],
                         "spends_quota": true }),
             );
             m.insert(
@@ -1136,25 +1138,15 @@ mod tests {
                                   "open_arguments": true, "presents": "drawer" }],
                     "host_listener": { "tool": "on_host_event", "timeout_seconds": 60 },
                     "agent_switches": [
-                        { "id": "brain_write", "label": "Write notes", "writes": true },
-                        { "id": "knowledge_enabled", "label": "Use the project's knowledge",
+                        { "id": "save_notes", "label": "Write notes", "writes": true },
+                        { "id": "use_notes", "label": "Use project notes",
                           "description": "Pinned notes open the prompt.", "default_on": true }],
                     "context_providers": [{ "id": "c", "label": "C", "tool": "t" }],
                     "data_globs": ["*.json"], "agents": ["agents/a.json"],
                     "flows": ["flows/f.json"], "session_templates": ["sessions/s.json"]
                 }),
             );
-            m.insert("host_module".into(), json!("knowledge"));
-            m.insert("ui_module".into(), json!("knowledge"));
         }
-        let v1 = json!({
-            "schema_version": 1, "plugin_id": "knowledge", "name": "Knowledge", "version": "1.0.0",
-            "description": "D", "capabilities": ["mcp_tools", "skill", "inspector_trace"],
-            "env_names": [], "settings_schema": [], "skill_file": "SKILL.md",
-            "mcp_server": { "command": "node", "args": ["server.mjs"], "transport": "stdio" },
-            "inspector_trace": { "label": "Knowledge path", "relative_glob": "paths/*.json" }
-        });
-        assert!(serde_json::from_value::<PrometheonPluginManifest>(shipped).is_ok());
         for manifest in [v1, v2] {
             assert!(manifest.is_object());
             assert_eq!(
@@ -1180,7 +1172,9 @@ mod tests {
         let incompatible = json!({ "status": "incompatible",
             "reason": { "reason": "unknown_capability", "capability": "hooks" } });
         let effective = json!({ "plugin_id": "p", "enabled": true, "deciding_layer": "flow_node",
-            "settings": { "k": 1 }, "defaulted_keys": ["m"], "forced_safe_keys": ["allow_write"] });
+            "settings": { "k": 1 }, "defaulted_keys": ["m"], "forced_safe_keys": ["allow_write"],
+            "switches": { "save_notes": false, "use_notes": true },
+            "forced_safe_switches": ["save_notes"] });
         let result = json!({ "plugin_id": "p", "tool": "t", "reason": "action",
             "outcome": "ok", "content": { "n": 1 }, "is_error": false, "duration_ms": 12 });
         let log = json!({ "action_id": "a", "arguments": {}, "at_utc_ms": 5,
@@ -1267,7 +1261,8 @@ mod tests {
     #[test]
     fn existing_files_gain_optional_plugin_fields() {
         let plugins = json!({ "p": { "enabled": false, "settings": { "k": 2 },
-                                     "context_providers": ["c"] } });
+                                     "context_providers": ["c"],
+                                     "switches": { "save_notes": true } } });
         let sources = json!({ "schema_version": 1, "sources": [], "local_mcp_servers": [],
                               "plugin_settings": {} });
         let mut sources_v2 = sources.clone();

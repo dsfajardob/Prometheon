@@ -10,9 +10,8 @@ import type {
   PlanQuotaWindow,
   ProjectId,
 } from '@prometheon/contracts';
-import { FieldErrorText, NativeSelect, useI18n } from '@prometheon/ui';
+import { FieldErrorText, Icon, NativeSelect, part, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { ShieldCheck, TriangleAlert } from 'lucide-react';
 import {
   findHarnessOverview,
   formatEffortLabel,
@@ -297,8 +296,8 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('settings.entry.orchestrator-model')}</h2>
-        <span className="inline-flex items-center gap-1 text-[11px] text-status-success">
-          <ShieldCheck
+        <span className="inline-flex items-center gap-1 text-2xs text-status-success">
+          <Icon name="shield-check"
             className="h-3.5 w-3.5 shrink-0"
             aria-hidden="true"
           />
@@ -323,7 +322,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
             describedById={showNote ? 'agent-provider-fallback-note' : undefined}
           />
           {showNote ? (
-            <p id="agent-provider-fallback-note" data-testid="agent-provider-fallback-note" className="text-[11px] leading-snug text-status-warning">
+            <p id="agent-provider-fallback-note" data-testid="agent-provider-fallback-note" className="text-2xs leading-snug text-status-warning">
               {providerNote}
             </p>
           ) : null}
@@ -351,6 +350,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                 {t('agentForm.customModelName')}
               </label>
               <input
+                {...part('field', { size: 'md', state: { disabled: submitting, invalid: modelError !== undefined } })}
                 id="agent-custom-model"
                 name="runtime.custom_model"
                 type="text"
@@ -394,6 +394,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
 
       {/* Plan Quota Window Card */}
       <div
+        {...part('well')}
         data-testid="agent-plan-quota-card"
         className={
           quotaWindowsToRender.length > 0
@@ -436,14 +437,14 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                     >
                       <span>{`${String(rounded)}%`}</span>
                       {isCritical ? (
-                        <TriangleAlert
+                        <Icon name="alert-triangle"
                           className="h-3.5 w-3.5 shrink-0 text-status-error"
                           aria-hidden="true"
                         />
                       ) : null}
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                  <div {...part('progress')} className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
                     <div
                       style={{ width: `${String(clamped)}%` }}
                       className={joinClassNames(
@@ -453,7 +454,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                     />
                   </div>
                   {win.reset_note.trim().length > 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-2xs text-muted-foreground">
                       {win.reset_note}
                     </p>
                   ) : null}

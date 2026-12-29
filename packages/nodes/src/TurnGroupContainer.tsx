@@ -1,8 +1,11 @@
 import { useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import type { FlowTurnDef } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
-import { Pencil, Plus } from 'lucide-react';
+import type {
+  FlowTurnDef,
+  ThemePartStatus,
+  ThemePartVariant,
+} from '@prometheon/contracts';
+import { Icon, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 
 export type TurnGroupTone = 'slate' | 'violet';
@@ -29,6 +32,8 @@ export interface TurnGroupContainerProps {
   readonly addAgentDisabled?: boolean | undefined;
   /** Renames the step and hands back the store's refusal, or `null` once the store keeps the name. */
   readonly onRenameTurn?: ((turnId: string, nextTitle: string) => string | null) | undefined;
+  /** Run status for the step frame and title (`data-status`); defaults to `done` when all members completed, else `idle`. */
+  readonly status?: ThemePartStatus<'step-frame'> | undefined;
 }
 
 interface ToneStyles {
@@ -147,8 +152,10 @@ export function TurnGroupContainer(
     onAddAgentToTurn,
     addAgentDisabled = false,
     onRenameTurn,
+    status,
   } = props;
   const { t } = useI18n();
+  const isLegend = useThemeSlot('group.header') === 'legend';
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(turn.title);
@@ -161,6 +168,10 @@ export function TurnGroupContainer(
     completedCount !== undefined &&
     completedCount >= memberCount &&
     memberCount > 0;
+  const frameVariant: ThemePartVariant<'step-frame'> =
+    tone === 'violet' ? 'tinted' : 'plain';
+  const frameStatus: ThemePartStatus<'step-frame'> =
+    status ?? (isCompleted ? 'done' : 'idle');
   const secondaryLine =
     subtitle ??
     t(memberCount === 1 ? 'nodes.step.nodes.one' : 'nodes.step.nodes.other', { count: memberCount });
@@ -186,6 +197,35 @@ export function TurnGroupContainer(
     onSelectTurn !== undefined ||
     onAddAgentToTurn !== undefined ||
     onRenameTurn !== undefined;
+  const addAgentButton =
+    onAddAgentToTurn !== undefined ? (
+      <button
+        {...part('button', { variant: 'ghost', size: 'icon-sm', state: { disabled: addAgentDisabled } })}
+        type="button"
+        data-testid={`turn-group-add-agent-${turn.id}`}
+        disabled={addAgentDisabled}
+        aria-label={
+          addAgentDisabled
+            ? t('nodes.step.defineAgent')
+            : t('nodes.step.addAgent', { title: turn.title })
+        }
+        title={
+          addAgentDisabled
+            ? t('nodes.step.defineAgent')
+            : t('nodes.step.addAgent', { title: turn.title })
+        }
+        onMouseDown={(event) => {
+          event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          onAddAgentToTurn(turn.id);
+        }}
+        className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
+      >
+        <Icon name="plus" className="h-3 w-3 shrink-0" aria-hidden="true" />
+      </button>
+    ) : null;
 
   function beginEditing(): void {
     if (onRenameTurn === undefined) {
@@ -223,7 +263,16 @@ export function TurnGroupContainer(
 
   return (
     <div
+      {...part('step-frame', {
+        variant: frameVariant,
+        state: {
+          selected: active === true,
+          'drop-target': isDropTarget === true,
+        },
+        status: frameStatus,
+      })}
       data-testid={`turn-group-container-${turn.id}`}
+      {...(isLegend ? { 'data-group-header': 'legend' } : {})}
       data-turn-tone={tone}
       data-turn-active={active === true ? 'true' : 'false'}
       data-turn-highlighted={highlighted === true ? 'true' : 'false'}
@@ -233,7 +282,8 @@ export function TurnGroupContainer(
         height: `${String(height)}px`,
       }}
       className={joinClassNames(
-        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pt-2.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
+        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
+        isLegend ? 'relative pt-4' : 'pt-2.5',
         getContainerSurfaceClass(
           toneStyles,
           isCompleted,
@@ -243,7 +293,7 @@ export function TurnGroupContainer(
         ),
       )}
     >
-      {/* Top Step Header — single clean typographic row */}
+      {/* Top Step Header — single clean typographic row (or set into top border when group.header is legend) */}
       <div
         onClick={(event) => {
           event.stopPropagation();
@@ -251,16 +301,24 @@ export function TurnGroupContainer(
             onSelectTurn?.(turn.id);
           }
         }}
+        {...(isLegend ? { 'data-group-header': 'legend', style: { maxHeight: '54px' } } : {})}
         className={joinClassNames(
           'turn-group-drag-handle group/turn pointer-events-auto flex items-center justify-between gap-2',
+          isLegend ? 'absolute inset-x-3 top-0 -translate-y-1/2 overflow-hidden' : '',
           isInteractive ? 'cursor-pointer active:cursor-grabbing' : '',
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-semibold leading-4 text-foreground">
+        <div
+          {...(isLegend ? part('legend') : undefined)}
+          className={joinClassNames(
+            'flex min-w-0 items-center gap-1.5 text-xs font-semibold leading-4 text-foreground',
+            isLegend ? 'max-w-full bg-card px-1.5' : 'flex-1',
+          )}
+        >
           <span
             data-testid={`turn-group-indicator-${turn.id}`}
             className={joinClassNames(
-              'shrink-0 font-mono text-[11px] leading-4 tabular-nums',
+              'shrink-0 font-mono text-2xs leading-4 tabular-nums',
               isCompleted ? toneStyles.checkClass : 'text-muted-foreground',
             )}
           >
@@ -269,6 +327,7 @@ export function TurnGroupContainer(
 
           {isEditing ? (
             <input
+              {...part('field', { size: 'sm', state: { invalid: renameError !== null } })}
               type="text"
               autoFocus
               data-testid={`turn-group-rename-input-${turn.id}`}
@@ -299,11 +358,12 @@ export function TurnGroupContainer(
                   cancelRename();
                 }
               }}
-              className="nodrag nopan min-w-0 flex-1 rounded border border-border-strong bg-card px-1.5 py-0.5 text-xs font-semibold text-card-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
+              className="nodrag nopan min-w-0 flex-1 rounded-sm border border-border-strong bg-card px-1.5 py-0.5 text-xs font-semibold text-card-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
             />
           ) : (
             <>
               <span
+                {...part('step-title', { status: frameStatus })}
                 onDoubleClick={(event) => {
                   if (onRenameTurn !== undefined) {
                     event.stopPropagation();
@@ -316,21 +376,21 @@ export function TurnGroupContainer(
               </span>
               <span
                 aria-hidden="true"
-                className="shrink-0 text-[10px] font-normal text-muted-foreground/60"
+                className="shrink-0 text-3xs font-normal text-muted-foreground/60"
               >
                 ·
               </span>
               <span
                 data-testid={`turn-group-subtitle-${turn.id}`}
                 title={secondaryLine}
-                className="shrink-0 truncate text-[10.5px] font-normal leading-4 tabular-nums text-muted-foreground"
+                className="shrink-0 truncate text-2xs font-normal leading-4 tabular-nums text-muted-foreground"
               >
                 {secondaryLine}
               </span>
               {turn.conversation_turns !== undefined &&
               turn.conversation_turns !== null &&
               turn.conversation_turns >= 2 ? (
-                <span className="shrink-0 truncate text-[10.5px] font-normal leading-4 tabular-nums text-status-accent">
+                <span className="shrink-0 truncate text-2xs font-normal leading-4 tabular-nums text-status-accent">
                   {`· ${String(turn.conversation_turns)} turns`}
                 </span>
               ) : null}
@@ -344,6 +404,7 @@ export function TurnGroupContainer(
               ) : null}
               {onRenameTurn !== undefined ? (
                 <button
+                  {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                   type="button"
                   data-testid={`turn-group-rename-btn-${turn.id}`}
                   aria-label={t('nodes.step.rename', { title: turn.title })}
@@ -354,45 +415,21 @@ export function TurnGroupContainer(
                     event.stopPropagation();
                     beginEditing();
                   }}
-                  className="nodrag nopan inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-accent-foreground hover:opacity-100"
+                  className="nodrag nopan inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-accent-foreground hover:opacity-100"
                 >
-                  <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
+                  <Icon name="pencil" className="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
               ) : null}
             </>
           )}
         </div>
 
-        {onAddAgentToTurn !== undefined ? (
-          <button
-            type="button"
-            data-testid={`turn-group-add-agent-${turn.id}`}
-            disabled={addAgentDisabled}
-            aria-label={
-              addAgentDisabled
-                ? t('nodes.step.defineAgent')
-                : t('nodes.step.addAgent', { title: turn.title })
-            }
-            title={
-              addAgentDisabled
-                ? t('nodes.step.defineAgent')
-                : t('nodes.step.addAgent', { title: turn.title })
-            }
-            onMouseDown={(event) => {
-              event.stopPropagation();
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAddAgentToTurn(turn.id);
-            }}
-            className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-          </button>
+        {addAgentButton !== null ? (
+          isLegend ? <span className="shrink-0 bg-card px-0.5">{addAgentButton}</span> : addAgentButton
         ) : null}
       </div>
       {isEditing && renameError !== null ? (
-        <p id={`turn-group-rename-error-${turn.id}`} role="alert" data-testid={`turn-group-rename-error-${turn.id}`} className="pointer-events-none mt-1 text-[11px] leading-4 text-status-error">
+        <p id={`turn-group-rename-error-${turn.id}`} role="alert" data-testid={`turn-group-rename-error-${turn.id}`} className="pointer-events-none mt-1 text-2xs leading-4 text-status-error">
           {renameError}
         </p>
       ) : null}
@@ -403,7 +440,7 @@ export function TurnGroupContainer(
           data-testid={`turn-group-empty-${turn.id}`}
           className="flex flex-1 items-center justify-center py-3"
         >
-          <div className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-[11px] leading-4 text-muted-foreground">
+          <div {...part('empty')} className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-2xs leading-4 text-muted-foreground">
             {t('nodes.step.empty')}
           </div>
         </div>
@@ -422,8 +459,9 @@ export function TurnGroupContainer(
               <span className="sr-only">{t('nodes.step.consults')}</span>
               {consultAgentNames.map((agentName, index) => (
                 <span
+                  {...part('chip', { tone: 'neutral' })}
                   key={`${turn.id}-consult-${agentName}`}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-0.5 text-[11px] leading-4 text-card-foreground"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-0.5 text-2xs leading-4 text-card-foreground"
                 >
                   <span
                     aria-hidden="true"
@@ -446,9 +484,9 @@ export function TurnGroupContainer(
             <span
               data-testid={`step-output-badge-${turn.id}`}
               title={t('nodes.step.outputTitle', { output: fallbackOutputBadge })}
-              className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] leading-4 text-foreground/80"
+              className="inline-flex shrink-0 items-center gap-1.5 font-mono text-3xs leading-4 text-foreground/80"
             >
-              <span className="font-sans text-[9.5px] text-muted-foreground">
+              <span className="font-sans text-3xs text-muted-foreground">
                 {t('nodes.step.out')}
               </span>
               <span>{fallbackOutputBadge}</span>

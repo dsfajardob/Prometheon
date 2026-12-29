@@ -9,11 +9,12 @@ import type {
   HarnessId,
   OutputKind,
   PlanQuotaWindow,
+  PluginOverride,
   ProjectId,
   ToolPermissions,
   Value,
 } from '@prometheon/contracts';
-import { Badge, Button, useI18n } from '@prometheon/ui';
+import { Badge, Button, part, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 
 export type AgentScopeChoice = 'global' | 'project';
@@ -37,7 +38,7 @@ export interface AgentFormValues {
   readonly archived: boolean;
   readonly iconGlyph: string;
   readonly iconColor: string;
-  readonly brainWrite: boolean;
+  readonly plugins: Readonly<Record<string, PluginOverride>> | undefined;
   readonly stopOnRepeat: boolean;
   readonly fallbackModels: readonly string[];
   readonly fallbackWhenJudging: boolean;
@@ -104,6 +105,7 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
         className="grid grid-cols-2 gap-2"
       >
         <label
+          {...part('chip', { tone: scope === 'global' ? 'accent' : 'neutral', state: { selected: scope === 'global', disabled: submitting } })}
           className={joinClassNames(
             'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors',
             scope === 'global'
@@ -112,6 +114,7 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
           )}
         >
           <input
+            {...part('radio', { state: { checked: scope === 'global', disabled: submitting } })}
             type="radio"
             name="agent-scope"
             value="global"
@@ -127,6 +130,7 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
         </label>
 
         <label
+          {...part('chip', { tone: scope === 'project' ? 'accent' : 'neutral', state: { selected: scope === 'project', disabled: submitting } })}
           className={joinClassNames(
             'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors',
             scope === 'project'
@@ -135,6 +139,7 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
           )}
         >
           <input
+            {...part('radio', { state: { checked: scope === 'project', disabled: submitting } })}
             type="radio"
             name="agent-scope"
             value="project"

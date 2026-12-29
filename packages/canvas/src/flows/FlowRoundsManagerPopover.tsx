@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
 import { useFlowGraphStore } from '@prometheon/domain';
-import { useI18n } from '@prometheon/ui';
-import { Check, Eye, Repeat, Trash2, X } from 'lucide-react';
+import { Icon, part, useI18n } from '@prometheon/ui';
 
 export interface FlowRoundsManagerPopoverProps {
   readonly isOpen: boolean;
@@ -86,6 +85,7 @@ export function FlowRoundsManagerPopover(
       className="fixed inset-0 z-50 flex items-start justify-center bg-scrim p-4 pt-16 backdrop-blur-xs"
     >
       <div
+        {...part('dialog', { state: 'open' })}
         data-testid="flow-rounds-manager-popover"
         onClick={(event): void => {
           event.stopPropagation();
@@ -103,19 +103,20 @@ export function FlowRoundsManagerPopover(
             </p>
           </div>
           <button
+            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
             type="button"
             aria-label={t('flowRounds.close')}
             onClick={onClose}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         {/* Rounds list */}
         <div className="flex-1 overflow-y-auto px-5 py-1">
           {sortedRounds.length === 0 ? (
-            <p className="py-4 text-[13px] text-muted-foreground">
+            <p className="py-4 text-mid text-muted-foreground">
               {t('flowRounds.empty')}
             </p>
           ) : (
@@ -137,10 +138,11 @@ export function FlowRoundsManagerPopover(
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <span className="inline-flex h-6 shrink-0 items-center rounded-sm bg-status-warning/14 px-1.5 font-mono text-[11px] font-semibold text-status-warning">
+                      <span className="inline-flex h-6 shrink-0 items-center rounded-sm bg-status-warning/14 px-1.5 font-mono text-2xs font-semibold text-status-warning">
                         {round.short_label}
                       </span>
                       <input
+                        {...part('field', { size: 'sm' })}
                         type="text"
                         aria-label={t('flowRounds.titleFor', { label: round.short_label })}
                         data-testid={`round-editor-title-${round.id}`}
@@ -180,6 +182,7 @@ export function FlowRoundsManagerPopover(
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
+                        {...part('button', { variant: 'ghost', size: 'sm', state: { pressed: isCanvasFocused } })}
                         type="button"
                         data-testid={`round-editor-focus-${round.id}`}
                         onClick={(): void => {
@@ -194,17 +197,18 @@ export function FlowRoundsManagerPopover(
                         }}
                         className={
                           isCanvasFocused
-                            ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-[11px] font-medium text-status-warning transition-colors'
-                            : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
+                            ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-2xs font-medium text-status-warning transition-colors'
+                            : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
                         }
                       >
-                        <Eye className="h-3 w-3" aria-hidden="true" />
+                        <Icon name="eye" className="h-3 w-3" aria-hidden="true" />
                         <span>
                           {t(isCanvasFocused ? 'flowRounds.focused' : 'flowRounds.focus')}
                         </span>
                       </button>
 
                       <button
+                        {...part('button', { variant: 'ghost', size: 'icon-sm' })}
                         type="button"
                         data-testid={`round-editor-delete-${round.id}`}
                         aria-label={t('flowRounds.delete', { title: round.title })}
@@ -219,7 +223,7 @@ export function FlowRoundsManagerPopover(
                         title={t('flowRounds.delete', { title: round.title })}
                         className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
                       >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Icon name="trash-2" className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -230,7 +234,7 @@ export function FlowRoundsManagerPopover(
                       {t('flowRounds.steps')}
                     </div>
                     {sortedTurns.length === 0 ? (
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-2xs text-muted-foreground">
                         {t('flowRounds.noTurns')}
                       </div>
                     ) : (
@@ -240,6 +244,7 @@ export function FlowRoundsManagerPopover(
                           const turnLabel = formatNumberedTurnTitle(turn, idx);
                           return (
                             <button
+                              {...part('chip', { tone: isIncluded ? 'accent' : 'neutral', state: { pressed: isIncluded, selected: isIncluded } })}
                               key={turn.id}
                               type="button"
                               data-testid={`round-editor-turn-${round.id}-${turn.id}`}
@@ -258,12 +263,12 @@ export function FlowRoundsManagerPopover(
                               }}
                               className={
                                 isIncluded
-                                  ? 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-primary/14 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors'
-                                  : 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
+                                  ? 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-primary/14 px-2 py-0.5 text-2xs font-medium text-foreground transition-colors'
+                                  : 'inline-flex cursor-pointer items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
                               }
                             >
                               {isIncluded ? (
-                                <Check
+                                <Icon name="check"
                                   className="h-2.5 w-2.5 text-primary"
                                   aria-hidden="true"
                                 />
@@ -279,6 +284,7 @@ export function FlowRoundsManagerPopover(
                   {/* Auto-advance checkbox */}
                   <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                     <input
+                      {...part('checkbox', { state: { checked: round.auto_advance } })}
                       type="checkbox"
                       data-testid={`round-editor-auto-${round.id}`}
                       checked={round.auto_advance}
@@ -287,9 +293,9 @@ export function FlowRoundsManagerPopover(
                           auto_advance: event.currentTarget.checked,
                         });
                       }}
-                      className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-0"
+                      className="h-3.5 w-3.5 rounded-sm border-input bg-background accent-primary focus:ring-0"
                     />
-                    <Repeat
+                    <Icon name="repeat"
                       className="h-3 w-3 text-muted-foreground"
                       aria-hidden="true"
                     />
@@ -304,6 +310,7 @@ export function FlowRoundsManagerPopover(
         {/* Footer */}
         <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
           <button
+            {...part('button', { variant: 'secondary', size: 'sm' })}
             type="button"
             data-testid="round-editor-add-round"
             onClick={(): void => {
@@ -315,6 +322,7 @@ export function FlowRoundsManagerPopover(
           </button>
 
           <button
+            {...part('button', { variant: 'primary', size: 'sm' })}
             type="button"
             data-testid="round-editor-close"
             onClick={onClose}

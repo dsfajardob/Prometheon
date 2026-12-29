@@ -363,7 +363,6 @@ export function createDefaultAgentUiMetadata(): AgentUiMetadata {
     archived: false,
     icon_glyph: null,
     icon_color: null,
-    brain_write: false,
     stop_on_repeat: true,
     fallback_models: [],
     fallback_when_judging: false,

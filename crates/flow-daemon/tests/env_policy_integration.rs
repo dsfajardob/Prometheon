@@ -607,7 +607,7 @@ impl Calls<'_> {
     ) -> TestResult<String> {
         let tools = json!({ "read": true, "edit": false, "shell": false, "web": false,
             "library_item_ids": [] });
-        let ui_meta = json!({ "category": "Dev", "archived": false, "brain_write": false,
+        let ui_meta = json!({ "category": "Dev", "archived": false,
             "stop_on_repeat": false, "fallback_models": [], "fallback_when_judging": false,
             "quota_windows": [], "env_names": env_names });
         let body = json!({ "name": format!("Env {provider}"), "role": "Engineer",

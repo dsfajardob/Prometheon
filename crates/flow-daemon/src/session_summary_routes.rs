@@ -200,6 +200,18 @@ async fn gather(state: &AppState, sid: &SessionId) -> ApiResult<Gathered> {
     })
 }
 
+/// The record of session `sid` as the host writes it for an agent to read (its summary, every
+/// text redacted), with the folder of the project it belongs to: what a plugin's run is given
+/// for a `session_record` part (D-093, `docs/PLUGINS.md` §7.4).
+pub(crate) async fn session_record(
+    state: &AppState,
+    sid: &SessionId,
+) -> ApiResult<(std::path::PathBuf, String)> {
+    let gathered = gather(state, sid).await?;
+    let root = gathered.store.paths().workspace_root.clone();
+    Ok((root, gathered.markdown))
+}
+
 /// The sub-agents and the processes left running of each run that had any, read through
 /// `inside_db.rs`, every text redacted. `None` when no run had any.
 async fn gather_inside(

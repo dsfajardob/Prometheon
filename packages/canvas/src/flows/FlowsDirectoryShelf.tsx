@@ -11,16 +11,8 @@ import type {
 } from '@prometheon/contracts';
 import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { Badge, Button, formatNumber, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
 import { getOfflineBundledFlowTemplates } from '../offlineDefinitions';
-import {
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  FolderOpen,
-  Layers,
-  Sparkles,
-} from 'lucide-react';
 
 export interface FlowsDirectoryShelfProps {
   readonly savedFlows: readonly FlowSummary[];
@@ -182,13 +174,14 @@ export function FlowsDirectoryShelf(
   if (collapsed) {
     return (
       <section
+        {...part('toolbar')}
         data-testid="flows-directory-shelf"
         aria-label={t('flowShelf.directory')}
         className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-sidebar px-3 py-1.5 text-xs text-sidebar-foreground"
       >
         <div className="flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 font-medium text-sidebar-foreground">
-            <Layers
+            <Icon name="layers"
               className="h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />
@@ -213,7 +206,7 @@ export function FlowsDirectoryShelf(
             testId="flows-shelf-toggle"
             ariaLabel={t('flowShelf.expand')}
           >
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            <Icon name="chevron-down" className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t('flowGraph.toolbar.catalog')}</span>
           </Button>
         </div>
@@ -223,6 +216,7 @@ export function FlowsDirectoryShelf(
 
   return (
     <section
+      {...part('panel')}
       data-testid="flows-directory-shelf"
       aria-label={t('flowShelf.directory')}
       className="prometheon-sidebar-scroll max-h-[260px] shrink-0 space-y-4 overflow-y-auto border-b border-border bg-sidebar px-4 py-3 text-sidebar-foreground"
@@ -254,14 +248,14 @@ export function FlowsDirectoryShelf(
               testId="flows-shelf-toggle"
               ariaLabel={t('flowShelf.collapseTitle')}
             >
-              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="chevron-up" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('flowShelf.collapse')}</span>
             </Button>
           </div>
         </div>
 
         {createdItems.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-mid text-muted-foreground">
             {t('flowShelf.emptyBefore')}{' '}
             <span className="font-medium text-foreground">{`+ ${t('flowShelf.newFlow')}`}</span>{' '}
             {t('flowShelf.emptyAfter')}
@@ -272,6 +266,7 @@ export function FlowsDirectoryShelf(
               const isActive = item.id === activeFlowId;
               return (
                 <article
+                  {...part('card', { state: { selected: isActive } })}
                   key={item.id}
                   data-testid={`created-flow-card-${item.id}`}
                   className={
@@ -294,7 +289,7 @@ export function FlowsDirectoryShelf(
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="text-[11px] tabular-nums text-muted-foreground">
+                    <p className="text-2xs tabular-nums text-muted-foreground">
                       {`${nodesText(item.nodeCount)} · ${edgesText(item.edgeCount)} · ${plural(item.turnCount, 'flowShelf.turns.one', 'flowShelf.turns.other')}`}
                     </p>
                   </div>
@@ -312,7 +307,7 @@ export function FlowsDirectoryShelf(
                       }}
                       testId={`open-created-flow-${item.id}`}
                     >
-                      <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="folder-open" className="h-3 w-3" aria-hidden="true" />
                       <span>{t('flowShelf.open')}</span>
                     </Button>
                     <Button
@@ -327,7 +322,7 @@ export function FlowsDirectoryShelf(
                       }}
                       testId={`duplicate-created-flow-${item.id}`}
                     >
-                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <Icon name="copy" className="h-3 w-3" aria-hidden="true" />
                       <span>{t('flowShelf.duplicate')}</span>
                     </Button>
                   </div>
@@ -342,7 +337,7 @@ export function FlowsDirectoryShelf(
       <div data-testid="flows-templates-section" className="space-y-2 pt-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Sparkles
+            <Icon name="sparkles"
               className="h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />
@@ -363,6 +358,7 @@ export function FlowsDirectoryShelf(
 
             return (
               <article
+                {...part('card')}
                 key={tpl.id}
                 data-testid={`flow-template-card-${tpl.id}`}
                 className="flex flex-col justify-between gap-2.5 rounded-lg border border-border bg-card p-3 text-card-foreground shadow-card transition-colors hover:border-border-strong"
@@ -377,7 +373,7 @@ export function FlowsDirectoryShelf(
                     ) : null}
                   </div>
 
-                  <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="line-clamp-2 text-2xs leading-relaxed text-muted-foreground">
                     {tpl.description}
                   </p>
 
@@ -385,8 +381,9 @@ export function FlowsDirectoryShelf(
                     <div className="flex flex-wrap gap-1">
                       {orderedTurns.map((turn) => (
                         <span
+                          {...part('pill', { tone: 'neutral' })}
                           key={turn.id}
-                          className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground"
+                          className="rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground"
                         >
                           {turn.title}
                         </span>
@@ -401,7 +398,7 @@ export function FlowsDirectoryShelf(
                         return (
                           <span
                             key={kind}
-                            className={`inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-none ${style.className}`}
+                            className={`inline-flex items-center rounded-sm px-1.5 py-0.5 text-2xs font-medium leading-none ${style.className}`}
                           >
                             {style.label}
                           </span>
@@ -412,7 +409,7 @@ export function FlowsDirectoryShelf(
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                  <span className="text-2xs tabular-nums text-muted-foreground">
                     {`${nodesText(tpl.nodes.length)} · ${edgesText(tpl.edges.length)}`}
                   </span>
                   <Button

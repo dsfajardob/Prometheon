@@ -648,6 +648,52 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
     );
 
     // A plugin toggle and an overrides write at the same time both survive in the file.
+    let plugin_dir = tmp.path().join("sample-notes");
+    std::fs::create_dir_all(&plugin_dir)?;
+    std::fs::write(
+        plugin_dir.join("prometheon-plugin.json"),
+        json!({
+            "schema_version": 2,
+            "plugin_id": "sample-notes",
+            "name": "Sample Notes",
+            "version": "1.0.0",
+            "description": "Fixture plugin",
+            "capabilities": [],
+            "env_names": [],
+            "settings_schema": [{
+                "key": "note_limit",
+                "label": "Note limit",
+                "field_type": "integer",
+                "default_value": 15,
+                "min": 1,
+                "max": 100
+            }]
+        })
+        .to_string(),
+    )?;
+    let source = json!({ "kind": "local_folder", "path": plugin_dir });
+    let (status, shown) = send(
+        &daemon,
+        Method::POST,
+        "/api/plugins/preview",
+        Some(source.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let (status, body) = send(
+        &daemon,
+        Method::POST,
+        "/api/plugins/install",
+        Some(json!({
+            "source": source,
+            "approved_review_hash": shown["review_hash"],
+            "expected_pin": shown["pin"],
+            "confirmed_notice_hash": shown["notice"]["notice_hash"],
+        })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
     let toggle = json!({
         "enabled": true, "settings": { "note_limit": 35 }, "project_id": project["id"],
     });
@@ -667,7 +713,7 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
             send(
                 &daemon,
                 Method::PUT,
-                "/api/library/plugins/knowledge/settings",
+                "/api/library/plugins/sample-notes/settings",
                 Some(toggle.clone()),
             ),
         )
@@ -694,7 +740,7 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
         send(
             &daemon,
             Method::PUT,
-            "/api/library/plugins/knowledge/settings",
+            "/api/library/plugins/sample-notes/settings",
             Some(toggle)
         ),
         send(&daemon, Method::PUT, &uri, Some(more)),
@@ -703,11 +749,13 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
     assert!(plugin_status.is_success(), "{plugin_status} {plugin_body}");
     assert_eq!(overrides_status, StatusCode::OK, "{overrides_body}");
     let saved = read_json(&settings)?;
-    // The bundled knowledge plugin is not installed: `enabled` stays a legacy entry and the
-    // settings go to the project's layer for it (EPC-024).
-    assert_eq!(saved["enabled_plugins"], json!(["knowledge"]), "{saved}");
     assert_eq!(
-        saved["plugins"]["knowledge"]["settings"],
+        saved["plugins"]["sample-notes"]["enabled"],
+        json!(true),
+        "{saved}"
+    );
+    assert_eq!(
+        saved["plugins"]["sample-notes"]["settings"],
         json!({ "note_limit": 35 })
     );
     assert_eq!(

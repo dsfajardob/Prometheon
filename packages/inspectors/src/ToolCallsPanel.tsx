@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Blake3Hash, ToolCallRecord } from '@prometheon/contracts';
-import { Badge, Panel, cn, useI18n } from '@prometheon/ui';
+import { Badge, Panel, cn, part, useI18n } from '@prometheon/ui';
 
 export interface ToolCallsPanelProps {
   readonly invocationId: string | null;
@@ -72,7 +72,7 @@ export function ToolCallsPanel(props: ToolCallsPanelProps): ReactElement | null 
                 {call.is_error ? <Badge tone="danger" testId="tool-call-error">{t('invocation.errorBadge')}</Badge> : null}
                 <span className="ml-auto font-mono tabular-nums text-muted-foreground">{`${String(call.duration_ms)} ms`}</span>
               </div>
-              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-muted px-2 py-1.5 font-mono text-[11px] text-foreground">
+              <pre {...part('code')} className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-muted px-2 py-1.5 font-mono text-2xs text-foreground">
                 {prettyJson(call.args_json)}
               </pre>
               <p className={cn('line-clamp-3 whitespace-pre-wrap break-all', call.is_error ? 'text-status-error' : 'text-muted-foreground')}>
@@ -80,6 +80,7 @@ export function ToolCallsPanel(props: ToolCallsPanelProps): ReactElement | null 
               </p>
               {call.result_blob_hash != null ? (
                 <a
+                  {...part('link')}
                   href={blobUrl(call.result_blob_hash)}
                   target="_blank"
                   rel="noreferrer"

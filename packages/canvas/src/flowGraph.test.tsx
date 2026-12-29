@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowAgentBindingDef, FlowConfigFile, FlowGraph } from '@prometheon/contracts';
 import { createBlankTurnAwareFlow, turnRoundFlowEngine, useFlowGraphStore } from '@prometheon/domain';
-import { setLocale } from '@prometheon/ui';
 import { DedicatedFlowGraphView } from './flows/DedicatedFlowGraphView';
 import { createDefaultPluginRegistry } from './registry';
 
@@ -133,21 +132,6 @@ const exportedFile = (): string => turnRoundFlowEngine.buildConfigFileDocument(u
 const saveDialog = (): void => { fireEvent.click(screen.getByTestId('default-pins-save-btn')); };
 
 describe('whether a flow\'s agents may ask you (1440x900)', () => {
-  it('speaks Spanish in Session defaults, its pin problems included', async () => {
-    setLocale('es');
-    try {
-      renderGraphView(chatFlow());
-      const dialog = await openSessionDefaults();
-      expect(dialog.textContent).toContain('Valores predeterminados de sesión');
-      expect(optionWords(selectLabelled('Los agentes pueden preguntarte'))).toEqual(['Nunca', 'Cuando algo no esté claro', 'Siempre']);
-      fireEvent.click(screen.getByTestId('default-pins-add-btn'));
-      saveDialog();
-      expect(screen.getByTestId('default-pins-error').textContent).toBe('El indicador n.º 1 necesita un nombre.');
-    } finally {
-      setLocale(null);
-    }
-  });
-
   it('shows Never for a flow without the key, offers the cap only while agents may ask, and keeps both through save, duplicate and export', async () => {
     renderGraphView(chatFlow());
     let dialog = await openSessionDefaults();

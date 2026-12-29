@@ -30,26 +30,10 @@ import type {
   Spec003ApiClient,
   RetentionApiClient,
 } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, useI18n } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, Icon, part, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { RenameField } from '../settings/RenameField';
-import {
-  ArrowLeft,
-  Bot,
-  FileText,
-  Folder,
-  FolderGit2,
-  GitBranch,
-  HardDrive,
-  LayoutDashboard,
-  MessageSquare,
-  Palette,
-  Settings,
-  Sparkles,
-  Timer,
-  Workflow,
-} from 'lucide-react';
 import { AgentsTab } from './AgentsTab';
 import type { AgentsTabProps } from './AgentsTab';
 import { ArtDirectionTab } from './ArtDirectionTab';
@@ -145,46 +129,46 @@ function getWorkspaceTabIcon(tab: ProjectWorkspaceTab): { readonly icon: ReactEl
     case 'sessions':
       return {
         icon: (
-          <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="message-square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
       };
     case 'dashboard':
       return {
-        icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="layout-dashboard" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'triggers':
       return {
-        icon: <Timer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="timer" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'flows':
       return {
-        icon: <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="workflow" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'agents':
       return {
-        icon: <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="bot" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'specs':
       return {
-        icon: <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="file-text" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'instruction':
       return {
-        icon: <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="sparkles" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'art-direction':
       return {
-        icon: <Palette className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="palette" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'folders':
       return {
         icon: (
-          <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="folder-git-2" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
       };
     case 'settings':
       return {
-        icon: <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+        icon: <Icon name="settings" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     default:
       return tab satisfies never;
@@ -476,7 +460,7 @@ export function ProjectWorkspaceView(
               testId="back-to-projects-button"
               className="-ml-2.5"
             >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon name="arrow-left" className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('project.backHome')}</span>
             </Button>
 
@@ -495,9 +479,9 @@ export function ProjectWorkspaceView(
             <span
               data-testid="workspace-root-path-badge"
               title={project.root_path}
-              className="inline-flex min-w-0 max-w-md items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
+              className="inline-flex min-w-0 max-w-md items-center gap-1.5 font-mono text-2xs text-muted-foreground"
             >
-              <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <Icon name="folder" className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{project.root_path}</span>
             </span>
 
@@ -507,16 +491,16 @@ export function ProjectWorkspaceView(
 
             <span
               data-testid="workspace-git-branch-pill"
-              className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+              className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
             >
               {hasGitBranch ? (
                 <>
-                  <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <Icon name="git-branch" className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span className="font-mono">{gitBranch}</span>
                 </>
               ) : (
                 <>
-                  <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <Icon name="hard-drive" className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{t('shell.sidebar.nonGit')}</span>
                 </>
               )}
@@ -532,7 +516,7 @@ export function ProjectWorkspaceView(
                   <DropdownMenuSeparator />
                   <DropdownMenuItem destructive testId="workspace-remove-project" onSelect={(): void => { setDeleting(true); }}>
                     <span>{t('retention.delete')}</span>
-                    <span className="text-[11px] text-muted-foreground">{t('project.filesStay')}</span>
+                    <span className="text-2xs text-muted-foreground">{t('project.filesStay')}</span>
                   </DropdownMenuItem>
                 </>
               ) : null}
@@ -565,6 +549,7 @@ export function ProjectWorkspaceView(
               return (
                 <button
                   key={tab}
+                  {...part('tab', { state: isSelected ? 'selected' : undefined })}
                   id={`workspace-tab-${tab}`}
                   type="button"
                   role="tab"

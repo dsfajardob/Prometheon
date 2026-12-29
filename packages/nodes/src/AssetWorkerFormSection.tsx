@@ -10,7 +10,7 @@ import {
   effectiveAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, AssetWorkerConfig, FolderAssetRules, HarnessCapabilities, LibraryItemId } from '@prometheon/contracts';
-import { Button, FieldErrorText, FolderPickerModal, NativeSelect, useI18n } from '@prometheon/ui';
+import { Button, FieldErrorText, FolderPickerModal, NativeSelect, part, useI18n } from '@prometheon/ui';
 import type { FolderPickerModalProps } from '@prometheon/ui';
 import { assetFolderProblemText, assetWayBlockerText } from './assetRuleText';
 import { joinClassNames } from './classNames';
@@ -110,7 +110,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
         ) : null}
       </div>
       {folderHost === undefined ? (
-        <p className="text-[11px] leading-4 text-muted-foreground">{t('assetWorker.openFromProject')}</p>
+        <p className="text-2xs leading-4 text-muted-foreground">{t('assetWorker.openFromProject')}</p>
       ) : null}
       <FieldErrorText id="asset-watch-folder-error" testId="asset-watch-folder-error" message={watchRefusal ?? problemOf(`${FIELD}.watch_folder`)} />
     </div>
@@ -133,6 +133,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
               <div key={way} className="flex flex-col gap-1.5">
                 <label className={joinClassNames('flex items-start gap-2.5 text-xs', off ? 'cursor-not-allowed' : 'cursor-pointer')}>
                   <input
+                    {...part('checkbox', { state: { checked, disabled: submitting || off } })}
                     type="checkbox"
                     data-testid={`asset-way-${way}`}
                     checked={checked}

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{AgentId, LabRunRef, OutputCheckResult, RunDetailsResponse, RunId, RunStatus};
+use crate::{AgentId, OutputCheckResult, RunDetailsResponse, RunId, RunStatus};
 
 /// `POST /api/agents/{id}/test`. Answered with 202 and a `StartRunResponse`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -36,13 +36,6 @@ pub struct TrialRunSummary {
     /// Whether the output met the agent's output contract. `None` until the run has finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passed: Option<bool>,
-    /// The Prompt Lab cell this trial ran for; `None` for a trial the user started by hand.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lab: Option<LabRunRef>,
-    /// The Prompt Lab review this trial ran for (FTR-COACH); `None` for every other trial.
-    /// Like `lab`, it marks a run the lab started: one that takes a pool permit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<crate::lab_proposals::LabReviewId>,
     /// The plugin run this trial ran for (D-093); `None` for every other trial. It marks a run
     /// a plugin started through the host API: one that takes a pool permit and is listed under
     /// that plugin.
@@ -67,17 +60,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn trial_summary_keeps_old_json_and_carries_a_lab_reference() -> Result<(), serde_json::Error> {
+    fn trial_summary_keeps_old_json_and_carries_a_plugin_reference() -> Result<(), serde_json::Error>
+    {
         let old = r#"{"run_id":"run_1","agent_id":"agt_1","status":"Succeeded","started_at_ms":1,"passed":true}"#;
-        let lab = json!({"run_id": "run_2", "agent_id": "agt_1", "status": "Running", "started_at_ms": 2,
-            "lab": {"experiment_id": "lab_1", "case_id": "case_1",
-                    "arm": {"kind": "variant", "variant_id": "var_1"}}});
+        let with_plugin_json = json!({
+            "run_id": "run_2",
+            "agent_id": "agt_1",
+            "status": "Running",
+            "started_at_ms": 2,
+            "plugin": { "plugin_id": "sample", "batch_id": "prb_1", "key": "c1/a" }
+        });
         let parsed: TrialRunSummary = serde_json::from_str(old)?;
-        assert_eq!(parsed.lab, None);
+        assert_eq!(parsed.plugin, None);
         assert_eq!(serde_json::to_string(&parsed)?, old);
-        let with_lab: TrialRunSummary = serde_json::from_value(lab.clone())?;
-        assert_eq!(serde_json::to_value(&with_lab)?, lab);
-        assert!(with_lab.lab.is_some());
+        let with_plugin: TrialRunSummary = serde_json::from_value(with_plugin_json.clone())?;
+        assert_eq!(serde_json::to_value(&with_plugin)?, with_plugin_json);
+        assert!(with_plugin.plugin.is_some());
         Ok(())
     }
 }

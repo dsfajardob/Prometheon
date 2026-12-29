@@ -1,0 +1,12 @@
+{
+  "why": "A manifest format this core does not read.",
+  "expect": {
+    "code": "unsupported_schema_version",
+    "schema_version": 2
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "schema_version": 2
+    }
+  }
+}

@@ -11,7 +11,6 @@ import {
 } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import { defaultHarnessScreenModule } from './harness/DefaultHarnessScreen';
-import { PLUGIN_UI_MODULES } from './plugins/pluginUiRegistry';
 import { STARTER_SESSION_VIEW_PLUGINS } from './session/sessionViews';
 import { BUILTIN_SETTINGS_SECTION_PLUGINS } from './settings/builtinSections';
 
@@ -86,6 +85,5 @@ export function createDefaultPluginRegistry(): PluginRegistry {
     outputRenderers: STARTER_OUTPUT_RENDERER_PLUGINS,
     defaultOutputRenderer: defaultOutputRendererPlugin,
     settingsSections: BUILTIN_SETTINGS_SECTION_PLUGINS,
-    pluginUis: PLUGIN_UI_MODULES,
   });
 }

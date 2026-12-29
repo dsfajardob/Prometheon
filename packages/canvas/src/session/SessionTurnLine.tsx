@@ -4,9 +4,8 @@ import { isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@
 import type { AgentId, FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { Diamond, Zap } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
 import { AgentAvatarStack } from '../home/RunningNowSection';
 
@@ -95,8 +94,8 @@ function GateConnector(props: { readonly kind: GateKind | null; readonly auto: b
   return (
     <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} data-started={started ? 'true' : 'false'} data-waiting={waiting ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
       <span className={`w-3 ${line}`} />
-      <Diamond aria-hidden="true" className={diamond} />
-      {auto ? <span className="text-[10px] font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
+      <Icon name="diamond" aria-hidden="true" className={diamond} />
+      {auto ? <span className="text-3xs font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
       <span className={`w-3 ${line}`} />
     </span>
   );
@@ -130,6 +129,18 @@ function deriveTurnDisplayName(turn: SessionTurn): string {
 }
 
 /** The circle's look by the app's status lights: grey, pulsing running, amber, red, solid done, hollow skipped. */
+function turnStatusPart(status: SessionTurn['status']): 'idle' | 'running' | 'blocked' | 'done' | 'failed' {
+  switch (status) {
+    case 'Done': return 'done';
+    case 'Running': return 'running';
+    case 'WaitingForYou': return 'blocked';
+    case 'Failed': return 'failed';
+    case 'Pending':
+    case 'Skipped': return 'idle';
+    default: return status satisfies never;
+  }
+}
+
 function getCircleClasses(turn: SessionTurn): string {
   switch (turn.status) {
     case 'Done':
@@ -331,8 +342,11 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
       <button
         key={turn.id}
         type="button"
+        {...part('turn-node', {
+          status: turnStatusPart(turn.status),
+          state: { selected: isSelected, current: turn.id === liveTurnId, ran: turn.status === 'Done' || turn.status === 'Failed' },
+        })}
         data-testid={`turn-line-node-${turn.id}`}
-        data-status={turn.status}
         aria-pressed={isSelected}
         onClick={() => {
           onSelectTurn(turn.id);
@@ -348,7 +362,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
             <ProgressRing done={progress.done} total={progress.total} testId={`turn-line-progress-${turn.id}`} />
           ) : null}
           <span
-            className={`flex size-6 items-center justify-center rounded-full text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
+            className={`flex size-6 items-center justify-center rounded-full text-2xs font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
           >
             {workingAgentIds.length > 0 ? (
               <AgentAvatarStack agentIds={workingAgentIds} size={workingAgentIds.length > 1 ? 12 : 18} max={2} testId={`turn-line-agents-${turn.id}`} />
@@ -358,7 +372,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         <span className="mt-1 line-clamp-1 text-xs font-medium text-foreground">
           {deriveTurnDisplayName(turn)}
         </span>
-        <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-[10px] leading-tight tabular-nums text-muted-foreground">
+        <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight tabular-nums text-muted-foreground">
           {getTurnSubtitle(turn, session, entry)}
         </span>
       </button>
@@ -367,6 +381,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
 
   return (
     <div
+      {...part('turn-line')}
       data-testid="session-turn-line"
       className="flex shrink-0 items-center overflow-x-auto px-4 py-1.5"
     >
@@ -384,12 +399,12 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
               return (
                 <div key={`grp-${String(groupIndex)}`} className="flex shrink-0 items-center">
                   {lead}
-                  <button type="button" data-testid={`turn-line-round-${String(round)}`} aria-expanded="false" aria-pressed={holdsSelection}
+                  <button type="button" {...part('turn-node', { state: { selected: holdsSelection } })} data-testid={`turn-line-round-${String(round)}`} aria-expanded="false" aria-pressed={holdsSelection}
                     onClick={() => { toggleRound(round); }}
                     className="flex flex-col items-center rounded-lg px-3 py-1.5 text-center transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-                    <span className="flex size-6 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold tabular-nums text-muted-foreground">{`R${String(round)}`}</span>
+                    <span {...part('badge', { variant: 'secondary', tone: 'neutral' })} className="flex size-6 items-center justify-center rounded-full bg-secondary text-2xs font-semibold tabular-nums text-muted-foreground">{`R${String(round)}`}</span>
                     <span className="mt-1.5 text-xs font-medium tabular-nums text-foreground">{tr('session.round', { round })}</span>
-                    <span className="mt-0.5 text-[10px] tabular-nums text-muted-foreground">{`${String(group.entries.length)} turns`}</span>
+                    <span className="mt-0.5 text-3xs tabular-nums text-muted-foreground">{`${String(group.entries.length)} turns`}</span>
                   </button>
                 </div>
               );
@@ -402,12 +417,12 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                 {lead}
                 <div role="group" aria-label={group.label} className="flex items-center gap-1">
                   {round !== null && older ? (
-                    <button type="button" data-testid={`turn-line-round-${String(round)}`} aria-expanded="true" onClick={() => { toggleRound(round); }}
-                      className="mr-1 shrink-0 rounded px-1 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:text-foreground">
+                    <button type="button" {...part('button', { variant: 'ghost', size: 'xs' })} data-testid={`turn-line-round-${String(round)}`} aria-expanded="true" onClick={() => { toggleRound(round); }}
+                      className="mr-1 shrink-0 rounded-sm px-1 text-2xs font-medium tabular-nums text-muted-foreground transition-colors hover:text-foreground">
                       {group.label}
                     </button>
                   ) : (
-                    <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
+                    <span className="mr-1 shrink-0 text-2xs font-medium tabular-nums text-muted-foreground">
                       {group.label}
                     </span>
                   )}
@@ -443,7 +458,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
       ) : null}
       {isYoloOn(yolo) ? (
         <Badge tone="warning" variant="outline" testId="turn-line-yolo-badge" title={tr('turnLine.yoloBadge')} className="ml-2 shrink-0 gap-1">
-          <Zap className="size-3" aria-hidden="true" />
+          <Icon name="zap" className="size-3" aria-hidden="true" />
           YOLO
         </Badge>
       ) : null}

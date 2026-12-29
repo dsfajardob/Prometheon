@@ -7,11 +7,25 @@ import type {
 import { findSecretPatternMatches, isFlowNodeDisabled } from '@prometheon/domain';
 import type { FlowSessionDefaultsPatch } from '@prometheon/domain';
 import {
-  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
-  DialogTitle, Field, FieldLabel, Input, Select, SelectItem, getLocale, translate, useI18n,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Field,
+  FieldLabel,
+  Icon,
+  Input,
+  Select,
+  SelectItem,
+  getLocale,
+  part,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { Plus, Trash2 } from 'lucide-react';
 
 /** The words of who may ask the person, here and in the step inspector. */
 const ASKING_TEXT: { readonly mayAsk: MessageKey; readonly atOnce: MessageKey; readonly sameAsFlow: MessageKey } = {
@@ -251,7 +265,7 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
         ) : (
           <div className="space-y-3">
             {drafts.map((row, idx) => (
-              <div key={row.key} data-testid={`default-pin-row-${String(idx)}`} className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
+              <div {...part('card')} key={row.key} data-testid={`default-pin-row-${String(idx)}`} className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <Field><FieldLabel htmlFor={`pin-name-${row.key}`}>{t('flowPins.pinName')}</FieldLabel><Input id={`pin-name-${row.key}`} testId={`default-pin-name-${String(idx)}`} value={row.name} onChange={(e): void => { updateRow(idx, { name: e.target.value }); }} placeholder="pass_rate" /></Field>
                   <Field><FieldLabel htmlFor={`pin-label-${row.key}`}>{t('flowPins.label')}</FieldLabel><Input id={`pin-label-${row.key}`} testId={`default-pin-label-${String(idx)}`} value={row.label} onChange={(e): void => { updateRow(idx, { label: e.target.value }); }} placeholder={t('flowPins.labelPlaceholder')} /></Field>
@@ -293,7 +307,7 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
                       </Select>
                     </Field>
                     <Button variant="ghost" size="icon-sm" ariaLabel={t('flowPins.removePin', { name: row.name || String(idx + 1) })} testId={`default-pin-remove-${String(idx)}`} onClick={(): void => { setError(null); setDrafts((p) => p.filter((_, i) => i !== idx)); }}>
-                      <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                      <Icon name="trash-2" className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     </Button>
                   </div>
                 </div>
@@ -302,7 +316,7 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
           </div>
         )}
         <Button variant="secondary" size="sm" testId="default-pins-add-btn" onClick={handleAdd}>
-          <Plus className="size-3.5" aria-hidden="true" /><span>{t('flowPins.add')}</span>
+          <Icon name="plus" className="size-3.5" aria-hidden="true" /><span>{t('flowPins.add')}</span>
         </Button>
       </div>
       <DialogFooter>

@@ -1,5 +1,7 @@
 import type { ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
+import { part } from './theming/part';
+import type { PartStateFacet } from './theming/part';
 
 export type PageContainerWidth = 'default' | 'wide' | 'full';
 
@@ -26,11 +28,14 @@ function getWidthClass(width: PageContainerWidth): string {
 /**
  * Centered page column with one shared gutter so every top-level page lines up
  * on the same left edge and rhythm. `prometheon-page` is what compact density targets.
+ * A page that asks for no width of its own is the column of today; the slot `page.width`
+ * (column, wide, full) is meant to choose it once the theme runtime answers slots.
  */
 export function PageContainer(props: PageContainerProps): ReactElement {
   const { width = 'default', className, testId, children } = props;
   return (
     <div
+      {...part('page')}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
         'prometheon-page mx-auto flex w-full flex-col gap-8 px-8 pt-8 pb-12',
@@ -75,6 +80,7 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
   const Heading = level === 1 ? 'h1' : 'h2';
   return (
     <header
+      {...part('page-header')}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
         'flex flex-wrap items-start justify-between gap-x-6 gap-y-3',
@@ -85,6 +91,7 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
         {eyebrow !== undefined ? <div className="mb-2">{eyebrow}</div> : null}
         <div className="flex min-w-0 items-center gap-2.5">
           <Heading
+            {...part('page-title')}
             {...(titleTestId !== undefined
               ? { 'data-testid': titleTestId }
               : {})}
@@ -95,7 +102,7 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
           {meta}
         </div>
         {description !== undefined ? (
-          <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 max-w-2xl text-mid leading-relaxed text-muted-foreground">
             {description}
           </p>
         ) : null}
@@ -129,7 +136,10 @@ export function SectionHeading(props: SectionHeadingProps): ReactElement {
       className={cn('flex min-h-7 items-center justify-between gap-3', className)}
     >
       <div className="flex min-w-0 items-baseline gap-2">
-        <h2 className="shrink-0 text-sm font-semibold tracking-tight text-foreground">
+        <h2
+          {...part('section-heading')}
+          className="shrink-0 text-sm font-semibold tracking-tight text-foreground"
+        >
           {title}
         </h2>
         {count !== undefined ? (
@@ -167,6 +177,8 @@ export interface StatTileProps {
   readonly hint?: ReactNode | undefined;
   /** Colors only the value; reserve for states that need attention. */
   readonly tone?: StatTileTone | undefined;
+  /** Written by the host: `first` and `last` of a row of tiles laid out side by side. */
+  readonly state?: PartStateFacet<'stat'> | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly valueTestId?: string | undefined;
@@ -198,12 +210,14 @@ export function StatTile(props: StatTileProps): ReactElement {
     value,
     hint,
     tone = 'neutral',
+    state,
     className,
     testId,
     valueTestId,
   } = props;
   return (
     <div
+      {...part('stat', { tone, state })}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
         'flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-card px-4 py-3.5 shadow-card',
@@ -212,6 +226,7 @@ export function StatTile(props: StatTileProps): ReactElement {
     >
       <span className="truncate text-xs text-muted-foreground">{label}</span>
       <span
+        {...part('stat-value', { tone })}
         {...(valueTestId !== undefined ? { 'data-testid': valueTestId } : {})}
         className={cn(
           'truncate text-2xl leading-8 font-semibold tracking-tight tabular-nums',
@@ -221,7 +236,7 @@ export function StatTile(props: StatTileProps): ReactElement {
         {value}
       </span>
       {hint !== undefined ? (
-        <span className="truncate text-[11px] leading-4 tabular-nums text-muted-foreground">
+        <span className="truncate text-2xs leading-4 tabular-nums text-muted-foreground">
           {hint}
         </span>
       ) : null}

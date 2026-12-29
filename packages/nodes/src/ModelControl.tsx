@@ -2,8 +2,7 @@ import type { ChangeEvent, ReactElement } from 'react';
 import type {
   EffortId, FieldProvenance, HarnessId, HarnessOverview, OverrideLayer,
 } from '@prometheon/contracts';
-import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
-import { RotateCcw } from 'lucide-react';
+import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import {
   formatEffortLabel, getAvailableEffortsForProvider, getCatalogModelsForProvider,
   getSupportedEffortsForModel, matchSupportedEffort, parseEffortId, pickDefaultHarnessModel,
@@ -119,6 +118,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
       <div className="flex items-center gap-2">
         {allowProviderChange ? (
           <select
+            {...part('field', { size: 'md', state: { disabled } })}
             {...(providerTestId !== undefined ? { 'data-testid': providerTestId } : {})}
             aria-label={t('modelControl.providerFor', { name: targetName })}
             value={provider}
@@ -140,6 +140,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
         ) : null}
 
         <select
+          {...part('field', { size: 'md', state: { disabled } })}
           {...(modelTestId !== undefined ? { 'data-testid': modelTestId } : {})}
           aria-label={t('modelControl.modelFor', { name: targetName })}
           value={currentModel}
@@ -163,6 +164,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
         </select>
 
         <select
+          {...part('field', { size: 'md', state: { disabled: effortDisabled } })}
           {...(effortTestId !== undefined ? { 'data-testid': effortTestId } : {})}
           aria-label={t('modelControl.effortFor', { name: targetName })}
           value={selectedEffortValue ?? ''}
@@ -183,7 +185,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
       </div>
 
       {inheritedProvenance !== undefined || (isOverriddenAtLayer && onReset !== undefined) ? (
-        <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
+        <div className="flex items-center justify-between gap-2 text-2xs leading-4">
           <div className="flex items-center gap-1.5">
             {inheritedProvenance !== undefined ? (
               <Badge
@@ -201,9 +203,9 @@ export function ModelControl(props: ModelControlProps): ReactElement {
               size="xs"
               testId={resetTestId}
               onClick={onReset}
-              className="h-auto px-0 py-0 text-[11px]"
+              className="h-auto px-0 py-0 text-2xs"
             >
-              <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <Icon name="rotate-ccw" className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{t('ui.setting.reset')}</span>
             </Button>
           ) : null}

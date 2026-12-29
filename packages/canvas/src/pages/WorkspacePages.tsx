@@ -83,6 +83,7 @@ import {
   Button,
   DropdownMenuItem,
   ErrorBoundary,
+  Icon,
   NodeStatusBadge,
   PageContainer,
   PageHeader,
@@ -91,14 +92,11 @@ import {
   TokenChip,
   formatCurrency,
   formatNumber,
+  part,
   useI18n,
 } from '@prometheon/ui';
 import { SearchPage } from '../search/SearchPage';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
-import {
-  Activity,
-  ArrowRight,
-} from 'lucide-react';
 import { BuilderPage } from '../builder';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
@@ -565,7 +563,7 @@ const SESSION_STATUS_LABELS: Readonly<Record<SessionStatus, MessageKey>> = {
 };
 
 /** Header cell recipe for rule-free tables: quiet label, no fill, no caps. */
-const TABLE_HEAD_CELL = 'pb-2 pr-4 text-[11px] font-medium text-muted-foreground';
+const TABLE_HEAD_CELL = 'pb-2 pr-4 text-2xs font-medium text-muted-foreground';
 
 function DashboardActiveRunCard(props: {
   readonly onOpenFlows: () => void;
@@ -581,6 +579,7 @@ function DashboardActiveRunCard(props: {
 
   return (
     <section
+      {...part('card')}
       data-testid="dashboard-active-run"
       aria-label={t('workspacePages.activeRun')}
       className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
@@ -589,10 +588,10 @@ function DashboardActiveRunCard(props: {
         aria-hidden="true"
         className="size-2 shrink-0 animate-pulse rounded-full bg-status-running"
       />
-      <span className="text-[13px] font-medium text-foreground">{t('workspacePages.activeRun')}</span>
+      <span className="text-mid font-medium text-foreground">{t('workspacePages.activeRun')}</span>
       <span
         title={activeRunId}
-        className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+        className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
       >
         {activeRunId}
       </span>
@@ -608,7 +607,7 @@ function DashboardActiveRunCard(props: {
         className="ml-auto"
       >
         <span>{t('workspacePages.inspectInFlows')}</span>
-        <ArrowRight aria-hidden="true" />
+        <Icon name="arrow-right" aria-hidden="true" />
       </Button>
     </section>
   );
@@ -708,11 +707,11 @@ function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactEl
             count={topSessions.length > 0 ? topSessions.length : undefined}
           />
           {topSessions.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
+            <p className="text-mid text-muted-foreground">
               {t('workspacePages.noSessions')}
             </p>
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
+            <div {...part('card')} className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr>
@@ -784,7 +783,7 @@ function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactEl
                             }}
                           >
                             <span>{t('workspacePages.openUsage')}</span>
-                            <ArrowRight aria-hidden="true" />
+                            <Icon name="arrow-right" aria-hidden="true" />
                           </Button>
                         </td>
                       </tr>
@@ -851,7 +850,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 actions: (
                   <Button variant="primary" onClick={props.onOpenFlows}>
                     <span>{t('workspacePages.inspectInFlows')}</span>
-                    <ArrowRight aria-hidden="true" />
+                    <Icon name="arrow-right" aria-hidden="true" />
                   </Button>
                 ),
               }
@@ -861,11 +860,12 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
         {activeRunId !== null ? (
           <>
             <section
+              {...part('card')}
               data-testid="watch-active-run"
               aria-label={t('workspacePages.activeRun')}
               className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
             >
-              <Activity
+              <Icon name="activity"
                 className="size-4 shrink-0 text-status-running"
                 aria-hidden="true"
               />
@@ -876,7 +876,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 {activeRunId}
               </span>
               {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
-              <span className="font-mono text-[11px] text-muted-foreground">
+              <span className="font-mono text-2xs text-muted-foreground">
                 {`WS: ${wsState}`}
               </span>
               <TokenChip
@@ -891,11 +891,11 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 count={nodeSnapshots.length > 0 ? nodeSnapshots.length : undefined}
               />
               {nodeSnapshots.length === 0 ? (
-                <p className="text-[13px] text-muted-foreground">
+                <p className="text-mid text-muted-foreground">
                   {t('workspacePages.waitingFirstNode')}
                 </p>
               ) : (
-                <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
+                <div {...part('card')} className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr>
@@ -903,7 +903,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                         <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.status')}</th>
                         <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.round')}</th>
                         <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.tokens')}</th>
-                        <th className="pb-2 text-[11px] font-medium text-muted-foreground">
+                        <th className="pb-2 text-2xs font-medium text-muted-foreground">
                           {t('workspacePages.col.stoppedBecause')}
                         </th>
                       </tr>
@@ -911,7 +911,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                     <tbody>
                       {nodeSnapshots.map((snapshot) => (
                         <tr key={snapshot.nodeId} className="border-t border-border">
-                          <td className="py-2 pr-4 font-mono text-[11px] text-foreground">
+                          <td className="py-2 pr-4 font-mono text-2xs text-foreground">
                             {snapshot.nodeId}
                           </td>
                           <td className="py-2 pr-4">
@@ -947,7 +947,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 className="space-y-2"
               >
                 <SectionHeading title={t('workspacePages.liveLogs')} />
-                <div className="max-h-72 space-y-1 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                <div {...part('code')} className="max-h-72 space-y-1 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground">
                   {logEntries.map((entry) => (
                     <div key={entry.key} className="flex items-start gap-2">
                       <span className="shrink-0 text-muted-foreground">
@@ -971,12 +971,12 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
         ) : (
           <div data-testid="watch-idle-placeholder" className="space-y-6">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <p className="text-[13px] text-muted-foreground">
+              <p className="text-mid text-muted-foreground">
                 {t('workspacePages.noRun')}
               </p>
               <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
                 <span>{t('workspacePages.goToFlows')}</span>
-                <ArrowRight aria-hidden="true" />
+                <Icon name="arrow-right" aria-hidden="true" />
               </Button>
             </div>
 
@@ -986,7 +986,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                   title={t('workspacePages.activeSessions')}
                   count={liveSessions.length}
                 />
-                <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
+                <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
                   {withRowsInside(liveSessions, sessionsInside, openTrees).map((session) => (
                     <li
                       key={session.id}
@@ -994,7 +994,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                       className={`flex items-center gap-3 py-3 pr-4 ${insideIndent(session)}${isTopSession(session) ? '' : ' bg-muted/50'}`}
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-foreground">
+                        <p className="flex min-w-0 items-center gap-2 text-mid font-medium text-foreground">
                           <span className="truncate">{session.title}</span>
                           <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={(): void => { toggleTree(session.id); }} testId={`watch-session-inside-${session.id}`} />
                         </p>
@@ -1012,7 +1012,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                         }}
                       >
                         <span>{t('workspacePages.openGraph')}</span>
-                        <ArrowRight aria-hidden="true" />
+                        <Icon name="arrow-right" aria-hidden="true" />
                       </Button>
                     </li>
                   ))}

@@ -4,7 +4,7 @@ import type {
   AgentId, AgentMessageRecord, CardId, ConversationRecord, NodeId, SessionId, TurnAgentExecution, TurnId,
 } from '@prometheon/contracts';
 import type { ConversationsApiClient, ConversationsListing } from '@prometheon/domain';
-import { Badge, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -152,11 +152,12 @@ export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): 
       <div className="space-y-1.5">
         {groups.map(({ conversation, threads }) => (
           <div
+            {...part('panel')}
             key={conversation.id}
             data-testid={`conversation-group-${conversation.id}`}
             className="space-y-2 rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"
           >
-            <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2 text-2xs">
               <span className="truncate font-medium text-secondary-foreground">
                 {tr('conversations.pair', { from: labelFor(conversation, conversation.from_node), to: labelFor(conversation, conversation.to_node) })}
               </span>
@@ -171,7 +172,7 @@ export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): 
               <div key={thread.threadId} data-testid={`conversation-thread-${thread.threadId}`} className="space-y-1 border-l border-border pl-3">
                 {thread.messages.map((message) => (
                   <div key={message.id}>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-2xs text-muted-foreground">
                       <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.sender)}</span>
                       {message.kind === 'question' ? tr('conversations.asked') : tr('conversations.answered')}
                       <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.recipient)}</span>

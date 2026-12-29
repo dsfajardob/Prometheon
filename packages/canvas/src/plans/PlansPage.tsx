@@ -5,8 +5,8 @@ import { PlanWindowsContext, liveWindow, windowNotes, windowShare, windowTone } 
 import type { MeterTone, PlanText } from '@prometheon/contracts';
 import { thresholdsError, usePlanMeterStore, useAgentRosterStore } from '@prometheon/domain';
 import type { PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
-import { Badge, Button, Input, PageContainer, PageHeader, SectionHeading, formatDateTime, formatNumber, translate, useI18n } from '@prometheon/ui';
-import type { Locale } from '@prometheon/ui';
+import { Badge, Button, Input, Meter, PageContainer, PageHeader, SectionHeading, formatDateTime, formatNumber, part, translate, useI18n } from '@prometheon/ui';
+import type { Locale, MeterTone as UiMeterTone } from '@prometheon/ui';
 import PlansPricesSection from '../settings/PlansPricesSection';
 import { SettingsClientsContext } from '../settings/SettingsPage';
 
@@ -17,11 +17,11 @@ export const TONE_FILL: Readonly<Record<MeterTone, string>> = {
   none: 'bg-muted-foreground/30',
 };
 
-const TONE_TEXT: Readonly<Record<MeterTone, string>> = {
-  calm: 'text-foreground',
-  amber: 'text-status-warning',
-  red: 'text-status-error',
-  none: 'text-muted-foreground',
+const PLAN_TO_UI_TONE: Readonly<Record<MeterTone, UiMeterTone>> = {
+  calm: 'good',
+  amber: 'warning',
+  red: 'critical',
+  none: 'neutral',
 };
 
 const LOGIN_KEYS = { signed_in: 'plans.login.signedIn', signed_out: 'plans.login.signedOut', unknown: 'plans.login.unknown' } as const satisfies Record<LoginState, string>;
@@ -31,8 +31,13 @@ const count = (locale: Locale, n: number, noun: Counted): string =>
   translate(locale, n === 1 ? `plans.count.${noun}.one` : `plans.count.${noun}.other`, { n: formatNumber(n, locale) });
 const when = (ms: number, locale: Locale): string => formatDateTime(ms, locale);
 
-function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs: number }): ReactElement {
-  const { window: w, nowUtcMs } = props;
+function WindowRow(props: {
+  readonly window: PlanWindowState;
+  readonly nowUtcMs: number;
+  readonly first: boolean;
+  readonly last: boolean;
+}): ReactElement {
+  const { window: w, nowUtcMs, first, last } = props;
   const { t } = useI18n();
   const say: PlanText = (code, params) => t(`plans.text.${code}`, params);
   const share = windowShare(w);
@@ -40,23 +45,18 @@ function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs:
   const shown = share === null ? say('notReported', {}) : t('plans.used', { percent: Math.round(share) });
   const key = `${w.harness_id}-${w.sample.window_key}`;
   return (
-    <li data-testid={`plan-window-${key}`} className="flex flex-col gap-1.5">
-      <div className="flex items-baseline justify-between gap-2 text-xs">
-        <span className="text-muted-foreground">{w.sample.label}</span>
-        <span className={`font-medium tabular-nums ${TONE_TEXT[tone]}`}>{shown}</span>
-      </div>
-      <div
-        role="meter" aria-label={t('plans.window', { label: w.sample.label })} aria-valuemin={0} aria-valuemax={100}
-        {...(share === null ? {} : { 'aria-valuenow': share })} aria-valuetext={shown}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/15"
-      >
-        {share === null ? null : (
-          <div className={`h-full rounded-full transition-[width] duration-200 ${TONE_FILL[tone]}`} style={{ width: `${String(share)}%` }} />
-        )}
-      </div>
-      {windowNotes(w, nowUtcMs, say).map((note) => (
-        <p key={note} className="text-xs tabular-nums text-muted-foreground">{note}</p>
-      ))}
+    <li data-testid={`plan-window-${key}`}>
+      <Meter
+        value={share}
+        direction="used"
+        label={w.sample.label}
+        ariaLabel={t('plans.window', { label: w.sample.label })}
+        valueText={shown}
+        tone={PLAN_TO_UI_TONE[tone]}
+        note={windowNotes(w, nowUtcMs, say)}
+        first={first}
+        last={last}
+      />
     </li>
   );
 }
@@ -73,7 +73,7 @@ function CliPlan(props: {
   const since = facts.tokens_since_last_limit;
   const { t, locale } = useI18n();
   return (
-    <section data-testid={`plan-cli-${facts.harness_id}`} aria-label={name} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+    <section {...part('card')} data-testid={`plan-cli-${facts.harness_id}`} aria-label={name} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold text-foreground">{name}</h2>
         <Badge tone={facts.login === 'signed_out' ? 'warning' : 'neutral'} variant="outline">{t(LOGIN_KEYS[facts.login])}</Badge>
@@ -82,7 +82,11 @@ function CliPlan(props: {
         ) : null}
       </div>
       {windows.length > 0 ? (
-        <ul className="flex flex-col gap-3">{windows.map((w) => <WindowRow key={w.sample.window_key} window={w} nowUtcMs={nowUtcMs} />)}</ul>
+        <ul className="flex flex-col gap-3">
+          {windows.map((w, idx) => (
+            <WindowRow key={w.sample.window_key} window={w} nowUtcMs={nowUtcMs} first={idx === 0} last={idx === windows.length - 1} />
+          ))}
+        </ul>
       ) : (
         <p className="text-xs text-muted-foreground">{t('plans.windowsNotReported', { state: t('plans.text.notReported') })}</p>
       )}
@@ -104,7 +108,7 @@ function LimitTimeline(props: { readonly hits: readonly ProviderLimitEvent[]; re
       {shown.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t('plans.noLimits')}</p>
       ) : (
-        <ol data-testid="plans-limit-timeline" className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
+        <ol {...part('card')} data-testid="plans-limit-timeline" className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
           {shown.map((hit, i) => (
             <li key={`${hit.harness_id}-${String(hit.hit_at_utc_ms)}-${String(i)}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-xs">
               <span className="tabular-nums text-foreground">{when(hit.hit_at_utc_ms, locale)}</span>

@@ -17,9 +17,8 @@ import type {
 import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
-import { Button, DrawerShell, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Button, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { ChevronRight } from 'lucide-react';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './SummaryView';
@@ -125,7 +124,7 @@ function TimelineLine(props: { readonly entry: CardTimelineEntry; readonly onIns
   return (
     <li data-testid={`card-timeline-entry-${String(entry.seq)}`} data-kind={entry.kind}>
       {invocationId !== null ? (
-        <button type="button" onClick={() => { onInspect(invocationId); }} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
+        <button {...part('row')} type="button" onClick={() => { onInspect(invocationId); }} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
           {text}
         </button>
       ) : (
@@ -176,8 +175,8 @@ function SubAgentsEntry(props: { readonly invocationId: string; readonly count: 
   const label = formatStartedSubAgents(count) ?? '';
   return (
     <li data-testid={`card-timeline-sub-${invocationId}`}>
-      <button type="button" aria-expanded={open} data-testid={`card-timeline-sub-open-${invocationId}`} onClick={toggle} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
-        <ChevronRight aria-hidden="true" className={`mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
+      <button {...part('row')} type="button" aria-expanded={open} data-testid={`card-timeline-sub-open-${invocationId}`} onClick={toggle} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
+        <Icon name="chevron-right" aria-hidden="true" className={`mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
         <span className="min-w-0 flex-1 tabular-nums text-foreground">{agentName !== null ? `${agentName} ${label}` : label}</span>
       </button>
       {open ? (
@@ -208,7 +207,7 @@ function TimelineTab(props: { readonly timeline: CardTimelineResponse | null; re
     <div className="space-y-3">
       {timeline.iterations.map((group) => (
         <section key={group.iteration} data-testid={`card-timeline-iteration-${String(group.iteration)}`} className="space-y-1">
-          <h3 className="text-[11px] font-medium tabular-nums text-muted-foreground">{tr('turn.iteration', { n: group.iteration })}</h3>
+          <h3 className="text-2xs font-medium tabular-nums text-muted-foreground">{tr('turn.iteration', { n: group.iteration })}</h3>
           <ol className="space-y-0.5 text-xs">
             {group.entries.flatMap((entry) => {
               const line = <TimelineLine key={entry.seq} entry={entry} onInspect={onInspect} />;
@@ -262,7 +261,7 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
           <ul data-testid="card-detail-diff-files" className="space-y-0.5">
             {diff.files.map((file) => (
               <li key={file.path} className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">{file.path}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">{file.path}</span>
                 <span className="shrink-0 tabular-nums text-status-success">{`+${String(file.insertions)}`}</span>
                 <span className="shrink-0 tabular-nums text-status-error">{`−${String(file.deletions)}`}</span>
               </li>
@@ -305,7 +304,7 @@ function ConversationTab(props: { readonly session: Session; readonly card: Sess
           <li key={message.id} data-testid={`card-detail-message-${message.id}`} className="flex items-start gap-2">
             <IdenticonAvatar seed={message.sender} name={name} size={20} />
             <span className="min-w-0 flex-1">
-              <span className="block text-[11px] text-muted-foreground">
+              <span className="block text-2xs text-muted-foreground">
                 <span className="font-medium text-secondary-foreground">{name}</span>
                 {` ${tr(message.kind === 'question' ? 'cardDetail.asked' : 'cardDetail.answered')} `}
                 {labelFor(conversation, message.recipient)}
@@ -323,10 +322,10 @@ function InvocationsTab(props: { readonly runs: readonly InvocationRecord[]; rea
   const { runs, onInspect } = props;
   if (runs.length === 0) return <p className="text-xs text-muted-foreground">{tr('cardDetail.noRuns')}</p>;
   return (
-    <ul className="divide-y divide-border rounded-lg border border-border bg-card text-xs">
+    <ul {...part('panel')} className="divide-y divide-border rounded-lg border border-border bg-card text-xs">
       {runs.map((run) => (
         <li key={run.id}>
-          <button type="button" data-testid={`card-detail-invocation-${run.id}`} onClick={() => { onInspect(run.id); }}
+          <button {...part('row')} type="button" data-testid={`card-detail-invocation-${run.id}`} onClick={() => { onInspect(run.id); }}
             className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-muted/50">
             <span aria-hidden="true" className={`size-2 rounded-full ${run.succeeded ? 'bg-status-success' : 'bg-status-error'}`} />
             <span className="min-w-0 truncate text-foreground">{`${run.agent_id} · ${tr('cardDetail.iteration', { n: run.iteration })}`}</span>

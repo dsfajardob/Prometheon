@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -45,9 +45,9 @@ const SURFACES: readonly (readonly [string, Surface])[] = [
   ['DrawerShell', Drawer],
 ];
 
-function Harness(props: { readonly Surface: Surface }): ReactElement {
+function Harness(props: { readonly Surface: Surface; readonly startOnDone?: boolean }): ReactElement {
   const [open, setOpen] = useState(false);
-  const { Surface } = props;
+  const { Surface, startOnDone = false } = props;
   return (
     <>
       <Button testId="opener" onClick={(): void => { setOpen(true); }}>Open</Button>
@@ -55,7 +55,7 @@ function Harness(props: { readonly Surface: Surface }): ReactElement {
       {open ? (
         <Surface close={(): void => { setOpen(false); }}>
           <Button testId="first">One</Button>
-          <Button testId="done" onClick={(): void => { setOpen(false); }}>Done</Button>
+          <Button testId="done" autoFocus={startOnDone} onClick={(): void => { setOpen(false); }}>Done</Button>
         </Surface>
       ) : null}
     </>
@@ -83,6 +83,21 @@ describe('focus trap and focus return', () => {
     expect(screen.queryByTestId('surface')).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
+
+  // StrictMode runs the focus return and the open again right after mount, without replaying `autoFocus`.
+  it.each([...SURFACES, ['docked DrawerShell', DockedDrawer] as const])(
+    '%s under StrictMode opens on its autoFocus control, not its first, and still gives the focus back',
+    (_name, Surface) => {
+      render(<StrictMode><Harness Surface={Surface} startOnDone /></StrictMode>);
+      const opener = screen.getByTestId('opener');
+      opener.focus();
+      fireEvent.click(opener);
+      expect(document.activeElement).toBe(screen.getByTestId('done'));
+      fireEvent.click(screen.getByTestId('done'));
+      expect(screen.queryByTestId('surface')).toBeNull();
+      expect(document.activeElement).toBe(opener);
+    },
+  );
 
   it('a docked drawer leaves the focus where it was, lets Tab out, and gives it back only from inside', () => {
     render(<Harness Surface={DockedDrawer} />);

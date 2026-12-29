@@ -1,0 +1,8 @@
+{
+  "note": "Remaining contract parts not yet emitted by a real core component (excluding settings/specimen/): switch-thumb has no custom-thumb component (native role=switch inputs); graph-controls and minimap are rendered by @xyflow/react Controls/MiniMap without forwarding data-part.",
+  "parts": [
+    "graph-controls",
+    "minimap",
+    "switch-thumb"
+  ]
+}

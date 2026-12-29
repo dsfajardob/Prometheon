@@ -1,5 +1,5 @@
 //! Pure checks every pack kind shares (D-091): the core range, a pack's file names, the texts of
-//! its manifest and the hash of the notice the user confirms.
+//! its manifest, the reading of its JSON files and the hash of the notice the user confirms.
 //!
 //! A language pack uses them today (`language_pack`); a theme pack will. What is kept here
 //! speaks of no kind: each kind turns a problem found here into its own refusal.
@@ -10,6 +10,9 @@ use flow_contracts::{
     Blake3Hash, ExtensionCompatibility, ExtensionCoreRange, PACK_FILE_NAME_MAX_CHARS,
     PACK_INSTALL_RECORD_FILE, PACK_MANIFEST_TEXT_MAX_CHARS, PACK_RESERVED_FILE_PREFIX,
 };
+
+use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value};
 
 use crate::flow_portability::collect_secret_pattern_hits;
 
@@ -124,6 +127,7 @@ pub enum PackTextProblem {
     Empty,
     /// Over [`PACK_MANIFEST_TEXT_MAX_CHARS`].
     TooLong,
+    /// A control character, or one that reorders or hides text ([`is_hidden_text_char`]).
     ControlCharacter,
     /// It looks like a credential (`definitions/secret-patterns.json`).
     Secret {
@@ -145,26 +149,197 @@ impl PackTextProblem {
     }
 }
 
+/// Whether `c` changes how the text around it reads without being seen: the bidi controls
+/// (which can make an author read as someone else), the line and paragraph separators, the
+/// zero-width space, word joiner and invisible operators, the byte order mark, the interlinear
+/// annotation marks and the tag characters. The zero-width non-joiner and joiner stay allowed:
+/// Persian, the Indic scripts and emoji need them, and they reorder nothing.
+#[must_use]
+pub const fn is_hidden_text_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 /// Checks one text of a pack's manifest that the user will read (a name, an author, a version,
 /// a homepage, a license): not blank, [`PACK_MANIFEST_TEXT_MAX_CHARS`] at most, no control
-/// character and nothing that looks like a credential.
+/// character, nothing that reorders or hides text ([`is_hidden_text_char`]) and nothing that
+/// looks like a credential.
 ///
 /// # Errors
 /// The first [`PackTextProblem`] the text has.
 pub fn check_pack_manifest_text(text: &str) -> Result<(), PackTextProblem> {
+    check_pack_text(text, PACK_MANIFEST_TEXT_MAX_CHARS)
+}
+
+/// As [`check_pack_manifest_text`], for a text with a cap of its own (a theme's description).
+///
+/// # Errors
+/// The first [`PackTextProblem`] the text has.
+pub fn check_pack_text(text: &str, max_chars: usize) -> Result<(), PackTextProblem> {
     if text.trim().is_empty() {
         return Err(PackTextProblem::Empty);
     }
-    if text.chars().count() > PACK_MANIFEST_TEXT_MAX_CHARS {
+    if text.chars().count() > max_chars {
         return Err(PackTextProblem::TooLong);
     }
-    if text.chars().any(char::is_control) {
+    if text
+        .chars()
+        .any(|c| c.is_control() || is_hidden_text_char(c))
+    {
         return Err(PackTextProblem::ControlCharacter);
     }
     match collect_secret_pattern_hits(text).into_iter().next() {
         Some(pattern_id) => Err(PackTextProblem::Secret { pattern_id }),
         None => Ok(()),
     }
+}
+
+/// The reason a manifest's version is refused when it is not `MAJOR.MINOR.PATCH`.
+pub const NOT_A_VERSION: &str = "It is not MAJOR.MINOR.PATCH.";
+
+/// Checks the core range of a pack's manifest: both ends `MAJOR.MINOR.PATCH`, and `max` not
+/// older than `min`.
+///
+/// # Errors
+/// The field (`core.min` or `core.max`) and one sentence for a refusal's `reason`.
+pub fn check_pack_core_range(
+    core: &ExtensionCoreRange,
+) -> Result<(), (&'static str, &'static str)> {
+    let min = parse_core_version(&core.min).ok_or(("core.min", NOT_A_VERSION))?;
+    if let Some(max) = &core.max {
+        let max = parse_core_version(max).ok_or(("core.max", NOT_A_VERSION))?;
+        if max < min {
+            return Err(("core.max", "It is older than core.min."));
+        }
+    }
+    Ok(())
+}
+
+/// Why the bytes of a pack's JSON file were not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackJsonProblem {
+    /// Not one JSON document.
+    NotJson,
+    /// An object names one key twice. A reader keeps one of the two, so the other would
+    /// travel with the pack's bytes unchecked: a credential could hide there.
+    DuplicateKey,
+    /// The JSON is not in the form the file has.
+    Shape,
+}
+
+impl PackJsonProblem {
+    /// One sentence for the refusal, after the file's name (`theme.json is not JSON.`).
+    #[must_use]
+    pub const fn sentence(self) -> &'static str {
+        match self {
+            Self::NotJson => "is not JSON.",
+            Self::DuplicateKey => "names one key twice in an object.",
+            Self::Shape => "is not in the form this file has.",
+        }
+    }
+}
+
+/// A JSON value read with no key given twice in any object.
+struct UniqueKeys(Value);
+
+impl<'de> de::Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueKeysVisitor).map(Self)
+    }
+}
+
+struct UniqueKeysVisitor;
+
+impl<'de> Visitor<'de> for UniqueKeysVisitor {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(UniqueKeys(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(de::Error::custom("a key named twice"));
+            }
+            let UniqueKeys(value) = map.next_value()?;
+            object.insert(key, value);
+        }
+        Ok(Value::Object(object))
+    }
+}
+
+/// Reads the bytes of a pack's JSON file, refusing an object that names one key twice, which
+/// a plain reader would let pass by keeping one of the two.
+///
+/// # Errors
+/// `NotJson`, or `DuplicateKey`.
+pub fn parse_pack_json(bytes: &[u8]) -> Result<Value, PackJsonProblem> {
+    serde_json::from_slice::<UniqueKeys>(bytes)
+        .map(|UniqueKeys(value)| value)
+        .map_err(|e| match e.classify() {
+            serde_json::error::Category::Data => PackJsonProblem::DuplicateKey,
+            serde_json::error::Category::Io
+            | serde_json::error::Category::Syntax
+            | serde_json::error::Category::Eof => PackJsonProblem::NotJson,
+        })
+}
+
+/// [`parse_pack_json`], then the value read as `T`.
+///
+/// # Errors
+/// `NotJson`, `DuplicateKey`, or `Shape` when the value is not a `T`.
+pub fn read_pack_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PackJsonProblem> {
+    serde_json::from_value(parse_pack_json(bytes)?).map_err(|_| PackJsonProblem::Shape)
 }
 
 /// The hash of a pack's notice: BLAKE3 over a domain that names the kind
@@ -299,6 +474,107 @@ mod tests {
             check_pack_manifest_text(&secret),
             Err(PackTextProblem::Secret { .. })
         ));
+        // What reorders or hides text is refused like a control character.
+        for hidden in [
+            "Prometheon\u{202E} nhoJ\u{202C}",
+            "Notes\u{2028}Official by Prometheon",
+            "exa\u{200B}mple.org",
+            "x\u{2066}y\u{2069}",
+            "\u{FEFF}Ada",
+            "Ada\u{E0041}",
+        ] {
+            assert_eq!(
+                check_pack_manifest_text(hidden),
+                Err(PackTextProblem::ControlCharacter),
+                "{}",
+                hidden.escape_unicode()
+            );
+        }
+        // Joiners that scripts and emoji need are not hidden text.
+        for written in [
+            "می\u{200C}خواهم",
+            "\u{1F469}\u{200D}\u{1F4BB} Ada",
+            "Español",
+        ] {
+            assert_eq!(check_pack_manifest_text(written), Ok(()), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_language_pack_and_a_plugin_notice_refuse_hidden_text_alike() {
+        use flow_contracts::{LanguagePackManifest, LanguagePackRefusal};
+        let pack = |author: &str| -> Result<(), LanguagePackRefusal> {
+            let manifest: LanguagePackManifest = serde_json::from_value(serde_json::json!({
+                "schema_version": 1, "language": "es", "name": "Español", "version": "1.0.0",
+                "author": author, "core": { "min": "0.1.0" }, "catalog": "catalog.json"
+            }))
+            .map_err(|e| LanguagePackRefusal::InvalidManifest {
+                field: "test".to_owned(),
+                reason: e.to_string(),
+            })?;
+            crate::language_pack::validate_language_manifest(&manifest)
+        };
+        assert_eq!(pack("Ada"), Ok(()));
+        assert!(matches!(
+            pack("Ada\u{202E}"),
+            Err(LanguagePackRefusal::InvalidManifest { field, .. }) if field == "author"
+        ));
+        let plugin = |author: &str| {
+            let manifest: Result<flow_contracts::PrometheonPluginManifest, _> =
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": 2, "plugin_id": "p", "name": "P", "version": "1.0.0",
+                    "description": "D", "capabilities": [], "env_names": [],
+                    "settings_schema": [], "author": author
+                }));
+            manifest.map(|m| crate::plugin_notice_text_problem(&m).map(|(field, _)| field))
+        };
+        assert!(matches!(plugin("Ada"), Ok(None)));
+        assert!(matches!(plugin("Ada\u{2067}"), Ok(Some("author"))));
+    }
+
+    #[test]
+    fn a_core_range_reads_both_ends_in_order() {
+        assert_eq!(
+            check_pack_core_range(&range("0.1.0", Some("0.2.0"))),
+            Ok(())
+        );
+        assert_eq!(check_pack_core_range(&range("0.1.0", None)), Ok(()));
+        assert_eq!(
+            check_pack_core_range(&range("next", None)),
+            Err(("core.min", NOT_A_VERSION))
+        );
+        assert_eq!(
+            check_pack_core_range(&range("0.2.0", Some("0.1.0"))).map_err(|(f, _)| f),
+            Err("core.max")
+        );
+        assert_eq!(check_pack_text("x".repeat(300).as_str(), 300), Ok(()));
+        assert_eq!(
+            check_pack_text("x".repeat(301).as_str(), 300),
+            Err(PackTextProblem::TooLong)
+        );
+    }
+
+    #[test]
+    fn a_key_named_twice_is_refused_at_any_depth() {
+        assert_eq!(
+            parse_pack_json(br#"{ "a": [1, { "b": "x", "c": null }], "d": 2.5 }"#),
+            Ok(serde_json::json!({ "a": [1, { "b": "x", "c": null }], "d": 2.5 }))
+        );
+        for twice in [
+            &br#"{ "name": "sk-a1a1a1a1a1a1a1a1a1a1", "name": "Fixture" }"#[..],
+            br#"{ "a": [{ "b": 1, "b": 1 }] }"#,
+        ] {
+            assert_eq!(parse_pack_json(twice), Err(PackJsonProblem::DuplicateKey));
+        }
+        assert_eq!(
+            parse_pack_json(b"{ not json"),
+            Err(PackJsonProblem::NotJson)
+        );
+        assert_eq!(parse_pack_json(b"{} {}"), Err(PackJsonProblem::NotJson));
+        assert_eq!(
+            read_pack_json::<Vec<u32>>(b"{}"),
+            Err(PackJsonProblem::Shape)
+        );
     }
 
     #[test]

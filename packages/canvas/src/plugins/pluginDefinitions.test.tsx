@@ -22,7 +22,7 @@ function bundled<T>(items: readonly T[]): T {
   return first;
 }
 const baseAgent = bundled(getOfflineBundledAgents(undefined));
-const baseUi: AgentUiMetadata = baseAgent.ui_meta ?? { category: 'None', archived: false, brain_write: false, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [] };
+const baseUi: AgentUiMetadata = baseAgent.ui_meta ?? { category: 'None', archived: false, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [] };
 const fromPlugin = (id: string, pluginId: string): AgentProfile => ({ ...baseAgent, id, name: `Agent ${id}`, ui_meta: { ...baseUi, category: 'None', source_plugin_id: pluginId } });
 
 describe('plugin-contributed agents and templates (1440x900)', () => {

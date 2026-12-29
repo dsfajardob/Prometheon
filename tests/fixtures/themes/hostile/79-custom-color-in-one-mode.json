@@ -1,0 +1,25 @@
+{
+  "why": "A shared scrim on a custom color the theme gives only in light: in dark it would be undeclared.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/color/scrim"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "light": {
+          "custom": {
+            "color": {
+              "c": "oklch(0.1 0 0 / 0.5)"
+            }
+          }
+        },
+        "shared": {
+          "color": {
+            "scrim": "{custom.c} / 1"
+          }
+        }
+      }
+    }
+  }
+}

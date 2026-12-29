@@ -216,3 +216,71 @@ async fn import_names_every_refused_key_and_writes_the_rest() -> TestResult {
     daemon.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn import_never_turns_raw_theme_css_on() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
+        data_dir: data_dir.clone(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    }))
+    .await?;
+    let import = |appearance: Value| {
+        let file = json!({ "schema_version": 1, "kind": "prometheon_settings", "exported_at_utc_ms": 0, "settings": { "appearance": appearance } });
+        send(&daemon, Method::POST, "/api/settings/import", Some(file))
+    };
+    let stored = || async {
+        let text = tokio::fs::read_to_string(data_dir.join("settings.json")).await?;
+        TestResult::Ok(serde_json::from_str::<Value>(&text)?["appearance"].clone())
+    };
+
+    // The switch is off: `true` is left out and named, and the rest of the group is applied.
+    let (status, preview) = import(json!({ "theme": "dark", "raw_theme_css": true })).await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["refused"][0]["field"], "appearance.raw_theme_css",
+        "{preview}"
+    );
+    assert_eq!(preview["refused"][0]["code"], "not_imported", "{preview}");
+    assert_eq!(preview["changed"], json!(["appearance.theme"]), "{preview}");
+    assert_eq!(stored().await?, json!({ "theme": "dark" }));
+
+    // A file carrying only `raw_theme_css: true` under appearance refuses it and leaves existing
+    // appearance fields untouched.
+    let (status, preview) = import(json!({ "raw_theme_css": true })).await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["refused"][0]["field"], "appearance.raw_theme_css",
+        "{preview}"
+    );
+    assert_eq!(preview["refused"][0]["code"], "not_imported", "{preview}");
+    assert_eq!(preview["changed"], json!([]), "{preview}");
+    assert_eq!(stored().await?, json!({ "theme": "dark" }));
+
+    // Settings turns it on. A file that holds `true` then changes nothing, and one may turn it
+    // off.
+    let on = json!({ "appearance": { "raw_theme_css": true } });
+    let (status, _) = send(&daemon, Method::PATCH, "/api/settings", Some(on)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, preview) = import(json!({ "theme": "light", "raw_theme_css": true })).await?;
+    assert_eq!(preview["refused"], json!([]), "{preview}");
+    assert_eq!(
+        stored().await?,
+        json!({ "theme": "light", "raw_theme_css": true })
+    );
+    let (_, preview) = import(json!({ "theme": "light", "raw_theme_css": false })).await?;
+    assert_eq!(
+        preview["changed"],
+        json!(["appearance.raw_theme_css"]),
+        "{preview}"
+    );
+    assert_eq!(
+        stored().await?,
+        json!({ "theme": "light", "raw_theme_css": false })
+    );
+    daemon.shutdown().await;
+    Ok(())
+}

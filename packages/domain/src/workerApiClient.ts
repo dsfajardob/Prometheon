@@ -1,6 +1,6 @@
 import type {
   AfterRestartPolicy, AgentId, AgentProfile, AppSettings, ConcurrencySettings, ConfirmableAction, DateStyle, DefaultCli,
-  DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle, LocalServerProbe,
+  DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, EffectsPreference, HourCycle, LocalServerProbe,
   MotionPreference, NotificationKind, ProjectId, SettingSource, SettingsExportFile, SettingsImportPreview,
   SettingsStorageInfo, StartPage, ThemePreference, YoloConfig,
 } from '@prometheon/contracts';
@@ -73,6 +73,7 @@ const parseDateStyle = oneOf<DateStyle>('DateStyle', { system: true, day_month_y
 const parseTheme = oneOf<ThemePreference>('ThemePreference', { light: true, dark: true, system: true });
 const parseDensity = oneOf<DensityPreference>('DensityPreference', { comfortable: true, compact: true });
 const parseMotion = oneOf<MotionPreference>('MotionPreference', { system: true, reduced: true });
+const parseEffects = oneOf<EffectsPreference>('EffectsPreference', { auto: true, full: true, reduced: true });
 const parseNotificationKind = oneOf<NotificationKind>('NotificationKind', { needs_you: true, session_ended: true, quota_exhausted: true });
 const parseConfirmable = oneOf<ConfirmableAction>('ConfirmableAction', { duplicate_flow: true, delete_flow: true, delete_nodes: true });
 const parseSource = oneOf<SettingSource>('SettingSource', { app_default: true, user: true, project: true });
@@ -130,6 +131,8 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
     ...opt(rec, 'keep_awake_while_running', field, orNull(expectBoolean)),
     ...opt(rec, 'profile', field, sub((r, p) => ({ ...opt(r, 'display_name', p, str) }))),
     ...opt(rec, 'locale', field, sub((r, p) => ({
+      // A language tag; the daemon checks its shape and keeps a tag whose pack is not installed.
+      ...opt(r, 'language', p, str),
       ...opt(r, 'hour_cycle', p, orNull(parseHourCycle)),
       ...opt(r, 'date_style', p, orNull(parseDateStyle)),
     }))),
@@ -140,6 +143,9 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
       ...opt(r, 'theme', p, orNull(parseTheme)),
       ...opt(r, 'density', p, orNull(parseDensity)),
       ...opt(r, 'motion', p, orNull(parseMotion)),
+      ...opt(r, 'theme_pack', p, str),
+      ...opt(r, 'effects', p, orNull(parseEffects)),
+      ...opt(r, 'raw_theme_css', p, orNull(expectBoolean)),
     }))),
     ...opt(rec, 'notifications', field, sub((r, p) => ({
       ...opt(r, 'enabled', p, orNull(expectBoolean)),

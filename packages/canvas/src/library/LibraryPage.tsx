@@ -10,7 +10,7 @@ import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, Badge, Button, Empty, EmptyContent,
   EmptyDescription, EmptyHeader, EmptyTitle, ErrorBanner, Input, PageContainer,
-  PageHeader, SectionHeading, formatNumber, useI18n,
+  PageHeader, SectionHeading, formatNumber, part, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { LibraryInstallModal } from './LibraryInstallModal';
@@ -37,6 +37,7 @@ function LibraryItemRow(props: { readonly item: LibraryScannedItem; readonly onS
   const { t } = useI18n();
   return (
     <button
+      {...part('row')}
       type="button" data-testid={`library-item-${item.id}`} onClick={(): void => { onSelect(item); }}
       className="flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-border-strong hover:bg-accent/40"
     >
@@ -47,9 +48,9 @@ function LibraryItemRow(props: { readonly item: LibraryScannedItem; readonly onS
           {item.kind === 'Plugin' && item.enabled ? <Badge tone="success">{t('library.enabled')}</Badge> : null}
           {item.warnings.length > 0 ? <Badge tone="warning">{t('library.warnings', { n: item.warnings.length })}</Badge> : null}
         </div>
-        <p className="truncate font-mono text-[11px] text-muted-foreground">{item.rel_path}</p>
+        <p className="truncate font-mono text-2xs text-muted-foreground">{item.rel_path}</p>
       </div>
-      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t(item.usage_count === 1 ? 'library.uses.one' : 'library.uses.other', { n: item.usage_count })}</span>
+      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">{t(item.usage_count === 1 ? 'library.uses.one' : 'library.uses.other', { n: item.usage_count })}</span>
     </button>
   );
 }
@@ -65,7 +66,7 @@ function SourceActionsBar(props: {
       <div className="flex min-w-0 items-center gap-2">
         <Badge tone="info">{t(sourceKindKey(source.kind))}</Badge>
         <span className="truncate font-mono text-xs font-medium text-foreground">{source.location}</span>
-        {source.pinned_commit ? <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{source.pinned_commit.slice(0, 7)}</span> : null}
+        {source.pinned_commit ? <span className="font-mono text-2xs text-muted-foreground tabular-nums">{source.pinned_commit.slice(0, 7)}</span> : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button variant="secondary" size="xs" disabled={busy} testId={`library-check-updates-${source.id}`} onClick={(): void => { onCheckUpdates(source.id); }}>{t('library.checkUpdates')}</Button>
@@ -152,7 +153,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
                 <div className="w-full max-w-xs">
                   <Input testId="library-search" type="search" ariaLabel={t('library.searchLabel')} placeholder={t('library.searchPlaceholder')} value={searchQuery} onChange={(e): void => { store.setSearchQuery(e.currentTarget.value); }} />
                 </div>
-                <div className="flex items-center gap-1 rounded-md border border-border bg-muted p-0.5">
+                <div {...part('toggle-group')} className="flex items-center gap-1 rounded-md border border-border bg-muted p-0.5">
                   <Button variant={groupBy === 'source' ? 'secondary' : 'ghost'} size="xs" testId="library-group-source" onClick={(): void => { store.setGroupBy('source'); }}>{t('library.bySource')}</Button>
                   <Button variant={groupBy === 'kind' ? 'secondary' : 'ghost'} size="xs" testId="library-group-kind" onClick={(): void => { store.setGroupBy('kind'); }}>{t('library.byType')}</Button>
                 </div>
@@ -165,13 +166,13 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
               {groupBy === 'source' ? (
                 <div className="space-y-4">
                   {sources.map((src) => (
-                    <section key={src.id} data-testid={`library-source-${src.id}`} className="space-y-2 rounded-lg border border-border bg-card/60 p-3.5">
+                    <section key={src.id} {...part('card')} data-testid={`library-source-${src.id}`} className="space-y-2 rounded-lg border border-border bg-card/60 p-3.5">
                       <SourceActionsBar source={src} busy={loading} onCheckUpdates={(id): void => { void handleCheckUpdates(id); }} onRemove={(id): void => { void store.removeSource(client, id, activeProjectId); }} />
                       <div className="space-y-1.5">{filteredItems.filter((i) => i.source_id === src.id).map((item) => <LibraryItemRow key={item.id} item={item} onSelect={openItem} />)}</div>
                     </section>
                   ))}
                   {otherItems.length > 0 ? (
-                    <section className="space-y-2 rounded-lg border border-border bg-card/60 p-3.5">
+                    <section {...part('card')} className="space-y-2 rounded-lg border border-border bg-card/60 p-3.5">
                       <SectionHeading title={t('library.builtIn')} />
                       <div className="space-y-1.5">{otherItems.map((item) => <LibraryItemRow key={item.id} item={item} onSelect={openItem} />)}</div>
                     </section>
@@ -180,7 +181,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
               ) : (
                 <div className="space-y-4">
                   {sources.length > 0 ? (
-                    <div className="space-y-2 rounded-lg border border-border bg-card/60 p-3">
+                    <div {...part('card')} className="space-y-2 rounded-lg border border-border bg-card/60 p-3">
                       {sources.map((src) => <SourceActionsBar key={src.id} source={src} busy={loading} onCheckUpdates={(id): void => { void handleCheckUpdates(id); }} onRemove={(id): void => { void store.removeSource(client, id, activeProjectId); }} />)}
                     </div>
                   ) : null}
@@ -194,17 +195,17 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
               )}
             </div>
           )}
-          <section data-testid="library-local-mcp-section" className="space-y-3 rounded-lg border border-border bg-card p-4">
+          <section {...part('card')} data-testid="library-local-mcp-section" className="space-y-3 rounded-lg border border-border bg-card p-4">
             <SectionHeading title={t('library.localMcp')} />
             {localMcpServers.length > 0 ? (
               <ul className="space-y-1.5">
                 {localMcpServers.map((srv) => (
-                  <li key={srv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
+                  <li {...part('row')} key={srv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <input type="checkbox" aria-label={t('library.toggle', { name: srv.name })} checked={srv.enabled} className="size-3.5 rounded-xs border-input bg-card accent-primary"
+                      <input {...part('checkbox', { state: { checked: srv.enabled } })} type="checkbox" aria-label={t('library.toggle', { name: srv.name })} checked={srv.enabled} className="size-3.5 rounded-xs border-input bg-card accent-primary"
                         onChange={(e): void => { const next = localMcpServers.map((s) => (s.id === srv.id ? { ...s, enabled: e.currentTarget.checked } : s)); void store.saveLocalMcpServers(client, next, activeProjectId); }} />
                       <span className="font-medium text-foreground">{srv.name}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{[srv.command, ...srv.args].join(' ')}</span>
+                      <span className="font-mono text-2xs text-muted-foreground">{[srv.command, ...srv.args].join(' ')}</span>
                       {srv.env_names.map((env) => <Badge key={env} variant="outline" className="font-mono">{env}</Badge>)}
                     </div>
                     <Button variant="ghost" size="xs" onClick={(): void => { void store.saveLocalMcpServers(client, localMcpServers.filter((s) => s.id !== srv.id), activeProjectId); }}>{t('library.remove')}</Button>

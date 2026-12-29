@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BreakpointActionRequest, FlowValue, HeldBreakpoint } from '@prometheon/contracts';
 import { parseFlowValue } from '@prometheon/domain';
-import { Alert, AlertDescription, Button, DrawerShell, Input, Textarea, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Alert, AlertDescription, Button, DrawerShell, Input, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -90,7 +90,7 @@ export function BreakpointInspectorDrawer(props: BreakpointInspectorDrawerProps)
         ) : null}
         <div className="space-y-1">
           <span className={SECTION_LABEL}>{tr('breakpoint.prompt')}</span>
-          <pre data-testid="breakpoint-prompt" className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-xs text-foreground">{held.resolved_prompt}</pre>
+          <pre {...part('code')} data-testid="breakpoint-prompt" className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-xs text-foreground">{held.resolved_prompt}</pre>
         </div>
         {error !== null ? (
           <Alert variant="destructive" testId="breakpoint-error"><AlertDescription>{error}</AlertDescription></Alert>

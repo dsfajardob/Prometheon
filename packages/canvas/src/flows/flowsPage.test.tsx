@@ -65,12 +65,7 @@ import type {
 } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
-import type { ReactElement } from 'react';
-import { setLocale } from '@prometheon/ui';
 import { FlowConfigModal } from './FlowConfigModal';
-import { FlowConfirmModal } from './FlowConfirmModal';
-import { FlowValidationPanel } from './FlowValidationPanel';
-import { NewFlowModal } from './NewFlowModal';
 import { FlowsOverviewPage } from './FlowsOverviewPage';
 import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
@@ -1771,7 +1766,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
   it('8c) a flow held for review is in Created flows at once, opened or not', async () => {
     const config = turnRoundFlowEngine.extractConfigFile({ ...makeCreatedParallelFlow(), id: 'flw_held_for_review' });
-    const quarantine = { unreviewed_code_node_ids: [config.agents[0]?.node_id ?? 'agent-1'], requested_brain_write_node_ids: [], required_env_names: [], unresolved_agent_names: [] };
+    const quarantine = { unreviewed_code_node_ids: [config.agents[0]?.node_id ?? 'agent-1'], requested_write_switch_node_ids: [], required_env_names: [], unresolved_agent_names: [] };
     renderImportingWorkbench(quarantine);
     submitImport(config);
     await screen.findByTestId('flow-import-quarantine-checklist');
@@ -3320,7 +3315,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
   });
 
-  it('16) FlowImportModal renders post-import quarantine checklist (code nodes + jump link, unticked brain_write checkboxes, read-only env_names with zero password inputs) and opens DedicatedFlowGraphView (1440x900)', async () => {
+  it('16) FlowImportModal renders post-import quarantine checklist (code nodes + jump link, unticked write-switch checkboxes, read-only env_names with zero password inputs) and opens DedicatedFlowGraphView (1440x900)', async () => {
     expect(window.innerWidth).toBe(1440);
     expect(window.innerHeight).toBe(900);
 
@@ -3333,19 +3328,19 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(firstAgent).toBeDefined();
     expect(secondAgent).toBeDefined();
     const codeNodeId = firstAgent?.node_id ?? 'agent-1';
-    const brainNodeId = secondAgent?.node_id ?? 'agent-2';
+    const writeNodeId = secondAgent?.node_id ?? 'agent-2';
 
     const quarantineConfig: FlowConfigFile = {
       ...baseConfig,
       flow_id: 'flw_quarantined_import',
       name: 'Quarantined Import Flow',
       agents: baseConfig.agents.map((agent) =>
-        agent.node_id === brainNodeId
+        agent.node_id === writeNodeId
           ? {
               ...agent,
               overrides: {
                 ...(agent.overrides ?? {}),
-                brain_write: true,
+                plugins: { notes: { switches: { save_notes: true } } },
                 env_names: ['OPENAI_API_KEY', 'GITHUB_TOKEN'],
               },
             }
@@ -3359,7 +3354,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         flow: compiledQuarantineGraph,
         quarantine: {
           unreviewed_code_node_ids: [codeNodeId],
-          requested_brain_write_node_ids: [brainNodeId],
+          requested_write_switch_node_ids: [writeNodeId],
           required_env_names: ['OPENAI_API_KEY', 'GITHUB_TOKEN'],
           unresolved_agent_names: ['External Helper'],
         },
@@ -3400,13 +3395,13 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(importWithReportSpy).toHaveBeenCalledTimes(1);
     expect(within(checklist).getByTestId(`quarantine-code-node-${codeNodeId}`)).toBeTruthy();
 
-    // Brain write checkbox is unticked by default
-    const brainCheckbox = within(checklist).getByTestId(
-      `quarantine-brain-write-checkbox-${brainNodeId}`,
+    // Write-switch checkbox is unticked by default
+    const writeCheckbox = within(checklist).getByTestId(
+      `quarantine-write-switch-checkbox-${writeNodeId}`,
     );
-    expect(brainCheckbox instanceof HTMLInputElement && brainCheckbox.checked).toBe(false);
-    fireEvent.click(brainCheckbox);
-    expect(brainCheckbox instanceof HTMLInputElement && brainCheckbox.checked).toBe(true);
+    expect(writeCheckbox instanceof HTMLInputElement && writeCheckbox.checked).toBe(false);
+    fireEvent.click(writeCheckbox);
+    expect(writeCheckbox instanceof HTMLInputElement && writeCheckbox.checked).toBe(true);
 
     // Env names checklist is read-only with zero password or value inputs
     const envSection = within(checklist).getByTestId('quarantine-env-names-section');
@@ -3415,15 +3410,15 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(envSection.querySelectorAll('input')).toHaveLength(0);
     expect(container.querySelector('input[type="password"]')).toBeNull();
 
-    // Jump to editor closes modal and passes updated flow with brain_write grant applied
+    // Jump to editor closes modal and passes updated flow with write-switch approval applied
     fireEvent.click(within(checklist).getByTestId(`quarantine-jump-to-editor-${codeNodeId}`));
     expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
     expect(onOpenCreatedFlowSpy).toHaveBeenCalledTimes(1);
     const openedFlow = onOpenCreatedFlowSpy.mock.calls[0]?.[0];
-    const openedBrainNode = openedFlow?.nodes.find((n) => n.id === brainNodeId);
+    const openedWriteNode = openedFlow?.nodes.find((n) => n.id === writeNodeId);
     expect(
-      openedBrainNode !== undefined && 'Agent' in openedBrainNode.kind
-        ? openedBrainNode.kind.Agent.overrides?.brain_write
+      openedWriteNode !== undefined && 'Agent' in openedWriteNode.kind
+        ? openedWriteNode.kind.Agent.overrides?.plugins?.['notes']?.switches?.['save_notes']
         : undefined,
     ).toBe(true);
 
@@ -3467,7 +3462,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const imported = { ...turnRoundFlowEngine.compileConfigToGraph(config), name: 'Review loop 2' };
     const importWithReport = vi
       .fn<(c: FlowConfigFile, asTemplate?: boolean) => Promise<ImportFlowResult>>()
-      .mockResolvedValue({ flow: imported, quarantine: { unreviewed_code_node_ids: [], requested_brain_write_node_ids: [], required_env_names: [] }, renamed_from: 'Review loop' });
+      .mockResolvedValue({ flow: imported, quarantine: { unreviewed_code_node_ids: [], requested_write_switch_node_ids: [], required_env_names: [] }, renamed_from: 'Review loop' });
     render(
       <FlowsOverviewPage
         savedFlows={[]}
@@ -3515,7 +3510,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
               overrides: {
                 system_prompt: 'Authorization: Bearer token_secret_abcdef123456',
                 main_prompt: 'Key sk-live-1234567890abcdef1234',
-                brain_write: true,
+                plugins: { notes: { switches: { save_notes: true } } },
                 env_names: ['SERPER_API_KEY'],
               },
             }
@@ -3550,7 +3545,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
             flow: compiled,
             quarantine: {
               unreviewed_code_node_ids: ['code-1'],
-              requested_brain_write_node_ids: [nodeId],
+              requested_write_switch_node_ids: [nodeId],
               required_env_names: ['SERPER_API_KEY'],
             },
           }),
@@ -3571,27 +3566,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       expect(serverReport.quarantine?.required_env_names).toEqual(['SERPER_API_KEY']);
 
       const fallbackReport = await api.importFlowConfigWithReport(flaggedConfig, false);
-      expect(fallbackReport.quarantine?.requested_brain_write_node_ids).toEqual([nodeId]);
+      expect(fallbackReport.quarantine?.requested_write_switch_node_ids).toEqual([nodeId]);
       expect(fallbackReport.quarantine?.required_env_names).toEqual(['SERPER_API_KEY']);
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-});
-
-describe('Flows editor components in Spanish (1440x900)', () => {
-  afterEach(() => { act(() => { setLocale('en'); }); });
-
-  it.each<[string, () => ReactElement, readonly string[]]>([
-    ['delete confirmation', (): ReactElement => <FlowConfirmModal isOpen action="delete" targetKind="flow" targetName="Dev" targetId="flw_dev" onCancel={vi.fn()} onConfirm={vi.fn()} />,
-      ['¿Eliminar el flujo?', 'Esto elimina para siempre la definición del flujo flows/flw_dev.json. No se puede deshacer.', 'Cancelar']],
-    ['validation panel', (): ReactElement => <FlowValidationPanel diagnostics={[]} nodes={[]} turns={[]} onSelectDiagnostic={vi.fn()} onClose={vi.fn()} />,
-      ['Validación', '0 errores', 'No hay errores ni avisos de validación.']],
-    ['new flow dialog', (): ReactElement => <NewFlowModal isOpen templates={[]} onClose={vi.fn()} onCreateBlankFlow={vi.fn()} onTemplateInstantiated={vi.fn()} />,
-      ['Nuevo flujo', 'Empezar un flujo en blanco', 'No hay plantillas iniciales disponibles.']],
-  ])('speaks Spanish in the %s', (_name, view, texts) => {
-    act(() => { setLocale('es'); });
-    render(view());
-    for (const text of texts) expect(document.body.textContent).toContain(text);
   });
 });

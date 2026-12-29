@@ -1,0 +1,24 @@
+{
+  "why": "Opacity outside the disabled state.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/opacity"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "opacity": 0.5
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

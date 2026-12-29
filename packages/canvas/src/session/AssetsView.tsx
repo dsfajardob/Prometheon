@@ -15,20 +15,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind, soleAgentWay } from '@prometheon/contracts';
-import {
-  AppWindow,
-  AudioLines,
-  Box,
-  Code2,
-  Database,
-  FileArchive,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  ScrollText,
-  Type as TypeIcon,
-} from 'lucide-react';
-import { Badge, NativeSelect, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, NativeSelect, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   createArtDirectionApiClient,
@@ -52,27 +39,27 @@ type AssetGroupMode = 'flow' | 'turn' | 'card' | 'way' | 'agent';
 function renderKindIcon(kind: AssetKind): ReactElement {
   switch (kind) {
     case 'Image':
-      return <ImageIcon className="h-4 w-4 text-status-success" />;
+      return <Icon name="image" className="h-4 w-4 text-status-success" />;
     case 'Model3d':
-      return <Box className="h-4 w-4 text-status-running" />;
+      return <Icon name="box" className="h-4 w-4 text-status-running" />;
     case 'Video':
-      return <Film className="h-4 w-4 text-status-warning" />;
+      return <Icon name="film" className="h-4 w-4 text-status-warning" />;
     case 'Code':
-      return <Code2 className="h-4 w-4 text-secondary-foreground" />;
+      return <Icon name="code-2" className="h-4 w-4 text-secondary-foreground" />;
     case 'Log':
-      return <ScrollText className="h-4 w-4 text-muted-foreground" />;
+      return <Icon name="scroll-text" className="h-4 w-4 text-muted-foreground" />;
     case 'Text':
-      return <FileText className="h-4 w-4 text-muted-foreground" />;
+      return <Icon name="file-text" className="h-4 w-4 text-muted-foreground" />;
     case 'Binary':
-      return <FileArchive className="h-4 w-4 text-muted-foreground" />;
+      return <Icon name="file-archive" className="h-4 w-4 text-muted-foreground" />;
     case 'Audio':
-      return <AudioLines className="h-4 w-4 text-status-warning" />;
+      return <Icon name="audio-lines" className="h-4 w-4 text-status-warning" />;
     case 'Font':
-      return <TypeIcon className="h-4 w-4 text-secondary-foreground" />;
+      return <Icon name="type" className="h-4 w-4 text-secondary-foreground" />;
     case 'Scene':
-      return <AppWindow className="h-4 w-4 text-status-accent" />;
+      return <Icon name="app-window" className="h-4 w-4 text-status-accent" />;
     case 'Data':
-      return <Database className="h-4 w-4 text-status-running" />;
+      return <Icon name="database" className="h-4 w-4 text-status-running" />;
     default: {
       const unreachable: never = kind;
       return unreachable;
@@ -463,6 +450,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                       : null;
                   return (
                     <button
+                      {...part('card')}
                       key={record.id}
                       type="button"
                       data-testid={`collected-asset-${record.id}`}
@@ -475,13 +463,13 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                         ) : (
                           <span className="flex flex-col items-center gap-1 text-muted-foreground">
                             {renderKindIcon(record.file.kind)}
-                            <span className="font-mono text-[10px]">{record.file.mime}</span>
+                            <span className="font-mono text-3xs">{record.file.mime}</span>
                           </span>
                         )}
                         <div className="absolute right-2 top-2 flex items-center gap-1">
                           {/* Solid, so it reads over any picture. */}
                           {referenceHashes.has(record.file.hash) ? (
-                            <span data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">{tr('assets.reference')}</span>
+                            <span {...part('badge', { tone: 'accent' })} data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">{tr('assets.reference')}</span>
                           ) : null}
                           <Badge tone="neutral">{formatAssetKindLabel(record.file.kind)}</Badge>
                         </div>
@@ -491,7 +479,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                         {(record.description ?? '').length > 0 ? (
                           <span className="line-clamp-2 text-muted-foreground">{record.description}</span>
                         ) : null}
-                        <span data-testid={`collected-asset-facts-${record.id}`} className="mt-auto pt-1 text-[11px] tabular-nums text-muted-foreground">
+                        <span data-testid={`collected-asset-facts-${record.id}`} className="mt-auto pt-1 text-2xs tabular-nums text-muted-foreground">
                           {assetFacts(record)}
                         </span>
                       </div>
@@ -516,7 +504,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
       ) : shownCount === 0 && listedArtifacts.length === 0 ? (
         <div
           data-testid="assets-empty-state"
-          className="text-[13px] text-muted-foreground"
+          className="text-mid text-muted-foreground"
         >
           <p>
             {tr('assets.empty')}
@@ -541,31 +529,32 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                       : null;
                   return (
                     <div
+                      {...part('card')}
                       key={asset.id}
                       data-testid={`asset-card-${asset.id}`}
                       className="rounded-lg border border-border bg-card p-4 text-xs shadow-card"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
+                          <span {...part('well')} className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
                             {renderKindIcon(asset.kind)}
                           </span>
                           <div>
                             <div className="font-medium text-card-foreground">
                               {asset.filename}
                             </div>
-                            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+                            <div className="mt-0.5 text-2xs tabular-nums text-muted-foreground">
                               {asset.mime} &middot;{' '}
                               {formatByteSize(asset.size_bytes)}
                             </div>
                           </div>
                         </div>
-                        <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground">
+                        <span {...part('badge', { tone: 'neutral' })} className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs text-secondary-foreground">
                           {formatAssetKindLabel(asset.kind)}
                         </span>
                       </div>
 
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
                         <span>
                           {tr('assets.by', { agent: asset.producer_agent })}
                           {turnTitle !== null ? ` · ${turnTitle}` : ''}
@@ -573,7 +562,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                         {asset.blake3_hash !== null &&
                         asset.blake3_hash !== undefined ? (
                           <span
-                            className="font-mono text-[11px] text-muted-foreground"
+                            className="font-mono text-2xs text-muted-foreground"
                             title={asset.blake3_hash}
                           >
                             {asset.blake3_hash.slice(0, 16)}
@@ -584,7 +573,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                       {asset.preview_url_or_path !== null &&
                       asset.preview_url_or_path !== undefined ? (
                         <div
-                          className="mt-1.5 truncate font-mono text-[11px] text-muted-foreground"
+                          className="mt-1.5 truncate font-mono text-2xs text-muted-foreground"
                           title={asset.preview_url_or_path}
                         >
                           {asset.preview_url_or_path}

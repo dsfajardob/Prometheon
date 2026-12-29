@@ -2,6 +2,8 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
+import { Icon } from './theming/Icon';
+import { part } from './theming/part';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -57,8 +59,14 @@ export function resolveThemePreference(
   return preference;
 }
 
+let forcedMode: ResolvedTheme | null = null;
+
+function effectiveResolvedTheme(preference: ThemePreference): ResolvedTheme {
+  return forcedMode ?? resolveThemePreference(preference);
+}
+
 export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme {
-  const resolved = resolveThemePreference(preference);
+  const resolved = effectiveResolvedTheme(preference);
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
     root.classList.toggle('dark', resolved === 'dark');
@@ -72,13 +80,37 @@ export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme
 let currentPreference: ThemePreference = getStoredThemePreference();
 let currentSnapshot: ThemeSnapshot = {
   preference: currentPreference,
-  resolvedTheme: resolveThemePreference(currentPreference),
+  resolvedTheme: effectiveResolvedTheme(currentPreference),
 };
 
 function emitThemeChange(): void {
   for (const listener of listeners) {
     listener();
   }
+}
+
+/** The color mode forced by an active one-mode theme pack, or `null` when both modes are available. */
+export function getThemeForcedMode(): ResolvedTheme | null {
+  return forcedMode;
+}
+
+/**
+ * Applies or clears a one-mode theme pack's mode override. While set, the document and `useTheme()`
+ * resolve to `mode` without modifying the saved preference in storage; clearing it restores the
+ * saved preference's resolved mode.
+ */
+export function setThemeForcedMode(mode: ResolvedTheme | null): ResolvedTheme {
+  const previous = forcedMode;
+  forcedMode = mode;
+  const resolvedTheme = applyThemeToDocument(currentPreference);
+  if (previous !== mode || currentSnapshot.resolvedTheme !== resolvedTheme) {
+    currentSnapshot = {
+      preference: currentPreference,
+      resolvedTheme,
+    };
+    emitThemeChange();
+  }
+  return resolvedTheme;
 }
 
 export function setThemePreference(next: ThemePreference): ResolvedTheme {
@@ -195,52 +227,11 @@ const THEME_OPTIONS: readonly ThemePreference[] = ['light', 'dark', 'system'];
 function renderThemeIcon(mode: ThemePreference): ReactElement {
   switch (mode) {
     case 'light':
-      return (
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.6}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="size-3.5 shrink-0"
-        >
-          <circle cx={8} cy={8} r={3} />
-          <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06" />
-        </svg>
-      );
+      return <Icon name="sun" aria-hidden="true" className="size-3.5 shrink-0" />;
     case 'dark':
-      return (
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.6}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="size-3.5 shrink-0"
-        >
-          <path d="M13.25 9.85A5.5 5.5 0 0 1 6.15 2.75a5.5 5.5 0 1 0 7.1 7.1Z" />
-        </svg>
-      );
+      return <Icon name="moon" aria-hidden="true" className="size-3.5 shrink-0" />;
     case 'system':
-      return (
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.6}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="size-3.5 shrink-0"
-        >
-          <rect x={2} y={2.75} width={12} height={8} rx={1.25} />
-          <path d="M5.5 13.25h5M8 10.75v2.5" />
-        </svg>
-      );
+      return <Icon name="monitor" aria-hidden="true" className="size-3.5 shrink-0" />;
     default:
       return mode satisfies never;
   }
@@ -249,6 +240,11 @@ function renderThemeIcon(mode: ThemePreference): ReactElement {
 export function ThemeToggle(props: ThemeToggleProps): ReactElement {
   const { compact = false, className, testId = 'theme-toggle' } = props;
   const { preference, resolvedTheme, setPreference } = useTheme();
+  const activeForcedMode = useSyncExternalStore(
+    subscribeTheme,
+    getThemeForcedMode,
+    getThemeForcedMode,
+  );
   const { locale, t } = useI18n();
   const name = (mode: ThemePreference): string => t(`ui.theme.${mode}`);
   const lower = (mode: ThemePreference): string => name(mode).toLocaleLowerCase(locale);
@@ -260,29 +256,35 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
       system: 'light',
     };
     const nextPref = nextOrder[preference];
+    const lockedByPack = activeForcedMode !== null;
+    const shownMode: ThemePreference = activeForcedMode ?? preference;
     return (
       <button
         type="button"
         data-testid={testId}
         data-theme-preference={preference}
         data-resolved-theme={resolvedTheme}
-        aria-label={t('ui.theme.compactLabel', { current: lower(preference), next: lower(nextPref) })}
-        title={t('ui.theme.compactTitle', { current: lower(preference), resolved: lower(resolvedTheme), next: lower(nextPref) })}
+        disabled={lockedByPack}
+        aria-label={t('ui.theme.compactLabel', { current: lower(shownMode), next: lower(nextPref) })}
+        title={t('ui.theme.compactTitle', { current: lower(shownMode), resolved: lower(resolvedTheme), next: lower(nextPref) })}
         onClick={(): void => {
-          setPreference(nextPref);
+          if (!lockedByPack) {
+            setPreference(nextPref);
+          }
         }}
         className={cn(
-          'inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+          'inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45',
           className,
         )}
       >
-        {renderThemeIcon(preference)}
+        {renderThemeIcon(shownMode)}
       </button>
     );
   }
 
   return (
     <div
+      {...part('toggle-group')}
       role="group"
       aria-label={t('ui.theme.group')}
       data-testid={testId}
@@ -295,19 +297,27 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
     >
       {THEME_OPTIONS.map((value) => {
         const option = { value, label: name(value) };
-        const active = preference === option.value;
+        const unavailable = activeForcedMode !== null && option.value !== activeForcedMode;
+        const active =
+          activeForcedMode !== null
+            ? option.value === activeForcedMode
+            : preference === option.value;
         return (
           <button
+            {...part('toggle-item', { state: { pressed: active } })}
             key={option.value}
             type="button"
             data-testid={`theme-option-${option.value}`}
+            disabled={unavailable}
             aria-pressed={active}
             title={t('ui.theme.option', { theme: option.label })}
             onClick={(): void => {
-              setPreference(option.value);
+              if (activeForcedMode === null) {
+                setPreference(option.value);
+              }
             }}
             className={cn(
-              'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+              'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45',
               active
                 ? 'bg-card text-card-foreground shadow-card'
                 : 'text-muted-foreground hover:text-foreground',

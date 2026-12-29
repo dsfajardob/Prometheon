@@ -202,18 +202,18 @@ Sections 1–5 stay the reference for schema v1. This section describes schema v
 - **what it asks for:** each host grant it requests, in words. `runs.start`: it can ask to start agent runs, which spend your own CLI subscriptions. `records.read`: it can read this project's sessions and past runs, through the runs it starts. `definitions.propose`: it can propose changes to your agents and flows. Installing gives none of them;
 - **Prometheon has not reviewed it** and cannot answer for what it does.
 
-The texts the notice shows are held short and plain, because the notice is what the user trusts: the name, the version, the author and the homepage are each at most 200 characters, with no control character and nothing that looks like a credential. A manifest that breaks this is refused before any notice is shown.
+The texts the notice shows are held short and plain, because the notice is what the user trusts: the name, the version, the author and the homepage are each at most 200 characters, with no control character, no hidden or bidirectional override character (ZWNJ and ZWJ stay allowed for scripts and emoji) and nothing that looks like a credential. The same plain-text check and 200-character cap apply to `mcp_server.command`, each entry of `mcp_server.args` and each token the trust review shows (`permissions.runs`, `permissions.writes`, `permissions.network_hosts` and tool names); the whole `mcp_server` command line (`command` and `args` joined by spaces) is at most 1,000 characters. A manifest that breaks any of these is refused before any notice is shown.
 
 The user must confirm. The install request carries the notice's hash (`confirmed_notice_hash`) beside the review's; without it, or when the notice changed since it was shown, the install is refused with `notice_not_confirmed` and nothing is written. The hash covers every fact of the notice, the version included: a confirmed hash is for one version of one plugin, so **every update shows the notice again**, with what changed since (another author, other programs, other grants). A plugin installed before the notice existed is listed as needing approval until the user confirms it. Diagnostics lists every installed plugin with its author, where it came from, whether it is on and the grants it holds, so a problem report shows when outside code is involved.
 
-**Then the trust review.** Install previews the package first: it reads every file (no symlinks, special files or nested `.git`; at most 5,000 files, 10 MB a file, 50 MB in all), scans for secrets, validates the manifest and builds the trust review from the manifest and the scanned files. The user approves the review; its hash is kept with the install. The review lists, in plain sentences: the commands it runs (the MCP server's command line and `permissions.runs`), the scripts and programs in its folder, what it offers (tools for agents, a skill, commands, traces), the tools its actions and context providers call, the definitions it adds, the skill file, the data files it reads, the environment variable names it reads, where it writes, the hosts it says it contacts, the app grants it uses, permission settings with their safe values, and whether it spends CLI quota. An update whose review widens any of these needs a new approval; a local folder whose files no longer hash to the approved content stops being effective until it is approved again.
+**Then the trust review.** Install previews the package first: it reads every file (no symlinks, special files or nested `.git`; at most 5,000 files, 10 MB a file, 50 MB in all), scans for secrets, validates the manifest and builds the trust review from the manifest and the scanned files. The user approves the review; its hash is kept with the install. The review lists, in plain sentences: the commands it runs (the MCP server's command line and `permissions.runs`), the scripts and programs in its folder, what it offers (tools for agents, a skill, commands, traces), the tools its actions, context providers and host listener call, the definitions it adds, the skill file, the data files it reads, the environment variable names it reads, where it writes, the hosts it says it contacts, the app grants it uses, permission settings with their safe values, and whether it spends CLI quota. An update whose review widens any of these needs a new approval; a local folder whose files no longer hash to the approved content stops being effective until it is approved again.
 
 ### 6.4 Surfaces
 **No UI code from a plugin is ever loaded** (D-071, D-094): no iframe, no remote module, no script evaluated from a plugin folder, and no screen of any plugin compiled into the app. A surface is data: `{ "id", "title", "slot", "view", "data_file", "session_view"?, "actions"? }`. The plugin writes `data_file` as JSON in its data folder (it must match a `data_globs` pattern), and the host reads it with a `GET` that never starts the plugin and draws it.
 
 - **Slots:** `app_page`, `project_section`, `session_view_section` (with `session_view`, one of the nine session views), `inspector_panel`, `agent_section`. A slot this app does not know makes the plugin not compatible.
 - **Where it is drawn.** `data_file` may hold `{run_id}`, `{node_id}`, `{session_id}`, `{turn_id}` and `{agent_id}`: the host puts in the id of the place the surface is drawn in (`reviews/{session_id}.json` in a session view, `paths/{run_id}.json` in the inspector). An id is letters, digits, `-` and `_` only. Where the place has no such id, or the file does not exist yet, the host draws the surface's title, its actions and an empty state.
-- **Views.** `kind` tags the JSON: `table`, `key_value`, `cards`, `text`, `diff`, `trace`, `graph`, `form`, `matrix`, `stack`, `runs` and `proposals`. §8 is the reference for each kind and its parts. The surface's `view` names the kind its file starts with; a `stack` holds several.
+- **Views.** `kind` tags the JSON: `table`, `key_value`, `cards`, `text`, `diff`, `trace`, `graph`, `form`, `matrix`, `stack`, `runs` and `proposals`. §8 is the reference for each kind and its parts. The surface's `view` names the kind its file starts with; a `stack` holds several. Every declared view fills the slot it is given and assumes no navigation model (`sidebar`, `topbar`, `dock`, or `rail`) or side.
 - `actions` names the actions (by id) offered on the surface. If a plugin needs a view the host cannot draw, the view kind is added to the host for every plugin, never loaded from the plugin.
 
 ### 6.5 Actions, Context Providers and the Helper
@@ -277,7 +277,7 @@ The app never reads a sibling folder, in development either. What a developer ca
 1. `GET /api/plugins` lists what is installed.
 2. `POST /api/plugins/preview` with `{ "source": { "kind": "local_folder", "path" } }` answers the manifest, `review_hash`, `pin` and `notice`.
 3. **A new id:** `POST /api/plugins/install` with the same `source`, `approved_review_hash`, `expected_pin` and `confirmed_notice_hash` (the notice's `notice_hash`).
-4. **An installed id:** `POST /api/plugins/{id}/update` with `{ "apply": false }` answers `from_pin`, `to_pin`, `review_hash` and, when it changed, the `notice`. Equal pins mean nothing changed. Otherwise send `{ "apply": true, "approved_review_hash", "expected_pin": <to_pin>, "confirmed_notice_hash" }`. This is also how a local folder whose files changed is approved again.
+4. **An installed id:** `POST /api/plugins/{id}/update` with `{ "apply": false }` answers `from_pin`, `to_pin`, `review_hash` and, when it has not been confirmed yet or changed, the `notice`. Equal pins with no `notice` mean nothing changed (an installed plugin whose notice has not been confirmed yet answers equal pins with a `notice`, and applying confirms it). Otherwise send `{ "apply": true, "approved_review_hash", "expected_pin": <to_pin>, "confirmed_notice_hash" }`. This is also how a local folder whose files changed is approved again.
 5. Turning the plugin on (`PUT /api/plugins/{id}/enablement`) and giving a grant (`PUT /api/plugins/{id}/grants`) stay separate, explicit calls.
 
 An update can be refused while something uses the plugin (`in_use`, `run_in_progress`, §6.10); a script tries again later.
@@ -305,13 +305,11 @@ Some plugins need one yes-or-no answer per agent: may this agent write notes, do
 
 A plugin declares at most 8 switches. While the plugin is on, the host:
 
-- draws each switch in the agent editor, and lets a flow step, a project and a session change it, like any agent setting (the most specific one wins);
+- draws each switch in the agent editor, and lets a flow step, a project and a session change it, like any agent setting (the most specific one wins), stored in `PluginOverride::switches` (`plugins.<plugin_id>.switches.<switch_id>`);
 - hands the result to the plugin's server as `PROMETHEON_AGENT_SWITCHES_JSON`, one object from switch id to `true` or `false`, holding only this plugin's switches;
-- keeps or cuts the parts of the plugin's skill text marked with a switch's id.
+- keeps or cuts the parts of the plugin's skill text wrapped in `<!-- prometheon:switch:<id> -->` … `<!-- /prometheon:switch:<id> -->` (and still reads legacy `<!-- prometheon:grant:<id> -->` … `<!-- /prometheon:grant:<id> -->` markers).
 
 What a switch means is the plugin's business. The host stores and delivers a boolean and nothing more. A switch is not a host grant: it asks nothing of the host, and the user sets it per agent, not per plugin.
-
-> **Not built yet.** Today the two switches still have their own fields on agents (`brain_write`, `knowledge_enabled`), and reach a plugin that names them in `uses_grants` as `PROMETHEON_PLUGIN_GRANTS_JSON`. The move to declared switches is a task of its own.
 
 ## 7. The Host API (host API 2, D-093)
 
@@ -425,7 +423,7 @@ A plugin written as a shell script calls the same thing through the helper, whic
 
 A run that names a record without the `records.read` grant is refused (`grant_missing`, naming `records.read`), and so is its whole call. This guide does not promise that a plugin never sees a record: an agent that was given one can repeat it in its output, and the plugin reads that output. `records.read` is the user's yes to exactly that, and the confirmation says how many runs of a batch read records.
 
-**Follow-up runs are held to their reservation.** A reservation (`follow_ups: [{ "agent_id", "model"?, "tools"?, "flow_node"?, "runs", "label"? }]`) is part of what the user confirmed: so many more runs of that agent, on that model, with those tools. `runs.add` takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a reservation of its batch that still has runs left, and takes one run off it. Any other run is refused with `not_reserved`, and no run of that call is added. A missing `model` means the agent's own model and matches only a run that names none. The batch lists what is left of each reservation (`follow_ups_left`). A plugin that wants runs on another agent, another model or with other tools asks for a new batch, which the user confirms.
+**Follow-up runs are held to their reservation.** A reservation (`follow_ups: [{ "agent_id", "model"?, "tools"?, "flow_node"?, "runs", "reads_records"?, "label"? }]`) is part of what the user confirmed: so many more runs of that agent, on that model, with those tools. `runs.add` takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a reservation of its batch that still has runs left, and takes one run off it. A run that names a record matches only a reservation with `"reads_records": true` (which needs `records.read` at the request and is counted in `runs_reading_records`), and a follow-up run carries no `plugins` changes. Any other run is refused with `not_reserved`, and no run of that call is added. A missing `model` means the agent's own model and matches only a run that names none. The batch lists what is left of each reservation (`follow_ups_left`). A plugin that wants runs on another agent, another model or with other tools asks for a new batch, which the user confirms.
 
 **Limits** (`PluginRunLimits`), confirmed with the batch and never passed: `max_runs` (required), `max_tokens`, `max_cost_usd`, `run_timeout_secs`. **Every CLI start counts** against `max_runs`: a follow-up run, and a run started again after a limit hold. When a run fails while its CLI is held, the batch is `paused` and goes on by itself once the hold clears. Tokens and cost in the preflight are estimates; when a limit is reached during the batch, the runs left are `skipped` with that reason.
 
@@ -477,7 +475,7 @@ Even a click in the plugin's own view goes this way: a button "Use this variant"
 ### 7.7 Methods
 | `method` | `params` | Answers `answer` | Needs |
 | --- | --- | --- | --- |
-| `runs.request` | `PluginRunBatchRequest` | `batch` | `runs.start`, and `records.read` when a run names a record; only in an action |
+| `runs.request` | `PluginRunBatchRequest` | `batch` | `runs.start`, and `records.read` when a run names a record or a reservation reads records; only in an action |
 | `runs.add` | `{ "batch_id", "runs" }` | `batch` | `runs.start`, and `records.read` when a run names a record; only in `batch_confirmed` or `run_ended` of that batch; each run must match a reservation |
 | `runs.get` | `{ "batch_id" }` | `batch` | |
 | `runs.list` | `{ "group"? }` | `batches`, newest first | |
@@ -501,7 +499,7 @@ Reading and cancelling need no grant: they only concern what the plugin already 
 | `invalid` | The request does not fit: `field` names what, `reason` says why. |
 | `secret_found` | A text looks like a credential: `field`, `pattern_id`. |
 | `too_many_runs` | More runs than allowed or left: `asked`, `allowed`. |
-| `not_reserved` | A follow-up run matches no reservation of its batch with runs left (the same agent, model, tools and flow node): `key` names the run. No run of the call was added. |
+| `not_reserved` | A follow-up run matches no reservation of its batch with runs left (the same agent, model, tools and flow node; a record only where the reservation reads records; no `plugins` changes): `key` names the run. No run of the call was added. |
 | `batch_open` | The plugin already has a batch open in this project: `batch_id`. |
 | `unknown_batch`, `unknown_run`, `unknown_proposal`, `unknown_target` | Nothing of this plugin has that id here; the setting does not exist. |
 | `batch_state`, `proposal_state` | It is not in the state the request needs: `status`. |
@@ -670,3 +668,25 @@ A view (a data file or an action's answer) is at most 2 MiB. Over a cap, or with
 - Compute: sums, filters beyond the table's own text filter, and anything derived from other data are the plugin's to write.
 - Open a screen of the host, or anything outside its own plugin's surfaces.
 - Ask for a credential.
+
+### 8.8 Checking Plugin Views Under Every Theme
+Because declared views are drawn by the host on the theme contract (`docs/THEMES.md`), every plugin surface inherits the active theme pack and navigation model (`sidebar`, `topbar`, `dock`, or `rail`). You can verify your own plugin's surfaces in a real headless browser at `1440x900` against `base` and any set of theme packs with Prometheon's multi-theme check script:
+
+```sh
+node /path/to/prometheon/scripts/themed-views-check.mjs \
+  --plugin . \
+  --themes ../themes/kiln ../themes/ink ../themes/bitfire \
+  --out /tmp/themed-views-out
+```
+
+What the script does:
+- Boots an isolated Prometheon daemon (with fake CLIs and a scratch Git workspace, never touching your live app data or ports) and the built UI at `1440x900`.
+- Installs your plugin (`--plugin .`) and each given theme folder through the public install routes, enables your plugin in the fixture project, and optionally runs a seed action (`--seed-action <action_id>`) or triggers an error action (`--error-action <action_id>`).
+- When none of the given themes picks a non-default `nav.model` or `node.card`, it automatically adds a run with the core's `extreme-topbar` fixture so alternate navigation and node-card layouts are exercised too.
+- Visits every slot your manifest declares (`app_page`, `project_section`, `session_view_section`, `inspector_panel`, `agent_section`) under each theme and asserts from computed browser styles that every view:
+  1. **is drawn:** no error boundary, no unexpected load error, and no empty box where the view data has rows;
+  2. **fits:** no window or slot horizontal overflow and no text cut without an ellipsis;
+  3. **reads:** every enabled text run reaches at least `4.5:1` WCAG 2.1 contrast against the true painted background stack behind it;
+  4. **works:** every visible enabled control is at least `24x24px`, is the top element at its own center, takes focus, and shows a visible focus indicator;
+  5. **is on the contract:** every `[data-part]` inside the surface is a known contract part carrying the theme's tokens and is never wrapped in a locked trust scope.
+- Writes `<out>/themed-views-report.json` and PNG screenshots under `<out>/screenshots/`, exiting `0` only when every assertion passes and `1` on any failure. Pass `--modes both` to check both light and dark modes on dual-mode packs.

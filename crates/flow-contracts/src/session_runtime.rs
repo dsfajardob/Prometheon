@@ -1753,28 +1753,6 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         details: Option<String>,
     },
-    /// A review of this session by the Prompt Lab stored a proposal as pending (FTR-COACH).
-    /// Nothing changed: the proposal is in the plugin's own file in the workspace and no
-    /// definition was written. Logged in the reviewed session only (a proposal that rests on an
-    /// experiment has no session and logs nothing), after the proposal is stored.
-    ProposalMade {
-        proposal_id: crate::LabProposalId,
-        review_id: crate::lab_proposals::LabReviewId,
-        target: crate::lab_proposals::ProposalTarget,
-        /// The agent that ran the review.
-        author_agent_id: AgentId,
-    },
-    /// The user accepted, refused or undid a proposal made from this session (nobody else
-    /// can); `status` is never `pending`. Logged after the definition file and the proposal
-    /// were written.
-    ProposalSettled {
-        proposal_id: crate::LabProposalId,
-        status: crate::lab_proposals::ProposalStatus,
-        /// The revision written in the history of the target's definition: the acceptance's,
-        /// or the undo's. `None` for a refusal, which writes nothing.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        revision: Option<u32>,
-    },
     /// A message was added to one of the session's chat threads, by the user, the coordinator,
     /// an agent or the app. Carries the message as the API gives it and is stored in the same
     /// transaction as the message's row. The session engine does not act on it.

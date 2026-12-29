@@ -7,7 +7,7 @@ import {
   outsideAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, OutputPathName, OutputPathNames } from '@prometheon/contracts';
-import { Button, FieldErrorText, useI18n } from '@prometheon/ui';
+import { Button, FieldErrorText, part, useI18n } from '@prometheon/ui';
 import { outputPathSentence } from './assetRuleText';
 import { joinClassNames } from './classNames';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
@@ -31,14 +31,14 @@ export interface OutputPathFieldProps {
 const EXAMPLE = { card: 'Title screen', round: 2, agent: 'Asset worker' } as const;
 const EXAMPLE_NAMES: OutputPathNames = EXAMPLE;
 const CHIP_CLASS =
-  'inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-2xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45';
 
 
 
 /** The pattern that puts `value` inside the asset paths: its folders before the first name in braces, then `/**`. */
 export function assetPathPatternFor(value: string): string {
   const parts = value.split('/');
-  const named = parts.findIndex((part) => part.includes('{'));
+  const named = parts.findIndex((segment) => segment.includes('{'));
   return `${(named < 0 ? parts : parts.slice(0, named)).join('/')}/**`;
 }
 
@@ -82,6 +82,7 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
     <div data-testid="output-path-field" className="flex flex-col gap-1">
       <label htmlFor={id} className="text-xs font-medium text-foreground">{label}</label>
       <input
+        {...part('field', { size: 'md', state: { disabled, invalid: sentence !== null } })}
         ref={inputRef}
         id={id}
         data-testid={id}
@@ -96,6 +97,7 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
       <div className="flex flex-wrap items-center gap-1.5" aria-label={t('nodes.outputPath.insert')}>
         {OUTPUT_PATH_NAMES.map((name) => (
           <button
+            {...part('chip', { tone: 'neutral', state: { disabled } })}
             key={name}
             type="button"
             data-testid={`${id}-name-${name}`}
@@ -111,12 +113,12 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
       <div id={`${id}-check`}>
         <FieldErrorText testId={`${id}-error`} message={sentence} />
         {preview !== null ? (
-          <p data-testid={`${id}-preview`} title={t('nodes.outputPath.exampleTitle', EXAMPLE)} className="text-[11px] leading-4 text-muted-foreground">
+          <p data-testid={`${id}-preview`} title={t('nodes.outputPath.exampleTitle', EXAMPLE)} className="text-2xs leading-4 text-muted-foreground">
             {t('nodes.outputPath.example')} <span className="font-mono text-foreground">{preview}</span>
           </p>
         ) : null}
         {outside ? (
-          <p role="status" data-testid={`${id}-outside`} className="flex flex-wrap items-center gap-x-2 text-[11px] leading-4 text-status-warning">
+          <p role="status" data-testid={`${id}-outside`} className="flex flex-wrap items-center gap-x-2 text-2xs leading-4 text-status-warning">
             {t('nodes.outputPath.outside')}
             {onAddAssetPath !== undefined ? (
               <Button

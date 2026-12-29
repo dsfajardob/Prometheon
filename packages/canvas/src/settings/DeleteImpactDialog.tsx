@@ -4,7 +4,7 @@ import type { ChosenBranch, DeleteImpactCounts, RetentionItemKind, UndeliveredBr
 import type { DeletePreview, RetentionApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
-  formatNumber, translate, useI18n,
+  Protected, formatNumber, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 
@@ -118,6 +118,8 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   return (
     <AlertDialog open={target !== null} onOpenChange={(open): void => { if (!open) close(); }}>
       {target !== null ? (
+        // Guarded (D-099), inside the open gate; box-less, and the dialog is a fixed overlay.
+        <Protected level="guarded" as="div">
         <AlertDialogContent testId="delete-impact-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('deleteImpact.title', { name: target.name })}</AlertDialogTitle>
@@ -130,7 +132,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
           {client !== null && current === null ? <p className="text-xs text-muted-foreground">{t('deleteImpact.checking')}</p> : null}
           {current?.error != null ? <p role="alert" className="text-xs text-status-error">{t('deleteImpact.readFailed', { error: current.error })}</p> : null}
           {preview !== null ? (
-            <div className="space-y-3 text-[13px]">
+            <div className="space-y-3 text-mid">
               <section data-testid="delete-impact-removed" className="space-y-1">
                 <h3 className={HEADING}>{t('deleteImpact.removed')}</h3>
                 <ul className="space-y-0.5 tabular-nums text-foreground">
@@ -161,6 +163,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
                     return (
                       <label key={k} title={b.folder} className="flex cursor-pointer items-center gap-2">
                         <input
+                          {...part('checkbox', { state: { checked: ticked.has(k) } })}
                           type="checkbox"
                           className="size-4 accent-primary"
                           data-testid={shared ? `delete-impact-branch-${b.branch}@${b.folder}` : `delete-impact-branch-${b.branch}`}
@@ -194,6 +197,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
             )}
           </AlertDialogFooter>
         </AlertDialogContent>
+        </Protected>
       ) : null}
     </AlertDialog>
   );

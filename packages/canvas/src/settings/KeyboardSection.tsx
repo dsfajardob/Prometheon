@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { SettingsSectionProps } from '@prometheon/contracts';
 import { KEYBOARD_SHORTCUTS, getLocalStorage, readSingleKeyShortcuts, writeSingleKeyShortcuts } from '@prometheon/domain';
-import { SettingRow, useI18n } from '@prometheon/ui';
+import { SettingRow, part, useI18n } from '@prometheon/ui';
 import { ShortcutKeys, modifierKeyLabel, shortcutLabel } from '../search/KeyboardShortcutsModal';
 
 /**
@@ -23,7 +23,7 @@ export default function KeyboardSection(props: SettingsSectionProps): ReactEleme
       >
         {(control) => (
           <input
-            {...control} type="checkbox" role="switch" aria-checked={singleKeys} checked={singleKeys} data-testid="settings-single-keys-switch"
+            {...control} {...part('switch', { state: { checked: singleKeys } })} type="checkbox" role="switch" aria-checked={singleKeys} checked={singleKeys} data-testid="settings-single-keys-switch"
             className="size-4 accent-primary"
             onChange={(e): void => { const on = e.currentTarget.checked; writeSingleKeyShortcuts(getLocalStorage(), on); setSingleKeys(on); }}
           />
@@ -32,7 +32,7 @@ export default function KeyboardSection(props: SettingsSectionProps): ReactEleme
       <SettingRow label={t('settings.entry.shortcut-list')} description={t('settings.keyboard.listHint')} source="app_default" testId="settings-shortcut-list" focused={focusedEntryId === 'shortcut-list'}>
         <dl className="flex min-w-64 flex-col gap-1">
           {KEYBOARD_SHORTCUTS.map((s) => (
-            <div key={s.id} className="flex items-baseline justify-between gap-3 text-xs">
+            <div key={s.id} {...part('kv-row')} className="flex items-baseline justify-between gap-3 text-xs">
               <dt className="text-foreground">{shortcutLabel(s, t)}</dt>
               <dd><ShortcutKeys keys={s.keys} mod={mod} /></dd>
             </div>

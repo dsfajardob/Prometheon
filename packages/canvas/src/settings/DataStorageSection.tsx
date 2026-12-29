@@ -10,13 +10,40 @@ import {
 } from '@prometheon/domain';
 import { formatBytes } from '@prometheon/inspectors';
 import {
-  ActionMenu, Alert, AlertDescription, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle, AlertTitle, Button, Dialog, DialogContent, DialogDescription, DialogFooter,
-  DialogHeader, DialogTitle, DropdownMenuItem, FieldErrorText, FolderPickerModal, Input, NativeSelect,
-  SectionHeading, Separator, SettingRow, StatTile, formatNumber, getLocale, translate, useI18n,
+  ActionMenu,
+  Alert,
+  AlertDescription,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertTitle,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenuItem,
+  part,
+  FieldErrorText,
+  FolderPickerModal,
+  Icon,
+  Input,
+  NativeSelect,
+  SectionHeading,
+  Separator,
+  SettingRow,
+  StatTile,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
-import { FolderOpen } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentlyDeletedPanel } from './RecentlyDeletedPanel';
 import { SettingsClientsContext } from './SettingsPage';
@@ -338,7 +365,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
         />
         <SettingRow label={t('settings.entry.data-daily-backup')} description={t('settings.storage.dailyHint')} source={dailyEnabled ? 'user' : 'app_default'} error={dailyState.error} testId="settings-data-daily-backup" focused={focusedEntryId === 'data-daily-backup'}>
           {(control) => (
-            <input {...control} type="checkbox" role="switch" aria-checked={dailyEnabled} checked={dailyEnabled} disabled={storageClient == null || dailyState.busy} data-testid="settings-data-daily-backup-switch" className="size-4 accent-primary disabled:opacity-50" onChange={(e): void => { void toggleDailyBackup(e.currentTarget.checked); }} />
+            <input {...control} {...part('switch', { state: { checked: dailyEnabled } })} type="checkbox" role="switch" aria-checked={dailyEnabled} checked={dailyEnabled} disabled={storageClient == null || dailyState.busy} data-testid="settings-data-daily-backup-switch" className="size-4 accent-primary disabled:opacity-50" onChange={(e): void => { void toggleDailyBackup(e.currentTarget.checked); }} />
           )}
         </SettingRow>
         {backup.result !== null ? (
@@ -397,6 +424,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
         source="app_default" error={error?.at === 'import' && preview === null ? error.text : null} testId="settings-data-import" focused={focusedEntryId === 'data-import'}
       >
         <input
+          {...part('field')}
           ref={fileInput} type="file" accept="application/json,.json" className="sr-only" tabIndex={-1} aria-hidden="true"
           data-testid="settings-data-import-file"
           onChange={(e): void => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file !== undefined) void previewFile(file); }}
@@ -427,7 +455,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
               <div className="flex items-center gap-2">
                 <Input id="settings-backup-destination" value={backup.dest} disabled={backup.busy} testId="settings-backup-destination" placeholder={t('settings.storage.destinationDefault')} className="font-mono" onChange={(e): void => { const v = e.currentTarget.value; setBackup((b) => ({ ...b, dest: v })); }} />
                 {onBrowseDirectory !== undefined ? (
-                  <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-browse" onClick={(): void => { setBackup((b) => ({ ...b, picker: true })); }}><FolderOpen className="size-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span></Button>
+                  <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-browse" onClick={(): void => { setBackup((b) => ({ ...b, picker: true })); }}><Icon name="folder-open" className="size-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span></Button>
                 ) : null}
               </div>
               <p className="text-muted-foreground">{t('settings.storage.destinationHint')}</p>
@@ -467,14 +495,14 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
             </div>
             {restore.preview !== null ? (
               <>
-                <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3" data-testid="settings-restore-preview-counts">
+                <div {...part('well')} className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3" data-testid="settings-restore-preview-counts">
                   <div className="flex items-center justify-between gap-2 text-muted-foreground tabular-nums">
                     <span>{t('settings.storage.archiveSize')} <strong className="font-medium text-foreground">{formatBytes(restore.preview.total_bytes)}</strong></span>
                     <span>{t('settings.storage.fileChanges', { replaced: restore.preview.replacements.files_replaced, added: restore.preview.replacements.files_added, removed: restore.preview.replacements.files_removed })}</span>
                   </div>
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">
                     {COUNT_ROWS.map((key) => (
-                      <div key={key} className="flex items-center justify-between gap-2">
+                      <div key={key} {...part('kv-row')} className="flex items-center justify-between gap-2">
                         <dt className="text-muted-foreground">{t(`settings.storage.counts.${key}`)}</dt>
                         <dd className="text-foreground">{t('settings.storage.replacedTo', { replaced: restore.preview?.replacements.replaced[key] ?? 0, incoming: restore.preview?.replacements.incoming[key] ?? 0 })}</dd>
                       </div>

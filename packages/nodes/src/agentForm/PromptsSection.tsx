@@ -33,7 +33,7 @@ export function PromptsSection(props: PromptsSectionProps): ReactElement {
       {promptsAreEmpty ? (
         <div
           data-testid="agent-empty-prompts-notice"
-          className="text-[13px] text-muted-foreground"
+          className="text-mid text-muted-foreground"
         >
           {t('agentDialogs.prompts.empty')}
         </div>

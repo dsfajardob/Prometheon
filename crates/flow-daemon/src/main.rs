@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
     DaemonConfig, cli, install,
+    languages_routes::language_check,
     plugin_check::{CheckFailure, run_plugin_check},
     start_daemon_with_platform,
     triggers_routes::request_trigger_run,
@@ -118,6 +119,63 @@ enum Command {
         #[command(subcommand)]
         command: PluginCommand,
     },
+    /// Theme pack authoring and recovery tools; they start no daemon.
+    Theme {
+        #[command(subcommand)]
+        command: ThemeCommand,
+    },
+    /// Language pack tools; they start no daemon.
+    Language {
+        #[command(subcommand)]
+        command: LanguageCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ThemeCommand {
+    /// Check a theme pack folder or single-file pack offline as install would.
+    /// Exits 0 on pass, 1 when refused, 2 on bad usage.
+    Check {
+        /// The theme pack folder (holding prometheon-theme.json) or single-file pack.
+        path: PathBuf,
+        /// Also fail on any unknown or ignored entry.
+        #[arg(long)]
+        strict: bool,
+        /// Check against another core's theme-contract.json.
+        #[arg(long)]
+        contract: Option<PathBuf>,
+        /// Also write the compiled stylesheet (theme.css) and runtime (runtime.json) here.
+        #[arg(long)]
+        emit: Option<PathBuf>,
+    },
+    /// Package a theme pack folder into a single-file pack (<id>.prometheon-theme-pack.json).
+    /// Exits 0 on success, 1 when refused, 2 on bad usage.
+    Pack {
+        /// The theme pack folder (holding prometheon-theme.json).
+        folder: PathBuf,
+        /// Where to write the single-file pack (default: <id>.prometheon-theme-pack.json).
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+    },
+    /// Reset the saved theme back to the built-in look (`base`) and turn raw CSS off.
+    Reset,
+}
+
+#[derive(Debug, Subcommand)]
+enum LanguageCommand {
+    /// Check a language pack offline, as install would, against this core's English. Binds no
+    /// port and never reads --data-dir. Exits 1 when refused (or, with --strict, incomplete),
+    /// 2 on bad usage.
+    Check {
+        /// The pack folder (holding prometheon-language.json) or a single-file pack.
+        pack: PathBuf,
+        /// Also fail on any missing, unknown or mismatched key.
+        #[arg(long)]
+        strict: bool,
+        /// Check against this English catalog instead (the en.json of another core version).
+        #[arg(long)]
+        english: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -159,6 +217,23 @@ async fn plugin_check(command: &PluginCommand) -> ExitCode {
     }
 }
 
+fn finish_theme_cli(answer: Result<String, cli::ThemeCliFailure>) -> ExitCode {
+    match answer {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(cli::ThemeCliFailure::Refused(report)) => {
+            eprintln!("{report}");
+            ExitCode::from(1)
+        }
+        Err(cli::ThemeCliFailure::Usage(reason)) => {
+            eprintln!("{reason}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// Prints a command's answer on stdout, or its reason on stderr and fails.
 fn finish(answer: Result<String, String>) -> ExitCode {
     match answer {
@@ -178,6 +253,41 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(Command::Plugin { command }) = &cli.command {
         return plugin_check(command).await;
+    }
+    if let Some(Command::Theme { command }) = &cli.command {
+        match command {
+            ThemeCommand::Check {
+                path,
+                strict,
+                contract,
+                emit,
+            } => {
+                return finish_theme_cli(cli::theme_check(
+                    path,
+                    *strict,
+                    contract.as_deref(),
+                    emit.as_deref(),
+                ));
+            }
+            ThemeCommand::Pack { folder, output } => {
+                return finish_theme_cli(cli::theme_pack(folder, output.as_deref()));
+            }
+            ThemeCommand::Reset => {}
+        }
+    }
+    if let Some(Command::Language { command }) = &cli.command {
+        let LanguageCommand::Check {
+            pack,
+            strict,
+            english,
+        } = command;
+        let (report, code) = language_check(pack, *strict, english.as_deref());
+        if code == 0 {
+            println!("{report}");
+        } else {
+            eprintln!("{report}");
+        }
+        return ExitCode::from(code);
     }
     // This computer's services, chosen once: the data folder, the daemon and the browser.
     let platform = native_platform_services();
@@ -214,7 +324,16 @@ async fn main() -> ExitCode {
             };
             Some(request_trigger_run(&data_dir, &id, &req).await)
         }
-        Some(Command::Plugin { .. } | Command::Start) | None => None,
+        Some(Command::Theme {
+            command: ThemeCommand::Reset,
+        }) => Some(cli::theme_reset(&data_dir).await),
+        Some(
+            Command::Theme { .. }
+            | Command::Plugin { .. }
+            | Command::Language { .. }
+            | Command::Start,
+        )
+        | None => None,
     };
     if let Some(answer) = request {
         return finish(answer);

@@ -25,8 +25,10 @@ import {
   FieldDescription,
   FieldErrorText,
   FieldLabel,
+  Icon,
   Input,
   SectionHeading,
+  part,
   Select,
   SelectItem,
   ToggleGroup,
@@ -36,7 +38,6 @@ import {
   translate,
   useI18n,
 } from '@prometheon/ui';
-import { Repeat, Trash2 } from 'lucide-react';
 import { breakRuleDiagnostics, formatRepeatProblem } from '../session/repeatProblemWords';
 
 export interface FlowRepeatDrawerProps {
@@ -357,7 +358,7 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
         {draft.rules.map((rule, idx) => {
           const n = String(idx + 1);
           return (
-            <div key={rule.key} data-testid={`flow-repeat-rule-${n}`} className="flex flex-col gap-1.5 rounded-md bg-muted/50 p-2.5">
+            <div {...part('well')} key={rule.key} data-testid={`flow-repeat-rule-${n}`} className="flex flex-col gap-1.5 rounded-md bg-muted/50 p-2.5">
               <div className="flex items-center gap-1.5">
                 <Input
                   ariaLabel={t('flowRepeat.ruleCondition', { n })}
@@ -373,7 +374,7 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
                   ariaLabel={t('flowRepeat.removeRule', { n })}
                   onClick={(): void => { set({ rules: draft.rules.filter((each) => each.key !== rule.key) }); }}
                 >
-                  <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <Icon name="trash-2" className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 </Button>
               </div>
               <RuleProblems found={ruleProblems(idx, false)} />
@@ -451,6 +452,7 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
   return (
     <>
       <button
+        {...part('button', { variant: 'ghost', size: 'sm', state: { open: isOpen } })}
         ref={buttonRef}
         type="button"
         data-testid="flow-repeat-button"
@@ -460,7 +462,7 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
           isOpen ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
         }`}
       >
-        <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <Icon name="repeat" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>{t('flowRepeat.title')}</span>
         {summary !== null ? <span className="tabular-nums text-foreground">{summary}</span> : null}
       </button>

@@ -7,10 +7,9 @@ import {
   subRunTokensTotal, useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
-import { Button, getLocale, isEditableElementFocused, translate } from '@prometheon/ui';
+import { Button, Icon, getLocale, isEditableElementFocused, part, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useStoreApi } from '@xyflow/react';
-import { ChevronDown } from 'lucide-react';
 import { formatDurationCompact, formatInsideNotice, formatSubRunStatus, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -85,7 +84,7 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
   // While it works its tokens are not in yet; once it ended, a missing figure is said in words, never as 0.
   const tokens = active ? null : total === null ? tr('insideRun.tokensNotReported') : tr('ui.tokens.total', { count: formatTokensCompact(total) });
   const meta = [words.state, words.doing, typeof ended === 'number' ? formatDurationCompact(ended - subRun.started_at_utc_ms) : null, tokens]
-    .filter((part): part is string => part !== null);
+    .filter((piece): piece is string => piece !== null);
   const action = node.live?.last_action ?? subRun.task ?? null;
   return (
     <li data-testid={`${testId}-row-${subRun.id}`} className="min-w-0">
@@ -93,13 +92,13 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
         <span aria-hidden="true" data-tone={tone} className={`size-1.5 shrink-0 rounded-full ${TONE_CLASS[tone]}`} />
         <span className="min-w-0 truncate font-medium">{formatSubRunTitle(subRun)}</span>
       </div>
-      {meta.length > 0 ? <div data-testid={`${testId}-meta-${subRun.id}`} className="truncate pl-3 text-[11px] tabular-nums text-muted-foreground">{meta.join(' · ')}</div> : null}
-      {action !== null ? <div className="truncate pl-3 text-[11px] text-muted-foreground">{action}</div> : null}
+      {meta.length > 0 ? <div data-testid={`${testId}-meta-${subRun.id}`} className="truncate pl-3 text-2xs tabular-nums text-muted-foreground">{meta.join(' · ')}</div> : null}
+      {action !== null ? <div className="truncate pl-3 text-2xs text-muted-foreground">{action}</div> : null}
       {node.children.length > 0 ? (
         <ul className="mt-1 space-y-1.5 pl-3">{node.children.map((child) => <SubAgentRow key={child.subRun.id} node={child} testId={testId} />)}</ul>
       ) : null}
       {node.hiddenBelow > 0 ? (
-        <div data-testid={`${testId}-more-${subRun.id}`} className="pl-3 text-[11px] tabular-nums text-muted-foreground">{tr('insideRun.andMore', { n: node.hiddenBelow })}</div>
+        <div data-testid={`${testId}-more-${subRun.id}`} className="pl-3 text-2xs tabular-nums text-muted-foreground">{tr('insideRun.andMore', { n: node.hiddenBelow })}</div>
       ) : null}
     </li>
   );
@@ -182,6 +181,7 @@ function InsideNodeFrame(props: InsideNodeFrameProps): ReactElement {
   }, [anchor, onClose]);
   return createPortal(
     <div
+      {...part('popover', { state: 'open' })}
       ref={frame}
       role="dialog"
       aria-label={`Sub-agents of ${nodeLabel}`}
@@ -228,6 +228,7 @@ export function InsideNodeMark(props: InsideNodeMarkProps): ReactElement {
   return (
     <>
       <button
+        {...part('button', { variant: 'ghost', size: 'xs' })}
         ref={chevron}
         type="button"
         data-testid={`${testId}-open`}
@@ -248,7 +249,7 @@ export function InsideNodeMark(props: InsideNodeMarkProps): ReactElement {
               ))}
           </span>
         ) : null}
-        <ChevronDown aria-hidden="true" className={`h-2.5 w-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <Icon name="chevron-down" aria-hidden="true" className={`h-2.5 w-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open ? <InsideNodeFrame sessionId={sessionId} invocationId={invocationId} nodeLabel={nodeLabel} anchor={chevron} testId={testId} onClose={close} /> : null}
     </>

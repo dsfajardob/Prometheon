@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setLocale } from '@prometheon/ui';
 import { DataOutputRenderer } from './DataOutputRenderer';
 import { MarkdownDocumentViewer } from './MarkdownDocumentViewer';
 import { parseMermaidFlowchart } from './MermaidDiagramBlock';
@@ -55,28 +54,6 @@ describe('typed outputs, documents and failure summaries at 1440x900', () => {
     const seconds = screen.getByTestId('data-output-row-started_at').textContent;
     expect(seconds).toContain('2025');
     expect(seconds).toBe(screen.getByTestId('data-output-row-created_at_utc_ms').textContent?.replace('created_at_utc_ms', 'started_at'));
-  });
-
-  it('writes the data viewer chrome, numbers and dates in Spanish and keeps keys and text as written (LANGUAGE-08)', () => {
-    setLocale('es');
-    try {
-      const json = { duration_ms: 2500, total_tokens: 1234567, finished_at: '2026-12-26', ok: true, note: 'Ship it', empty: [] };
-      render(<DataOutputRenderer kind="Data" name="metrics" value={{ Json: json }} check={null} apiBaseUrl="" />);
-      const row = (key: string): string => screen.getByTestId(`data-output-row-${key}`).textContent ?? '';
-      const cases: readonly (readonly [string, string])[] = [
-        [row('duration_ms'), 'duration_msnúmero2,5 s'],
-        [row('total_tokens'), 'total_tokensnúmero1.234.567 tokens'],
-        [row('finished_at'), 'finished_attexto26 de diciembre de 2026'],
-        [row('ok'), 'oksí / noSí'],
-        [row('note'), 'notetextoShip it'],
-        [row('empty'), 'emptylistalista vacía'],
-        [screen.getByTestId('data-output-copy').textContent ?? '', 'Copiar'],
-        [screen.getByTestId('data-output-as-json').textContent ?? '', 'Como JSON'],
-      ];
-      for (const [written, expected] of cases) expect(written).toBe(expected);
-    } finally {
-      setLocale(null);
-    }
   });
 
   it('a refused clipboard leaves Copy as it was', async () => {

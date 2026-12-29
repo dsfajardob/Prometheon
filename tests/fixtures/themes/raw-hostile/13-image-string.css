@@ -1,0 +1,3 @@
+.a {
+  background-image: image(rtl "https://evil.invalid/pic.png", black);
+}
