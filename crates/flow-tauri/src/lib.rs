@@ -28,11 +28,29 @@ use tauri::{
 };
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
-/// Default desktop window width matching the Prometheon 1440x900 UI baseline.
-pub const DEFAULT_WINDOW_WIDTH: f64 = 1440.0;
+/// Default desktop window width matching the Prometheon 1352x780 laptop content target.
+pub const DEFAULT_WINDOW_WIDTH: f64 = 1352.0;
 
-/// Default desktop window height matching the Prometheon 1440x900 UI baseline.
-pub const DEFAULT_WINDOW_HEIGHT: f64 = 900.0;
+/// Default desktop window height matching the Prometheon 1352x780 laptop content target.
+pub const DEFAULT_WINDOW_HEIGHT: f64 = 780.0;
+
+/// Minimum desktop window width guaranteeing zero horizontal chrome collapse (`VP-005`).
+pub const MIN_WINDOW_WIDTH: f64 = 676.0;
+
+/// Minimum desktop window height guaranteeing usable vertical workspace space (`VP-005`).
+pub const MIN_WINDOW_HEIGHT: f64 = 560.0;
+
+/// Default width of the lock refusal / startup notice window.
+pub const LOCK_REFUSAL_WINDOW_WIDTH: f64 = 500.0;
+
+/// Default height of the lock refusal / startup notice window.
+pub const LOCK_REFUSAL_WINDOW_HEIGHT: f64 = 300.0;
+
+/// Minimum width of the resizable lock refusal / startup notice window.
+pub const LOCK_REFUSAL_MIN_WINDOW_WIDTH: f64 = 420.0;
+
+/// Minimum height of the resizable lock refusal / startup notice window.
+pub const LOCK_REFUSAL_MIN_WINDOW_HEIGHT: f64 = 260.0;
 
 /// Primary desktop window label matching `capabilities/default.json`.
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -451,7 +469,7 @@ fn escape_html(value: &str) -> String {
     escaped
 }
 
-/// Renders the compact desktop refusal window HTML using `DESIGN.md` OKLCH tokens.
+/// Renders the compact desktop refusal window HTML using `DESIGN.md` built-in `base` OKLCH tokens.
 #[must_use]
 pub fn render_lock_refusal_html(notice: &LockRefusalMessage) -> String {
     let title = escape_html(&notice.title);
@@ -470,20 +488,20 @@ pub fn render_lock_refusal_html(notice: &LockRefusalMessage) -> String {
         r#"<!doctype html><html lang="en"><head><meta charset="UTF-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
 <title>{title}</title><style>
-:root {{ color-scheme: light; --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; --background: oklch(0.985 0.003 268); --foreground: oklch(0.190 0.012 270); --muted: oklch(0.958 0.005 268); --muted-foreground: oklch(0.490 0.016 268); --primary-solid: oklch(0.520 0.230 274); --primary-solid-foreground: oklch(0.985 0 0); --ring: oklch(0.520 0.230 274); --status-warning: oklch(0.660 0.165 68); --elevation-primary: 0 1px 2px oklch(0.520 0.230 274 / 0.30); }}
-@media (prefers-color-scheme: dark) {{ :root {{ color-scheme: dark; --background: oklch(0.160 0.014 274); --foreground: oklch(0.966 0.005 274); --muted: oklch(0.142 0.012 274); --muted-foreground: oklch(0.690 0.020 274); --primary-solid: oklch(0.560 0.215 277); --primary-solid-foreground: oklch(0.990 0 0); --ring: oklch(0.730 0.150 278); --status-warning: oklch(0.830 0.150 80); --elevation-primary: inset 0 1px 0 oklch(1 0 0 / 0.18), 0 1px 2px oklch(0 0 0 / 0.4), 0 4px 14px oklch(0.560 0.215 277 / 0.28); }} }}
+:root {{ color-scheme: light dark; --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; --background: oklch(0.985 0 0); --foreground: oklch(0.14 0 0); --muted: oklch(0.935 0 0); --muted-foreground: oklch(0.39 0 0); --primary-solid: oklch(0.2 0 0); --primary-solid-foreground: oklch(0.99 0 0); --ring: oklch(0.2 0 0); --status-warning: oklch(0.5 0.105 70); }}
+@media (prefers-color-scheme: dark) {{ :root {{ --background: oklch(0.18 0 0); --foreground: oklch(0.96 0 0); --muted: oklch(0.155 0 0); --muted-foreground: oklch(0.77 0 0); --primary-solid: oklch(0.9 0 0); --primary-solid-foreground: oklch(0.15 0 0); --ring: oklch(0.9 0 0); --status-warning: oklch(0.84 0.135 80); }} }}
 * {{ box-sizing: border-box; }}
-body {{ margin: 0; min-height: 100vh; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }}
-.header {{ display: flex; align-items: center; gap: 10px; }}
+body {{ margin: 0; height: 100vh; min-height: 100vh; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }}
+.header {{ display: flex; align-items: center; gap: 10px; flex-shrink: 0; }}
 .dot {{ width: 8px; height: 8px; border-radius: 999px; background: var(--status-warning); flex-shrink: 0; }}
 h1 {{ margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.02em; }}
-p {{ margin: 0; color: var(--muted-foreground); }}
-dl {{ margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--muted); display: grid; gap: 8px; }}
+p {{ margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }}
+dl {{ margin: 0; min-height: 0; max-height: 45vh; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px; border-radius: 6px; background: var(--muted); display: grid; gap: 8px; }}
 dt {{ font-size: 11px; font-weight: 500; color: var(--foreground); }}
 dd {{ margin: 2px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); overflow-wrap: anywhere; }}
-.path {{ font-family: var(--font-mono); }}
-.actions {{ margin-top: auto; padding-top: 4px; display: flex; justify-content: flex-end; }}
-button {{ min-width: 76px; height: 32px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--primary-solid); color: var(--primary-solid-foreground); font-family: var(--font-sans); font-size: 13px; font-weight: 500; box-shadow: var(--elevation-primary); cursor: pointer; transition: opacity 120ms ease; }}
+.path {{ font-family: var(--font-mono); overflow-wrap: anywhere; }}
+.actions {{ margin-top: auto; padding-top: 4px; display: flex; justify-content: flex-end; flex-shrink: 0; }}
+button {{ min-width: 76px; height: 32px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--primary-solid); color: var(--primary-solid-foreground); font-family: var(--font-sans); font-size: 13px; font-weight: 500; cursor: pointer; transition: opacity 120ms ease; }}
 button:hover {{ opacity: 0.92; }}
 button:focus-visible {{ outline: 2px solid var(--ring); outline-offset: 2px; }}
 @media (prefers-reduced-motion: reduce) {{ button {{ transition: none; }} }}
@@ -512,8 +530,12 @@ fn show_lock_refusal_window<R: Runtime>(
         WebviewUrl::CustomProtocol(notice_url),
     )
     .title(&notice.title)
-    .inner_size(500.0, 300.0)
-    .resizable(false)
+    .inner_size(LOCK_REFUSAL_WINDOW_WIDTH, LOCK_REFUSAL_WINDOW_HEIGHT)
+    .min_inner_size(
+        LOCK_REFUSAL_MIN_WINDOW_WIDTH,
+        LOCK_REFUSAL_MIN_WINDOW_HEIGHT,
+    )
+    .resizable(true)
     .minimizable(false)
     .maximizable(false)
     .center()
@@ -566,7 +588,7 @@ fn init_tracing() {
 }
 
 /// Boots the Prometheon Tauri v2 desktop wrapper, starting `flow-daemon` in-process on an
-/// ephemeral loopback port and opening the `1440x900` main WebView window.
+/// ephemeral loopback port and opening the centered `1352x780` (min `676x560`) main WebView window.
 pub fn run() {
     init_tracing();
 
@@ -679,6 +701,8 @@ pub fn run() {
         let window_result = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, initial_url)
             .title("Prometheon")
             .inner_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+            .min_inner_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+            .center()
             .resizable(true)
             .initialization_script(&init_script)
             .on_download(|webview, event| {
@@ -767,8 +791,10 @@ mod tests {
     use tauri::WebviewUrl;
 
     use super::{
-        DAEMON_ORIGIN_GLOBAL, InitialWebviewSource, LockRefusalMessage, ThemeLaunchMode,
-        build_daemon_config, build_origin_init_script, has_safe_theme_flag,
+        DAEMON_ORIGIN_GLOBAL, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, InitialWebviewSource,
+        LOCK_REFUSAL_MIN_WINDOW_HEIGHT, LOCK_REFUSAL_MIN_WINDOW_WIDTH, LOCK_REFUSAL_WINDOW_HEIGHT,
+        LOCK_REFUSAL_WINDOW_WIDTH, LockRefusalMessage, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+        ThemeLaunchMode, build_daemon_config, build_origin_init_script, has_safe_theme_flag,
         is_allowed_download_url, lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
         resolve_download_destination, resolve_initial_webview_url, resolve_static_dir,
         startup_failure_message, static_dir_candidates,
@@ -1131,9 +1157,50 @@ mod tests {
             html.contains(r#"<dd class="path">/tmp/&lt;prometheon&gt;&amp;&quot;data&quot;</dd>"#)
         );
         assert!(!html.contains("border: 1px"));
+        assert!(html.contains("color-scheme: light dark;"));
+        assert!(html.contains("overflow-y: auto;"));
+        assert!(html.contains("overflow-wrap: anywhere;"));
+        assert!(html.contains("oklch("));
         assert!(html.contains(r#"action="/dismiss""#));
         assert!(html.contains(r#"e.key==="Escape"||e.key==="Enter""#));
         Ok(())
+    }
+
+    #[test]
+    fn window_bounds_match_viewport_floor_and_laptop_default_target() {
+        const {
+            assert!(MIN_WINDOW_WIDTH <= DEFAULT_WINDOW_WIDTH);
+            assert!(MIN_WINDOW_HEIGHT <= DEFAULT_WINDOW_HEIGHT);
+            assert!(LOCK_REFUSAL_MIN_WINDOW_WIDTH <= LOCK_REFUSAL_WINDOW_WIDTH);
+            assert!(LOCK_REFUSAL_MIN_WINDOW_HEIGHT <= LOCK_REFUSAL_WINDOW_HEIGHT);
+        }
+        assert_eq!(DEFAULT_WINDOW_WIDTH, 1352.0);
+        assert_eq!(DEFAULT_WINDOW_HEIGHT, 780.0);
+        assert_eq!(MIN_WINDOW_WIDTH, 676.0);
+        assert_eq!(MIN_WINDOW_HEIGHT, 560.0);
+
+        assert_eq!(LOCK_REFUSAL_WINDOW_WIDTH, 500.0);
+        assert_eq!(LOCK_REFUSAL_WINDOW_HEIGHT, 300.0);
+        assert_eq!(LOCK_REFUSAL_MIN_WINDOW_WIDTH, 420.0);
+        assert_eq!(LOCK_REFUSAL_MIN_WINDOW_HEIGHT, 260.0);
+    }
+
+    #[test]
+    fn fallback_web_shell_uses_dual_theme_oklch_tokens_without_hex_literals() {
+        let html = include_str!("../web-shell/index.html");
+        assert!(html.contains("color-scheme: light dark;"));
+        assert!(html.contains("@media (prefers-color-scheme: dark)"));
+        assert!(html.contains("oklch("));
+        let style_block = html
+            .split("<style>")
+            .nth(1)
+            .and_then(|rest| rest.split("</style>").next())
+            .unwrap_or("");
+        assert!(!style_block.is_empty());
+        assert!(
+            !style_block.contains('#'),
+            "fallback web-shell styles must use OKLCH tokens, not hex colors"
+        );
     }
 
     #[test]

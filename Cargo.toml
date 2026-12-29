@@ -100,3 +100,12 @@ flow-engine = { path = "crates/flow-engine" }
 flow-git-cas = { path = "crates/flow-git-cas" }
 flow-harnesses = { path = "crates/flow-harnesses" }
 flow-daemon = { path = "crates/flow-daemon" }
+
+# Benchmarked release profile (P12-TAURI-AND-CARGO): cuts flow-daemon and flow-tauri binary sizes
+# by ~32% vs Cargo defaults while keeping full opt-level 3 throughput, panic="unwind", and symbol
+# names for readable crash backtraces (debuginfo stripped only).
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

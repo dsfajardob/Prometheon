@@ -5,7 +5,8 @@
   "identifier": "dev.prometheon.flow",
   "build": {
     "frontendDist": "web-shell",
-    "devUrl": "http://127.0.0.1:5421"
+    "devUrl": "http://127.0.0.1:5421",
+    "removeUnusedCommands": true
   },
   "app": {
     "windows": [],
