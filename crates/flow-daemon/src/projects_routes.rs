@@ -2031,7 +2031,7 @@ async fn run_project_flow(
     let response = state
         .run_manager
         .start_run(RunLaunch::Config {
-            config,
+            config: Box::new(config),
             workspace_root: entry.root_path,
             brief: effective_brief,
         })

@@ -1143,7 +1143,7 @@ async fn start_flow_run(
     match state
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root,
             session: None,
         })

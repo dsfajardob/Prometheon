@@ -390,9 +390,9 @@ impl Driver {
             art_direction: None,
         };
         let launch = RunLaunch::Graph {
-            flow: slice.graph,
+            flow: Box::new(slice.graph),
             workspace_root: Some(self.store.paths().workspace_root.clone()),
-            session: Some(context),
+            session: Some(Box::new(context)),
         };
         let started =
             (self.runs).start_run_from(launch, None, base.map(|b| b.base), ExternalTalk::default());

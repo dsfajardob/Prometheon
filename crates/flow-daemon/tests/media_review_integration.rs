@@ -1181,9 +1181,9 @@ async fn vision_source_path_preview_file_and_run_media_lifecycle() -> TestResult
                 .state()
                 .run_manager
                 .start_run(flow_daemon::run_manager::RunLaunch::Graph {
-                    flow: rev_flow,
+                    flow: Box::new(rev_flow),
                     workspace_root: Some(ws.clone()),
-                    session: Some(ctx),
+                    session: Some(Box::new(ctx)),
                 })
                 .await
                 .map_err(|e| format!("start_run {label}: {e:?}"))?;

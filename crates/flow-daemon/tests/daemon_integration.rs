@@ -3143,7 +3143,7 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
             .state()
             .run_manager
             .start_run(flow_daemon::run_manager::RunLaunch::Graph {
-                flow: invalid_flow,
+                flow: Box::new(invalid_flow),
                 workspace_root: None,
                 session: None,
             })

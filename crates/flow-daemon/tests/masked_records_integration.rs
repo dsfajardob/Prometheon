@@ -1026,7 +1026,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
     let ok_started = env
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: ok_flow,
+            flow: Box::new(ok_flow),
             workspace_root: Some(env.ws.clone()),
             session: None,
         })
@@ -1068,7 +1068,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
     let fail_started = env
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow: fail_flow,
+            flow: Box::new(fail_flow),
             workspace_root: Some(env.ws.clone()),
             session: None,
         })
@@ -1440,7 +1440,7 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
     let started = env
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root: Some(env.ws.clone()),
             session: None,
         })

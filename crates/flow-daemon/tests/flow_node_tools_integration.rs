@@ -455,9 +455,9 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root: Some(fx.workspace.clone()),
-            session: Some(session),
+            session: Some(Box::new(session)),
         })
         .await
         .map_err(|err| format!("start_run: {err:?}"))?;
@@ -529,7 +529,7 @@ async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestRe
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root: Some(fx.workspace.clone()),
             session: None,
         })
@@ -632,9 +632,9 @@ async fn pinned_context_files_reach_session_workers_not_trials() -> TestResult {
     };
     let started = (daemon.state().run_manager)
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root: Some(fx.workspace.clone()),
-            session: Some(session),
+            session: Some(Box::new(session)),
         })
         .await
         .map_err(|err| format!("start_run: {err:?}"))?;
@@ -791,7 +791,7 @@ async fn a_cli_without_a_system_prompt_counts_each_text_once() -> TestResult {
         .state()
         .run_manager
         .start_run(RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root: Some(fx.workspace.clone()),
             session: None,
         })

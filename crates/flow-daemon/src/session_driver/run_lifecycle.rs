@@ -702,9 +702,9 @@ impl Driver {
         let external_talk = external_talk_peers(&slice.graph, &self.graph, &self.overrides);
         let root = Some(self.store.paths().workspace_root.clone());
         let launch = RunLaunch::Graph {
-            flow: slice.graph,
+            flow: Box::new(slice.graph),
             workspace_root: root,
-            session: Some(context),
+            session: Some(Box::new(context)),
         };
         let base = branch.as_ref().map(|b| b.base.clone());
         let start = self

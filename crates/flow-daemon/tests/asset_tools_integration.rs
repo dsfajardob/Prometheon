@@ -312,9 +312,9 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         art_direction: None,
     };
     let launch = RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root: Some(ws.clone()),
-        session: Some(session),
+        session: Some(Box::new(session)),
     };
     let run = d
         .state()
