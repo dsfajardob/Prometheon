@@ -967,6 +967,45 @@ describe('Appearance section (1440x900)', () => {
     expect(screen.queryByTestId('theme-keep-bar')).toBeNull();
   });
 
+  it('prefers app_icon_path over preview_path for theme thumbnails and shows the bundled + GitHub install note', async () => {
+    const kiln: InstalledThemePack = {
+      ...makeInstalled('kiln', { name: 'Kiln', origin: 'bundled' }),
+      app_icon_path: '/api/themes/kiln/assets/app_icon.png',
+      preview_path: '/api/themes/kiln/assets/preview.png',
+    };
+    const ink: InstalledThemePack = {
+      ...makeInstalled('ink', { name: 'Ink', origin: 'bundled' }),
+      preview_path: '/api/themes/ink/assets/preview.png',
+    };
+    const listResponse: ThemesListResponse = {
+      core_version: '0.2.0',
+      contract_version: 1,
+      builtin: { id: BUILTIN_THEME_ID, name: 'Base', modes: ['light', 'dark'] },
+      default_pack: 'kiln',
+      installed: [kiln, ink],
+    };
+    const { client: worker } = fakeWorkerClient({});
+    const { client: themes } = fakeThemesClient(listResponse);
+    useAppSettingsStore.setState({ settings: {}, effective: null, projectEffective: {}, loading: false, fieldErrors: {} });
+
+    render(
+      <ThemePackProvider themesClient={themes}>
+        <SettingsClientsContext.Provider value={{ workerClient: worker }}>
+          <AppearanceSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+        </SettingsClientsContext.Provider>
+      </ThemePackProvider>,
+    );
+
+    const kilnRow = await screen.findByTestId('theme-pack-row-kiln');
+    const inkRow = screen.getByTestId('theme-pack-row-ink');
+    expect(kilnRow.querySelector('img')?.getAttribute('src')).toBe('/api/themes/kiln/assets/app_icon.png');
+    expect(inkRow.querySelector('img')?.getAttribute('src')).toBe('/api/themes/ink/assets/preview.png');
+    const bundledNote = screen.getByTestId('settings-theme-bundled-note');
+    expect(bundledNote.textContent).toContain('Kiln');
+    expect(bundledNote.textContent).toContain('Bitfire');
+    expect(bundledNote.textContent).toContain('GitHub');
+  });
+
   it('marks the page column that compact density targets and lists its rows at order 30', () => {
     render(<PageContainer testId="page">x</PageContainer>);
     expect(screen.getByTestId('page').classList.contains('prometheon-page')).toBe(true);

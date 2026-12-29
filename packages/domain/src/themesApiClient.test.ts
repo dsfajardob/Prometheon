@@ -278,4 +278,18 @@ describe('themePackStore', () => {
     expect(client.remove).toHaveBeenCalledWith('phosphor');
     expect(useThemePackStore.getState()).toMatchObject({ active: null, list: LIST });
   });
+
+  it('previews and installs a one-link GitHub theme source via ThemeInstallSource', async () => {
+    const githubSource = { kind: 'github', url: 'https://github.com/prometheon-ai/theme-galley' } as const;
+    const client = fakeClient();
+    await useThemePackStore.getState().startPreview(client, githubSource);
+    expect(client.preview).toHaveBeenCalledWith(githubSource);
+    expect(useThemePackStore.getState().preview).toEqual({ source: githubSource, preview: PREVIEW });
+    await useThemePackStore.getState().installPreview(client);
+    expect(client.install).toHaveBeenCalledWith({
+      source: githubSource,
+      confirmed_notice_hash: 'h2',
+      replace: true,
+    });
+  });
 });

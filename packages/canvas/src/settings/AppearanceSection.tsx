@@ -365,6 +365,9 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-medium text-foreground">{t('settings.entry.theme')}</h3>
             <p className="mt-0.5 text-xs text-muted-foreground">{t('themes.appearance.hint')}</p>
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="settings-theme-bundled-note">
+              {t('themes.appearance.bundledNote')}
+            </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {appearance?.theme_pack != null ? (
@@ -465,9 +468,10 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
             const usable = entry.unusable == null && entry.compiled_hash != null;
             const hasRawCss = entry.report.raw_css != null || entry.raw_css != null;
             const rawCssInUse = rawCssEnabled && entry.report.raw_css?.used === true;
+            const thumbnailPath = entry.app_icon_path ?? entry.preview_path ?? null;
             const previewUrl =
-              entry.preview_path != null && themesClient !== null
-                ? themesClient.address(entry.preview_path)
+              thumbnailPath !== null && themesClient !== null
+                ? themesClient.address(thumbnailPath)
                 : null;
             return (
               <li

@@ -10,10 +10,15 @@ import {
   expectBoolean, expectRecord, expectString, expectStringArray, fetchJson, fetchVoid, normalizeBaseUrl, expectArray, expectNumber, parseFieldValidationError,
 } from './wireHelpers';
 
+/** Structural extension of `AppSettings` carrying optional `setup_completed` cleanly before and after bindings regeneration. */
+export type AppSettingsWithSetup = AppSettings & {
+  setup_completed?: boolean | null;
+};
+
 export interface WorkerApiClient {
-  getSettings(): Promise<AppSettings>;
+  getSettings(): Promise<AppSettingsWithSetup>;
   /** Changes only the keys given; a key set to `null` is removed. */
-  patchSettings(patch: AppSettings): Promise<AppSettings>;
+  patchSettings(patch: AppSettingsWithSetup): Promise<AppSettingsWithSetup>;
   /** Every preference in force with its source: the user's, or one project's with `projectId`. */
   getEffectivePreferences(projectId: ProjectId | null): Promise<EffectivePreferences>;
   /** Asks the local model server for its models: the given address, or the saved one without it. */
@@ -26,7 +31,7 @@ export interface WorkerApiClient {
   /** Sends an export file as it is; with `dryRun` nothing is written and the answer is the preview. */
   importSettings(file: Blob, dryRun: boolean): Promise<SettingsImportPreview>;
   /** Puts every setting back to its app default; projects, agents and flows are untouched. */
-  resetSettings(): Promise<AppSettings>;
+  resetSettings(): Promise<AppSettingsWithSetup>;
   getSettingsStorage(): Promise<SettingsStorageInfo>;
 }
 
@@ -111,7 +116,7 @@ function parseYolo(value: unknown, field: string): YoloConfig {
 }
 
 /** Parses every key of the settings file; a missing key stays missing, `null` stays `null`. */
-export function parseAppSettings(value: unknown, field: string): AppSettings {
+export function parseAppSettings(value: unknown, field: string): AppSettingsWithSetup {
   const rec = expectRecord(value, field);
   const str = orNull(expectString);
   const num = orNull(expectNumber);
@@ -155,6 +160,7 @@ export function parseAppSettings(value: unknown, field: string): AppSettings {
     ...opt(rec, 'confirmations', field, sub((r, p) => ({ ...opt(r, 'skip', p, orNull(listOf(parseConfirmable))) }))),
     ...opt(rec, 'builder_billing_opt_in', field, orNull(expectStringArray)),
     ...opt(rec, 'kept_rounds', field, num),
+    ...opt(rec, 'setup_completed', field, orNull(expectBoolean)),
   };
 }
 

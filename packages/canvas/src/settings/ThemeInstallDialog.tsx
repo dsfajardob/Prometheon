@@ -10,12 +10,11 @@ import type {
   ThemePackManifest,
   ThemePackMode,
   ThemePackPreview,
-  ThemePackSource,
   ThemePackTouch,
   Value,
 } from '@prometheon/contracts';
 import { useAppSettingsStore, useThemePackStore } from '@prometheon/domain';
-import type { ThemePackFailure, ThemesApiClient } from '@prometheon/domain';
+import type { ThemeInstallSource, ThemePackFailure, ThemesApiClient } from '@prometheon/domain';
 import {
   Button,
   Dialog,
@@ -129,6 +128,7 @@ function parseManifest(raw: unknown): ThemePackManifest | null {
   const vectors = parseOptionalString(raw, 'vectors');
   const rawCss = parseOptionalString(raw, 'raw_css');
   const preview = parseOptionalString(raw, 'preview');
+  const appIcon = parseOptionalString(raw, 'app_icon');
   return {
     schema_version: schemaVersion,
     id,
@@ -148,6 +148,7 @@ function parseManifest(raw: unknown): ThemePackManifest | null {
     touches,
     ...(assets.length > 0 ? { assets } : {}),
     ...(preview !== undefined ? { preview } : {}),
+    ...(appIcon !== undefined ? { app_icon: appIcon } : {}),
   };
 }
 
@@ -180,6 +181,30 @@ export function parseThemePackFileJson(raw: unknown): ThemePackFile | null {
     ...(rawCss !== undefined ? { raw_css: rawCss } : {}),
     ...(assets !== undefined ? { assets } : {}),
   };
+}
+
+const GITHUB_FULL_URL_RE = /^https?:\/\/(?:www\.)?(?:github\.com|raw\.githubusercontent\.com)\/\S+$/iu;
+const GITHUB_HOST_ONLY_RE = /^(?:www\.)?(?:github\.com|raw\.githubusercontent\.com)\/\S+$/iu;
+const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+$/u;
+
+/**
+ * Resolves a typed or pasted location into a one-link GitHub source, a local `.json` pack file,
+ * or a local folder path without misclassifying POSIX/Windows paths or relative `.json` files.
+ */
+export function resolveThemeInstallSource(rawInput: string): ThemeInstallSource {
+  const trimmed = rawInput.trim();
+  if (GITHUB_FULL_URL_RE.test(trimmed)) {
+    return { kind: 'github', url: trimmed.replace(/^http:\/\//i, 'https://') };
+  }
+  if (GITHUB_HOST_ONLY_RE.test(trimmed)) {
+    return { kind: 'github', url: `https://${trimmed}` };
+  }
+  if (GITHUB_SHORTHAND_RE.test(trimmed) && !/\.json$/i.test(trimmed)) {
+    return { kind: 'github', url: `https://github.com/${trimmed}` };
+  }
+  return /\.json$/i.test(trimmed)
+    ? { kind: 'file', path: trimmed }
+    : { kind: 'folder', path: trimmed };
 }
 
 export function formatThemeModes(modes: readonly ThemePackMode[], t: TranslateFn): string {
@@ -282,7 +307,7 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
   const armKey = open && installable && preview !== null ? preview.notice.notice_hash : null;
   const { guard } = useArmedConfirm(armKey);
 
-  const startPreview = (source: ThemePackSource): void => {
+  const startPreview = (source: ThemeInstallSource): void => {
     setLocalError(null);
     setFailedStage('preview');
     void useThemePackStore.getState().startPreview(client, source);
@@ -291,10 +316,7 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
   const handleTypedPreview = (): void => {
     const trimmed = location.trim();
     if (trimmed.length === 0) return;
-    const source: ThemePackSource = /\.json$/i.test(trimmed)
-      ? { kind: 'file', path: trimmed }
-      : { kind: 'folder', path: trimmed };
-    startPreview(source);
+    startPreview(resolveThemeInstallSource(trimmed));
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -434,7 +456,7 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 value={location}
-                placeholder={t('themes.install.sourceHint')}
+                placeholder={t('themes.install.githubPlaceholder')}
                 ariaLabel={t('themes.install.title')}
                 testId="theme-install-path"
                 className="min-w-48 flex-1"
@@ -442,6 +464,12 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
                   setLocation(e.currentTarget.value);
                   setLocalError(null);
                   useThemePackStore.getState().cancelPreview();
+                }}
+                onKeyDown={(e): void => {
+                  if (e.key === 'Enter' && !previewing && !installing && location.trim().length > 0) {
+                    e.preventDefault();
+                    handleTypedPreview();
+                  }
                 }}
               />
               {onBrowseDirectory !== undefined ? (
@@ -479,7 +507,7 @@ export function ThemeInstallBody(props: ThemeInstallBodyProps): ReactElement {
                 onChange={(e): void => { void handleFileChange(e); }}
               />
             </div>
-            <p className="text-xs text-muted-foreground">{t('themes.install.sourceHint')}</p>
+            <p className="text-xs text-muted-foreground">{t('themes.install.githubHint')}</p>
           </div>
 
           {previewing ? (

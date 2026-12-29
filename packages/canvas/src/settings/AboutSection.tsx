@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type { SettingsSectionProps } from '@prometheon/contracts';
 import { useNavigationStore } from '@prometheon/domain';
 import { Button, SettingRow, useI18n } from '@prometheon/ui';
+import { useSetupWizardStore } from '../onboarding/setupWizardStore';
 import { resolveApiBaseUrl } from '../origin';
 import { SettingsClientsContext } from './settingsClientsContext';
 
@@ -34,6 +35,11 @@ export default function AboutSection(props: SettingsSectionProps): ReactElement 
       <SettingRow label={t('settings.entry.about-diagnostics')} description={t('settings.about.diagnosticsHint')} source="app_default" testId="settings-about-diagnostics" focused={focusedEntryId === 'about-diagnostics'}>
         <Button type="button" size="sm" variant="secondary" testId="settings-open-diagnostics" onClick={(): void => { useNavigationStore.getState().setActivePage('diagnostics'); }}>
           {t('settings.about.openDiagnostics')}
+        </Button>
+      </SettingRow>
+      <SettingRow label={t('settings.entry.about-setup-wizard')} description={t('settings.about.setupWizardHint')} source="app_default" testId="settings-about-setup-wizard" focused={focusedEntryId === 'about-setup-wizard'}>
+        <Button type="button" size="sm" variant="secondary" testId="settings-run-setup-wizard" onClick={(): void => { useSetupWizardStore.getState().open(); }}>
+          {t('settings.about.runSetupWizard')}
         </Button>
       </SettingRow>
     </div>

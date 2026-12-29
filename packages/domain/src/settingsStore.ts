@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import type { AppSettings, EffectivePreferences, LocalServerProbe, ProjectId } from '@prometheon/contracts';
+import type { EffectivePreferences, LocalServerProbe, ProjectId } from '@prometheon/contracts';
 import { Spec002ApiError } from './wireHelpers';
-import type { WorkerApiClient } from './workerApiClient';
+import type { AppSettingsWithSetup, WorkerApiClient } from './workerApiClient';
 
 /** The last answer of the user's local model server, shared by Settings and the agent form. */
 export interface LocalModelsState {
@@ -40,7 +40,7 @@ type SettingsClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'g
 /** The user's settings file and the preferences in force, read once at start by every screen. */
 export interface AppSettingsState {
   /** The user's settings file as saved: only the keys the user set. */
-  readonly settings: AppSettings;
+  readonly settings: AppSettingsWithSetup;
   /** The user's preferences in force, each with its source; null until loaded. */
   readonly effective: EffectivePreferences | null;
   /** The preferences in force for each project loaded with `loadForProject`. */
@@ -51,10 +51,10 @@ export interface AppSettingsState {
   load(client: SettingsClient): Promise<void>;
   loadForProject(client: SettingsClient, projectId: ProjectId): Promise<void>;
   /** Sends only the top-level keys that differ from the saved ones (`null` removes a key); true when saved. */
-  patch(client: SettingsClient, changes: AppSettings): Promise<boolean>;
+  patch(client: SettingsClient, changes: AppSettingsWithSetup): Promise<boolean>;
 }
 
-function changedKeys(saved: AppSettings, changes: AppSettings): AppSettings {
+function changedKeys(saved: AppSettingsWithSetup, changes: AppSettingsWithSetup): AppSettingsWithSetup {
   const savedRec: Readonly<Record<string, unknown>> = saved;
   return Object.fromEntries(
     Object.entries(changes).filter(([key, value]) => JSON.stringify(savedRec[key] ?? null) !== JSON.stringify(value ?? null)),
@@ -109,7 +109,7 @@ export const useAppSettingsStore: UseBoundStore<StoreApi<AppSettingsState>> = cr
     const body = changedKeys(get().settings, changes);
     const keys = Object.keys(body);
     if (keys.length === 0) return true;
-    let settings: AppSettings;
+    let settings: AppSettingsWithSetup;
     try {
       settings = await client.patchSettings(body);
     } catch (err: unknown) {

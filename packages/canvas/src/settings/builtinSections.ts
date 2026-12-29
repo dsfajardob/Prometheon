@@ -213,6 +213,7 @@ const ABOUT_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'about-version', get label() { return L('settings.entry.about-version'); }, keywords: ['version', 'about', 'release'] },
   { id: 'about-address', get label() { return L('settings.entry.about-address'); }, keywords: ['address', 'url', 'port', 'daemon', 'server'] },
   { id: 'about-diagnostics', get label() { return L('settings.entry.about-diagnostics'); }, keywords: ['diagnostics', 'doctor', 'git', 'prerequisites', 'check'] },
+  { id: 'about-setup-wizard', get label() { return L('settings.entry.about-setup-wizard'); }, keywords: ['setup', 'wizard', 'onboarding', 'welcome', 'first run'] },
 ];
 
 export const aboutSectionPlugin: SettingsSectionPlugin = {

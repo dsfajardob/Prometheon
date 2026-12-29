@@ -20,6 +20,16 @@ export class ThemesApiError extends Spec002ApiError {
   }
 }
 
+/** Structural union accepting core `ThemePackSource` and one-link GitHub theme sources. */
+export type ThemeInstallSource =
+  | ThemePackSource
+  | { readonly kind: 'github'; readonly url: string; readonly git_ref?: string | null };
+
+/** Structural install request allowing `ThemeInstallSource` as `source`. */
+export type ThemeInstallRequest = Omit<InstallThemePackRequest, 'source'> & {
+  readonly source: ThemeInstallSource;
+};
+
 /**
  * The theme routes of the daemon (docs/plan/LINE-C-THEMES.md §6.5). A pack is data: every call is a plain
  * HTTP request, and every answer is read against the wire types, never taken on trust. Applying a theme
@@ -29,9 +39,9 @@ export interface ThemesApiClient {
   /** `GET /api/themes`: the built-in look, the configured default and the installed packs. A read. */
   readonly list: () => Promise<ThemesListResponse>;
   /** `POST /api/themes/preview`: what installing the pack would bring, with its notice. Nothing is written. */
-  readonly preview: (source: ThemePackSource) => Promise<ThemePackPreview>;
+  readonly preview: (source: ThemeInstallSource) => Promise<ThemePackPreview>;
   /** `POST /api/themes` (201): installs the pack whose notice hash the user confirmed. */
-  readonly install: (request: InstallThemePackRequest) => Promise<InstalledThemePack>;
+  readonly install: (request: ThemeInstallRequest) => Promise<InstalledThemePack>;
   /** `GET /api/themes/{id}`: one installed pack, checked again on this read. */
   readonly get: (id: ThemePackId) => Promise<InstalledThemePack>;
   /** `GET /api/themes/{id}/compiled`: the stylesheet the host wrote, the runtime object and the assets. */

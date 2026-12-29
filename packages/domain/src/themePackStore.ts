@@ -1,11 +1,11 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
-  CompiledThemePack, InstalledThemePack, ThemePackId, ThemePackPreview, ThemePackRefusal, ThemePackSource, ThemeRawCssConsentRequest,
+  CompiledThemePack, InstalledThemePack, ThemePackId, ThemePackPreview, ThemePackRefusal, ThemeRawCssConsentRequest,
   ThemesListResponse,
 } from '@prometheon/contracts';
 import { ThemesApiError } from './themesApiClient';
-import type { ThemesApiClient } from './themesApiClient';
+import type { ThemeInstallSource, ThemesApiClient } from './themesApiClient';
 
 /** Why a theme call failed: the refusal the app words itself, or the plain detail when there is none. */
 export interface ThemePackFailure {
@@ -15,7 +15,7 @@ export interface ThemePackFailure {
 
 /** A pack being looked at before install: the source the user picked and what the daemon made of it. */
 export interface ThemePreviewInProgress {
-  readonly source: ThemePackSource;
+  readonly source: ThemeInstallSource;
   readonly preview: ThemePackPreview;
 }
 
@@ -41,7 +41,7 @@ export interface ThemePackStoreState {
   /** Reads the list; an answer that is not the latest request's is dropped. */
   readonly refresh: (client: ThemesApiClient) => Promise<void>;
   /** Previews a source the user picked; a later preview or `cancelPreview` drops this one's answer. */
-  readonly startPreview: (client: ThemesApiClient, source: ThemePackSource) => Promise<void>;
+  readonly startPreview: (client: ThemesApiClient, source: ThemeInstallSource) => Promise<void>;
   readonly cancelPreview: () => void;
   /**
    * Installs the preview in progress with exactly what it showed: its source, its notice hash, `replace`

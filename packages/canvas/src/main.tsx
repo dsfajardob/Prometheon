@@ -63,7 +63,9 @@ createRoot(rootElement).render(
           limitsClient={createLimitsApiClient(apiBaseUrl)}
           storageClient={createStorageApiClient(apiBaseUrl)}
           themesClient={themesClient}
+          languagesClient={languagesClient}
           workerClient={workerClient}
+          enableFirstRunWizard
         />
       </ConversationsClientContext>
       <NotificationPrompt settingsClient={workerClient} />

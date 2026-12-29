@@ -43,6 +43,8 @@ import {
   createGitDeliveryApiClient,
   createTakeBackApiClient,
   createHarnessConfigApiClient,
+  createLanguagesApiClient,
+  createSettingsApiClient,
   createSpec002ApiClient,
   createSearchApiClient,
   createSpec003ApiClient,
@@ -53,6 +55,7 @@ import {
   selectAttentionCount,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useAppSettingsStore,
   useAttentionStore,
   useCatalogStore,
   useConnectionStore,
@@ -74,6 +77,8 @@ import type {
   FlowApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
+  LanguagesApiClient,
+  SettingsApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
   StorageApiClient,
@@ -98,6 +103,8 @@ import { SafeThemeBanner } from './settings/SafeThemeBanner';
 import { ThemeKeepBar } from './settings/ThemeKeepBar';
 import { useThemesClient } from './settings/ThemePackProvider';
 import { enterSafeTheme } from './settings/themeRuntimeHost';
+import { FirstRunSetupWizard } from './onboarding/FirstRunSetupWizard';
+import { shouldAutoOpenSetupWizard, useSetupWizardStore } from './onboarding/setupWizardStore';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { triggerNavFromKeyboard, useAppNavRegions } from './shell/nav/AppNav';
 import { ShellLayout } from './shell/ShellLayout';
@@ -147,6 +154,12 @@ export interface FlowWorkbenchProps {
   readonly limitsClient?: LimitsApiClient | null | undefined;
   /** Installed theme packs (`/api/themes`), injected by `main.tsx` or `ThemePackProvider`. */
   readonly themesClient?: ThemesApiClient | null | undefined;
+  /** Installed language packs (`/api/languages`), injected by `main.tsx`. */
+  readonly languagesClient?: LanguagesApiClient | null | undefined;
+  /** Session orchestrator settings (`/api/settings/orchestrator`), optional override for tests. */
+  readonly settingsApiClient?: SettingsApiClient | null | undefined;
+  /** Enables first-run auto-open of the guided setup wizard; `main.tsx` enables it, defaults to false for tests. */
+  readonly enableFirstRunWizard?: boolean | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -579,6 +592,53 @@ function MountedGlobalCommandPalette(
   );
 }
 
+function SetupWizardHost(props: {
+  readonly enabled: boolean;
+  readonly apiBaseUrl: string;
+  readonly workerClient: WorkerApiClient | null;
+  readonly themesClient: ThemesApiClient | null;
+  readonly harnessClient: HarnessConfigApiClient;
+  readonly settingsApiClient?: SettingsApiClient | null | undefined;
+  readonly languagesClient?: LanguagesApiClient | null | undefined;
+}): ReactElement | null {
+  const { enabled, apiBaseUrl, workerClient, themesClient, harnessClient, settingsApiClient, languagesClient } = props;
+  const isOpen = useSetupWizardStore((state) => state.isOpen);
+  const settings = useAppSettingsStore((state) => state.settings);
+  const effective = useAppSettingsStore((state) => state.effective);
+
+  useEffect(() => {
+    if (!enabled || effective === null || useSetupWizardStore.getState().autoOpenHandled) return;
+    if (shouldAutoOpenSetupWizard({ enabled, settings, effective })) {
+      useSetupWizardStore.getState().openForFirstRun();
+    } else {
+      useSetupWizardStore.getState().markAutoOpenEvaluated();
+    }
+  }, [enabled, settings, effective]);
+
+  const resolvedSettingsApiClient = useMemo(
+    () => settingsApiClient ?? (workerClient !== null ? createSettingsApiClient(apiBaseUrl) : null),
+    [settingsApiClient, workerClient, apiBaseUrl],
+  );
+  const resolvedLanguagesClient = useMemo(
+    () => languagesClient ?? (workerClient !== null ? createLanguagesApiClient(apiBaseUrl) : null),
+    [languagesClient, workerClient, apiBaseUrl],
+  );
+
+  if (!isOpen) return null;
+
+  return (
+    <FirstRunSetupWizard
+      open={isOpen}
+      onClose={(): void => { useSetupWizardStore.getState().close(); }}
+      workerClient={workerClient}
+      themesClient={themesClient}
+      harnessClient={harnessClient}
+      settingsApiClient={resolvedSettingsApiClient}
+      languagesClient={resolvedLanguagesClient}
+    />
+  );
+}
+
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const {
     apiBaseUrl,
@@ -596,6 +656,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     invocationsClient,
     limitsClient,
     themesClient,
+    languagesClient,
+    settingsApiClient,
+    enableFirstRunWizard = false,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -1833,6 +1896,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               onUndoError={(err): void => { setApiErrors(formatApiErrorMessages(err, 'Failed to undo.')); }}
             />
           ) : null}
+          <SetupWizardHost
+            enabled={enableFirstRunWizard}
+            apiBaseUrl={resolvedApiBaseUrl}
+            workerClient={workerClient ?? null}
+            themesClient={resolvedThemesClient}
+            harnessClient={resolvedHarnessClient}
+            settingsApiClient={settingsApiClient}
+            languagesClient={languagesClient}
+          />
           <Toaster />
           <LiveAnnouncer />
           <ShellAnnouncements />

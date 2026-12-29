@@ -40,8 +40,11 @@ describe('useAppSettingsStore', () => {
       profile: { display_name: 'Ada' }, locale: { language: 'qps', hour_cycle: 'h24', date_style: 'iso' }, start_page: 'flows',
       default_cli: { harness_id: 'claude', model: null }, default_yolo: { auto_resolve_gates: ['approve_card'] },
       appearance: { theme: 'dark', density: 'compact', theme_pack: 'kiln', effects: 'reduced', raw_theme_css: false }, notifications: { enabled: true, kinds: ['needs_you'] }, confirmations: { skip: ['delete_flow'] },
+      setup_completed: true,
     };
     expect(parseAppSettings(raw, 'settings')).toEqual(raw);
+    expect(parseAppSettings({ setup_completed: null }, 'settings')).toEqual({ setup_completed: null });
+    expect(() => parseAppSettings({ setup_completed: 'yes' }, 'settings')).toThrow('settings.setup_completed');
     expect(() => parseAppSettings({ appearance: { theme: 'neon' } }, 'settings')).toThrow('settings.appearance.theme');
     expect(() => parseAppSettings({ appearance: { effects: 'turbo' } }, 'settings')).toThrow('settings.appearance.effects');
   });
