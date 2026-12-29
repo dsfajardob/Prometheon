@@ -972,7 +972,7 @@ mod tests {
             .arg(repo)
             .args(id)
             .args(args)
-            .stdin(std::process::Stdio::null())
+            .stdin(Stdio::null())
             .output()?;
         assert!(
             out.status.success(),

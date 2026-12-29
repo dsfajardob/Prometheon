@@ -380,7 +380,7 @@ mod tests {
             checkers: ids(&["check"]),
             writers: ids(&["dev"]),
         };
-        let mut column = BoardColumn::ToTest;
+        let mut column = ToTest;
         let mut moves = Vec::new();
         let mut apply = |column: &mut BoardColumn, reason: Option<CardMoveReason>| {
             if let Some(reason) = reason

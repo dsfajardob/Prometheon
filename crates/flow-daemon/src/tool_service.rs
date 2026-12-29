@@ -267,8 +267,8 @@ fn value_has_line_marker(value: &Value) -> bool {
 /// marker anywhere withholds it whole; otherwise each key-shaped value is masked by
 /// `mask_secrets` ([`mask_json_value`]), so a key or a `Bearer` token that hidden characters
 /// split is masked too. What the scan still finds after that is withheld whole.
-fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
-    let withheld = || std::borrow::Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
+fn scrub_tool_json(value: &Value) -> Cow<'_, Value> {
+    let withheld = || Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
     let mut clean = value.clone();
     strip_hidden_chars(&mut clean);
     let raw = serde_json::to_string(&clean).unwrap_or_default();
@@ -277,7 +277,7 @@ fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
     }
     let clean = mask_json_value(clean);
     if clean == *value {
-        return std::borrow::Cow::Borrowed(value);
+        return Cow::Borrowed(value);
     }
     let raw = serde_json::to_string(&clean).unwrap_or_default();
     if crate::secret_scan::ensure_no_secret(&clean).is_err()
@@ -285,7 +285,7 @@ fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
     {
         return withheld();
     }
-    std::borrow::Cow::Owned(clean)
+    Cow::Owned(clean)
 }
 
 /// The arguments of `plugin_tool`, as the helper's plugin form sends them.
@@ -2005,7 +2005,7 @@ mod tests {
                 "node_id": node, "label": node, "position": {"x": 0.0, "y": 0.0}
             }))
             .unwrap_or_else(|e| panic!("binding: {e}"));
-            a.agent_id = Some(flow_contracts::AgentId::from(agent));
+            a.agent_id = Some(AgentId::from(agent));
             a
         };
         let agents = [
@@ -2225,7 +2225,7 @@ mod tests {
         let report = || LiveInput::Report(TaskProgressToolArgs::default());
         while tx.try_send(report()).is_ok() {}
         assert!(
-            OpenQuestion::open(Some(tx.clone())).close.is_none(),
+            OpenQuestion::open(Some(tx)).close.is_none(),
             "full: not shown"
         );
         question.counted = true;

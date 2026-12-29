@@ -922,7 +922,7 @@ pub(super) mod tests {
         let impl_turn = s.turns.first().cloned().ok_or("impl")?;
         assert_eq!(decide(&s), [hold(Some(&impl_turn), HoldReason::NoCards)]);
         let done = EngineEvent::TurnCompleted {
-            turn_id: impl_turn.turn_id.clone(),
+            turn_id: impl_turn.turn_id,
         };
         assert!(apply(s.clone(), &done).is_err());
         let s = run(s, &[card("C1", &[])])?;
@@ -939,7 +939,7 @@ pub(super) mod tests {
         let whole = json!({ "output_kind": "Verdict" });
         let c1 = CardId::new("crd_C1");
         let to_done = EngineCommand::MoveCard {
-            card_id: c1.clone(),
+            card_id: c1,
             to: BoardColumn::Done,
         };
         for (review, verdict) in [
@@ -1197,7 +1197,7 @@ pub(super) mod tests {
         let mut ticked = SessionState::new(plan(true)?, s.max_rounds);
         ticked.round = s.round;
         ticked.cards = s.cards.clone();
-        ticked.units = s.units.clone();
+        ticked.units = s.units;
         let ticked = pass(ticked, &key("impl", Some("C2"), 1)?)?;
         let cmds = decide(&ticked);
         assert!(
@@ -1982,7 +1982,7 @@ pub(super) mod tests {
         assert_eq!(decide(&s), [to_done("C1"), held]);
         let s = run(s, &[decided("g2", 1, GateDecision::Approve)?])?;
         let complete = EngineCommand::CompleteTurn {
-            turn_id: impl_turn.turn_id.clone(),
+            turn_id: impl_turn.turn_id,
         };
         assert_eq!(decide(&s), [to_done("C1"), to_done("C2"), complete.clone()]);
         // A card deferred behind a card left out of the session does not keep the step open.
@@ -2059,7 +2059,7 @@ pub(super) mod tests {
         let g2 = hold(Some(&review_turn), HoldReason::Gate(GateId::new("g2")));
         let start = EngineCommand::StartTurn {
             key: rework.clone(),
-            step_id: impl_turn.step.id.clone(),
+            step_id: impl_turn.step.id,
             round: 1,
         };
         assert_eq!(decide(&s), [start, g2.clone()]);

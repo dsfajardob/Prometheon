@@ -1337,17 +1337,19 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
     );
     assert_eq!(consult.consultation_messages.len(), 2);
     assert!(
-        consult.prompt_parts.iter().any(|p| p.origin
-            == flow_contracts::PromptPartOrigin::PeerQuestion
-            && p.source.as_deref() == Some("dev")
-            && p.content.contains("Use REST or RPC?")),
+        consult
+            .prompt_parts
+            .iter()
+            .any(|p| p.origin == PromptPartOrigin::PeerQuestion
+                && p.source.as_deref() == Some("dev")
+                && p.content.contains("Use REST or RPC?")),
         "expected PeerQuestion prompt part on consult invocation, got {:?}",
         consult.prompt_parts
     );
 
     // Verify GET /api/sessions/{id}/invocations lists both the work and consult invocations
     // with their session_id, turn_id, card_id, and kind populated.
-    let (list_st, session_invs): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+    let (list_st, session_invs): (StatusCode, Vec<InvocationRecord>) = req_json(
         &fx.router,
         fx.addr,
         Method::GET,
@@ -1370,7 +1372,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
 
     // Verify GET /api/projects/{id}/invocations lists the project's non-demo invocations
     // newest-first, supports agent_id filtering and limit, and 404s unknown projects.
-    let (proj_st, proj_invs): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+    let (proj_st, proj_invs): (StatusCode, Vec<InvocationRecord>) = req_json(
         &fx.router,
         fx.addr,
         Method::GET,
@@ -1380,7 +1382,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
     .await?;
     assert_eq!(proj_st, StatusCode::OK);
     assert_eq!(proj_invs.len(), 2);
-    let (filt_st, dev_only): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+    let (filt_st, dev_only): (StatusCode, Vec<InvocationRecord>) = req_json(
         &fx.router,
         fx.addr,
         Method::GET,
@@ -1394,7 +1396,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
     assert_eq!(filt_st, StatusCode::OK);
     assert_eq!(dev_only.len(), 1);
     assert_eq!(dev_only[0].id, "inv_work_1");
-    let (lim_st, one): (StatusCode, Vec<flow_contracts::InvocationRecord>) = req_json(
+    let (lim_st, one): (StatusCode, Vec<InvocationRecord>) = req_json(
         &fx.router,
         fx.addr,
         Method::GET,

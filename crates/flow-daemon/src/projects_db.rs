@@ -1444,7 +1444,7 @@ impl WorkspaceDb {
         let main = docs.iter().find(|d| d.path == DEFAULT_SPEC_DOC_PATH);
         let content = (main.unwrap_or(first).content.clone(), Some(docs.clone()));
         let content = Some((content.0, content.1, author_label.to_owned()));
-        let now = flow_contracts::now_utc_ms();
+        let now = now_utc_ms();
         let updated = self.update_project_spec(spec_id, project_id, None, None, content, now);
         Ok(updated.await?.map(|d| d.spec.current_version))
     }

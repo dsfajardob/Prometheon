@@ -299,10 +299,7 @@ struct StartGuard {
 
 #[async_trait]
 impl NodeExecutor for StartGuard {
-    async fn execute(
-        &self,
-        req: NodeExecutionRequest,
-    ) -> flow_contracts::ContractResult<NodeExecutionResult> {
+    async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
         let start = self.state.compare_exchange(
             TASK_PENDING,
             TASK_STARTED,
@@ -3813,9 +3810,9 @@ mod tests {
                 HarnessRequest,
                 mpsc::Sender<RawLogChunk>,
                 CancellationToken,
-            ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = ContractResult<HarnessOutcome>> + Send>,
-            > + Send
+            )
+                -> std::pin::Pin<Box<dyn Future<Output = ContractResult<HarnessOutcome>> + Send>>
+            + Send
             + Sync,
     >;
 
@@ -3830,7 +3827,7 @@ mod tests {
                 + Send
                 + Sync
                 + 'static,
-            Fut: std::future::Future<Output = ContractResult<HarnessOutcome>> + Send + 'static,
+            Fut: Future<Output = ContractResult<HarnessOutcome>> + Send + 'static,
         {
             Self {
                 handler: Box::new(move |req, tx, cancel| Box::pin(f(req, tx, cancel))),
@@ -4310,7 +4307,7 @@ mod tests {
                         QuotaStatus::Healthy
                     };
                     Ok(HarnessOutcome {
-                        exit_code: if req.iteration == 3 { 1 } else { 0 },
+                        exit_code: i32::from(req.iteration == 3),
                         token_usage: TokenUsage {
                             input_tokens: 50,
                             output_tokens: 25,
@@ -8820,8 +8817,8 @@ mod tests {
     struct AnyHarness;
 
     impl flow_contracts::CliHarnessBackend for AnyHarness {
-        fn harness_id(&self) -> flow_contracts::HarnessId {
-            flow_contracts::HarnessId::new("any")
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new("any")
         }
         fn class_name(&self) -> &'static str {
             "AnyHarness"
@@ -8848,19 +8845,13 @@ mod tests {
     }
 
     impl flow_contracts::HarnessRegistry for AnyHarness {
-        fn get(
-            &self,
-            _: &flow_contracts::HarnessId,
-        ) -> Option<Arc<dyn flow_contracts::CliHarnessBackend>> {
+        fn get(&self, _: &HarnessId) -> Option<Arc<dyn flow_contracts::CliHarnessBackend>> {
             Some(Arc::new(AnyHarness))
         }
         fn all(&self) -> Vec<Arc<dyn flow_contracts::CliHarnessBackend>> {
             vec![Arc::new(AnyHarness)]
         }
-        fn descriptor(
-            &self,
-            _: &flow_contracts::HarnessId,
-        ) -> Option<flow_contracts::HarnessDescriptor> {
+        fn descriptor(&self, _: &HarnessId) -> Option<flow_contracts::HarnessDescriptor> {
             None
         }
     }

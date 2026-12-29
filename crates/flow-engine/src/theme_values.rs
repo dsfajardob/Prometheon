@@ -1628,8 +1628,8 @@ fn arc_inside(
     };
     let (qx, qy) = (root * rx * py / ry, -root * ry * px / rx);
     let (cx, cy) = (
-        cos * qx - sin * qy + (x1 + x2) / 2.0,
-        sin * qx + cos * qy + (y1 + y2) / 2.0,
+        cos * qx - sin * qy + f64::midpoint(x1, x2),
+        sin * qx + cos * qy + f64::midpoint(y1, y2),
     );
     let start = ((py - qy) / ry).atan2((px - qx) / rx);
     let end = ((-py - qy) / ry).atan2((-px - qx) / rx);
@@ -1835,11 +1835,7 @@ mod tests {
         ];
         for text in colors {
             let color = Color::parse(text)?;
-            assert_eq!(
-                Color::parse(&color.to_string()),
-                Ok(color.clone()),
-                "{text}"
-            );
+            assert_eq!(Color::parse(&color.to_string()), Ok(color), "{text}");
             assert_eq!(
                 TokenRef::parse(text).is_ok(),
                 text.starts_with('{') && !text.contains('/')
@@ -1872,7 +1868,7 @@ mod tests {
             let path = PathData::parse(text, icon_box()?)?;
             assert_eq!(
                 PathData::parse(&path.to_string(), icon_box()?),
-                Ok(path.clone()),
+                Ok(path),
                 "{text}"
             );
         }
@@ -1890,7 +1886,7 @@ mod tests {
             let list = ShadowList::from_json(&value)?;
             assert_eq!(
                 ShadowList::from_json(&serde_json::to_value(&list)?),
-                Ok(list.clone())
+                Ok(list)
             );
         }
         let gradients = [
@@ -1905,14 +1901,11 @@ mod tests {
             let gradient = Gradient::from_json(&value)?;
             assert_eq!(
                 Gradient::from_json(&serde_json::to_value(&gradient)?),
-                Ok(gradient.clone())
+                Ok(gradient)
             );
         }
         let axes = FontAxes::from_json(&json!({ "wdth": 112.5, "wght": 650, "ital": 1 }))?;
-        assert_eq!(
-            FontAxes::from_json(&serde_json::to_value(&axes)?),
-            Ok(axes.clone())
-        );
+        assert_eq!(FontAxes::from_json(&serde_json::to_value(&axes)?), Ok(axes));
         Ok(())
     }
 

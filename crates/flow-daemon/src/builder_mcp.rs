@@ -34,7 +34,7 @@ use crate::{
 };
 
 pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 30;
-pub const DEFAULT_TICKET_TTL: Duration = Duration::from_secs(1800);
+pub const DEFAULT_TICKET_TTL: Duration = Duration::from_mins(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuilderRunTicket {
@@ -382,7 +382,7 @@ async fn validate_snap(
     )
 }
 
-async fn list_library_ro(st: &AppState, ws: &Path) -> Result<Vec<LibraryScannedItem>, String> {
+fn list_library_ro(st: &AppState, ws: &Path) -> Result<Vec<LibraryScannedItem>, String> {
     let store = LibraryConfigStore::new(&st.data_dir);
     let cfg = store.load().map_err(|e| e.to_string())?;
     let installed = InstalledPluginExclusions::of(&cfg);
@@ -518,7 +518,7 @@ async fn exec_tool(
         "list_models" => {
             json!({ "harnesses": build_harness_overviews(st.harness_registry.descriptors(), st.detection_cache.get().await) })
         }
-        "list_library" => json!({ "items": list_library_ro(st, &ticket.workspace_path).await? }),
+        "list_library" => json!({ "items": list_library_ro(st, &ticket.workspace_path)? }),
         "read_draft" | "validate_draft" => {
             let WorkspaceLookup::Open(store) = st
                 .workspaces

@@ -147,7 +147,10 @@ async fn rows_and_their_event_are_written_together_and_announced_after_the_commi
         .execute(db.pool())
         .await?;
 
-    let (log, mut rx) = (db.event_store().clone(), db.event_store().subscribe());
+    let (log, mut rx) = (
+        std::sync::Arc::clone(db.event_store()),
+        db.event_store().subscribe(),
+    );
     let observer = tokio::spawn(async move {
         let heard = rx.recv().await.map_err(|e| e.to_string())?;
         let since = heard.seq.saturating_sub(1);

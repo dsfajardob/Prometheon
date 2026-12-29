@@ -1007,7 +1007,7 @@ mod tests {
         })
         .0;
         inputs.push(PortSpec {
-            id: flow_contracts::PortId::from("topic"),
+            id: PortId::from("topic"),
             label: "Topic".to_owned(),
             data_type: PortDataType::Text,
             required: false,

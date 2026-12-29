@@ -717,7 +717,7 @@ impl WorkspaceStores {
     ) -> Result<WorkspaceSearch<T>, Spec002ApiError>
     where
         F: FnMut(WorkspaceListEntry, Arc<WorkspaceStore>) -> Fut,
-        Fut: std::future::Future<Output = Result<Option<T>, Spec002ApiError>>,
+        Fut: Future<Output = Result<Option<T>, Spec002ApiError>>,
     {
         let mut unavailable = Vec::new();
         for entry in daemon_db.list_workspaces().await? {

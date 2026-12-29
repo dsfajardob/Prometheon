@@ -364,13 +364,13 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         ),
         "ping" => rpc_ok(id, json!({})),
         "tools/list" => {
+            let own = std::iter::once(task_progress_def()).chain(task_sub_defs());
             let tools: Vec<Value> = SERVED_TOOLS
                 .iter()
                 .filter(|tool| ctx.grants.tools.contains(tool))
                 .map(|tool| tool_def(*tool))
+                .chain(own)
                 .collect();
-            let own = std::iter::once(task_progress_def()).chain(task_sub_defs());
-            let tools: Vec<Value> = tools.into_iter().chain(own).collect();
             rpc_ok(id, json!({ "tools": tools }))
         }
         "tools/call" => {

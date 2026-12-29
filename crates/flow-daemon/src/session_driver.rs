@@ -2119,10 +2119,12 @@ impl Driver {
         state.default_max_parallel_cards = snap.default_max_parallel_cards;
         // The output of a step that no turn runs (skipped, or its turn removed) counts as
         // delivered (absent but satisfied): it never blocks a later step that requires it.
-        let runs_step = |id| state.turns.iter().any(|t| &t.step.id == id);
-        let absent: Vec<_> = steps.iter().filter(|s| !runs_step(&s.id)).collect();
-        let delivered = absent.into_iter().filter_map(|s| s.output_name.clone());
-        state.outputs.extend(delivered.collect::<Vec<_>>());
+        let delivered: Vec<_> = steps
+            .iter()
+            .filter(|s| !state.turns.iter().any(|t| t.step.id == s.id))
+            .filter_map(|s| s.output_name.clone())
+            .collect();
+        state.outputs.extend(delivered);
         let filter = EventFilter {
             session_id: Some(sid.clone()),
             run_id: None,
@@ -4366,10 +4368,10 @@ impl Driver {
                 // A failure here is noted and retried at the next check; it never holds back
                 // the recovery of lost deliveries below.
                 let recorded = match db.set_first_version(&self.sid, at).await {
-                    Ok(_) => self
-                        .event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
-                        .await
-                        .map(|_| ()),
+                    Ok(_) => {
+                        self.event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
+                            .await
+                    }
                     Err(err) => Err(err),
                 };
                 if let Err(err) = recorded {
@@ -5901,7 +5903,7 @@ impl Driver {
                 }
                 continue;
             }
-            let fail = |e: flow_contracts::ContractError| format!("{}: {e}", folder.label);
+            let fail = |e: ContractError| format!("{}: {e}", folder.label);
             // A child session starts at the commit its flow step was handed, not at a branch of
             // the person's: it has no target (NESTED-04).
             let start = (session.child_of.as_ref()).map(|l| l.start_commits.get(&folder.id));
@@ -6295,7 +6297,7 @@ impl Driver {
         let step_branch = unit_branch.map(|b| (b.repo.clone(), b.name.clone(), b.base.clone()));
         let card_worktree = unit_branch.and_then(|b| b.worktree.clone());
         // Only a run that committed something put work of its own on the branch.
-        let committed = (result.as_ref().ok()).is_some_and(|d| {
+        let committed = result.as_ref().is_ok_and(|d| {
             let snaps = d
                 .result_branches
                 .iter()
@@ -6769,7 +6771,7 @@ impl Driver {
         self.documents_out(&key, &label, step_branch.as_ref()).await;
         if key.card_id.is_none() {
             // The Size line is read from the answer first, also when the value is a file.
-            let port = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
+            let port = PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
             let text = out.and_then(|n| n.outputs.get(&port));
             let spec = text.unwrap_or(&value);
             // Else the first answer of a writer that was asked for the line, in run order.
@@ -7596,7 +7598,7 @@ impl Driver {
     async fn put_cards_on_board(
         &self,
         turn_id: &TurnId,
-        drafts: Vec<flow_contracts::StructuredCardDraft>,
+        drafts: Vec<StructuredCardDraft>,
         attempt: u32,
     ) -> Result<(), String> {
         let db = self.store.db();
@@ -12161,7 +12163,7 @@ async fn unit_git(
     let range = format!("{}..{head}", unit.base);
     let count = git_text(repo, &["rev-list", "--count", &range]).await?;
     let mut tree_clean = true;
-    let workspace = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
+    let workspace = PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
     // A flow step's head in every folder (its `commit_sha` here, its `folder_heads` elsewhere)
     // is its child's delivered work, never a checkpoint: only the other nodes are read.
     let checkpoints =
@@ -13279,11 +13281,11 @@ mod card_write_tests {
     #[test]
     fn normalize_follow_up_key_folds_case_and_whitespace() {
         assert_eq!(
-            super::normalize_follow_up_key("  Tighten\t  CORS  ", Some("  fld_api ")),
-            super::normalize_follow_up_key("tighten cors", Some("fld_api"))
+            normalize_follow_up_key("  Tighten\t  CORS  ", Some("  fld_api ")),
+            normalize_follow_up_key("tighten cors", Some("fld_api"))
         );
         assert_eq!(
-            super::normalize_follow_up_key("Audit logs", Some("   ")),
+            normalize_follow_up_key("Audit logs", Some("   ")),
             ("audit logs".to_owned(), None)
         );
     }
@@ -13457,7 +13459,7 @@ mod capture_tests {
                 relative_path: path.to_owned(),
                 artifact_type: flow_contracts::ArtifactType::Document,
                 mime: "text/markdown".to_owned(),
-                blake3_hash: flow_contracts::Blake3Hash::new(String::new()),
+                blake3_hash: Blake3Hash::new(String::new()),
                 size_bytes: 0,
                 created_at_utc_ms: 1,
             };
@@ -13916,7 +13918,7 @@ mod merge_tests {
                 prompt: String::new(),
             },
             SessionEvent::CardBecameRegression {
-                card_id: r1.clone(),
+                card_id: r1,
                 round: 1,
                 finding: "f1".to_owned(),
             },
@@ -13951,20 +13953,13 @@ mod merge_tests {
                 step: s.clone(),
             })
             .collect();
-        let state = SessionState::new(planned.clone(), NonZeroU32::MIN);
+        let state = SessionState::new(planned, NonZeroU32::MIN);
         let sid = SessionId::new("ses_1");
         let mut work_a = integration_card(sid.clone(), 1, "A".to_owned(), Vec::new(), 3, 0);
         work_a.kind = Some(CardKind::Work);
         work_a.owner_tag = Some("backend".to_owned());
         work_a.folder_id = Some("fld_1".to_owned());
-        let int_card = integration_card(
-            sid.clone(),
-            1,
-            "INT-1".to_owned(),
-            vec![work_a.id.clone()],
-            3,
-            0,
-        );
+        let int_card = integration_card(sid, 1, "INT-1".to_owned(), vec![work_a.id.clone()], 3, 0);
         let make_session = |f: &FlowConfigFile,
                             off: Option<Vec<NodeId>>|
          -> Result<Session, Box<dyn std::error::Error>> {

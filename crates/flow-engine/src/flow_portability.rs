@@ -409,7 +409,7 @@ fn sanitize_override_common(
     if let Some(ref mut plugins) = ov.plugins {
         for (pid, p) in plugins.iter_mut() {
             if let Some(ref mut switches) = p.switches {
-                for (sid, val) in switches.0.iter_mut() {
+                for (sid, val) in &mut switches.0 {
                     if *val && crate::plugin_enablement::switch_may_write(pid, sid, declared) {
                         requested_switch = true;
                         if force_switches_false {

@@ -132,7 +132,7 @@ pub(crate) struct OnHere {
 /// a plugin whose manifest names another id out), then the resolver with the scope's layers.
 /// `None` unless it is on.
 pub(crate) async fn effective_for(
-    app_data_dir: &std::path::Path,
+    app_data_dir: &Path,
     scope: PluginScope<'_>,
     id: &str,
 ) -> Option<OnHere> {
@@ -207,7 +207,7 @@ fn resolve_outside_run(
 
 /// [`effective`] for a workspace folder, with the app's data folder.
 pub(crate) async fn effective_at(
-    app_data_dir: &std::path::Path,
+    app_data_dir: &Path,
     root_path: PathBuf,
     id: &str,
 ) -> Res<Effective> {
@@ -469,7 +469,7 @@ pub(crate) enum ReadErr {
 
 /// The bytes of `data_rel/<segments>` below `root`, at most 2 MiB, through no symlink.
 pub(crate) fn read_capped(
-    root: &std::path::Path,
+    root: &Path,
     data_rel: &[String],
     segments: &[&str],
 ) -> Result<Vec<u8>, ReadErr> {

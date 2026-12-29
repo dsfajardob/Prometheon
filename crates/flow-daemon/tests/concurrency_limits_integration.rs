@@ -243,7 +243,7 @@ async fn cap_two_is_fair_lets_judges_first_never_blocks_consults_and_keeps_waits
 }
 
 async fn send(
-    daemon: &flow_daemon::RunningDaemon,
+    daemon: &RunningDaemon,
     method: Method,
     body: Option<Value>,
 ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
@@ -251,7 +251,7 @@ async fn send(
 }
 
 async fn send_to(
-    daemon: &flow_daemon::RunningDaemon,
+    daemon: &RunningDaemon,
     uri: &str,
     method: Method,
     body: Option<Value>,

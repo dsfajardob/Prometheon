@@ -113,8 +113,7 @@ async fn data_home_is_the_default_flags_win_and_app_files_are_private() -> TestR
         Some(PathBuf::from("/x").join(DATA_HOME_DIR_NAME))
     );
     assert_eq!(data_home_for("macos", |_| Some("relative".into())), None);
-    let tauri: serde_json::Value =
-        serde_json::from_str(include_str!("../../flow-tauri/tauri.conf.json"))?;
+    let tauri: Value = serde_json::from_str(include_str!("../../flow-tauri/tauri.conf.json"))?;
     assert_eq!(tauri["identifier"].as_str(), Some(DATA_HOME_DIR_NAME));
 
     let data_dir = tmp.path().join("data");
@@ -230,11 +229,12 @@ async fn failed_migration_restores_the_backup_and_five_newest_backups_are_kept()
     let planted: Vec<String> = (1..=6)
         .map(|n| format!("store.db.pre-migration.{}.v0.bak", future_ms + n))
         .collect();
-    let fresh: Vec<_> = (after_failure.iter())
+    let fresh_count = after_failure
+        .iter()
         .filter(|n| !planted.contains(n))
-        .collect();
+        .count();
     assert_eq!(
-        (after_failure.len(), fresh.len()),
+        (after_failure.len(), fresh_count),
         (5, 1),
         "{after_failure:?}"
     );
@@ -270,8 +270,8 @@ async fn failed_migration_restores_the_backup_and_five_newest_backups_are_kept()
     .await?;
     assert_eq!(user_version(&other_pool).await?, 3);
     let after = backups(&other)?;
-    let taken: Vec<_> = after.iter().filter(|n| !before.contains(n)).collect();
-    assert_eq!((after.len(), taken.len()), (5, 1), "{after:?}");
+    let taken_count = after.iter().filter(|n| !before.contains(n)).count();
+    assert_eq!((after.len(), taken_count), (5, 1), "{after:?}");
     Ok(())
 }
 
@@ -321,14 +321,14 @@ async fn prior_version_fixtures_upgrade_and_user_files_keep_unknown_keys() -> Te
         .ok_or("no template")?;
     persist_flow_file_first(&db, &data_dir, &graph, None).await?;
     let file = flow_config_path(&data_dir, &graph.id);
-    let mut raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+    let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
     let future = serde_json::json!({ "nested": [1, "two"] });
     raw.as_object_mut()
         .ok_or("not an object")?
         .insert("future_key".into(), future.clone());
     std::fs::write(&file, serde_json::to_string(&raw)?)?;
     persist_flow_file_first(&db, &data_dir, &graph, None).await?;
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
     assert_eq!(saved.get("future_key"), Some(&future));
     assert_eq!(saved.get("flow_id"), raw.get("flow_id"));
 

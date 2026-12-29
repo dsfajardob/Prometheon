@@ -140,7 +140,7 @@ struct V<'a> {
     warnings: Vec<ValidationDiagnostic>,
 }
 
-impl<'a> V<'a> {
+impl V<'_> {
     fn push(
         &mut self,
         sev: ValidationSeverity,
@@ -257,7 +257,12 @@ impl<'a> V<'a> {
     }
 
     fn map_ve(&mut self, err: ValidationError) {
-        use ValidationError::*;
+        use ValidationError::{
+            AgentNotChosen, AgentNotRunnable, DuplicateEdgeId, DuplicateNodeId,
+            IncompatiblePortTypes, InvalidEndConnection, InvalidLoopBackTarget, InvalidOutputGlob,
+            InvalidStopsYolo, MissingNode, MissingPort, RawCommandNode, UnguardedCycle,
+            UnknownAgent,
+        };
         let msg = format!("{err:?}");
         let (code, n, e) = match err {
             DuplicateNodeId { node_id } => ("duplicate_node_id", Some(node_id), None),
@@ -733,7 +738,7 @@ impl<'a> V<'a> {
                     i != j
                         && match (aid, oa) {
                             (Some(a), Some(b)) => a != b || (t.is_some() && t == turn_of(o)),
-                            (None, None) | (Some(_), None) | (None, Some(_)) => true,
+                            (None | Some(_), None) | (None, Some(_)) => true,
                         }
                 });
                 if dup {
@@ -1816,7 +1821,7 @@ mod tests {
 
         let mut g_ov = base_valid_graph();
         if let NodeKind::Agent { overrides, .. } = &mut g_ov.nodes[4].kind {
-            *overrides = Some(flow_contracts::AgentOverride {
+            *overrides = Some(AgentOverride {
                 enabled: Some(false),
                 ..Default::default()
             });

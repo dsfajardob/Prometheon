@@ -1030,6 +1030,10 @@ impl WorkspaceEventStore {
         LiveRunningInvocation,
         Option<InvocationProgressEvent>,
     )> {
+        #[expect(
+            clippy::needless_collect,
+            reason = "snapshot running lock before acquiring active_streams lock"
+        )]
         let running: Vec<(SessionId, LiveRunningInvocation)> = (self.running.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .values()
@@ -1193,7 +1197,7 @@ mod tests {
         let tmp = TempDir::new()?;
         let store_path = WorkspacePaths::of(tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         assert_eq!(store.last_seq().await?, 0);
 
         let reader_pool = SqlitePool::connect_with(
@@ -1322,7 +1326,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         let frame = InvocationProgressEvent {
             last_action: Some("Bash npm test".to_owned()),
             ..InvocationProgressEvent::at(1_000)
@@ -1358,7 +1362,7 @@ mod tests {
 
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         for (id, top, path) in [
             ("ses_top", None, None),
             ("ses_kid", Some("ses_top"), Some(r#"["ses_top"]"#)),
@@ -1452,7 +1456,7 @@ mod tests {
 
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         let picture = |active: u32, action: &str| {
             EphemeralPayload::InsideChanged(InsideChangedEvent {
                 active_subagents: active,
@@ -1508,7 +1512,7 @@ mod tests {
 
         let tmp = TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-        let store = ws_db.event_store().clone();
+        let store = Arc::clone(ws_db.event_store());
         let session_id = SessionId::from("ses-rounds");
         let cases = [
             (

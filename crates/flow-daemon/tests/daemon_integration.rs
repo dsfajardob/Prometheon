@@ -2587,7 +2587,7 @@ async fn data_dir_lock_releases_on_clean_stop() -> TestResult {
     let owner_path = data_dir.join(LOCK_OWNER_FILE_NAME);
 
     let first = start_test_daemon(&data_dir, None).await?;
-    let lingering = std::sync::Arc::clone(&first.state().dir_lock);
+    let lingering = Arc::clone(&first.state().dir_lock);
     assert!(
         owner_path.is_file(),
         "lock owner file must exist while daemon is running"
@@ -4443,7 +4443,7 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
         .put_bytes(
             b"non-git-input-bytes",
             "ref.txt",
-            flow_contracts::AssetKind::Text,
+            AssetKind::Text,
             "text/plain",
             &NodeId::from("asset_in"),
         )
@@ -4610,7 +4610,7 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
         .put_bytes(
             b"git-run-input-bytes",
             "ref.txt",
-            flow_contracts::AssetKind::Text,
+            AssetKind::Text,
             "text/plain",
             &NodeId::from("asset_in"),
         )
@@ -5262,7 +5262,7 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
         .put_bytes(
             b"spec-bytes",
             "spec.txt",
-            flow_contracts::AssetKind::Text,
+            AssetKind::Text,
             "text/plain",
             &NodeId::from("in_asset_a"),
         )
@@ -5272,7 +5272,7 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
         .put_bytes(
             b"note-bytes",
             "note.txt",
-            flow_contracts::AssetKind::Text,
+            AssetKind::Text,
             "text/plain",
             &NodeId::from("in_asset_b"),
         )

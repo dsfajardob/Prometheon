@@ -2006,10 +2006,7 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     tokio::fs::create_dir_all(&legacy_ws).await?;
     let detector = Arc::new(CountingDetector {
         // Searches no folder: never the real CLIs on the test process's PATH.
-        inner: HostCliProviderDetector::with_options(
-            Some(Vec::new()),
-            std::time::Duration::from_secs(1),
-        ),
+        inner: HostCliProviderDetector::with_options(Some(Vec::new()), Duration::from_secs(1)),
         calls: Arc::new(AtomicUsize::new(0)),
     });
     let cfg = DaemonConfig {
@@ -2019,8 +2016,11 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
         ..DaemonConfig::default()
     };
 
-    let daemon =
-        start_daemon_with_detector(support::accepted(cfg.clone()), detector.clone()).await?;
+    let daemon = start_daemon_with_detector(
+        support::accepted(cfg.clone()),
+        Arc::<CountingDetector>::clone(&detector),
+    )
+    .await?;
     let (st, proj): (_, Project) = send_json(
         &daemon,
         Method::POST,
@@ -2156,7 +2156,7 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     };
 
     let daemon =
-        start_daemon_with_detector(support::accepted(cfg.clone()), detector.clone()).await?;
+        start_daemon_with_detector(support::accepted(cfg.clone()), Arc::clone(&detector)).await?;
     let (_, proj): (_, Project) = send_json(
         &daemon, Method::POST, "/api/projects",
         Some(json!({ "name": "Orig", "description": "Keep this desc", "root_path": ws_dir, "asset_output_subdir": "artifacts" })),

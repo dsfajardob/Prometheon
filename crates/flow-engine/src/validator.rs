@@ -425,7 +425,7 @@ mod tests {
         blank.when = Some("  ".to_owned());
         let graph = make_graph(
             vec![make_harness_node("a"), make_harness_node("b")],
-            vec![ok.clone(), blank.clone()],
+            vec![ok.clone(), blank],
         );
         assert_eq!(validate_conditions(&graph), Ok(()));
         let mut unknown = edge("e_bad", "a", "text", "b", "prompt", EdgeKind::Forward);

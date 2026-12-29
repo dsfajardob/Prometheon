@@ -784,12 +784,12 @@ pub fn build_router(
         .merge(crate::definition_updates::definition_updates_router())
         .merge(crate::diagnostics::install_router())
         .merge(crate::platform_routes::platform_router())
-        .route_layer(axum::middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::disclaimer::launch_gate,
         ))
         // Every API route, the plugins' module routes too, by what it answered.
-        .route_layer(axum::middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::attention_watch::poke_after_write,
         ))

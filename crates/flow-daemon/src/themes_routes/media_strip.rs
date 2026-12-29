@@ -22,10 +22,8 @@ pub(super) fn decode_base64_bounded(raw: &str, max_bytes: usize) -> Option<Vec<u
     }
     let pad = if bytes.ends_with(b"==") {
         2
-    } else if bytes.ends_with(b"=") {
-        1
     } else {
-        0
+        usize::from(bytes.ends_with(b"="))
     };
     let expected = (bytes.len() / 4).checked_mul(3)?.checked_sub(pad)?;
     if expected > max_bytes {

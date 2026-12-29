@@ -53,9 +53,10 @@ pub fn create_private_dirs(dir: &Path) -> std::io::Result<()> {
         .take_while(|p| !p.as_os_str().is_empty() && !p.exists())
         .collect();
     std::fs::create_dir_all(dir)?;
-    missing
-        .into_iter()
-        .try_for_each(|created| set_mode(created, PRIVATE_DIR_MODE))
+    for created in missing {
+        set_mode(created, PRIVATE_DIR_MODE)?;
+    }
+    Ok(())
 }
 
 /// Makes the app's file at `path` private (0600 on Unix) when it exists.
@@ -238,7 +239,7 @@ async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
     let tmp = sidecar(path, ".restore.tmp");
     let copied = async {
         let tmp_write = tmp.clone();
-        let bytes = db_bytes.to_vec();
+        let bytes = db_bytes.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             use std::io::Write;
             let mut opts = std::fs::OpenOptions::new();

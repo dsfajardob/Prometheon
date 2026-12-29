@@ -529,12 +529,12 @@ async fn image_assets_makes_three_ways_side_by_side_and_refuses_a_way_no_cli_her
         assert_eq!(off, want, "{why}");
         let (status, body) = send(&b.d, Method::POST, "/api/sessions", start("picture")).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}: {body}");
-        let codes = body["fields"].as_array().into_iter().flatten();
-        let codes: Vec<&Value> = codes.map(|f| &f["code"]).collect();
-        assert!(
-            codes.contains(&&json!("routed_only_disabled")),
-            "{why}: {body}"
-        );
+        let has_routed_only = body["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|f| f["code"] == json!("routed_only_disabled"));
+        assert!(has_routed_only, "{why}: {body}");
         let pictures_before = b
             .runs()?
             .iter()

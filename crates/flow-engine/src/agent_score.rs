@@ -112,7 +112,7 @@ fn compute_median_metric(values: impl Iterator<Item = f64>) -> Option<SampledMet
     } else {
         let lower = finite.get(mid.saturating_sub(1)).copied()?;
         let upper = finite.get(mid).copied()?;
-        (lower + upper) / 2.0
+        f64::midpoint(lower, upper)
     };
 
     Some(SampledMetric {

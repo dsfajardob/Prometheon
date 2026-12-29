@@ -310,7 +310,7 @@ impl LogCoalesceBuffer {
 struct EventPublisher {
     run_id: RunId,
     /// The session the run belongs to, stored on every run event so a session's stream has it.
-    session_id: Option<flow_contracts::SessionId>,
+    session_id: Option<SessionId>,
     event_store: Arc<WorkspaceEventStore>,
     cancel: CancellationToken,
     record_failure: OnceLock<String>,
@@ -320,7 +320,7 @@ struct EventPublisher {
 impl EventPublisher {
     fn new(
         run_id: RunId,
-        session_id: Option<flow_contracts::SessionId>,
+        session_id: Option<SessionId>,
         event_store: Arc<WorkspaceEventStore>,
         cancel: CancellationToken,
     ) -> Self {
@@ -537,7 +537,7 @@ type SessionUnitScope = (
     TurnId,
     Option<flow_contracts::CardId>,
     FlowGraph,
-    BTreeMap<NodeId, std::collections::BTreeSet<NodeId>>,
+    BTreeMap<NodeId, BTreeSet<NodeId>>,
 );
 
 /// [`RunEventSink`] implementation combining 30 Hz log coalescing, SQLite projection updates,
@@ -555,7 +555,7 @@ impl DaemonEventSink {
     /// `session_id` is the session the run belongs to, when it belongs to one.
     fn new(
         run_id: RunId,
-        session_id: Option<flow_contracts::SessionId>,
+        session_id: Option<SessionId>,
         flow: &FlowGraph,
         db: WorkspaceDb,
         cancel: CancellationToken,
@@ -842,13 +842,19 @@ impl RunEventSink for DaemonEventSink {
 
         self.persist_event(&event).await;
         self.publisher.flush_and_publish(event.clone()).await;
-        emit_derived_session(&self.publisher, &self.session_unit, &self.loop_seen, &event).await;
+        emit_derived_session(
+            &self.publisher,
+            self.session_unit.as_ref(),
+            &self.loop_seen,
+            &event,
+        )
+        .await;
     }
 }
 
 async fn emit_derived_session(
     p: &EventPublisher,
-    unit: &Option<SessionUnitScope>,
+    unit: Option<&SessionUnitScope>,
     loop_seen: &Mutex<BTreeMap<NodeId, u32>>,
     event: &RunEvent,
 ) {
@@ -967,7 +973,7 @@ pub struct ActiveRunHandle {
     stop_now: Arc<AtomicBool>,
     /// The driver already read how it ended, so nothing is kept once it is removed.
     end_read: AtomicBool,
-    session_id: Option<flow_contracts::SessionId>,
+    session_id: Option<SessionId>,
     done_rx: watch::Receiver<bool>,
     active: Arc<AtomicBool>,
     workspace_root: PathBuf,
@@ -1128,7 +1134,7 @@ pub struct RunManager {
     /// The daemon is stopping: runs end because of it, not because their work did.
     stopping: Arc<AtomicBool>,
     /// One place per workspace that is not a Git repository: its runs share the folder.
-    serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
+    serial: std::sync::Mutex<HashMap<PathBuf, Arc<Semaphore>>>,
     /// The session chat replies in flight, cut by Stop now and Cancel of their session.
     coordinator_runs: crate::coordinator_runner::CoordinatorRuns,
     /// Starts the child sessions of flow steps; weak, since it holds the app's state.
@@ -1652,7 +1658,7 @@ impl RunManager {
     pub(crate) async fn agent_harnesses(
         &self,
         workspace_root: &Path,
-    ) -> Result<BTreeMap<AgentId, flow_contracts::HarnessId>, StartRunError> {
+    ) -> Result<BTreeMap<AgentId, HarnessId>, StartRunError> {
         let (agents, _) = self
             .resolve_workspace_project(workspace_root, false)
             .await?;
@@ -3188,7 +3194,7 @@ impl RunManager {
     }
 
     /// The session's step runs still going.
-    pub async fn session_runs(&self, session_id: &flow_contracts::SessionId) -> Vec<RunId> {
+    pub async fn session_runs(&self, session_id: &SessionId) -> Vec<RunId> {
         let reg = self.registry.read().await;
         let ours = |h: &ActiveRunHandle| h.session_id.as_ref() == Some(session_id);
         let live = (reg.handles.iter()).filter(|(_, h)| ours(h) && h.active.load(Ordering::SeqCst));
@@ -3394,7 +3400,7 @@ impl RunManager {
     /// Evicts completed in-memory run handles belonging to `raw_root` so a removed workspace
     /// stops resolving runs immediately. Returns `Err(run_id)` without changing anything when a
     /// run for `raw_root` is currently active.
-    pub async fn evict_workspace(&self, raw_root: &std::path::Path) -> Result<(), RunId> {
+    pub async fn evict_workspace(&self, raw_root: &Path) -> Result<(), RunId> {
         let canonical = tokio::fs::canonicalize(raw_root)
             .await
             .unwrap_or_else(|_| raw_root.to_path_buf());
@@ -4072,7 +4078,7 @@ fn apply_workspace_library_injection_boxed<'a>(
     harness_registry: &'a dyn HarnessRegistry,
     tools: NodeToolWiring<'a>,
     scope: PluginRunScope<'a>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = InjectionOutput> + Send + 'a>> {
+) -> std::pin::Pin<Box<dyn Future<Output = InjectionOutput> + Send + 'a>> {
     Box::pin(apply_workspace_library_injection(
         flow,
         workspace,
@@ -4184,7 +4190,7 @@ fn finish_workspace_library_injection(
     flow: &mut FlowGraph,
     workspace: &WorkspacePaths,
     store: &LibraryConfigStore,
-    cfg: &flow_contracts::LibrarySourcesConfigFile,
+    cfg: &LibrarySourcesConfigFile,
     ps: &ProjectSettingsFile,
     listed: Vec<flow_contracts::PluginListEntry>,
     holds: Vec<(PluginId, PluginHold)>,
@@ -4836,7 +4842,7 @@ mod tests {
         };
         let off = BTreeSet::new();
         let handoff = link("a", "b", "OutputHandoff");
-        let alone = launch(serde_json::json!([handoff.clone()]));
+        let alone = launch(serde_json::json!([handoff]));
         assert_eq!(plain_run_refusal(&alone, &off), None);
         let one_way_talk = link("a", "b", "Conversation");
         assert_eq!(
@@ -4848,7 +4854,7 @@ mod tests {
             link("b", "b", "NextRound"),
             link("b", "a", "Conversation"),
         ] {
-            let both = launch(serde_json::json!([handoff.clone(), back.clone()]));
+            let both = launch(serde_json::json!([handoff.clone(), back]));
             let refused = plain_run_refusal(&both, &off);
             let refused = refused.unwrap_or_default();
             assert!(
@@ -4880,7 +4886,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("manifest: {e}"));
         let item = |id: &str, kind, text: &str| LibraryInjectionItem {
             item: flow_contracts::LibraryScannedItem {
-                id: flow_contracts::LibraryItemId::new(id),
+                id: LibraryItemId::new(id),
                 source_id: flow_contracts::LibrarySourceId::new("src"),
                 kind,
                 name: id.to_owned(),
@@ -4947,7 +4953,7 @@ mod tests {
     fn plugin_skill_labels_name_their_own_plugin_and_leave_the_prompt_bytes_unchanged() {
         let skill = LibraryInjectionItem {
             item: flow_contracts::LibraryScannedItem {
-                id: flow_contracts::LibraryItemId::new("notes"),
+                id: LibraryItemId::new("notes"),
                 source_id: flow_contracts::LibrarySourceId::new("src"),
                 kind: LibraryItemKind::Skill,
                 name: "Brain notes".to_owned(),
@@ -5227,7 +5233,7 @@ mod tests {
         let tmp = tempfile::TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
         let flow = FlowGraph {
-            id: flow_contracts::FlowId::from("flw-write-fail"),
+            id: FlowId::from("flw-write-fail"),
             name: "Write Fail".to_owned(),
             description: String::new(),
             nodes: Vec::new(),

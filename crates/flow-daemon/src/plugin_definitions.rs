@@ -367,9 +367,9 @@ fn safe_defaults(
                         }
                     }
                 }
-                if let Ok(parsed) = serde_json::from_value::<flow_contracts::AgentConfigFile>(
-                    Value::Object(o.clone()),
-                ) {
+                if let Ok(parsed) =
+                    serde_json::from_value::<AgentConfigFile>(Value::Object(o.clone()))
+                {
                     for (k, v) in &parsed.extra {
                         if v.as_bool() == Some(true)
                             && flow_engine::plugin_enablement::legacy_switch_may_write(k, declared)

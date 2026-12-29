@@ -879,7 +879,7 @@ mod tests {
             (card.round, card.max_iterations, card.updated_at_utc_ms),
             (2, 3, 1_000)
         );
-        assert_eq!(card.related_card_ids, Some(related.clone()));
+        assert_eq!(card.related_card_ids, Some(related));
 
         card.branch_name = Some("prometheon/card-ses_1-int-2".to_owned());
         card.commits_count = 4;

@@ -211,7 +211,7 @@ impl Walk<'_> {
                     },
                 };
                 let kept = if group == "font" {
-                    self.font(v, &at_k).map(|_| true)?
+                    self.font(v, &at_k).map(|()| true)?
                 } else {
                     self.value(&spec.field, v, &at_k)?
                 };

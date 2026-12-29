@@ -324,7 +324,7 @@ async fn ws_chat(
                 inc = wrx.next() => if matches!(inc, None | Some(Ok(Message::Close(_)) | Err(_))) { break; },
                 msg = rx.recv() => match msg {
                     Ok(f) => if tx.send(Message::Text(f.into())).await.is_err() { break; },
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -629,7 +629,7 @@ async fn with_ctx<R, F: FnOnce(&BuilderPreviewContext<'_>) -> R>(
             f_m.insert(
                 s.id.clone(),
                 ExistingTargetMeta {
-                    name: g.name.clone(),
+                    name: g.name,
                     revision: rev,
                     scope: "global".into(),
                     config: cfg,
@@ -661,10 +661,7 @@ async fn with_ctx<R, F: FnOnce(&BuilderPreviewContext<'_>) -> R>(
         disabled_nodes: &dis,
     };
     let declared_switches = crate::plugin_context::installed_plugin_switches(&st.data_dir);
-    let declared_refs: Vec<(
-        &flow_contracts::PluginId,
-        &[flow_contracts::PluginAgentSwitchDef],
-    )> = declared_switches
+    let declared_refs: Vec<(&PluginId, &[PluginAgentSwitchDef])> = declared_switches
         .iter()
         .map(|(id, defs)| (id, defs.as_slice()))
         .collect();
@@ -804,7 +801,7 @@ async fn save_draft(
             &config,
             stored.as_deref(),
             &format!("agent '{}'", p.id),
-            flow_contracts::AGENT_FILE_SCHEMA_VERSION,
+            AGENT_FILE_SCHEMA_VERSION,
         )?;
         let hash = content_hash(&body);
         agents.push(SavedAgentWrite {
@@ -838,7 +835,7 @@ async fn save_draft(
         });
     }
     let cfgs: Vec<FlowConfigFile> = flows.iter().map(|x| x.config.clone()).collect();
-    crate::flow_configs::refuse_broken_flow_trees(&st.db, &st.data_dir, &cfgs, Vec::new()).await?;
+    refuse_broken_flow_trees(&st.db, &st.data_dir, &cfgs, Vec::new()).await?;
     let mut written = Vec::new();
     for (path, body) in agents
         .iter()

@@ -265,11 +265,12 @@ async fn a_step_that_commits_a_file_leaves_one_change_set_with_its_masked_diff()
         .flat_map(|h| h.lines.iter().map(|l| l.text.as_str()))
         .collect();
     assert_eq!(lines, ["work", &format!("value {SECRET_REMOVED_MARK}")]);
-    assert!(
+    assert_eq!(
         (
             diff.from_saved_artifact,
             diff.base_sha == row.review_base_sha
-        ) == (true, true)
+        ),
+        (true, true)
     );
     assert_eq!(person_view(&ws)?, before);
     // Nothing of the change set is under the data folder.

@@ -348,7 +348,7 @@ mod tests {
     async fn peek_never_reads_git() {
         let probe = Arc::new(FakeProbe::default());
         probe.set("", "Ada");
-        let cache = GitIdentityCache::boot(probe.clone()).await;
+        let cache = GitIdentityCache::boot(Arc::<FakeProbe>::clone(&probe)).await;
         // (advance, repo, stale, read, has reading): a minute after boot, and a folder never read.
         let cases = [
             (0, None, false, true, true),
@@ -387,7 +387,7 @@ mod tests {
         let probe = Arc::new(FakeProbe::default());
         probe.set("/r/ok", "Ada");
         probe.broken.lock().unwrap().push("/r/down".into());
-        let cache = GitIdentityCache::boot(probe.clone()).await;
+        let cache = GitIdentityCache::boot(Arc::<FakeProbe>::clone(&probe)).await;
         let ok = folder("ok", FolderAccessMode::ReadWrite, true);
         let bare = folder("it's", FolderAccessMode::ReadWrite, true);
         let down = folder("down", FolderAccessMode::ReadWrite, true);

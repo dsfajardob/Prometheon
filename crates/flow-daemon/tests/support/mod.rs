@@ -143,7 +143,7 @@ pub async fn set_card_column(
         let card = session.cards.iter_mut().find(|c| &c.id == card_id);
         card.ok_or("no card")?.column = column;
         match db.update_session(&session, read).await {
-            Err(flow_daemon::DaemonError::Conflict { .. }) => {}
+            Err(DaemonError::Conflict { .. }) => {}
             written => return written.map(drop).map_err(Into::into),
         }
     }

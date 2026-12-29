@@ -109,7 +109,7 @@ pub fn setting_differences(
     right: &SessionSettingsSnapshot,
 ) -> Vec<SettingDifference> {
     let mut out = Vec::new();
-    let mut nodes: Vec<&flow_contracts::NodeId> = left.agents.iter().map(|a| &a.node_id).collect();
+    let mut nodes: Vec<&NodeId> = left.agents.iter().map(|a| &a.node_id).collect();
     for a in &right.agents {
         if !nodes.contains(&&a.node_id) {
             nodes.push(&a.node_id);
@@ -188,7 +188,7 @@ fn differs(left: Option<&CompareTurnSide>, right: Option<&CompareTurnSide>) -> b
         (Some(l), Some(r)) => {
             l.status != r.status || l.verdicts != r.verdicts || l.outputs != r.outputs
         }
-        (Some(_), None) | (None, Some(_)) | (None, None) => true,
+        (Some(_) | None, None) | (None, Some(_)) => true,
     }
 }
 
@@ -243,7 +243,7 @@ pub fn compare_sessions(
     let (setting_differences, settings_unknown) =
         match (&left.settings_snapshot, &right.settings_snapshot) {
             (Some(l), Some(r)) => (setting_differences(l, r), false),
-            (Some(_), None) | (None, Some(_)) | (None, None) => (Vec::new(), true),
+            (Some(_) | None, None) | (None, Some(_)) => (Vec::new(), true),
         };
     Ok(SessionCompareResponse {
         flow_id: flow.clone(),

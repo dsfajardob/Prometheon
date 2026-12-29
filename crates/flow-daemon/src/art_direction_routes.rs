@@ -479,7 +479,7 @@ where
         };
         match store.db().save_art_direction(&art, Some(current_rev)).await {
             Ok(rev) => return Ok((status, Json(load_after_save(store, art, rev).await?))),
-            Err(DaemonError::Conflict { .. }) => continue,
+            Err(DaemonError::Conflict { .. }) => {}
             Err(err) => return Err(err.into()),
         }
     }

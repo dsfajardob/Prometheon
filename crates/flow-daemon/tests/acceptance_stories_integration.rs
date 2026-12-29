@@ -256,7 +256,7 @@ impl Bench {
     async fn until<T, F, Fut>(&self, label: &str, mut what: F) -> TestResult<T>
     where
         F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = TestResult<Option<T>>>,
+        Fut: Future<Output = TestResult<Option<T>>>,
     {
         let end = tokio::time::Instant::now() + DEADLINE;
         while tokio::time::Instant::now() < end {
@@ -693,12 +693,10 @@ async fn story_local_git_delivery() -> TestResult {
             &b.ws,
             &["for-each-ref", "--format=%(refname:short)", &app_refs],
         )?;
-        let carrying: Vec<&str> = (listed.lines())
-            .filter(|branch| {
-                git_out(&b.ws, &["show", &format!("{branch}:{file}")]).is_ok_and(|c| c == content)
-            })
-            .collect();
-        assert!(!carrying.is_empty(), "a branch carries the work: {listed}");
+        let has_carrying = listed.lines().any(|branch| {
+            git_out(&b.ws, &["show", &format!("{branch}:{file}")]).is_ok_and(|c| c == content)
+        });
+        assert!(has_carrying, "a branch carries the work: {listed}");
         assert_eq!(
             person_view(&b.ws, &prefix)?,
             before,

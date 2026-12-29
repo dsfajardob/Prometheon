@@ -439,7 +439,7 @@ mod imp {
         let mut buf = [0 as libc::pid_t; super::RUN_PROCESSES_SCANNED_MAX];
         let (Ok(of), Ok(size)) = (
             libc::pid_t::try_from(of),
-            libc::c_int::try_from(std::mem::size_of_val(&buf)),
+            libc::c_int::try_from(size_of_val(&buf)),
         ) else {
             return (Vec::new(), false);
         };
@@ -641,7 +641,7 @@ mod imp {
         let pid_t = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)?;
         // SAFETY: `proc_bsdinfo` is a plain C POD struct initialized to zero bytes.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let info_size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+        let info_size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
         // SAFETY: `info` has `info_size` writable bytes; `PROC_PIDTBSDINFO` reads kernel BSD
         // metadata only and never touches `KERN_PROCARGS2`, CLI args, or process env.
         let ret = unsafe {
@@ -1502,8 +1502,8 @@ fn run_host_tool(mut command: std::process::Command, check_exit: bool) -> Contra
     while std::time::Instant::now() < deadline {
         match child.try_wait()? {
             Some(status) if check_exit && !status.success() => {
-                let tool = command.get_program();
-                return Err(other(format!("{tool:?} ended with {status}")));
+                let tool = command.get_program().to_string_lossy();
+                return Err(other(format!("'{tool}' ended with {status}")));
             }
             Some(_) => return Ok(()),
             None => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -2594,7 +2594,7 @@ mod tests {
         let platform = native_platform_services();
         let mut command = std::process::Command::new("sh");
         command.args(["-c", "sleep 30 & wait"]);
-        command.stdin(std::process::Stdio::null());
+        command.stdin(Stdio::null());
         platform.isolate(&mut command);
         let mut child = command.spawn()?;
         let tree = platform.adopt(child.id())?;
@@ -2604,14 +2604,12 @@ mod tests {
         let mut settled = false;
         for _ in 0..50 {
             let mut probe = std::process::Command::new("kill");
-            probe
-                .args(["-0", "--", &pgid])
-                .stderr(std::process::Stdio::null());
+            probe.args(["-0", "--", &pgid]).stderr(Stdio::null());
             settled = !probe.status()?.success();
             if settled {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
         assert!(settled, "the grandchild left the group alive");
         let report = platform.capabilities();

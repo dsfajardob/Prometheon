@@ -414,7 +414,7 @@ async fn a_column_changed_in_the_store_is_the_from_of_the_drivers_next_move() ->
     let (d, s) = session_with_a_card(data.path(), ws.path(), true).await?;
     let (gate, card) = held_card(&d, ws.path(), &s).await?;
     let store = d.state().workspaces.open(ws.path()).await?;
-    support::set_card_column(&store, &s.id, &card.id, BoardColumn::ToTest).await?;
+    support::set_card_column(&store, &s.id, &card.id, ToTest).await?;
     approve_and_complete(&d, &s, &gate).await?;
     let history = moves(&d, ws.path(), &s).await?;
     let froms: Vec<_> = history.iter().map(|m| (m.1, m.2)).collect();

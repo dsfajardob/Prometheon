@@ -249,7 +249,7 @@ fn find_cycle(
     }
     *mark.get_mut(i)? = 1;
     path.push(i);
-    for p in g.prerequisites(i).collect::<Vec<_>>() {
+    for p in g.prerequisites(i) {
         if let Some(cycle) = find_cycle(g, p, mark, path) {
             return Some(cycle);
         }
@@ -573,7 +573,7 @@ mod tests {
                 .collect()
         };
         for (cards, want) in [
-            (cards.clone(), YoloPick::Cards(ids(&["B", "C", "G"]))),
+            (cards, YoloPick::Cards(ids(&["B", "C", "G"]))),
             (
                 only_later,
                 YoloPick::OnlyLaterLeft {

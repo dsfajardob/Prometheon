@@ -469,10 +469,13 @@ fn set_aside_unparsed(
         })
         .map(|(key, _)| key.clone())
         .collect();
-    unparsed
-        .into_iter()
-        .filter_map(|key| stored.remove(&key).map(|value| (key, value)))
-        .collect()
+    let mut out = Map::with_capacity(unparsed.len());
+    for key in unparsed {
+        if let Some(value) = stored.remove(&key) {
+            out.insert(key, value);
+        }
+    }
+    out
 }
 
 /// Applies `patch` to `target` as a JSON merge patch (RFC 7396): objects merge key by key, a

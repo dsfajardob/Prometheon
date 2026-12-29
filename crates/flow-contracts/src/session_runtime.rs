@@ -3661,7 +3661,7 @@ mod tests {
             (from_minimal.kind, from_minimal.agent_definition_snapshot),
             (Some(InvocationKind::Work), None)
         );
-        let mut bare_base = base.clone();
+        let mut bare_base = base;
         bare_base.kind = None;
         let from_bare: InvocationDetailResponse =
             serde_json::from_str(&serde_json::to_string(&bare_base)?)?;

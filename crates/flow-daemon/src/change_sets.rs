@@ -199,7 +199,8 @@ pub(crate) async fn record_change_set(
 /// Whether `path` is a blob at `commit`, from Git's tree only (no file bytes are read).
 async fn blob_exists_at_commit(repo: &Path, commit: &str, path: &str) -> bool {
     if !is_safe_relative_path(path)
-        || !(matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+        || !matches!(commit.len(), 40 | 64)
+        || !commit.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return false;
     }
@@ -248,11 +249,7 @@ pub(crate) async fn reanchor_and_store(
     let (media, text): (Vec<&ReviewComment>, Vec<&ReviewComment>) =
         ours.iter().partition(|c| c.media_anchor.is_some());
     let mut present = BTreeMap::new();
-    for path in media
-        .iter()
-        .map(|c| c.path.as_str())
-        .collect::<BTreeSet<_>>()
-    {
+    for path in media.iter().map(|c| c.path.as_str()) {
         present.insert(path, blob_exists_at_commit(repo, head, path).await);
     }
     let paths: BTreeSet<&str> = text.iter().map(|c| c.path.as_str()).collect();

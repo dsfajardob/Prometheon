@@ -396,7 +396,7 @@ mod tests {
     #[tokio::test]
     async fn a_flow_step_needs_a_session_and_hands_its_child_a_bounded_brief() -> TestResult {
         let fake = runner(None);
-        let plain = SubFlowExecutor::new(fake.clone());
+        let plain = SubFlowExecutor::new(Arc::<FakeRunner>::clone(&fake));
         let refused = plain.execute(request(false, None)).await;
         let refused = refused.err().map(|e| e.to_string());
         assert_eq!(refused.as_deref(), Some(SUBFLOW_NEEDS_SESSION));
@@ -424,7 +424,7 @@ mod tests {
         ];
         for (context, template, brief, plan) in cases {
             let fake = runner(Some(outcome(SessionStatus::Completed)));
-            let step = SubFlowExecutor::new(fake.clone());
+            let step = SubFlowExecutor::new(Arc::<FakeRunner>::clone(&fake));
             let step = match context {
                 Some(context) => step.with_context(context),
                 None => step,
@@ -469,7 +469,9 @@ mod tests {
             req.iteration = pass;
             let port = PortId::from(ports::HARNESS_IN_FEEDBACK);
             req.inputs.insert(port, FlowValue::Json(found.clone()));
-            SubFlowExecutor::new(fake.clone()).execute(req).await?;
+            SubFlowExecutor::new(Arc::<FakeRunner>::clone(&fake))
+                .execute(req)
+                .await?;
             let asked = fake.asked.lock().await;
             let (ask, _) = asked.first().ok_or("the runner was not asked")?;
             assert_eq!(ask.feedback, want, "pass {pass}");
@@ -512,7 +514,8 @@ mod tests {
         ];
         for (answer, want, left_line) in cases {
             let waits = Arc::new(QueueWaits::default());
-            let step = SubFlowExecutor::new(runner(Some(answer))).with_queue_waits(waits.clone());
+            let step =
+                SubFlowExecutor::new(runner(Some(answer))).with_queue_waits(Arc::clone(&waits));
             let got = step.execute(request(true, None)).await;
             assert_eq!(
                 waits.take_left_line(&NodeId::from("art")),
@@ -551,7 +554,7 @@ mod tests {
         let fake = runner(None);
         let req = request(true, None);
         let cancel = req.cancel.clone();
-        let step = SubFlowExecutor::new(fake.clone());
+        let step = SubFlowExecutor::new(Arc::<FakeRunner>::clone(&fake));
         let running = tokio::spawn(async move { step.execute(req).await });
         for _ in 0..200 {
             if !fake.asked.lock().await.is_empty() {

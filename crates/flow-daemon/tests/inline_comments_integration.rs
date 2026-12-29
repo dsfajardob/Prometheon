@@ -247,11 +247,7 @@ impl Bench {
                 .into_iter()
                 .filter_map(|(g, o)| o.then_some(g))
                 .collect();
-            if !selected
-                && let Some(sel) = gates
-                    .iter()
-                    .find(|g| g.kind == flow_contracts::GateKind::SelectItems)
-            {
+            if !selected && let Some(sel) = gates.iter().find(|g| g.kind == GateKind::SelectItems) {
                 let ids: Vec<_> = s.cards.iter().map(|c| c.id.clone()).collect();
                 let uri = format!(
                     "/api/sessions/{}/gates/{}/select-cards",

@@ -153,7 +153,7 @@ fn start(
 }
 
 fn watched(policy: &Arc<NamesOnly>) -> HeadlessHarnessAdapter {
-    HeadlessHarnessAdapter::new(100).with_process_watch(policy.clone())
+    HeadlessHarnessAdapter::new(100).with_process_watch(Arc::<NamesOnly>::clone(policy))
 }
 
 /// The next note on the live channel; `None` once it closed.

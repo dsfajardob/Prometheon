@@ -640,8 +640,7 @@ impl Trace {
                 self.note_window(sample, PlanReadingSource::Stream);
             } else if let E::LimitHit { kind, .. } = event {
                 // A hit that names no window holds the CLI itself: it keeps no window.
-                self.limit_window =
-                    (kind != flow_contracts::plans::UNNAMED_LIMIT_KIND).then(|| kind.clone());
+                self.limit_window = (kind != plans::UNNAMED_LIMIT_KIND).then(|| kind.clone());
             } else if let E::Reasoning { text } | E::ReasoningDelta { text } = event {
                 self.reasoning.push_str(text);
             } else if let E::ToolCall { .. } = event {
@@ -930,7 +929,7 @@ async fn node_state(
 
 /// Takes the invocation out of the store's running list when `run` ends, however it ends: a
 /// panic or an early return never reaches the end of its stream, which does it otherwise.
-struct ForgetRunning<'a>(&'a crate::event_store::WorkspaceEventStore, String);
+struct ForgetRunning<'a>(&'a WorkspaceEventStore, String);
 
 impl Drop for ForgetRunning<'_> {
     fn drop(&mut self) {
@@ -1021,7 +1020,7 @@ impl InvocationRunner {
                         message: Some("quota".to_owned()),
                         resets_at_utc_ms: trace.reset_at,
                         hit_at_utc_ms: now_utc_ms(),
-                        invocation_id: Some(req.plan.invocation_id.to_string()),
+                        invocation_id: Some(req.plan.invocation_id.clone()),
                         session_id: req.plan.session_id.clone(),
                         tokens_before: None,
                     };

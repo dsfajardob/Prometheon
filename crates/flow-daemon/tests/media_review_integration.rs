@@ -658,12 +658,12 @@ async fn readonly_diff_pair_report_manifest_used_by_tree_and_range_content() -> 
 
         let store = d.state().workspaces.open(&ws).await?;
         let put = |bytes: &[u8], name: &str, kind: AssetKind, mime: &str| {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             let (bytes, name, mime) = (bytes.to_vec(), name.to_owned(), mime.to_owned());
             async move { store.asset_store().put_bytes(&bytes, &name, kind, &mime, &NodeId::new("w")).await }
         };
         let keep_one = |s: &SessionId, card: Option<&CardId>, turn: Option<&str>, path: &str, h: flow_contracts::AssetHandle| {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             let run = CollectedNodeRun {
                 session_id: Some(s.clone()), turn_id: turn.map(TurnId::new), card_id: card.cloned(),
                 run_id: RunId::new("run_1"), node_id: NodeId::new("w"), iteration: 1,

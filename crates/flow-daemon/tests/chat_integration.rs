@@ -670,7 +670,7 @@ async fn an_unknown_mention_gets_a_note_and_the_hook_is_called_after_the_commit(
         pool: pool.clone(),
         calls: Mutex::default(),
     });
-    let hook: Arc<dyn ChatDispatchHook> = recorder.clone();
+    let hook: Arc<dyn ChatDispatchHook> = Arc::<Recorder>::clone(&recorder);
     d.state().set_chat_dispatch(Some(hook));
 
     let unknown = post(&d, &default, json!({ "content": "@nobody hi" })).await?;

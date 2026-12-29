@@ -698,9 +698,9 @@ pub fn resolve_context_ref(name: &ContextRef, snapshot: &FlowContextSnapshot) ->
         (ContextNodeValue::Verdict { findings, .. }, "findings") => {
             Some(Value::from(findings.join("\n")))
         }
-        (ContextNodeValue::Text { text }, "text")
-        | (
-            ContextNodeValue::Changes {
+        (
+            ContextNodeValue::Text { text }
+            | ContextNodeValue::Changes {
                 text: Some(text), ..
             },
             "text",

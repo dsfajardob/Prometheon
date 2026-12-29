@@ -181,7 +181,7 @@ async fn appended_events_and_previews_mask_runtime_keys_and_match_subscriber_fra
     let secrets = build_runtime_secrets()?;
     let tmp = TempDir::new()?;
     let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
-    let store = ws_db.event_store().clone();
+    let store = std::sync::Arc::clone(ws_db.event_store());
 
     let mut sub = store.subscribe();
     let mut lag_sub = store.subscribe_lag_aware();
@@ -270,7 +270,7 @@ async fn ephemeral_split_answer_reasoning_and_log_keys_never_leak_live_catchup_o
     let paths = WorkspacePaths::of(tmp.path());
     let ws_db = WorkspaceDb::connect(&paths.store_db).await?;
     let assets = FsAssetStore::new(&paths.assets);
-    let store = ws_db.event_store().clone();
+    let store = std::sync::Arc::clone(ws_db.event_store());
 
     let inv_id = "inv_mask_live";
     let sid = SessionId::from("ses_live");

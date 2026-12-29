@@ -1924,7 +1924,7 @@ mod tests {
             .ok_or("expected exportable config")?;
 
         let mut unknown_harness = base_cfg.clone();
-        unknown_harness.provider = flow_contracts::HarnessId::new("MysteryCli");
+        unknown_harness.provider = HarnessId::new("MysteryCli");
         let err_harness = agent_profile_from_config_file(&unknown_harness, registry.as_ref(), 0)
             .err()
             .ok_or("expected unknown harness error")?;
@@ -1997,12 +1997,13 @@ mod tests {
         meta.context_mode = Some(flow_contracts::ContextMode::Resume);
         meta.env_names = Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()]);
         meta.sort_index = Some(7);
-        meta.plugins = Some(std::collections::BTreeMap::from([(
+        meta.plugins = Some(BTreeMap::from([(
             flow_contracts::PluginId::new("notes"),
             flow_contracts::PluginOverride {
-                switches: Some(flow_contracts::PluginAgentSwitchValues(
-                    std::collections::BTreeMap::from([("save_notes".to_owned(), true)]),
-                )),
+                switches: Some(flow_contracts::PluginAgentSwitchValues(BTreeMap::from([(
+                    "save_notes".to_owned(),
+                    true,
+                )]))),
                 ..flow_contracts::PluginOverride::default()
             },
         )]));

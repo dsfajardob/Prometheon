@@ -540,7 +540,7 @@ mod tests {
         assert!(plan.hold_target(&harness("b", true)).is_none());
 
         // A and B held together: a Run on B after a Step on A still holds A's successor.
-        let mut both = self::tests::plan(text_contract());
+        let mut both = tests::plan(text_contract());
         both.targets.push(BreakpointTarget::Node {
             node_id: NodeId::from("b"),
         });

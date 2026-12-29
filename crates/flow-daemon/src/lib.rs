@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::large_futures)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 //! Axum HTTP/WS orchestration daemon and SQLite WAL persistence (Phase C1).
 
@@ -573,14 +568,14 @@ async fn start_daemon_inner(
 
     let lock_dir = config.data_dir.clone();
     let dir_lock = Arc::new(
-        tokio::task::spawn_blocking(move || lock::acquire_dir_lock(&lock_dir))
+        tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
             .await
             .map_err(|err| DaemonError::Internal(format!("directory lock task failed: {err}")))??,
     );
     // The canonical state.db is locked before anything connects to, migrates or prunes it, so a
     // second data folder aliasing the same SQLite file is refused untouched.
     let db_dir = config.data_dir.clone();
-    let db_lock = tokio::task::spawn_blocking(move || lock::acquire_state_db_lock(&db_dir, origin))
+    let db_lock = tokio::task::spawn_blocking(move || acquire_state_db_lock(&db_dir, origin))
         .await
         .map_err(|err| DaemonError::Internal(format!("state.db lock task failed: {err}")))??;
 
@@ -627,16 +622,14 @@ async fn start_daemon_inner(
     let workspaces = Arc::new(
         WorkspaceStores::with_data_dir(db_lock.data_dir.clone()).with_identity_env(identity_env),
     );
-    let process_registry = Arc::new(orphan_reaper::WorkspaceProcessRegistry::new(Arc::clone(
-        &workspaces,
-    )));
+    let process_registry = Arc::new(WorkspaceProcessRegistry::new(Arc::clone(&workspaces)));
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
         HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
             .with_platform(Arc::clone(&platform))
             .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>),
     );
     let process_watch_policy: Arc<dyn ProcessWatchPolicy> =
-        Arc::new(inside_fold::DaemonProcessWatchPolicy::new(
+        Arc::new(DaemonProcessWatchPolicy::new(
             settings::load_live_process_watch_settings(&config.data_dir).await,
         ));
     let watched_harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
@@ -653,7 +646,7 @@ async fn start_daemon_inner(
     let detection_cache =
         HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
 
-    let mut tool_service = tool_service::AgentToolService::default();
+    let mut tool_service = AgentToolService::default();
     tool_service.data_dir = Some(config.data_dir.clone());
     let helper_dir = std::env::current_exe()
         .ok()
@@ -712,13 +705,13 @@ async fn start_daemon_inner(
     // and verified leftover processes / crashed runs / scratch dirs are reaped.
     recovery::reconcile_at_boot(&db, &workspaces).await;
     workspaces.recover_at_boot(&db).await;
-    let orphan_reaper = Arc::new(orphan_reaper::OrphanReaper::new(
+    let orphan_reaper = Arc::new(OrphanReaper::new(
         db.clone(),
         Arc::clone(&workspaces),
         Arc::clone(&run_manager),
     ));
     let boot_reap = orphan_reaper.sweep_all().await;
-    if boot_reap != orphan_reaper::OrphanSweepReport::default() {
+    if boot_reap != OrphanSweepReport::default() {
         tracing::info!(?boot_reap, "startup orphan sweep completed");
     }
 
@@ -813,7 +806,7 @@ async fn start_daemon_inner(
     // A plugin's batch a stopped daemon left open ends `app_stopped`; no plugin starts here.
     plugin_run_batches::end_left_open(&state).await;
     // The coordinator answers plain chat messages; an emergency stop cuts a reply's loose CLI.
-    state.set_chat_dispatch_maker(Some(Arc::new(|state: &routes::AppState| {
+    state.set_chat_dispatch_maker(Some(Arc::new(|state: &AppState| {
         let responder: Arc<dyn flow_contracts::ChatDispatchHook> =
             Arc::new(coordinator_runner::CoordinatorResponder {
                 state: state.clone(),

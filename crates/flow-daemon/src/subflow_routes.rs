@@ -237,7 +237,7 @@ async fn retry_unit(db: &WorkspaceDb, link: &ChildSessionLink) -> Result<(), Spe
         session.status = compute_session_status(&session.turns, &session.cards);
         session.updated_at_utc_ms = now;
         match db.update_session(&session, read).await {
-            Err(DaemonError::Conflict { .. }) => continue,
+            Err(DaemonError::Conflict { .. }) => {}
             Ok(Some(_)) => return Ok(db.save_checkpoint(&retry).await?),
             Ok(None) => return Err(gone()),
             Err(err) => return Err(err.into()),

@@ -184,7 +184,7 @@ impl HarnessAdapter for Scripted {
             }
             Some(Step::SilentThenOk) => {
                 tokio::time::pause();
-                tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+                tokio::time::sleep(Duration::from_mins(20)).await;
                 tokio::time::resume();
             }
             Some(step @ (Step::Poll | Step::Recover)) => {

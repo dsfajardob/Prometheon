@@ -966,10 +966,17 @@ mod tests {
         inputs: &BTreeMap<PortId, FlowValue>,
     ) -> TestResult<(HeldBreakpointState, HarnessRequest, PathBuf)> {
         let fakes = Arc::new(Fakes::default());
-        let worktrees = Arc::new(LeaseTrackingWorktreeDriver::new(fakes.clone()));
+        let worktrees = Arc::new(LeaseTrackingWorktreeDriver::new(Arc::<Fakes>::clone(
+            &fakes,
+        )));
         let sink = Arc::new(NoopEventSink);
-        let executor = AgentExecutor::new(worktrees, fakes.clone(), fakes.clone(), sink)
-            .with_workspace_config(false, None, BTreeMap::new());
+        let executor = AgentExecutor::new(
+            worktrees,
+            Arc::<Fakes>::clone(&fakes),
+            Arc::<Fakes>::clone(&fakes),
+            sink,
+        )
+        .with_workspace_config(false, None, BTreeMap::new());
         let run = RunId::from("run-1");
         let scratch = workspace.run_scratch_dir(&run, &node.id).ok_or("scratch")?;
         let plan = BreakpointPlan {

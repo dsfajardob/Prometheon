@@ -1906,7 +1906,7 @@ impl PersistingAssetStore {
         self.with_on_saved(move |h| {
             let (events, s) = (Arc::clone(&events), scope.clone());
             async move {
-                if h.kind == flow_contracts::AssetKind::Log {
+                if h.kind == AssetKind::Log {
                     return Ok(());
                 }
                 let artifact = ArtifactRecord {
@@ -2139,9 +2139,7 @@ pub(crate) async fn read_workspace_snapshot_meta(
 /// A second connection to the store at `path` holding its write lock (`BEGIN IMMEDIATE`) until
 /// it runs `COMMIT`: a writer outside the pool, for tests of what waits for it.
 #[cfg(test)]
-pub(crate) async fn hold_store_write_lock(
-    path: &Path,
-) -> Result<sqlx::SqliteConnection, sqlx::Error> {
+pub(crate) async fn hold_store_write_lock(path: &Path) -> Result<SqliteConnection, sqlx::Error> {
     use sqlx::ConnectOptions as _;
     let mut conn = SqliteConnectOptions::new().filename(path).connect().await?;
     sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await?;
@@ -3588,7 +3586,7 @@ mod tests {
             card_id: None,
             revision: std::num::NonZeroU32::MIN,
         };
-        let node = flow_contracts::NodeId::from("writer");
+        let node = NodeId::from("writer");
         for (run, turn) in [
             ("run_a", "trn_build"),
             ("run_b", "trn_build"),

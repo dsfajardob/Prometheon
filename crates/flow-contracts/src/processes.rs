@@ -167,7 +167,7 @@ mod tests {
             state: TrackedProcessState::Running,
             pid: Some(4242),
             pgid: Some(4242),
-            os_identity: Some(identity.clone()),
+            os_identity: Some(identity),
             working_dir: Some("/tmp/ws".to_owned()),
             run_id: Some(RunId::new("run_1")),
             session_id: Some(SessionId::new("ses_1")),

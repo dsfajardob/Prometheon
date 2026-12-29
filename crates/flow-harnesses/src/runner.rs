@@ -2759,10 +2759,7 @@ mod tests {
             channel_text.push_str(&String::from_utf8_lossy(&chunk.bytes));
         }
 
-        let expected = format!(
-            "token {} ok\ntail {prefix}short",
-            flow_engine::SECRET_REMOVED_MARK
-        );
+        let expected = format!("token {SECRET_REMOVED_MARK} ok\ntail {prefix}short");
         assert_eq!(channel_text, expected);
         assert_eq!(std::fs::read_to_string(&log_path)?, expected);
         let summary = finalize_capture_state(&capture, None, LogStream::Stdout);
@@ -2882,7 +2879,9 @@ mod tests {
         // 1. Normal exit: Launching + Running must be recorded BEFORE first streamed log chunk,
         // and removed once execution finishes.
         let sink = Arc::new(RecordingProcessSink::default());
-        let adapter = HeadlessHarnessAdapter::new(100).with_process_registry(sink.clone());
+        let adapter =
+            HeadlessHarnessAdapter::new(100)
+                .with_process_registry(Arc::<RecordingProcessSink>::clone(&sink));
         let req_exit = HarnessRequest {
             run_id: RunId::from("run-reg-exit"),
             node_id: NodeId::from("node-reg-exit"),
@@ -2938,7 +2937,8 @@ mod tests {
         // 2. Cancellation: row is present while streaming and removed upon cancellation.
         let sink_cancel = Arc::new(RecordingProcessSink::default());
         let adapter_cancel =
-            HeadlessHarnessAdapter::new(100).with_process_registry(sink_cancel.clone());
+            HeadlessHarnessAdapter::new(100)
+                .with_process_registry(Arc::<RecordingProcessSink>::clone(&sink_cancel));
         let req_cancel = HarnessRequest {
             run_id: RunId::from("run-reg-cancel"),
             node_id: NodeId::from("node-reg-cancel"),

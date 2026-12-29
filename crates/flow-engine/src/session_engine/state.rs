@@ -1150,7 +1150,7 @@ mod tests {
                     }],
                 )?;
             }
-            let card_id = k.card_id.clone().ok_or("A")?;
+            let card_id = k.card_id.ok_or("A")?;
             let to_done = EngineCommand::MoveCard {
                 card_id: card_id.clone(),
                 to: BoardColumn::Done,
@@ -1271,7 +1271,7 @@ mod tests {
             "B takes A's place; A is not started again"
         );
         let late = apply(s.clone(), &EngineEvent::RunFinished { key: a.clone() });
-        assert_eq!(late, Err(ApplyError::UnexpectedUnit(a.clone())));
+        assert_eq!(late, Err(ApplyError::UnexpectedUnit(a)));
         let s = pass(s, &b)?;
         let b_id = b.card_id.clone().ok_or("B")?;
         let done = EngineCommand::MoveCard {
@@ -1289,9 +1289,7 @@ mod tests {
                     card_id: b_id,
                     to: BoardColumn::Done,
                 },
-                EngineEvent::TurnCompleted {
-                    turn_id: b.turn_id.clone(),
-                },
+                EngineEvent::TurnCompleted { turn_id: b.turn_id },
                 EngineEvent::RoundStarted { round: 2 },
             ],
         )?;
@@ -1458,7 +1456,7 @@ mod tests {
             s,
             &[
                 EngineEvent::TurnCompleted {
-                    turn_id: build_a.turn_id.clone(),
+                    turn_id: build_a.turn_id,
                 },
                 EngineEvent::TurnCompleted {
                     turn_id: check_a.turn_id.clone(),
@@ -1466,7 +1464,7 @@ mod tests {
             ],
         )?;
         let held = EngineCommand::Hold {
-            turn_id: Some(check_a.turn_id.clone()),
+            turn_id: Some(check_a.turn_id),
             reason: HoldReason::BlockedCards(vec!["B".into()]),
         };
         assert_eq!(decide(&s), [held]);

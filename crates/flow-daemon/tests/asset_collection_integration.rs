@@ -406,7 +406,7 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
     // (10) The event is in the store when it is heard.
     let store = d.state().workspaces.open(&ws).await?;
     let (log, mut rx) = (
-        store.db().event_store().clone(),
+        Arc::clone(store.db().event_store()),
         store.db().event_store().subscribe(),
     );
     let observer = tokio::spawn(async move {

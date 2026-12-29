@@ -561,7 +561,7 @@ mod tests {
             ("@/x", unknown()),
             ("a@b.c", default.clone()),
             ("hi @dev", default.clone()),
-            ("", default.clone()),
+            ("", default),
         ];
         for (content, expected) in cases {
             let route =
@@ -604,7 +604,7 @@ mod tests {
             ("@UI look", to("ui", "look")),
             // No name reaches past the first word: a package name, a decorator.
             ("@UI/kit is broken", default.clone()),
-            ("@Dev(x)", default.clone()),
+            ("@Dev(x)", default),
         ];
         for (content, expected) in cases {
             let route = resolve_chat_route(content, &targets, Some(&coordinator));

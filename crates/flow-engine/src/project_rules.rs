@@ -832,7 +832,7 @@ pub fn validate_agent_profile_fields(
             }
             if let Some(names) = declared_env_names {
                 for name in names {
-                    if !crate::custom_program::is_valid_env_var_name(name) {
+                    if !is_valid_env_var_name(name) {
                         errors.push(FieldValidationError {
                             field: "runtime.declared_env_names".to_owned(),
                             code: "invalid_env_name".to_owned(),
@@ -2810,7 +2810,7 @@ mod tests {
 
         // 2. Fully valid multi-slot binding has all slots valid and ready_to_run = true.
         let mut good_team = HashMap::new();
-        good_team.insert("spec_writer".to_owned(), text_agent.id.clone());
+        good_team.insert("spec_writer".to_owned(), text_agent.id);
         good_team.insert("developer".to_owned(), code_agent.id.clone());
 
         let eval_good_team = evaluate_flow_binding(
@@ -2891,7 +2891,7 @@ mod tests {
         assert!(eval_optional.slot_readiness[1].issues.is_empty());
 
         // 6. Disabled/unapproved CustomProgram agent reports custom_program_not_enabled; enabled + approved is ready.
-        let mut custom_agent = code_agent.clone();
+        let mut custom_agent = code_agent;
         custom_agent.id = AgentId::from("agt_custom_py");
         custom_agent.runtime = AgentRuntimeConfig::CustomProgram {
             source_path: PathBuf::from("agent.py"),
@@ -3022,8 +3022,8 @@ mod tests {
             project_id: git_project.id.clone(),
             flow_template_id: FlowTemplateId::new("flw_two_step_handoff"),
             slot_assignments: HashMap::from([
-                ("builder".to_owned(), builder_agent.id.clone()),
-                ("verifier".to_owned(), verifier_agent.id.clone()),
+                ("builder".to_owned(), builder_agent.id),
+                ("verifier".to_owned(), verifier_agent.id),
             ]),
             updated_at_utc_ms: 1_700_000_000_000,
         };

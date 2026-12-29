@@ -2598,7 +2598,7 @@ mod tests {
             SessionStatus::Paused
         );
         assert_eq!(
-            compute_session_status(&[t_done.clone(), t_skip.clone()], &[]),
+            compute_session_status(&[t_done.clone(), t_skip], &[]),
             SessionStatus::Completed
         );
         assert_eq!(
@@ -2606,7 +2606,7 @@ mod tests {
             SessionStatus::Running
         );
         assert_eq!(
-            compute_session_status(&[t_run.clone(), t_fail.clone()], &[]),
+            compute_session_status(&[t_run, t_fail.clone()], &[]),
             SessionStatus::Failed
         );
         assert_eq!(
@@ -2767,7 +2767,7 @@ mod tests {
         // What a read derives is never stored, whoever writes the filled copy back.
         let mut filled = shrunk.clone();
         filled.active_nodes = Some(vec![flow_contracts::ActiveNodeState {
-            node_id: flow_contracts::NodeId("dev".to_owned()),
+            node_id: NodeId("dev".to_owned()),
             card_ids: shrunk.cards.iter().map(|c| c.id.clone()).collect(),
             active_count: 1,
         }]);
@@ -3014,7 +3014,7 @@ mod tests {
         let open_card_gate = |gid: &str| OpenGate {
             gate_id: GateId::new(gid),
             session_id: sid.clone(),
-            kind: flow_contracts::GateKind::ApproveCard,
+            kind: GateKind::ApproveCard,
             version: NonZeroU32::MIN,
             prompt: "Review".to_owned(),
             turn_id: None,
@@ -3312,7 +3312,7 @@ mod tests {
                 gate_id: GateId::new(format!("gat_{sid}")),
                 session_id: sid.clone(),
                 kind: GateKind::ApproveCard,
-                version: std::num::NonZeroU32::MIN,
+                version: NonZeroU32::MIN,
                 prompt: "Review C-1".to_owned(),
                 turn_id: Some(turn.id.clone()),
                 card_id: Some(card.id.clone()),

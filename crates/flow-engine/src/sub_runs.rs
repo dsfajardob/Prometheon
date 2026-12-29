@@ -996,7 +996,7 @@ mod tests {
                 act("a", usage(4, 1)),
             ]);
             let a = by_ref(&fold, "a").id.clone();
-            assert_eq!(fold.finish(cut, 99), vec![SubRunChange::Ended(a.clone())]);
+            assert_eq!(fold.finish(cut, 99), vec![SubRunChange::Ended(a)]);
             let closed = by_ref(&fold, "a").clone();
             let got = (
                 closed.state,

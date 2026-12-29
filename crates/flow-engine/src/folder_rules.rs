@@ -743,7 +743,7 @@ mod tests {
         );
 
         let err = validate_ignored_files_to_copy(&[
-            "".to_owned(),
+            String::new(),
             "../secret.env".to_owned(),
             "/etc/passwd".to_owned(),
             ".git/config".to_owned(),
@@ -753,7 +753,7 @@ mod tests {
         assert_eq!(
             err,
             Err(vec![
-                "".to_owned(),
+                String::new(),
                 "../secret.env".to_owned(),
                 "/etc/passwd".to_owned(),
                 ".git/config".to_owned(),

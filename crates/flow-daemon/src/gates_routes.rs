@@ -395,8 +395,7 @@ fn cannot_implement(session: &Session, item_ids: &[String]) -> Option<String> {
         }
         let waits = std::iter::once(card.code.clone())
             .chain(transitive_prerequisites(cards, &card.code))
-            .filter_map(|code| by_code(&code).and_then(missing))
-            .next();
+            .find_map(|code| by_code(&code).and_then(missing));
         if let Some(gone) = waits {
             return Some(format!(
                 "Card {} waits for the card {gone}, which no card of this session has",

@@ -278,7 +278,7 @@ mod tests {
         for (steps, want) in flows {
             assert_eq!(spec_step(&steps).map(|s| s.id.as_str()), Some(want));
         }
-        let steps = [brief.clone(), spec.clone(), plan.clone(), after.clone()];
+        let steps = [brief, spec, plan, after];
         let roles: Vec<_> = steps.iter().map(|s| plan_role(&steps, s)).collect();
         assert_eq!(
             roles,
@@ -354,8 +354,8 @@ mod tests {
         let kept = step("research", 1, kept)?;
         for (steps, want) in [
             (vec![research.clone(), plan.clone()], None),
-            (vec![kept.clone(), plan.clone()], None),
-            (vec![research.clone(), spec, plan], Some("spec")),
+            (vec![kept, plan.clone()], None),
+            (vec![research, spec, plan], Some("spec")),
         ] {
             assert_eq!(spec_step(&steps).map(|s| s.id.as_str()), want);
             let first = steps.first().ok_or("steps")?;

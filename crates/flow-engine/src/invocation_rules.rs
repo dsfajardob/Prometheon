@@ -381,11 +381,7 @@ mod tests {
         want_m.reasoning_tokens = 4;
         assert_eq!(
             totals,
-            vec![
-                (h1.clone(), want_m),
-                (h1, other_model.clone()),
-                (h2, other_harness.clone()),
-            ]
+            vec![(h1.clone(), want_m), (h1, other_model), (h2, other_harness),]
         );
     }
 }

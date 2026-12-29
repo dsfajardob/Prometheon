@@ -1426,7 +1426,7 @@ mod tests {
         .collect::<Result<_, _>>()?;
         let mut contract = c.touches.clone();
         contract.sort();
-        let mut sorted = wire.clone();
+        let mut sorted = wire;
         sorted.sort();
         assert_eq!(contract, sorted);
         // And every name of the contract reads as a touch of the wire.

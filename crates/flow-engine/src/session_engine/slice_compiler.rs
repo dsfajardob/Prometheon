@@ -595,7 +595,7 @@ mod tests {
                 node_id: NodeId::from("start")
             })
         );
-        let mut bad = graph.clone();
+        let mut bad = graph;
         bad.edges[5].when = Some("shell('ls')".to_owned());
         assert!(matches!(
             compile_turn_slice(&bad, &step("s_build", None)?, &[], &entry, None),
@@ -968,7 +968,7 @@ mod tests {
             Case {
                 label: "peer marked disabled in source graph is dropped",
                 src: {
-                    let mut g = source.clone();
+                    let mut g = source;
                     if let Some(n) = g.nodes.iter_mut().find(|n| n.id.as_str() == "plan") {
                         n.ui_meta
                             .get_or_insert_with(FlowNodeUiMeta::default)

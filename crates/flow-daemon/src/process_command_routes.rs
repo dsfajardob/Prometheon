@@ -446,7 +446,7 @@ mod tests {
             output_contract: OutputContract::Any,
         };
         let service = AgentToolService::default();
-        let ttl = std::time::Duration::from_secs(60);
+        let ttl = Duration::from_secs(60);
         let scope = crate::coordinator_tools::CoordinatorScope::new(
             SessionId::new("ses_mask"),
             None,

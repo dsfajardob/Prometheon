@@ -241,7 +241,7 @@ pub fn compute_kpis(facts: &KpiFacts) -> Vec<DashboardKpi> {
                 waits.get(n / 2 - 1).copied().unwrap_or(0),
                 waits.get(n / 2).copied().unwrap_or(0),
             );
-            (a as f64 + b as f64) / 2.0
+            f64::midpoint(a as f64, b as f64)
         }
     };
     let per_session = if facts.sessions == 0 {

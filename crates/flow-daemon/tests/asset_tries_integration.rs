@@ -105,13 +105,12 @@ async fn an_older_store_gets_both_tables_at_its_next_write_open_and_once() -> Te
 
     let db = store(ws.path()).await?;
     let first = schema(db.pool()).await?;
-    let tables: Vec<_> = first
+    let table_count = first
         .iter()
         .filter(|(n, _)| !n.contains("_autoindex_"))
-        .collect();
+        .count();
     assert_eq!(
-        tables.len(),
-        4,
+        table_count, 4,
         "two tables and their two indexes: {first:?}"
     );
     db.open_asset_try(new_try("run_1", "icon", None)).await?;
@@ -190,7 +189,10 @@ async fn finishing_writes_the_outcome_the_artifact_and_one_event_together() -> T
         .await?;
 
     // The broadcast comes after the commit: whoever hears it finds the event in the store.
-    let (log, mut rx) = (db.event_store().clone(), db.event_store().subscribe());
+    let (log, mut rx) = (
+        std::sync::Arc::clone(db.event_store()),
+        db.event_store().subscribe(),
+    );
     let observer = tokio::spawn(async move {
         let heard = rx.recv().await.map_err(|e| e.to_string())?;
         let since = heard.seq.saturating_sub(1);

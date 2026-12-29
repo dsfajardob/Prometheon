@@ -296,7 +296,7 @@ mod tests {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
             assert!(is_executable(&file)?);
             let path_var = std::env::join_paths([dir.path().join("none"), dir.path().into()])?;
-            assert_eq!(find_on_path("tool", Some(&path_var)), Some(file.clone()));
+            assert_eq!(find_on_path("tool", Some(&path_var)), Some(file));
         }
         assert!(!is_executable(dir.path())?);
         assert_eq!(find_on_path("absent", Some(dir.path().as_os_str())), None);

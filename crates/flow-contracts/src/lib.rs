@@ -1,9 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 pub mod agent_cards;
 pub mod art_direction;
@@ -306,12 +301,12 @@ pub use tools::{
     ToolEndpoint, ToolGrantSet, ToolWiring,
 };
 pub use traits::{
-    AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
-    ContextTextExtractor, ContractError, ContractResult, DeliveryDriver, EventStore,
-    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
-    KeepAwakeGuard, NodeExecutionFailure, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
-    NodeExecutorRegistry, OutputCheck, PlatformServices, ProcessTree, ProcessWatchPolicy,
-    RunEventSink, SessionCommandRunner, WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
+    AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector, ContextTextExtractor,
+    ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
+    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
+    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
+    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
+    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{
@@ -1509,7 +1504,7 @@ pub struct FlowConfigFile {
         deserialize_with = "deserialize_definition_extra"
     )]
     #[specta(skip)]
-    pub extra: crate::storage::UnknownKeys,
+    pub extra: UnknownKeys,
 }
 
 /// `definition_version` of a flow or agent file: when present, an integer of 1 or more (the
@@ -1542,8 +1537,8 @@ pub fn deserialize_definition_version<'de, D: serde::Deserializer<'de>>(
 /// Only what reading the keys as a map fails on.
 pub fn deserialize_definition_extra<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<crate::storage::UnknownKeys, D::Error> {
-    let mut keys = crate::storage::UnknownKeys::deserialize(deserializer)?;
+) -> Result<UnknownKeys, D::Error> {
+    let mut keys = UnknownKeys::deserialize(deserializer)?;
     let _ = keys.remove("update_available_version");
     Ok(keys)
 }
@@ -2759,7 +2754,7 @@ mod tests {
             include_str!("../../../definitions/flows/tpl_parallel_fanout.json"),
             |c| c.definition_version,
         )?;
-        check::<crate::AgentConfigFile>(
+        check::<AgentConfigFile>(
             include_str!("../../../definitions/agents/agt_cli_claude.json"),
             |c| c.definition_version,
         )?;

@@ -2018,13 +2018,11 @@ pub(crate) async fn prepare_imported_flow(
     validate_protected_documents_declared(&config, &local_agents)?;
     migrate_flow_config_legacy_switches(&state.data_dir, &mut config);
     let declared_switches = crate::plugin_context::installed_plugin_switches(&state.data_dir);
-    let declared_refs: Vec<(
-        &flow_contracts::PluginId,
-        &[flow_contracts::PluginAgentSwitchDef],
-    )> = declared_switches
-        .iter()
-        .map(|(id, defs)| (id, defs.as_slice()))
-        .collect();
+    let declared_refs: Vec<(&PluginId, &[flow_contracts::PluginAgentSwitchDef])> =
+        declared_switches
+            .iter()
+            .map(|(id, defs)| (id, defs.as_slice()))
+            .collect();
     let (mut quarantined, mut report) =
         quarantine_imported_flow_with_switches(&config, &declared_refs);
     if !unresolved.is_empty() {
@@ -2399,14 +2397,9 @@ pub async fn delete_flow_handler(
         ));
     }
 
-    crate::definition_trash::trash_flow(
-        &state.data_dir,
-        &flow_id,
-        &existing.name,
-        flow_contracts::now_utc_ms(),
-    )
-    .await
-    .map_err(DaemonError::from)?;
+    crate::definition_trash::trash_flow(&state.data_dir, &flow_id, &existing.name, now_utc_ms())
+        .await
+        .map_err(DaemonError::from)?;
     let deleted = state
         .db
         .delete_flow(&flow_id)
@@ -3036,7 +3029,7 @@ mod tests {
         let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
         let saved = builder_flow_config_for_save(
             &mut graph,
-            draft.settings.clone(),
+            draft.settings,
             None,
             None,
             Some(&stored_text),

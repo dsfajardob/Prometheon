@@ -1510,10 +1510,7 @@ mod tests {
             for model in &entry.definition.models {
                 let expected_default_effort: Option<&str> = None;
                 assert_eq!(
-                    model
-                        .default_effort
-                        .as_ref()
-                        .map(flow_contracts::EffortId::as_str),
+                    model.default_effort.as_ref().map(EffortId::as_str),
                     expected_default_effort,
                     "{id}/{} unexpected default_effort",
                     model.id
@@ -1768,7 +1765,7 @@ mod tests {
     #[tokio::test]
     async fn atomic_write_bytes_removes_temp_file_on_failure()
     -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = tempfile::TempDir::new()?;
+        let tmp = TempDir::new()?;
         let blocking_dir = tmp.path().join("target_dir");
         std::fs::create_dir(&blocking_dir)?;
         let res = atomic_write_bytes(&blocking_dir, b"payload").await;

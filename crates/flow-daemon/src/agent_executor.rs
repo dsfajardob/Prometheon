@@ -219,7 +219,7 @@ fn plan_one_node(
 #[must_use]
 pub fn resolve_planned_vision(
     planned: &BTreeMap<NodeId, PlannedNode>,
-    catalog: Option<&flow_contracts::catalog::ModelCatalogOverridesFile>,
+    catalog: Option<&catalog::ModelCatalogOverridesFile>,
     registry: &dyn HarnessRegistry,
 ) -> BTreeMap<NodeId, Option<bool>> {
     planned
@@ -581,7 +581,7 @@ pub fn grant_step_app_tools(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, Pla
                     | AgentToolName::AskForPicture
                     | AgentToolName::SaveAsset
             );
-            let served = crate::tool_service::SERVED_TOOLS.contains(tool);
+            let served = SERVED_TOOLS.contains(tool);
             if served && !own_rule && !plan.grants.tools.contains(tool) {
                 plan.grants.tools.push(*tool);
             }
@@ -752,7 +752,7 @@ pub struct SessionRunContext {
     /// Session-layer node overrides (`OverrideLayer::Session`), kept distinct from flow defaults.
     pub node_overrides: BTreeMap<NodeId, AgentOverride>,
     /// The owners a card may get in each folder, told to Cards and Verdict agents.
-    pub owner_routes: Vec<flow_contracts::AvailableRoutesResponse>,
+    pub owner_routes: Vec<AvailableRoutesResponse>,
     /// The session's appetite, told to its spec and planning steps.
     pub appetite: Option<ComposedPromptPart>,
     /// The nodes not told `appetite`: in a spec step, the writers another writer of it feeds.
@@ -1745,7 +1745,7 @@ impl HarnessAdapter for InvocationBridge {
                     && outcome.exit_code == 0
                     && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
                     && !snapshot.tools.shell
-                    && snapshot.output_contract.kind() == flow_contracts::OutputKind::Code =>
+                    && snapshot.output_contract.kind() == OutputKind::Code =>
             {
                 let paths = self.store.paths();
                 let runs = paths.worktrees.join("runs");

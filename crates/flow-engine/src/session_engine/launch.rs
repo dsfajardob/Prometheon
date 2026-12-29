@@ -1190,7 +1190,7 @@ mod tests {
                 .filter(|c| c.id == "repeat_rounds")
                 .collect();
             let summaries: Vec<_> = warnings.iter().map(|c| c.summary.clone()).collect();
-            assert_eq!(summaries, Vec::from_iter(expected.clone()), "{repeat:?}");
+            assert_eq!(summaries, Vec::from_iter(expected), "{repeat:?}");
             for w in warnings {
                 assert_eq!(w.status, FolderPreflightStatus::Warn);
                 let text = format!("{} {:?}", w.summary, w.remediation).to_lowercase();

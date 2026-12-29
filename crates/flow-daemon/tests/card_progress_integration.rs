@@ -499,7 +499,7 @@ async fn approving(
     sid: &str,
     done: impl Fn(&Session) -> bool,
 ) -> TestResult<Session> {
-    let id = flow_contracts::SessionId::new(sid);
+    let id = SessionId::new(sid);
     for _ in 0..900 {
         let s: Session = serde_json::from_value(
             ok(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?,

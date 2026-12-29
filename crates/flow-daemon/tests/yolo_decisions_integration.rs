@@ -258,15 +258,15 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
         let db = store.db();
         mark_qa(&d, db, &s, |code| code == "K-1" || k2_passed).await?;
         let on = json!({"yolo": {"auto_resolve_gates": ["approve_card"]}});
-        assert!(
+        assert_eq!(
             send(
                 &d,
                 Method::PATCH,
                 &format!("/api/sessions/{}/yolo", s.id),
                 on
             )
-            .await?["yolo_enabled"]
-                == json!(true)
+            .await?["yolo_enabled"],
+            json!(true)
         );
         // The session keeps the switches in force: a later GET returns them.
         let uri = format!("/api/sessions/{}", s.id);

@@ -75,7 +75,7 @@ impl ShippedKind {
 /// The `definition_version` of a definition file's text: `None` when the text is not a JSON
 /// object or its version is not valid (such a file is skipped), `Some(None)` when it has none.
 fn file_version(text: &str) -> Option<Option<NonZeroU32>> {
-    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mut value: Value = serde_json::from_str(text).ok()?;
     let version = value.as_object_mut()?.remove("definition_version");
     flow_contracts::deserialize_definition_version(version.unwrap_or_default()).ok()
 }

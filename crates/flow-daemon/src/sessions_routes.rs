@@ -170,7 +170,7 @@ fn keyset(cursor: Option<&str>) -> Result<Option<(i64, String)>, Spec002ApiError
             let message = "The cursor is not one a page answered.".to_owned();
             Spec002ApiError::unprocessable(
                 message.clone(),
-                vec![field_err("cursor", "invalid", message.clone())],
+                vec![field_err("cursor", "invalid", message)],
             )
         })
 }
@@ -298,7 +298,7 @@ async fn list_events_page(
             let message = "The cursor is not one a page answered.".to_owned();
             Spec002ApiError::unprocessable(
                 message.clone(),
-                vec![field_err("cursor", "invalid", message.clone())],
+                vec![field_err("cursor", "invalid", message)],
             )
         })?,
     };
@@ -430,8 +430,8 @@ fn recompute_status_preserving_explicit_pause(session: &mut Session, turn_status
     }
     let computed = compute_session_status(&session.turns, &session.cards);
     let explicit_pause_active = !turn_status_changed
-        && session.status == flow_contracts::SessionStatus::Paused
-        && computed == flow_contracts::SessionStatus::Running;
+        && session.status == SessionStatus::Paused
+        && computed == SessionStatus::Running;
     if !explicit_pause_active {
         session.status = computed;
     }
@@ -600,7 +600,7 @@ async fn materialize_session_spec_docs(
 }
 
 fn turn_has_text_contract(
-    turn: &flow_contracts::SessionTurn,
+    turn: &SessionTurn,
     flow_graph: Option<&FlowGraph>,
     agents: &[AgentProfile],
 ) -> bool {
@@ -2228,7 +2228,7 @@ pub(crate) async fn launch_session(
         project_name,
         title: trimmed_title,
         brief: std::mem::take(&mut req.brief),
-        status: flow_contracts::SessionStatus::Paused,
+        status: SessionStatus::Paused,
         yolo_enabled: req.yolo_enabled && yolo_in_force(&yolo).is_some(),
         delivered_round: 0,
         current_round: 1,
@@ -3301,8 +3301,7 @@ async fn answer_check_as(
     let record = GateDecisionRecord {
         gate_id: check_answer_gate(turn_id),
         session_id: sid.clone(),
-        version: std::num::NonZeroU32::MIN
-            .saturating_add(u32::try_from(answered).unwrap_or(u32::MAX)),
+        version: NonZeroU32::MIN.saturating_add(u32::try_from(answered).unwrap_or(u32::MAX)),
         decision: decision.clone(),
         by: Actor::User,
         decided_at_utc_ms: now_utc_ms(),
@@ -3408,7 +3407,7 @@ pub(crate) async fn open_gates_state(
     db: &crate::db::WorkspaceDb,
     sid: &SessionId,
 ) -> Result<SessionState, DaemonError> {
-    let mut gates = SessionState::new(Vec::new(), std::num::NonZeroU32::MIN);
+    let mut gates = SessionState::new(Vec::new(), NonZeroU32::MIN);
     for (gate, _) in db.list_gates(Some(sid)).await?.into_iter().filter(|g| g.1) {
         let (round, decision) = (0, None);
         gates.gates.push(EngineGate {
@@ -4711,7 +4710,7 @@ fn stop_refusal(session: &Session) -> Option<Spec002ApiError> {
     let repeat = snap.and_then(|s| resolved_repeat(s.flow.repeat.as_ref(), s.repeat.as_ref()));
     let why = if is_ended(session.status) {
         "The session has ended."
-    } else if !repeat.is_some_and(|r| round_plan(r).max_rounds > NonZeroU32::MIN) {
+    } else if repeat.is_none_or(|r| round_plan(r).max_rounds <= NonZeroU32::MIN) {
         "This session does not repeat. Use Finish or Cancel."
     } else {
         return None;
@@ -5469,7 +5468,7 @@ async fn resolve_flow_graph_for_lookup(state: &AppState, flow_id: &FlowId) -> Op
 async fn turn_declares_cards_contract(
     state: &AppState,
     session: &Session,
-    turn: &flow_contracts::SessionTurn,
+    turn: &SessionTurn,
 ) -> Result<bool, Spec002ApiError> {
     match turn.output_spec.expected_kind {
         Some(OutputKind::Cards) => return Ok(true),
@@ -6909,7 +6908,7 @@ async fn revise_session_once(
 mod tests {
     #[test]
     fn the_route_probe_card_still_parses() {
-        assert!(super::route_probe_card(&flow_contracts::SessionId::from("ses_1")).is_some());
+        assert!(route_probe_card(&SessionId::from("ses_1")).is_some());
     }
 
     use super::*;

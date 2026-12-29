@@ -340,7 +340,7 @@ impl<'a> Walk<'a> {
             ValueType::Animation => self.animation(v, at),
             ValueType::Shadow => self.shadow(spec, v, at),
             ValueType::Gradient => self.gradient(spec, v, at),
-            ValueType::Font => self.font(v, at).map(|_| true),
+            ValueType::Font => self.font(v, at).map(|()| true),
             ValueType::FontFamily => FontFamily::parse(text(v, at)?).map(|_| true).map_err(fail),
             ValueType::FontWeight => self.font_weight(spec, v, at),
             ValueType::FontAxes => FontAxes::from_json(v).map(|_| true).map_err(fail),

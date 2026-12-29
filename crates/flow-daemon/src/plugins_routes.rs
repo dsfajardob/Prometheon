@@ -847,7 +847,7 @@ pub(crate) fn installed_entries(
 pub(crate) fn installed_entries_of(
     cfg: &LibrarySourcesConfigFile,
     workspace_root: &Path,
-    ids: &std::collections::BTreeSet<PluginId>,
+    ids: &BTreeSet<PluginId>,
 ) -> Vec<PluginListEntry> {
     let roots = [workspace_root.to_path_buf()];
     let records = (cfg.installed_plugins.iter().flatten()).filter(|r| ids.contains(&r.plugin_id));

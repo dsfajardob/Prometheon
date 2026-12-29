@@ -1,6 +1,13 @@
 //! Pure URL/path parser, bounded file-tree scanner, and capability-derived CLI support.
 
-use flow_contracts::{LibraryItemKind::*, LibrarySourceKind::*, LibraryWarningKind::*, *};
+use flow_contracts::{
+    LibraryItemKind::{AgentTemplate, Command, CustomAgent, McpServer, Plugin, Rule, Skill},
+    LibrarySourceKind::{GitHub, LocalFolder},
+    LibraryWarningKind::{
+        ContainsScripts, RunsLocalProcess, UnsupportedForeignAdapter, UnsupportedHooks,
+    },
+    *,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 

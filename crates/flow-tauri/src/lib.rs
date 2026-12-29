@@ -1,9 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 //! Thin Tauri v2 desktop shell for Prometheon (Phase C2).
 //!
@@ -924,7 +919,7 @@ mod tests {
         // the developer's.
         let git_home = IsolatedTestDir::new("ephemeral-daemon-git")?;
         let gitconfig = git_home.path().join(".gitconfig");
-        std::fs::write(
+        fs::write(
             &gitconfig,
             "[user]\n\tname = Test Shell\n\temail = shell@example.invalid\n",
         )?;

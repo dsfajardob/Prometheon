@@ -718,7 +718,7 @@ mod tests {
             ),
         );
         catalogs.insert(
-            codex.clone(),
+            codex,
             HarnessCatalogView::from_shipped_models(
                 &[sample_model("gpt-5.4", "GPT 5.4", &[])],
                 None,

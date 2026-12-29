@@ -1084,7 +1084,7 @@ async fn validate_folder_input(
                 "JUnit report path must be a safe relative path inside the folder.",
             ));
         }
-        if let Err(err) = crate::definitions::ensure_no_secret(p) {
+        if let Err(err) = ensure_no_secret(p) {
             errors.push(f_err(
                 prefix,
                 "junit_report_path",

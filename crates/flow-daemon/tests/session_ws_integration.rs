@@ -172,7 +172,7 @@ async fn next_event(stream: &mut TcpStream, idle: Duration) -> TestResult<Option
         stream.read_exact(&mut payload).await?;
         match head[0] & 0x0f {
             // An unsaved frame (`seq` 0, such as the end of the replay) is not a stored event.
-            0x1 if serde_json::from_slice::<serde_json::Value>(&payload)?["seq"] == 0 => {}
+            0x1 if serde_json::from_slice::<Value>(&payload)?["seq"] == 0 => {}
             0x1 => return Ok(Some(serde_json::from_slice(&payload)?)),
             0x8 => return Ok(None),
             _ => {}

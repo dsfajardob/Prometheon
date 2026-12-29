@@ -575,7 +575,7 @@ async fn collect_items_ro(
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
     for a in agents_ro(st, &wss).await? {
         if let AgentRuntimeConfig::CliHarness { tools, .. } = a.runtime {
-            for lid in tools.library_item_ids.into_iter().collect::<HashSet<_>>() {
+            for lid in tools.library_item_ids {
                 *counts.entry(lid).or_insert(0) += 1;
             }
         } else if let AgentRuntimeConfig::CustomProgram {

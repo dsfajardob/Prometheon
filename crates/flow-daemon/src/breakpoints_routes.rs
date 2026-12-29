@@ -304,7 +304,7 @@ impl HeldBreakpoints {
             action: action.clone(),
             by: Actor::User,
         };
-        if !(entry.decide.take()).is_some_and(|d| d.send(decision).is_ok()) {
+        if (entry.decide.take()).is_none_or(|d| d.send(decision).is_err()) {
             // The wait ended meanwhile; the hold stays for the run that holds again.
             return Err(waiting());
         }

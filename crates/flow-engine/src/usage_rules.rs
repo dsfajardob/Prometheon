@@ -337,8 +337,8 @@ mod tests {
         use BoardColumn::{Backlog, Done, InProgress};
         let moves = [
             (100, a.clone(), Backlog, InProgress),
-            (150, b.clone(), Backlog, InProgress),
-            (400, a.clone(), InProgress, Done),
+            (150, b, Backlog, InProgress),
+            (400, a, InProgress, Done),
         ];
         let spent: Vec<_> = column_durations(&moves, 1000)
             .into_iter()

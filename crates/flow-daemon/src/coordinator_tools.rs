@@ -715,7 +715,7 @@ fn parse_cards_value(value: &Value) -> Option<Vec<StructuredCardDraft>> {
     for item in items {
         let mut obj = item.as_object()?.clone();
         let b = obj.get("brief").and_then(Value::as_str);
-        if !b.is_some_and(|s| !s.trim().is_empty())
+        if b.is_none_or(|s| s.trim().is_empty())
             && let Some(t) = obj.get("title").and_then(Value::as_str)
         {
             obj.insert("brief".into(), Value::String(t.to_owned()));

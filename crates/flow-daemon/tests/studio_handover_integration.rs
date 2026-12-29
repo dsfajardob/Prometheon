@@ -183,10 +183,7 @@ async fn run(
 }
 
 /// The manifest of `handed`'s handover folder in `root`, and that folder.
-fn manifest(
-    root: &Path,
-    handed: &HandoverRecord,
-) -> TestResult<(HandoverAssetManifest, std::path::PathBuf)> {
+fn manifest(root: &Path, handed: &HandoverRecord) -> TestResult<(HandoverAssetManifest, PathBuf)> {
     let dir = root.join(format!(
         ".prometheon/sessions/{}/handover/{}",
         handed.top_session_id, handed.child_session_id

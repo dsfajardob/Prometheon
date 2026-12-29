@@ -674,8 +674,12 @@ mod tests {
             for node in 0..3 {
                 let worktree = root.join(format!("wt{node}"));
                 std::fs::create_dir_all(&worktree)?;
-                let (paths, store, run, records) =
-                    (paths.clone(), store.clone(), run.clone(), records.clone());
+                let (paths, store, run, records) = (
+                    paths.clone(),
+                    Arc::clone(&store),
+                    run.clone(),
+                    records.clone(),
+                );
                 tasks.push(tokio::spawn(async move {
                     materialize_run_media(&paths, store.as_ref(), &run, &worktree, &records).await
                 }));

@@ -700,7 +700,7 @@ mod tests {
         let mut b_was_handed_else = rows.clone();
         b_was_handed_else[1] = row("b", &map(&[("a", text("a0"))]), out("b1"));
         assert_eq!(taken(&slice, &b_was_handed_else), ["a", "spec"]);
-        let mut a_failed = rows.clone();
+        let mut a_failed = rows;
         a_failed[0].node.status = NodeRunStatus::Failed;
         assert!(taken(&slice, &a_failed).is_empty());
     }

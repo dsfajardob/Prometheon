@@ -99,7 +99,10 @@ async fn a_request_is_stored_with_its_open_try_and_one_event_kept_before_it_is_h
 {
     let ws = TempDir::new()?;
     let db = store(ws.path()).await?;
-    let (log, mut rx) = (db.event_store().clone(), db.event_store().subscribe());
+    let (log, mut rx) = (
+        std::sync::Arc::clone(db.event_store()),
+        db.event_store().subscribe(),
+    );
     let observer = tokio::spawn(async move {
         let heard = rx.recv().await.map_err(|e| e.to_string())?;
         let since = heard.seq.saturating_sub(1);
@@ -529,7 +532,7 @@ async fn kept(h: &Http, raw: &[u8]) -> TestResult<(PictureHandedInBy, String, Ve
 fn watched_fixture(tmp: &Path, root: &Path) -> TestResult {
     let art = root.join("art");
     std::fs::create_dir_all(art.join("sub"))?;
-    let base = SystemTime::now() - Duration::from_secs(86_400);
+    let base = SystemTime::now() - Duration::from_hours(24);
     let write_at = |name: &str, bytes: &[u8], minutes: u64, len: Option<u64>| -> TestResult {
         let path = art.join(name);
         std::fs::write(&path, bytes)?;

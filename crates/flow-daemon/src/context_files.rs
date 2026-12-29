@@ -150,10 +150,7 @@ fn contract_err(field: &str, err: ContractError) -> Spec002ApiError {
     }
 }
 
-async fn project_root(
-    state: &AppState,
-    id: &ProjectId,
-) -> Result<std::path::PathBuf, Spec002ApiError> {
+async fn project_root(state: &AppState, id: &ProjectId) -> Result<PathBuf, Spec002ApiError> {
     match state.db.get_workspace(id).await? {
         Some(entry) => Ok(entry.root_path),
         None => Err(Spec002ApiError::not_found(format!(

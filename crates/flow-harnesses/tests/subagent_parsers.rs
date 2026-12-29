@@ -88,6 +88,10 @@ mod claude {
                 e.result
             ),
             SubAgentStreamEvent::Activity { cli_ref, event } => {
+                #[expect(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "test formatter prints other event variants via Debug"
+                )]
                 let what = match event {
                     HarnessStreamEvent::ToolCall { name, call_id, .. } => {
                         format!("call {name} {call_id:?}")
@@ -198,9 +202,12 @@ mod claude {
             if l.contains("\"parent_tool_use_id\":\"toolu_") {
                 assert!(events.is_empty(), "line {}: {events:?}", i + 1);
             }
-            calls.extend(events.iter().filter_map(|e| match e {
-                HarnessStreamEvent::ToolCall { name, .. } => Some(name.clone()),
-                _ => None,
+            calls.extend(events.iter().filter_map(|e| {
+                if let HarnessStreamEvent::ToolCall { name, .. } = e {
+                    Some(name.clone())
+                } else {
+                    None
+                }
             }));
             summary.fold_events(StreamSource::Stdout, events);
         }
@@ -320,6 +327,10 @@ mod claude {
         assert_eq!(summary.quota_status, QuotaStatus::Healthy);
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "test helper for 4-bool ToolPermissions wire struct"
+    )]
     fn perms(read: bool, edit: bool, shell: bool, web: bool) -> ToolPermissions {
         ToolPermissions {
             read,
@@ -485,9 +496,12 @@ mod claude {
                 });
                 own.into_iter().chain(sub).collect::<Vec<_>>()
             })
-            .filter_map(|e| match e {
-                HarnessStreamEvent::ToolCall { name, .. } => Some(name),
-                _ => None,
+            .filter_map(|e| {
+                if let HarnessStreamEvent::ToolCall { name, .. } = e {
+                    Some(name)
+                } else {
+                    None
+                }
             })
             .collect();
         assert_eq!(calls, ["Agent", "Write", "Write"]);
@@ -1106,9 +1120,12 @@ mod codex {
         let mut calls = Vec::new();
         for l in FIRST.lines() {
             let events = run_events(l);
-            calls.extend(events.iter().filter_map(|e| match e {
-                HarnessStreamEvent::ToolCall { name, .. } => Some(name.clone()),
-                _ => None,
+            calls.extend(events.iter().filter_map(|e| {
+                if let HarnessStreamEvent::ToolCall { name, .. } = e {
+                    Some(name.clone())
+                } else {
+                    None
+                }
             }));
             summary.fold_events(StreamSource::Stdout, events);
         }
@@ -1722,6 +1739,10 @@ mod opencode {
                 s.model
             ),
             SubAgentStreamEvent::Activity { cli_ref, event } => {
+                #[expect(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "test formatter prints other event variants via Debug"
+                )]
                 let what = match event {
                     HarnessStreamEvent::Reasoning { text } => {
                         format!("reasoning {}", text.lines().next().unwrap_or_default())
@@ -1801,9 +1822,12 @@ mod opencode {
         let mut calls = Vec::new();
         for l in FIRST.lines() {
             let events = run_events(l);
-            calls.extend(events.iter().filter_map(|e| match e {
-                HarnessStreamEvent::ToolCall { name, .. } => Some(name.clone()),
-                _ => None,
+            calls.extend(events.iter().filter_map(|e| {
+                if let HarnessStreamEvent::ToolCall { name, .. } = e {
+                    Some(name.clone())
+                } else {
+                    None
+                }
             }));
             summary.fold_events(StreamSource::Stdout, events);
         }

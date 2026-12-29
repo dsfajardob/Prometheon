@@ -178,7 +178,8 @@ async fn every_class_switches_its_clean_run_on_work_and_consult_runs_with_only_p
     );
     let tmp = TempDir::new()?;
     let registry = shipped_registry()?;
-    let adapter = HeadlessHarnessAdapter::with_registry(registry.clone());
+    let adapter =
+        HeadlessHarnessAdapter::with_registry(Arc::<DefaultHarnessRegistry>::clone(&registry));
     for (id, clean_args, clean_vars, ..) in CLEAN_RUNS {
         let backend = registry.get(&HarnessId::new(id)).ok_or(id)?;
         for (kind, work) in [("work", true), ("consult", false)] {

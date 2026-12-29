@@ -2549,13 +2549,9 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         &["show", &format!("{}:agent-output.md", last.branch)],
     )
     .await?;
-    let expected_last_wt =
-        flow_contracts::WorkspacePaths::of(&tokio::fs::canonicalize(&project.root_path).await?)
-            .run_worktree(
-                &started.run_id,
-                &flow_contracts::NodeId::from("agent-qa-int"),
-            )
-            .ok_or("last node wt")?;
+    let expected_last_wt = WorkspacePaths::of(&tokio::fs::canonicalize(&project.root_path).await?)
+        .run_worktree(&started.run_id, &NodeId::from("agent-qa-int"))
+        .ok_or("last node wt")?;
     assert!(
         last_output.contains(&format!("Root path: `{}`", expected_last_wt.display())),
         "system prompt Root path must name the node's worktree rather than checkout:\n{last_output}"

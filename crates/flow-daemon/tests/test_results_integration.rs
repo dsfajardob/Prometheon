@@ -227,7 +227,6 @@ async fn card_and_integration_check_commands_persist_and_serve_test_results() ->
     use flow_contracts::{
         CardKind, CliProviderDetector, DeliveryPolicy, GateDecision, HarnessDetection, HarnessId,
         LoginState, Session, SessionStatus, TestCaseState, TestRunnerFormat,
-        session_runtime::OpenGate,
     };
     use flow_daemon::WorkspaceLookup;
 
@@ -379,16 +378,13 @@ async fn card_and_integration_check_commands_persist_and_serve_test_results() ->
             let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
                 return Err("workspace store not open".into());
             };
-            let gates: Vec<OpenGate> = store
-                .db()
-                .list_gates(Some(&s.id))
-                .await?
-                .into_iter()
-                .filter_map(|(g, open)| open.then_some(g))
-                .collect();
             if let Some(card_a) = s.cards.iter().find(|c| c.code == "A")
-                && let Some(g) = gates
+                && let Some(g) = store
+                    .db()
+                    .list_gates(Some(&s.id))
+                    .await?
                     .into_iter()
+                    .filter_map(|(g, open)| open.then_some(g))
                     .find(|o| o.card_id.as_ref() == Some(&card_a.id))
             {
                 break (card_a.id.clone(), g);

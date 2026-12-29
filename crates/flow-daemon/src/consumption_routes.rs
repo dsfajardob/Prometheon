@@ -317,7 +317,7 @@ async fn read_store(
         for (label, mean, unit, n) in db::custom_agent_kpis(pool, q).await? {
             kpis.push(DashboardKpi {
                 key: format!("custom:{label}"),
-                label: label.clone(),
+                label,
                 value: gated(mean, unit.as_deref().unwrap_or(""), n),
             });
         }

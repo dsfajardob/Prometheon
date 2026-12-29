@@ -169,12 +169,14 @@ pub fn decide_delivery(view: &DeliveryView, trigger: DeliveryTrigger) -> Deliver
         (_, DeliveryTrigger::TimingChanged) => {
             delivery_status(view).waiting == Some(DeliveryWait::Due)
         }
-        (DeliveryPolicy::AfterEachCard, DeliveryTrigger::SessionCompleted)
+        (
+            DeliveryPolicy::AfterEachCard | DeliveryPolicy::AfterEachRoundIntegration,
+            DeliveryTrigger::SessionCompleted,
+        )
         | (
             DeliveryPolicy::AfterEachRoundIntegration | DeliveryPolicy::AfterFinalTurn,
             DeliveryTrigger::CardMerged { .. },
         )
-        | (DeliveryPolicy::AfterEachRoundIntegration, DeliveryTrigger::SessionCompleted)
         | (DeliveryPolicy::AfterFinalTurn, DeliveryTrigger::RoundIntegrated { .. }) => false,
     };
     if deliver && view.review_waits.is_none() {
@@ -800,7 +802,7 @@ mod tests {
                 },
                 DeliveryWait::Refused {
                     reason: "dirty".to_owned(),
-                    files: files.clone(),
+                    files,
                 },
             ),
         ] {
@@ -862,9 +864,7 @@ mod tests {
             (
                 &conflict,
                 SessionStatus::Running,
-                BringTargetStep::SettleByHand {
-                    files: files.clone(),
-                },
+                BringTargetStep::SettleByHand { files },
             ),
             (
                 &MergeOutcome::NothingToMerge,
@@ -1017,7 +1017,7 @@ mod tests {
             gate_id: GateId::new("g2"),
             version: NonZeroU32::MIN,
             decision: GateDecision::Select {
-                item_ids: vec![fix.0.clone()],
+                item_ids: vec![fix.0],
             },
         };
         let s = run(s, &[select])?;
@@ -1122,7 +1122,7 @@ mod tests {
                 requeued_cards: Some(vec![CardId::new("crd_a")]),
             },
         ];
-        let rebuilt = restore_reopen(s.clone(), &log);
+        let rebuilt = restore_reopen(s, &log);
         assert_eq!(
             (rebuilt.reopened.clone(), rebuilt.max_rounds.get()),
             (None, 2)

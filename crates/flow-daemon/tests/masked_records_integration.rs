@@ -601,7 +601,7 @@ async fn setup_env(claude_script: &str) -> TestResult<TestEnv> {
     );
     let detector = Arc::new(FakeCliDetector { claude_bin });
     let detection = flow_daemon::HarnessDetectionCache::spawn_warmup(
-        detector.clone(),
+        Arc::<FakeCliDetector>::clone(&detector),
         CancellationToken::new(),
     );
     let _ = detection.get().await;

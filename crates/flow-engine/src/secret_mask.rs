@@ -745,7 +745,7 @@ mod tests {
             "\n",
         ];
         for _ in 0..3000 {
-            let text: String = (0..1 + g.below(10))
+            let text: String = (0..=g.below(10))
                 .map(|_| atoms[g.below(atoms.len())])
                 .collect();
             let masked = checked(&text);

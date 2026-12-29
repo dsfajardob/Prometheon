@@ -590,7 +590,7 @@ mod tests {
             (
                 Case {
                     node: on.clone(),
-                    session: off.clone(),
+                    session: off,
                     ..OFF
                 },
                 false,
@@ -647,7 +647,7 @@ mod tests {
                 Case {
                     app: true,
                     compatible: false,
-                    session: on.clone(),
+                    session: on,
                     ..OFF
                 },
                 false,
@@ -722,8 +722,8 @@ mod tests {
             (
                 Case {
                     app: true,
-                    file: off.clone(),
-                    agent: on.clone(),
+                    file: off,
+                    agent: on,
                     ..OFF
                 },
                 false,
@@ -892,7 +892,7 @@ mod tests {
         let s_all = ov(&[("use_notes", false), ("save_notes", true)]);
         let other_plugin_ov = AgentOverride {
             plugins: Some(BTreeMap::from([(
-                other.clone(),
+                other,
                 PluginOverride {
                     switches: Some(PluginAgentSwitchValues(BTreeMap::from([(
                         "save_notes".to_owned(),

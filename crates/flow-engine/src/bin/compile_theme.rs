@@ -1,9 +1,4 @@
 #![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
 
 //! `compile-theme`: checks a theme pack folder against the contract and writes what the
 //! compiler makes of it, as `export-types` does for the bindings (EPC-025, ENGINE-03).

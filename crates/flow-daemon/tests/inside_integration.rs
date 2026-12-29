@@ -3654,7 +3654,7 @@ async fn a_running_process_command_is_read_masked_answered_and_kept_nowhere() ->
         ..process(pid, first_seen)
     };
     let ended = RunProcessRecord {
-        ended_by: Some(flow_contracts::ProcessEndedBy::Run),
+        ended_by: Some(ProcessEndedBy::Run),
         ..row(200, token.as_deref())
     };
     let rows = [

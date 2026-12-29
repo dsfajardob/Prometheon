@@ -204,7 +204,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
     let daemon = boot_daemon(&data_dir).await?;
 
     let source = json!({ "kind": "local_folder", "path": plugin_dir });
-    let (st, shown): (_, serde_json::Value) = send_json(
+    let (st, shown): (_, Value) = send_json(
         &daemon,
         Method::POST,
         "/api/plugins/preview",
@@ -213,7 +213,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    let (st, _): (_, serde_json::Value) = send_json(
+    let (st, _): (_, Value) = send_json(
         &daemon,
         Method::POST,
         "/api/plugins/install",
@@ -228,7 +228,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
     .await?;
     assert_eq!(st, StatusCode::CREATED);
 
-    let (st, listed): (_, serde_json::Value) =
+    let (st, listed): (_, Value) =
         send_json(&daemon, Method::GET, "/api/plugins", &[], None).await?;
     assert_eq!(st, StatusCode::OK);
     let sample = listed["installed"]
@@ -308,7 +308,7 @@ async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() ->
         json!({ "note_limit": 35 })
     );
 
-    let (st, scopes): (_, serde_json::Value) = send_json(
+    let (st, scopes): (_, Value) = send_json(
         &daemon,
         Method::GET,
         &format!("/api/plugins/scopes?project_id={}", project.id),

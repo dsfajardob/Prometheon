@@ -577,11 +577,8 @@ async fn card_asking_ends_without_repair_or_downstream_frees_slot_preserves_work
     // `node_writer` and `node_downstream` and reaches its `approve_card` gate in `HumanReview`!
     let (s_mid, gates_mid) = wait_session(&d, &ws_dir, &sid, |s, g| {
         let c2_gated = card_by_code(s, "C2")
-            .ok()
-            .is_some_and(|c2| g.iter().any(|gate| gate.card_id.as_ref() == Some(&c2.id)));
-        let c1_waiting = card_by_code(s, "C1")
-            .ok()
-            .is_some_and(|c1| c1.column == BoardColumn::InProgress);
+            .is_ok_and(|c2| g.iter().any(|gate| gate.card_id.as_ref() == Some(&c2.id)));
+        let c1_waiting = card_by_code(s, "C1").is_ok_and(|c1| c1.column == BoardColumn::InProgress);
         c2_gated && c1_waiting
     })
     .await?;

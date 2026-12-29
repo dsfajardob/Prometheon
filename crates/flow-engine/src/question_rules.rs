@@ -1234,15 +1234,14 @@ mod tests {
         let omitted = r#"{"answers":[{"question_id":"qst_1","mode":"default","reason":"ok"}]}"#;
         assert!(
             parse_auto_answers(omitted, &[q1.clone(), q2.clone()])
-                .is_err_and(|e| e.to_string().contains("qst_2"))
+                .is_err_and(|e| e.contains("qst_2"))
         );
         let bad_choice = r#"{"answers":[
             {"question_id":"qst_1","mode":"choice","answer":"MySQL","reason":"ok"},
             {"question_id":"qst_2","mode":"you_decide","reason":"ok"}
         ]}"#;
         assert!(
-            parse_auto_answers(bad_choice, &[q1.clone(), q2])
-                .is_err_and(|e| e.to_string().contains("qst_1"))
+            parse_auto_answers(bad_choice, &[q1.clone(), q2]).is_err_and(|e| e.contains("qst_1"))
         );
         assert!(parse_auto_answers("not json at all", &[q1]).is_err());
         Ok(())

@@ -493,8 +493,8 @@ fn minus<T: PartialEq + Clone>(x: &[T], y: &[T]) -> Vec<T> {
     x.iter().filter(|v| !y.contains(v)).cloned().collect()
 }
 
-fn changed<T: PartialEq + Clone>(x: &Option<T>, y: &Option<T>) -> Option<T> {
-    x.clone().filter(|v| y.as_ref() != Some(v))
+fn changed<T: PartialEq + Clone>(x: Option<&T>, y: Option<&T>) -> Option<T> {
+    x.filter(|v| y != Some(*v)).cloned()
 }
 
 fn review_minus(a: &PluginTrustReview, b: &PluginTrustReview) -> PluginTrustReview {
@@ -510,7 +510,7 @@ fn review_minus(a: &PluginTrustReview, b: &PluginTrustReview) -> PluginTrustRevi
         tools: minus(&a.tools, &b.tools),
         definition_files: minus(&a.definition_files, &b.definition_files),
         data_globs: minus(&a.data_globs, &b.data_globs),
-        skill_file: changed(&a.skill_file, &b.skill_file),
+        skill_file: changed(a.skill_file.as_ref(), b.skill_file.as_ref()),
         capabilities: minus(&a.capabilities, &b.capabilities),
     }
 }

@@ -1220,7 +1220,7 @@ mod tests {
         assert_eq!(
             decide_repair(&second),
             RepairDecision::InvalidOutput {
-                errors: first.errors.clone()
+                errors: first.errors
             }
         );
         let fine = SubmittedOutput::Text { text: "hi".into() };

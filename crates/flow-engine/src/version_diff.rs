@@ -374,8 +374,8 @@ mod tests {
                 json!({"system_prompt": long_after}),
                 vec![VersionDiffEntry {
                     field: "system_prompt".to_string(),
-                    before: Some(long_before.clone()),
-                    after: Some(long_after.clone()),
+                    before: Some(long_before),
+                    after: Some(long_after),
                 }],
             ),
             (

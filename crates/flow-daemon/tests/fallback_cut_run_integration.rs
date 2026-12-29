@@ -409,11 +409,11 @@ async fn judge_waits_and_held_runs_resume_or_restart_on_the_same_cli() -> TestRe
         };
         let result = run(&fx, plan, true).await;
         assert_eq!(result.error_class, None);
-        let args = seen(&fx)
+        let has_cli_1 = seen(&fx)
             .into_iter()
             .flat_map(|(_, a)| a)
-            .collect::<Vec<_>>();
-        assert_eq!(args.contains(&"cli-1".to_owned()), resume);
+            .any(|arg| arg == "cli-1");
+        assert_eq!(has_cli_1, resume);
         assert_eq!(fx.managed.join("dirty.txt").exists(), resume);
         assert_eq!(result.cut_patch_artifact_id.is_some(), !resume);
     }

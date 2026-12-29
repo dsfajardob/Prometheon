@@ -11,16 +11,16 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
-    Blake3Hash, CardWorktree, ContextFileType, DeliverRequest, DeliveryOutcome, DiffSummary,
-    EffortId, EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode,
-    FlowValue, GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
-    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus,
-    RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent,
-    StreamSource, TakeBackOutcome, TakeBackPreview, TakeBackRequest, TokenUsage, ToolCaller,
-    ToolEndpoint, ToolWiring, TrackedProcessRecord, UndeliveredBranch, WorkspacePaths,
+    AgentInvocation, AgentToolName, AssetHandle, AssetKind, Blake3Hash, CardWorktree,
+    ContextFileType, DeliverRequest, DeliveryOutcome, DiffSummary, EffortId, EmergencyStopCounts,
+    EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentityReading,
+    GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent,
+    LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
+    OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
+    SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome,
+    TakeBackPreview, TakeBackRequest, TokenUsage, ToolEndpoint, ToolWiring, TrackedProcessRecord,
+    UndeliveredBranch, WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -745,25 +745,6 @@ pub trait DeliveryDriver: Send + Sync {
     }
 }
 
-/// Answers the tool calls agents make while they run.
-#[async_trait]
-pub trait AgentToolService: Send + Sync {
-    /// A ticket for one run. Kept in memory only and never written to disk.
-    fn issue_ticket(&self, caller: ToolCaller) -> RunTicket;
-
-    /// Ends a ticket. Called when its run ends, however it ends.
-    fn revoke_ticket(&self, ticket: &RunTicket);
-
-    /// A call the caller is not allowed, or with an unknown ticket, is answered with
-    /// `AgentToolResult::Refused`. A question whose answer is not there yet is answered with
-    /// `AgentToolResult::Pending`. `Err` is for failures of the service itself.
-    async fn call(
-        &self,
-        ticket: &RunTicket,
-        call: AgentToolCall,
-    ) -> ContractResult<AgentToolResult>;
-}
-
 /// One way for a running CLI to reach the tool service (an MCP helper, a helper on `PATH`).
 pub trait AgentToolTransport: Send + Sync {
     fn name(&self) -> &'static str;
@@ -1241,16 +1222,14 @@ mod tests {
         let hook_err = NodeExecutionFailure::Contract(ContractError::GitHookRejected {
             hook: "pre-commit".to_owned(),
             output: "lint failed".to_owned(),
-        })
-        .clone();
+        });
         assert!(matches!(
             hook_err,
             NodeExecutionFailure::Contract(ContractError::GitHookRejected { .. })
         ));
         let sign_err = NodeExecutionFailure::Contract(ContractError::GitSigningBlocked {
             reason: "pinentry unavailable".to_owned(),
-        })
-        .clone();
+        });
         assert!(matches!(
             sign_err,
             NodeExecutionFailure::Contract(ContractError::GitSigningBlocked { .. })
@@ -1365,7 +1344,7 @@ mod tests {
             Box::new(CountingHook(sessions.clone())),
             Box::new(CountingHook(triggers.clone())),
         ];
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut answers = Vec::new();
         for hook in &hooks {
             answers.push(hook.stop_within(deadline).await?);

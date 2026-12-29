@@ -221,7 +221,7 @@ macro_rules! invocation_select_sql {
 
 /// Invocation records of one workspace store, each with its tokens per model.
 pub(crate) async fn read_invocations(
-    db: &crate::WorkspaceDb,
+    db: &WorkspaceDb,
     scope: InvocationScope,
     key: &str,
 ) -> Result<Vec<flow_contracts::InvocationRecord>, DaemonError> {
@@ -243,7 +243,7 @@ pub(crate) async fn read_invocations(
 }
 
 async fn hydrate_invocations(
-    db: &crate::WorkspaceDb,
+    db: &WorkspaceDb,
     rows: Vec<sqlx::sqlite::SqliteRow>,
 ) -> Result<Vec<flow_contracts::InvocationRecord>, DaemonError> {
     use sqlx::Row;
@@ -288,7 +288,7 @@ async fn hydrate_invocations(
             id,
             run_id: RunId::new(row.try_get::<String, _>("run_id")?),
             node_id: flow_contracts::NodeId::new(row.try_get::<String, _>("node_id")?),
-            agent_id: flow_contracts::AgentId::new(row.try_get::<String, _>("agent_id")?),
+            agent_id: AgentId::new(row.try_get::<String, _>("agent_id")?),
             iteration: u32::try_from(row.try_get::<i64, _>("iteration")?).unwrap_or(1),
             is_demo: row.try_get::<i64, _>("is_demo")? != 0,
             succeeded: row.try_get::<i64, _>("succeeded")? != 0,

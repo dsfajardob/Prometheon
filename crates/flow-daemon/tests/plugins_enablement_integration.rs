@@ -951,10 +951,8 @@ async fn the_plugin_environment_is_the_same_through_mcp_wiring_the_helper_an_act
 
     // A context provider for the same step.
     let paths = WorkspacePaths::of(&ws);
-    let opt_in: std::collections::BTreeMap<
-        flow_contracts::PluginId,
-        flow_contracts::PluginOverride,
-    > = serde_json::from_value(json!({ ID: { "context_providers": ["env"] } }))?;
+    let opt_in: std::collections::BTreeMap<PluginId, flow_contracts::PluginOverride> =
+        serde_json::from_value(json!({ ID: { "context_providers": ["env"] } }))?;
     let (node_id, agent_id) = (NodeId::from("a"), AgentId::new(agent.as_str()));
     let context_node = flow_daemon::plugin_context::ContextNode {
         node_id: &node_id,
@@ -970,7 +968,7 @@ async fn the_plugin_environment_is_the_same_through_mcp_wiring_the_helper_an_act
     let cancel = tokio_util::sync::CancellationToken::new();
     let data = e.tmp.path().join("data");
     let pinned = flow_daemon::plugin_context::pinned_plugin_context(
-        flow_contracts::PluginRunKind::Work,
+        PluginRunKind::Work,
         &[context_node],
         &paths,
         Some(&data),

@@ -448,7 +448,7 @@ fn disable_plugin_switches(
     if let Some(map) = plugins {
         for (pid, ov) in map.iter_mut() {
             if let Some(switches) = &mut ov.switches {
-                for (sid, v) in switches.0.iter_mut() {
+                for (sid, v) in &mut switches.0 {
                     if *v && crate::plugin_enablement::switch_may_write(pid, sid, declared) {
                         *v = false;
                     }

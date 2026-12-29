@@ -1153,7 +1153,7 @@ mod tests {
         ));
 
         // Legacy End connections in either FlowGraph or FlowConfigFile are stripped automatically.
-        let mut legacy_graph = original.clone();
+        let mut legacy_graph = original;
         legacy_graph.edges.push(FlowEdge {
             id: "e_legacy_end".to_owned(),
             source_node: NodeId::from("node_loop"),
@@ -1188,7 +1188,7 @@ mod tests {
         assert_eq!(compiled_legacy.edges.len(), 4);
 
         // Compiling an invalid config (missing node referenced by connection) returns Err(InvalidInput).
-        let mut bad_config = config.clone();
+        let mut bad_config = config;
         bad_config.connections[0].to_node = NodeId::from("nonexistent");
         let err = engine.compile_config_to_graph(&bad_config);
         assert!(matches!(err, Err(ContractError::InvalidInput(_))));
@@ -1470,7 +1470,7 @@ mod tests {
             default_flow_engine()
                 .extract_config_file(&graph, false)?
                 .settings,
-            Some(flow_contracts::FlowSettings {
+            Some(FlowSettings {
                 auto_resolve_gates: Some(gates),
                 ..Default::default()
             })
@@ -1493,7 +1493,7 @@ mod tests {
             "default_responder_agent_id": "agt_lead",
             "question_policy": "when_unclear", "max_questions_per_asking": 3
         }))?;
-        let lead = Some(flow_contracts::AgentId::from("agt_lead"));
+        let lead = Some(AgentId::from("agt_lead"));
         let graph = default_flow_engine().compile_config_to_graph(&config)?;
         let on_graph = graph
             .ui_meta
@@ -1822,7 +1822,7 @@ mod tests {
                 enabled: Some(true),
             }]),
             // A flow step keeps every field of its node, from file to graph to file (NESTED-01).
-            subflow_nodes: Some(vec![flow_contracts::FlowSubFlowBindingDef {
+            subflow_nodes: Some(vec![FlowSubFlowBindingDef {
                 node_id: NodeId::from("sub-1"),
                 label: "Make the art".to_owned(),
                 flow_id: FlowId::from("flw_art"),

@@ -43,7 +43,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The longest the `git merge --ff-only` that advances the user's open checkout may run: it
 /// writes the user's files, which in a large repository takes long.
-const CHECKOUT_FF_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const CHECKOUT_FF_TIMEOUT: Duration = Duration::from_mins(30);
 
 /// How long a git process that ran too long gets to end after SIGTERM before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
