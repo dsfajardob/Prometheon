@@ -4,6 +4,7 @@ import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BoardColumn,
+  CardDependencyEdge,
   CardId,
   CardMoveReason,
   GateDecision,
@@ -22,7 +23,6 @@ import {
   cardDeletable,
   cardHasDiff,
   computeCardWaves,
-  getUnmetCardDependencies,
   hasRoundLeft,
   isQuestionPending,
   isWaitingToResume,
@@ -63,7 +63,8 @@ import {
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { formatBoardColumnLabel, formatCardKindLabel, formatRefusal, formatTokensCompact } from './sessionFormatters';
-import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
+import { HOVER_CLASS, cardEdges } from './PlanDependencyOverlay';
+import type { HoverMark } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
 import { CardDetailContext } from './cardDetailContext';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
@@ -368,6 +369,155 @@ function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: Boa
   el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration, easing: 'ease-out' });
 }
 
+const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);
+const EMPTY_COLUMN_CARDS: readonly SessionCard[] = Object.freeze([]);
+const NO_HOVER_MARK = (): HoverMark | undefined => undefined;
+
+/** Pre-indexed dependency & status structures built once per `session.cards` reference in O(C + E_dep). */
+export interface BoardCardIndex {
+  readonly cardByCode: ReadonlyMap<string, SessionCard>;
+  readonly cardsByCode: ReadonlyMap<string, readonly SessionCard[]>;
+  readonly unmetDepsByCardId: ReadonlyMap<CardId, readonly string[]>;
+  readonly dependencyEdges: readonly CardDependencyEdge[];
+  readonly prereqsByCode: ReadonlyMap<string, readonly string[]>;
+  readonly dependentsByCode: ReadonlyMap<string, readonly string[]>;
+  readonly takenBackCards: readonly SessionCard[];
+  readonly hasRunCards: boolean;
+}
+
+/** Builds all card lookup indices, unmet dependencies, and dependency adjacency maps in one O(C + E_dep) pass. */
+export function buildBoardCardIndex(cards: readonly SessionCard[]): BoardCardIndex {
+  const cardByCode = new Map<string, SessionCard>();
+  const cardsByCode = new Map<string, SessionCard[]>();
+  const takenBackCards: SessionCard[] = [];
+  let hasRunCards = false;
+
+  for (const card of cards) {
+    cardByCode.set(card.code, card);
+    let holders = cardsByCode.get(card.code);
+    if (holders === undefined) {
+      holders = [];
+      cardsByCode.set(card.code, holders);
+    }
+    holders.push(card);
+    if (card.column === 'Done' && card.taken_back_delivery_id != null) {
+      takenBackCards.push(card);
+    }
+    if (!hasRunCards && (card.column !== 'Backlog' || card.iteration > 0)) {
+      hasRunCards = true;
+    }
+  }
+
+  const unmetDepsByCardId = new Map<CardId, readonly string[]>();
+  const dependencyEdges = cardEdges(cards);
+  const prereqsByCode = new Map<string, string[]>();
+  const dependentsByCode = new Map<string, string[]>();
+
+  for (const card of cards) {
+    if (card.depends_on_codes.length === 0) {
+      unmetDepsByCardId.set(card.id, EMPTY_STRING_LIST);
+      continue;
+    }
+    const unmet: string[] = [];
+    for (const depCode of card.depends_on_codes) {
+      const dep = cardByCode.get(depCode);
+      if (dep !== undefined && dep.column !== 'Done') {
+        unmet.push(depCode);
+      }
+    }
+    unmetDepsByCardId.set(card.id, unmet.length === 0 ? EMPTY_STRING_LIST : unmet);
+  }
+
+  for (const edge of dependencyEdges) {
+    let prereqs = prereqsByCode.get(edge.card_code);
+    if (prereqs === undefined) {
+      prereqs = [];
+      prereqsByCode.set(edge.card_code, prereqs);
+    }
+    prereqs.push(edge.prerequisite_code);
+
+    let dependents = dependentsByCode.get(edge.prerequisite_code);
+    if (dependents === undefined) {
+      dependents = [];
+      dependentsByCode.set(edge.prerequisite_code, dependents);
+    }
+    dependents.push(edge.card_code);
+  }
+
+  return {
+    cardByCode,
+    cardsByCode,
+    unmetDepsByCardId,
+    dependencyEdges,
+    prereqsByCode,
+    dependentsByCode,
+    takenBackCards,
+    hasRunCards,
+  };
+}
+
+function walkAdjacency(
+  adjacency: ReadonlyMap<string, readonly string[]>,
+  startCode: string,
+  target: Set<string>,
+): void {
+  const seen = new Set<string>();
+  const stack: string[] = [startCode];
+  for (let current = stack.pop(); current !== undefined; current = stack.pop()) {
+    const neighbors = adjacency.get(current);
+    if (neighbors === undefined) continue;
+    for (const next of neighbors) {
+      if (!seen.has(next)) {
+        seen.add(next);
+        target.add(next);
+        stack.push(next);
+      }
+    }
+  }
+}
+
+/** O(V_rel + E_rel) hover highlighter matching `hoverMarks(cardEdges(cards), hovered)` without rebuilding edges. */
+export function computeHoverMarksFromIndex(
+  index: BoardCardIndex,
+  hovered: string | null,
+): (code: string) => HoverMark | undefined {
+  if (hovered === null) return NO_HOVER_MARK;
+  const related = new Set<string>([hovered]);
+  walkAdjacency(index.prereqsByCode, hovered, related);
+  walkAdjacency(index.dependentsByCode, hovered, related);
+  return (code: string): HoverMark => (related.has(code) ? 'related' : 'dimmed');
+}
+
+export interface UnchosenPrereqPair {
+  readonly cardCode: string;
+  readonly prereqCode: string;
+}
+
+/** O(C + P * D) unchosen prerequisite finder matching BoardView's select-gate warning rule. */
+export function computeUnchosenPrereqs(
+  cards: readonly SessionCard[],
+  cardsByCode: ReadonlyMap<string, readonly SessionCard[]>,
+  chosenSet: ReadonlySet<CardId>,
+): readonly UnchosenPrereqPair[] {
+  if (chosenSet.size === 0) return [];
+  const pairs: UnchosenPrereqPair[] = [];
+  for (const card of cards) {
+    if (!chosenSet.has(card.id) || card.depends_on_codes.length === 0) continue;
+    for (const prereqCode of card.depends_on_codes) {
+      const holders = cardsByCode.get(prereqCode);
+      if (
+        holders !== undefined &&
+        holders.length > 0 &&
+        !holders.some((d) => d.column === 'Done') &&
+        !holders.some((d) => chosenSet.has(d.id))
+      ) {
+        pairs.push({ cardCode: card.code, prereqCode });
+      }
+    }
+  }
+  return pairs;
+}
+
 export function BoardView(props: SessionViewProps): ReactElement {
   const openDetail = useContext(CardDetailContext);
   const { session, agents, onSelectTurn, onOpenView } = props;
@@ -377,7 +527,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const ownerRouteRefusal = useSessionStore((state) => state.ownerRouteRefusal);
   const client = useSessionStore((state) => state.client);
   const moves = useSessionStore((state) => state.cardMoves[session.id]);
-  const hasRunCards = session.cards.some((c) => c.column !== 'Backlog' || c.iteration > 0);
+  const cardsIndex = useMemo<BoardCardIndex>(() => buildBoardCardIndex(session.cards), [session.cards]);
+  const { hasRunCards, takenBackCards } = cardsIndex;
   const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: SessionId; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
   useEffect(() => {
     const getTests = client?.getSessionTestResults;
@@ -430,7 +581,6 @@ export function BoardView(props: SessionViewProps): ReactElement {
   // The retry of a blocked merge: the card being tried and the refusal it got.
   const [mergeBusy, setMergeBusy] = useState<CardId | null>(null);
   const [mergeError, setMergeError] = useState<{ readonly cardId: CardId; readonly text: string } | null>(null);
-  const takenBackCards = session.cards.filter((c) => c.column === 'Done' && c.taken_back_delivery_id != null);
   // A session that ended any way but Completed, or used all its rounds, runs nothing more: its
   // cards cannot be redone. The limit is the daemon's: the launch's, else the flow's, else 1.
   const snapshot = session.launch_snapshot;
@@ -496,20 +646,45 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [busyGateId, setBusyGateId] = useState<string | null>(null);
   const [sendBack, setSendBack] = useState<{ readonly cardId: CardId; readonly note: string } | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
-  const hoverOf = useMemo(() => hoverMarks(cardEdges(session.cards), hovered), [session.cards, hovered]);
-  const sessionGates = (gates ?? []).filter((g) => g.session_id === session.id);
-  const selectGate = sessionGates.find((g) => g.kind === 'select_items') ?? null;
+  const hoverOf = useMemo(
+    () => computeHoverMarksFromIndex(cardsIndex, hovered),
+    [cardsIndex, hovered],
+  );
+  const { sessionGates, selectGate, gateByCardId } = useMemo(() => {
+    const forSession: OpenGate[] = [];
+    let firstSelect: OpenGate | null = null;
+    const byCard = new Map<CardId, OpenGate>();
+    for (const gate of gates ?? []) {
+      if (gate.session_id !== session.id) continue;
+      forSession.push(gate);
+      if (firstSelect === null && gate.kind === 'select_items') {
+        firstSelect = gate;
+      }
+      if (gate.card_id != null && !byCard.has(gate.card_id)) {
+        byCard.set(gate.card_id, gate);
+      }
+    }
+    return { sessionGates: forSession, selectGate: firstSelect, gateByCardId: byCard };
+  }, [gates, session.id]);
   const selectGateId = selectGate?.gate_id ?? null;
-  const chosenCardIds = chosen.gateId === selectGateId ? chosen.ids : [];
+  const chosenCardIds = useMemo<readonly CardId[]>(
+    () => (chosen.gateId === selectGateId ? chosen.ids : EMPTY_STRING_LIST),
+    [chosen, selectGateId],
+  );
+  const chosenSet = useMemo<ReadonlySet<CardId>>(() => new Set(chosenCardIds), [chosenCardIds]);
   // The daemon's rule and words: a chosen card waits for a card that is on the board, not Done
   // and not chosen (also while that card is being worked on).
-  const picked = session.cards.filter((c) => chosenCardIds.includes(c.id));
-  const unchosen = (code: string): boolean => {
-    const holders = session.cards.filter((d) => d.code === code);
-    return holders.length > 0 && !holders.some((d) => d.column === 'Done') && !holders.some((d) => chosenCardIds.includes(d.id));
-  };
-  const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => t('board.prereq', { card: c.code, code })));
-  const workedNow = session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids));
+  const unchosenPrereqs = useMemo<readonly string[]>(
+    () =>
+      computeUnchosenPrereqs(session.cards, cardsIndex.cardsByCode, chosenSet).map(
+        ({ cardCode, prereqCode }) => t('board.prereq', { card: cardCode, code: prereqCode }),
+      ),
+    [session.cards, cardsIndex.cardsByCode, chosenSet, t],
+  );
+  const workedNow = useMemo<ReadonlySet<string> | null>(
+    () => (session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids))),
+    [session.active_nodes],
+  );
   const running = useRunningInvocations(session.id);
   // The boards of the sessions inside, and the card the Board and the graph's card strips share.
   const nested = useNestedBoards(session, agents);
@@ -590,6 +765,19 @@ export function BoardView(props: SessionViewProps): ReactElement {
       return !takenBackOnly || card.taken_back_delivery_id != null;
     });
   }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter, takenBackOnly]);
+
+  const cardsByColumn = useMemo<ReadonlyMap<BoardColumn, readonly SessionCard[]>>(() => {
+    const map = new Map<BoardColumn, SessionCard[]>();
+    for (const card of filteredCards) {
+      let bucket = map.get(card.column);
+      if (bucket === undefined) {
+        bucket = [];
+        map.set(card.column, bucket);
+      }
+      bucket.push(card);
+    }
+    return map;
+  }, [filteredCards]);
 
   // A person moves a card only back to the Backlog; the run moves it everywhere else.
   const startDrag = (event: DragEvent<HTMLDivElement>, card: SessionCard): void => {
@@ -785,9 +973,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       {/* Lanes */}
       <div className="grid grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
         {ALL_BOARD_COLUMNS.map((column) => {
-          const columnCards = filteredCards.filter(
-            (card) => card.column === column,
-          );
+          const columnCards = cardsByColumn.get(column) ?? EMPTY_COLUMN_CARDS;
           // While a card is dragged only the Backlog shows itself as a target.
           const target = dragging !== null && column === 'Backlog';
           return (
@@ -811,13 +997,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
               <div className="flex-1 space-y-2 p-2">
                 {columnCards.map((card) => {
                   const wave = waveByCardId.get(card.id) ?? 1;
-                  const unmetDeps = getUnmetCardDependencies(
-                    card,
-                    session.cards,
-                  );
-                  const reviewGate = sessionGates.find((g) => g.card_id === card.id) ?? null;
+                  const unmetDeps = cardsIndex.unmetDepsByCardId.get(card.id) ?? EMPTY_STRING_LIST;
+                  const reviewGate = gateByCardId.get(card.id) ?? null;
                   const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
-                  const isChosen = chosenCardIds.includes(card.id);
+                  const isChosen = chosenSet.has(card.id);
                   const heldForRound = card.column === 'Backlog' && card.chosen_for_round === true;
                   const move = moves?.[card.id];
                   const light = cardLight(card, session.status, workedNow);

@@ -1274,6 +1274,40 @@ function findTurnForConsultTarget(
   return null;
 }
 
+type FlowAgentBinding = NonNullable<NonNullable<Session['launch_snapshot']>['flow']['agents']>[number];
+
+interface TurnExecLookup {
+  readonly byAgentId: ReadonlyMap<string, string>;
+  readonly byAgentName: ReadonlyMap<string, string>;
+}
+
+function buildTurnExecLookup(turn: SessionTurn): TurnExecLookup {
+  const byAgentId = new Map<string, string>();
+  const byAgentName = new Map<string, string>();
+  for (const exec of turn.agents) {
+    const key = resolveTurnAgentKey(exec);
+    if (exec.agent_id != null && !byAgentId.has(exec.agent_id)) {
+      byAgentId.set(exec.agent_id, key);
+    }
+    if (!byAgentName.has(exec.agent_name)) {
+      byAgentName.set(exec.agent_name, key);
+    }
+  }
+  return { byAgentId, byAgentName };
+}
+
+function resolveAgentKeyFromBinding(
+  binding: FlowAgentBinding | undefined,
+  turn: SessionTurn,
+  execLookup: TurnExecLookup,
+): string | null {
+  if (binding === undefined) return null;
+  if ((binding.turn_id ?? null) !== null && (turn.step_id ?? null) !== null && binding.turn_id !== turn.step_id) return null;
+  return (binding.agent_id ?? null) !== null
+    ? (execLookup.byAgentId.get(binding.agent_id ?? '') ?? null)
+    : (execLookup.byAgentName.get(binding.label) ?? null);
+}
+
 /**
  * Which agents of a running turn wait for a place to run, and how many wait before each. A
  * queued node is found through the session's launched flow: its binding names the agent and
@@ -1285,23 +1319,17 @@ export function computeQueueAhead(
   queued: readonly QueuedNode[],
 ): Readonly<Record<string, number>> | undefined {
   if (turn.status !== 'Running' || queued.length === 0) return undefined;
+  const bindingByNodeId = new Map<string, FlowAgentBinding>();
+  for (const b of session.launch_snapshot?.flow.agents ?? []) {
+    if (!bindingByNodeId.has(b.node_id)) bindingByNodeId.set(b.node_id, b);
+  }
+  const execLookup = buildTurnExecLookup(turn);
   const ahead: Record<string, number> = {};
   for (const q of queued) {
-    const key = agentKeyOfNode(session, turn, q.nodeId);
+    const key = resolveAgentKeyFromBinding(bindingByNodeId.get(q.nodeId), turn, execLookup);
     if (key !== null) ahead[key] = Math.max(0, q.position - 1);
   }
   return Object.keys(ahead).length > 0 ? ahead : undefined;
-}
-
-/** The key of the agent of `turn` that a node of the launched flow runs (its binding names the agent and step). */
-function agentKeyOfNode(session: Session, turn: SessionTurn, nodeId: string): string | null {
-  const binding = (session.launch_snapshot?.flow.agents ?? []).find((b) => b.node_id === nodeId);
-  if (binding === undefined) return null;
-  if ((binding.turn_id ?? null) !== null && (turn.step_id ?? null) !== null && binding.turn_id !== turn.step_id) return null;
-  const exec = turn.agents.find((e) =>
-    (binding.agent_id ?? null) !== null ? e.agent_id === binding.agent_id : e.agent_name === binding.label,
-  );
-  return exec === undefined ? null : resolveTurnAgentKey(exec);
 }
 
 /** What one agent of a turn works on now: the cards the daemon names. */
@@ -1317,16 +1345,32 @@ export interface ActiveAgentCards {
 export function computeActiveCards(session: Session, turn: SessionTurn): Readonly<Record<string, ActiveAgentCards>> | undefined {
   const active = session.active_nodes ?? [];
   if (active.length === 0 || turn.status === 'Done' || turn.status === 'Skipped') return undefined;
+  const bindingByNodeId = new Map<string, FlowAgentBinding>();
+  for (const b of session.launch_snapshot?.flow.agents ?? []) {
+    if (!bindingByNodeId.has(b.node_id)) bindingByNodeId.set(b.node_id, b);
+  }
+  const execLookup = buildTurnExecLookup(turn);
   const idsByAgent = new Map<string, Set<string>>();
   for (const node of active) {
-    const key = agentKeyOfNode(session, turn, node.node_id);
+    const key = resolveAgentKeyFromBinding(bindingByNodeId.get(node.node_id), turn, execLookup);
     if (key === null) continue;
-    const ids = idsByAgent.get(key) ?? new Set<string>();
+    let ids = idsByAgent.get(key);
+    if (ids === undefined) {
+      ids = new Set<string>();
+      idsByAgent.set(key, ids);
+    }
     for (const id of node.card_ids) ids.add(id);
-    idsByAgent.set(key, ids);
   }
   if (idsByAgent.size === 0) return undefined;
-  return Object.fromEntries([...idsByAgent].map(([key, ids]) => [key, { cards: session.cards.filter((c) => ids.has(c.id)) }]));
+  // Single O(C) pass preserving session.cards order per agent.
+  const cardsByAgent = new Map<string, SessionCard[]>();
+  for (const key of idsByAgent.keys()) cardsByAgent.set(key, []);
+  for (const card of session.cards) {
+    for (const [key, ids] of idsByAgent) {
+      if (ids.has(card.id)) cardsByAgent.get(key)?.push(card);
+    }
+  }
+  return Object.fromEntries([...cardsByAgent].map(([key, cards]) => [key, { cards }]));
 }
 
 /**
@@ -1338,12 +1382,35 @@ export function computeOffRoundAgentKeys(session: Session, turn: SessionTurn, ch
   const team = session.round_team;
   if (choosing || team == null || team.off_round_node_ids.length === 0 || turn.round !== team.round) return undefined;
   const off = new Set(team.off_round_node_ids);
-  const bindings = (session.launch_snapshot?.flow.agents ?? []).filter((b) => (b.turn_id ?? null) === (turn.step_id ?? null));
+  const targetStepId = turn.step_id ?? null;
+  const byAgentId = new Map<string, FlowAgentBinding[]>();
+  const byLabel = new Map<string, FlowAgentBinding[]>();
+  for (const b of session.launch_snapshot?.flow.agents ?? []) {
+    if ((b.turn_id ?? null) !== targetStepId) continue;
+    if (b.agent_id != null) {
+      let list = byAgentId.get(b.agent_id);
+      if (list === undefined) { list = []; byAgentId.set(b.agent_id, list); }
+      list.push(b);
+    } else {
+      let list = byLabel.get(b.label);
+      if (list === undefined) { list = []; byLabel.set(b.label, list); }
+      list.push(b);
+    }
+  }
   // An agent on several nodes of the step is off the round only when every one of them is.
-  const keys = turn.agents.filter((e) => {
-    const nodes = bindings.filter((b) => ((b.agent_id ?? null) !== null ? e.agent_id === b.agent_id : e.agent_name === b.label));
-    return nodes.length > 0 && nodes.every((b) => off.has(b.node_id));
-  }).map(resolveTurnAgentKey);
+  const keys: string[] = [];
+  for (const exec of turn.agents) {
+    const matchedById = exec.agent_id != null ? byAgentId.get(exec.agent_id) : undefined;
+    const matchedByLabel = byLabel.get(exec.agent_name);
+    const total = (matchedById?.length ?? 0) + (matchedByLabel?.length ?? 0);
+    if (
+      total > 0 &&
+      (matchedById === undefined || matchedById.every((b) => off.has(b.node_id))) &&
+      (matchedByLabel === undefined || matchedByLabel.every((b) => off.has(b.node_id)))
+    ) {
+      keys.push(resolveTurnAgentKey(exec));
+    }
+  }
   return keys.length > 0 ? new Set(keys) : undefined;
 }
 
@@ -1391,16 +1458,28 @@ export function withKeptLayout(nodes: readonly SessionGraphFlowNode[], positions
  */
 export function consultsAskedNow(messages: readonly AgentMessageRecord[], running: readonly RunningInvocation[]): ActiveConsult[] {
   const thread = (m: AgentMessageRecord): string => `${m.conversation_id}|${m.thread_id}`;
-  const answered = new Set(messages.filter((m) => m.kind === 'answer').map(thread));
-  return messages.flatMap((m): ActiveConsult[] => {
-    const consult = m.kind === 'question' && !answered.has(thread(m)) ? running.find((r) => r.kind === 'consult' && r.nodeId === m.recipient) : undefined;
-    if (consult === undefined) return [];
-    return [{
+  const answered = new Set<string>();
+  for (const m of messages) {
+    if (m.kind === 'answer') answered.add(thread(m));
+  }
+  const consultByNodeId = new Map<string, RunningInvocation>();
+  for (const r of running) {
+    if (r.kind === 'consult' && r.nodeId !== null && !consultByNodeId.has(r.nodeId)) {
+      consultByNodeId.set(r.nodeId, r);
+    }
+  }
+  const out: ActiveConsult[] = [];
+  for (const m of messages) {
+    if (m.kind !== 'question' || answered.has(thread(m))) continue;
+    const consult = consultByNodeId.get(m.recipient);
+    if (consult === undefined) continue;
+    out.push({
       key: m.thread_id, conversationId: m.conversation_id, threadId: m.thread_id, fromNode: m.sender, toNode: m.recipient,
       consultInvocationId: consult.invocationId, ...(consult.turnId === null ? {} : { turnId: consult.turnId }),
       ...(m.invocation_id == null ? {} : { fromInvocationId: m.invocation_id }),
-    }];
-  });
+    });
+  }
+  return out;
 }
 
 function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEventFrame): LiveConsultStreamState {
@@ -1436,33 +1515,100 @@ function applyConsultStreamFrame(prev: LiveConsultStreamState, frame: DurableEve
   return prev;
 }
 
+interface OrderedRefId {
+  readonly id: string;
+  readonly order: number;
+}
+
+const EMPTY_TURN_AGENT_MATCHES: readonly TurnAgentMatch[] = Object.freeze([]);
+
 function buildTurnAgentAliases(session: Session, conversations: readonly ConversationRecord[]): ReadonlyMap<TurnId, ReadonlyMap<string, ReadonlySet<string>>> {
-  const bindings = session.launch_snapshot?.flow.agents ?? [];
+  const bindingsByAgentId = new Map<string, FlowAgentBinding[]>();
+  const bindingsByLabel = new Map<string, FlowAgentBinding[]>();
+  for (const b of session.launch_snapshot?.flow.agents ?? []) {
+    if (b.agent_id != null) {
+      let list = bindingsByAgentId.get(b.agent_id);
+      if (list === undefined) { list = []; bindingsByAgentId.set(b.agent_id, list); }
+      list.push(b);
+    } else {
+      let list = bindingsByLabel.get(b.label);
+      if (list === undefined) { list = []; bindingsByLabel.set(b.label, list); }
+      list.push(b);
+    }
+  }
+  const convNodesByAgentId = new Map<string, Array<{ readonly stepId: string | null; readonly nodeId: string }>>();
+  const pushConvNode = (agentId: string | null | undefined, stepId: string | null | undefined, nodeId: string): void => {
+    if (agentId == null) return;
+    let list = convNodesByAgentId.get(agentId);
+    if (list === undefined) { list = []; convNodesByAgentId.set(agentId, list); }
+    list.push({ stepId: stepId ?? null, nodeId });
+  };
+  for (const c of conversations) {
+    pushConvNode(c.from_agent_id, c.step_id, c.from_node);
+    pushConvNode(c.to_agent_id, c.step_id, c.to_node);
+  }
+
   return new Map(session.turns.map((turn) => [turn.id, new Map(turn.agents.map((exec) => {
     const agentKey = resolveTurnAgentKey(exec), aliases = new Set<string>([agentKey]);
     if (exec.agent_id != null && exec.agent_id.trim().length > 0) aliases.add(exec.agent_id.trim());
     if (exec.agent_name.trim().length > 0) aliases.add(exec.agent_name.trim());
-    for (const b of bindings) if (((b.turn_id ?? null) === null || (turn.step_id ?? null) === null || b.turn_id === turn.step_id) && ((b.agent_id ?? null) !== null ? b.agent_id === exec.agent_id : b.label === exec.agent_name)) aliases.add(b.node_id);
-    for (const c of conversations) {
-      if (c.step_id != null && c.step_id !== turn.id && (turn.step_id == null || c.step_id !== turn.step_id)) continue;
-      if (c.from_agent_id != null && c.from_agent_id === exec.agent_id) aliases.add(c.from_node);
-      if (c.to_agent_id != null && c.to_agent_id === exec.agent_id) aliases.add(c.to_node);
+    const turnStepId = turn.step_id ?? null;
+    const addMatchingBindings = (list: readonly FlowAgentBinding[] | undefined): void => {
+      if (list === undefined) return;
+      for (const b of list) {
+        if ((b.turn_id ?? null) === null || turnStepId === null || b.turn_id === turnStepId) {
+          aliases.add(b.node_id);
+        }
+      }
+    };
+    if (exec.agent_id != null) addMatchingBindings(bindingsByAgentId.get(exec.agent_id));
+    addMatchingBindings(bindingsByLabel.get(exec.agent_name));
+    if (exec.agent_id != null) {
+      for (const entry of convNodesByAgentId.get(exec.agent_id) ?? []) {
+        if (entry.stepId === null || entry.stepId === turn.id || (turnStepId !== null && entry.stepId === turnStepId)) {
+          aliases.add(entry.nodeId);
+        }
+      }
     }
     return [agentKey, aliases] as const;
   }))]));
 }
 
+function buildMatchesByAlias(
+  session: Session,
+  aliasesByTurn: ReadonlyMap<TurnId, ReadonlyMap<string, ReadonlySet<string>>>,
+): ReadonlyMap<string, readonly TurnAgentMatch[]> {
+  const byAlias = new Map<string, TurnAgentMatch[]>();
+  for (const turn of session.turns) {
+    const turnAliases = aliasesByTurn.get(turn.id);
+    if (turnAliases === undefined) continue;
+    for (const exec of turn.agents) {
+      const agentKey = resolveTurnAgentKey(exec);
+      const aliases = turnAliases.get(agentKey);
+      if (aliases === undefined) continue;
+      const match: TurnAgentMatch = { turn, exec, agentKey };
+      for (const alias of aliases) {
+        let bucket = byAlias.get(alias);
+        if (bucket === undefined) {
+          bucket = [];
+          byAlias.set(alias, bucket);
+        }
+        bucket.push(match);
+      }
+    }
+  }
+  return byAlias;
+}
+
 function resolveConsultPair(
-  session: Session, aliasesByTurn: ReadonlyMap<TurnId, ReadonlyMap<string, ReadonlySet<string>>>,
-  conversations: readonly ConversationRecord[], selectedTurnId: TurnId | null, fromNode: string, toNode: string, conversationId: string,
+  matchesByAlias: ReadonlyMap<string, readonly TurnAgentMatch[]>,
+  conversationById: ReadonlyMap<string, ConversationRecord>,
+  selectedTurnId: TurnId | null, fromNode: string, toNode: string, conversationId: string,
   eventTurnId?: TurnId | null,
 ): { readonly from: TurnAgentMatch | null; readonly to: TurnAgentMatch | null } {
-  const conv = conversations.find((c) => c.id === conversationId);
-  const matchesFor = (ref: string): TurnAgentMatch[] => session.turns.flatMap((turn) => turn.agents.flatMap((exec) => {
-    const agentKey = resolveTurnAgentKey(exec);
-    return aliasesByTurn.get(turn.id)?.get(agentKey)?.has(ref) === true ? [{ turn, exec, agentKey }] : [];
-  }));
-  const fromMatches = matchesFor(fromNode), toMatches = matchesFor(toNode);
+  const conv = conversationById.get(conversationId);
+  const fromMatches = matchesByAlias.get(fromNode) ?? EMPTY_TURN_AGENT_MATCHES;
+  const toMatches = matchesByAlias.get(toNode) ?? EMPTY_TURN_AGENT_MATCHES;
   const stepMatch = (m: TurnAgentMatch): boolean => conv?.step_id != null && (m.turn.id === conv.step_id || m.turn.step_id === conv.step_id);
   const turnMatch = (m: TurnAgentMatch): boolean => eventTurnId != null && m.turn.id === eventTurnId;
   const coReside = fromMatches.some((f) => toMatches.some((t) => f.turn.id === t.turn.id));
@@ -1480,6 +1626,21 @@ function resolveConsultPair(
   }
   const pickOne = (list: readonly TurnAgentMatch[]): TurnAgentMatch | null => list.find(turnMatch) ?? list.find(stepMatch) ?? list.find((m) => m.turn.id === selectedTurnId) ?? list[0] ?? null;
   return { from: pickOne(fromMatches), to: pickOne(toMatches) };
+}
+
+function pickLatestRefId(
+  aliases: ReadonlySet<string>,
+  primary: ReadonlyMap<string, OrderedRefId> | undefined,
+  secondary?: ReadonlyMap<string, OrderedRefId>,
+): string | undefined {
+  let best: OrderedRefId | undefined;
+  for (const alias of aliases) {
+    const a = primary?.get(alias);
+    if (a !== undefined && (best === undefined || a.order > best.order)) best = a;
+    const b = secondary?.get(alias);
+    if (b !== undefined && (best === undefined || b.order > best.order)) best = b;
+  }
+  return best?.id;
 }
 
 export function buildSessionGraphTopology(params: {
@@ -1544,6 +1705,8 @@ export function buildSessionGraphTopology(params: {
 
   const conversations = selectedTurnConversations ?? [];
   const aliasesByTurn = buildTurnAgentAliases(session, conversations);
+  const matchesByAlias = buildMatchesByAlias(session, aliasesByTurn);
+  const conversationById = new Map<string, ConversationRecord>(conversations.map((c) => [c.id, c]));
   const consultInfoByTurn = new Map<TurnId, Record<string, { asked: number; answered: number; active: boolean; activeTargets: string[]; invocationId?: string; subAgentCount?: number }>>();
   const ensureInfo = (turnId: TurnId, agentKey: string) => {
     const perTurn = consultInfoByTurn.get(turnId) ?? {};
@@ -1554,7 +1717,7 @@ export function buildSessionGraphTopology(params: {
   const addCount = (dedupKey: string, convId: string, sender: NodeId, recipient: NodeId, kind: 'question' | 'answer', turnId?: TurnId | null): void => {
     if (seenMsgKeys.has(dedupKey)) return;
     seenMsgKeys.add(dedupKey);
-    const match = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, sender, recipient, convId, turnId).from;
+    const match = resolveConsultPair(matchesByAlias, conversationById, selectedTurnId, sender, recipient, convId, turnId).from;
     if (match === null) return;
     const entry = ensureInfo(match.turn.id, match.agentKey);
     if (kind === 'question') entry.asked += 1; else entry.answered += 1;
@@ -1564,7 +1727,7 @@ export function buildSessionGraphTopology(params: {
 
   const activeEdgePairs = new Set<string>(), activeEdgeLinks: Array<{ readonly sourceTurnId: TurnId; readonly targetTurnId: TurnId }> = [];
   for (const c of activeConsults) {
-    const pair = resolveConsultPair(session, aliasesByTurn, conversations, selectedTurnId, c.fromNode, c.toNode, c.conversationId, c.turnId);
+    const pair = resolveConsultPair(matchesByAlias, conversationById, selectedTurnId, c.fromNode, c.toNode, c.conversationId, c.turnId);
     for (const [self, peer] of [[pair.from, pair.to], [pair.to, pair.from]] as const) {
       if (self === null) continue;
       const info = ensureInfo(self.turn.id, self.agentKey);
@@ -1577,23 +1740,99 @@ export function buildSessionGraphTopology(params: {
     }
   }
 
+  // Single O(I log I + M log M + C) indexing pass replacing O(T * A * (M + I + C)) nested scans.
   const sortedInvocations = [...invocations].sort((a, b) => a.started_at_utc_ms - b.started_at_utc_ms);
   const sortedMessages = [...consultMessages].sort((a, b) => a.created_at_utc_ms - b.created_at_utc_ms);
-  for (const turn of session.turns) for (const [agentKey, aliases] of aliasesByTurn.get(turn.id)?.entries() ?? []) {
-    let invId: string | undefined;
-    for (const m of sortedMessages) if (m.invocation_id != null && aliases.has(m.sender)) invId = m.invocation_id;
-    for (const alias of aliases) if (liveInvocationIdsByRef[alias] !== undefined) invId = liveInvocationIdsByRef[alias];
-    // A stored record wins over the run a consult event named: it may be newer.
-    for (const inv of sortedInvocations) if ((inv.turn_id == null || inv.turn_id === turn.id) && (aliases.has(inv.node_id) || aliases.has(inv.agent_id))) invId = inv.id;
-    for (const c of activeConsults) { if (c.fromInvocationId != null && aliases.has(c.fromNode)) invId = c.fromInvocationId; if (c.consultInvocationId != null && aliases.has(c.toNode)) invId = c.consultInvocationId; }
-    if (invId === undefined) continue;
-    const info = ensureInfo(turn.id, agentKey), counted = sortedInvocations.find((inv) => inv.id === invId)?.sub_agent_count;
-    info.invocationId = invId;
-    if (counted != null) info.subAgentCount = counted;
+  const invocationsById = new Map<string, InvocationRecord>();
+  const latestInvByTurnAndRef = new Map<TurnId, Map<string, OrderedRefId>>();
+  const latestUnturnedInvByRef = new Map<string, OrderedRefId>();
+  for (let i = 0; i < sortedInvocations.length; i += 1) {
+    const inv = sortedInvocations[i];
+    if (inv === undefined) continue;
+    invocationsById.set(inv.id, inv);
+    const entry: OrderedRefId = { id: inv.id, order: i };
+    if (inv.turn_id == null) {
+      latestUnturnedInvByRef.set(inv.node_id, entry);
+      latestUnturnedInvByRef.set(inv.agent_id, entry);
+    } else {
+      let byRef = latestInvByTurnAndRef.get(inv.turn_id);
+      if (byRef === undefined) {
+        byRef = new Map<string, OrderedRefId>();
+        latestInvByTurnAndRef.set(inv.turn_id, byRef);
+      }
+      byRef.set(inv.node_id, entry);
+      byRef.set(inv.agent_id, entry);
+    }
+  }
+  const latestMsgInvBySender = new Map<string, OrderedRefId>();
+  for (let i = 0; i < sortedMessages.length; i += 1) {
+    const m = sortedMessages[i];
+    if (m?.invocation_id != null) {
+      latestMsgInvBySender.set(m.sender, { id: m.invocation_id, order: i });
+    }
+  }
+  const latestConsultInvByRef = new Map<string, OrderedRefId>();
+  for (let i = 0; i < activeConsults.length; i += 1) {
+    const c = activeConsults[i];
+    if (c === undefined) continue;
+    if (c.fromInvocationId != null) {
+      latestConsultInvByRef.set(c.fromNode, { id: c.fromInvocationId, order: i * 2 });
+    }
+    if (c.consultInvocationId != null) {
+      latestConsultInvByRef.set(c.toNode, { id: c.consultInvocationId, order: i * 2 + 1 });
+    }
+  }
+
+  for (const turn of session.turns) {
+    const turnInvByRef = latestInvByTurnAndRef.get(turn.id);
+    for (const [agentKey, aliases] of aliasesByTurn.get(turn.id)?.entries() ?? []) {
+      let invId = pickLatestRefId(aliases, latestMsgInvBySender);
+      for (const alias of aliases) {
+        if (liveInvocationIdsByRef[alias] !== undefined) invId = liveInvocationIdsByRef[alias];
+      }
+      // A stored record wins over the run a consult event named: it may be newer.
+      const storedInvId = pickLatestRefId(aliases, turnInvByRef, latestUnturnedInvByRef);
+      if (storedInvId !== undefined) invId = storedInvId;
+      const activeConsultInvId = pickLatestRefId(aliases, latestConsultInvByRef);
+      if (activeConsultInvId !== undefined) invId = activeConsultInvId;
+      if (invId === undefined) continue;
+      const info = ensureInfo(turn.id, agentKey);
+      const counted = invocationsById.get(invId)?.sub_agent_count;
+      info.invocationId = invId;
+      if (counted != null) info.subAgentCount = counted;
+    }
   }
 
   const agentProfileIndex = buildAgentProfileIndex(agents ?? []);
-  const choosingCards = (gates ?? []).some((g) => g.session_id === session.id && g.kind === 'select_items');
+  let choosingCards = false;
+  const needsYouTurnIds = new Set<TurnId>();
+  for (const gate of gates ?? []) {
+    if (gate.session_id !== session.id) continue;
+    if (gate.kind === 'select_items') choosingCards = true;
+    if (gate.turn_id != null) needsYouTurnIds.add(gate.turn_id);
+  }
+  const turnsByAgentName = new Map<string, Array<{ readonly turn: SessionTurn; readonly agent: TurnAgentExecution }>>();
+  for (const turn of session.turns) {
+    for (const agent of turn.agents) {
+      let list = turnsByAgentName.get(agent.agent_name);
+      if (list === undefined) {
+        list = [];
+        turnsByAgentName.set(agent.agent_name, list);
+      }
+      list.push({ turn, agent });
+    }
+  }
+  const findConsultTargetTurn = (
+    currentTurn: SessionTurn,
+    targetName: string,
+  ): { readonly turn: SessionTurn; readonly agent: TurnAgentExecution } | null => {
+    const candidates = turnsByAgentName.get(targetName);
+    if (candidates === undefined || candidates.length === 0) return null;
+    for (const candidate of candidates) {
+      if (candidate.turn.order_index > currentTurn.order_index) return candidate;
+    }
+    return candidates[0] ?? null;
+  };
 
   const fallbackJumpToConsultTarget = (
     fromTurnId: TurnId,
@@ -1715,7 +1954,7 @@ export function buildSessionGraphTopology(params: {
         heatMode,
         heatRatio,
         showTalkLines,
-        needsYou: (gates ?? []).some((g) => g.session_id === session.id && g.turn_id === turn.id),
+        needsYou: needsYouTurnIds.has(turn.id),
         autoGate: isAutoGate(turnGateKind(session, turn), yolo),
         waitingToResume: isWaitingToResume(session, turn),
         queueAhead: computeQueueAhead(session, turn, queued),
@@ -1787,11 +2026,7 @@ export function buildSessionGraphTopology(params: {
           if (targetName.length === 0) {
             continue;
           }
-          const matchedTarget = findTurnForConsultTarget(
-            session.turns,
-            turn,
-            targetName,
-          );
+          const matchedTarget = findConsultTargetTurn(turn, targetName);
           if (matchedTarget !== null && matchedTarget.turn.id !== turn.id) {
             targetTurnIds.add(matchedTarget.turn.id);
           }
@@ -2254,14 +2489,32 @@ function subtreeSessionIds(pipeline: SessionPipelineResponse, rootId: SessionId)
   return inside;
 }
 
-function countFrameAssets(
+export function countFrameAssets(
   composed: ExpandedPipeline, topSessionId: SessionId, pipeline: SessionPipelineResponse,
   cardFocus: Readonly<Record<SessionId, string | null>>, records: readonly AssetCatalogRecord[],
 ): ReadonlyMap<string, number> {
   const direct = new Map<SessionId, number>();
   for (const r of records) if (r.session_id != null) direct.set(r.session_id, (direct.get(r.session_id) ?? 0) + 1);
   if (direct.size === 0) return EMPTY_FRAME_COUNTS;
-  const parentOf = new Map<SessionId, SessionId | null>(pipeline.nodes.map((p) => [p.session.session_id, p.session.parent_session_id ?? null]));
+  const parentOf = new Map<SessionId, SessionId | null>();
+  const pipelineByParentAndNode = new Map<SessionId, Map<string, SessionPipelineResponse['nodes'][number][]>>();
+  for (const p of pipeline.nodes) {
+    const parentId = p.session.parent_session_id ?? null;
+    parentOf.set(p.session.session_id, parentId);
+    const parentNodeId = p.session.parent_node_id;
+    if (parentId === null || parentNodeId == null) continue;
+    let byNode = pipelineByParentAndNode.get(parentId);
+    if (byNode === undefined) {
+      byNode = new Map<string, SessionPipelineResponse['nodes'][number][]>();
+      pipelineByParentAndNode.set(parentId, byNode);
+    }
+    let bucket = byNode.get(parentNodeId);
+    if (bucket === undefined) {
+      bucket = [];
+      byNode.set(parentNodeId, bucket);
+    }
+    bucket.push(p);
+  }
   const totals = new Map<SessionId, number>();
   for (const [sid, n] of direct) {
     for (let cur: SessionId | null = sid, hops = 0; cur !== null && hops <= pipeline.nodes.length; cur = parentOf.get(cur) ?? null, hops += 1) {
@@ -2273,7 +2526,7 @@ function countFrameAssets(
     if (n.kind === 'node') continue;
     const owner = n.frameId === null ? topSessionId : chosen.get(n.frameId);
     if (owner === undefined) continue;
-    const candidates = pipeline.nodes.filter((p) => p.session.parent_session_id === owner && p.session.parent_node_id === n.instance.logicalNodeId);
+    const candidates = pipelineByParentAndNode.get(owner)?.get(n.instance.logicalNodeId) ?? [];
     const byCard = new Map(candidates.flatMap((p) => (p.card_code == null ? [] : [[p.card_code, p] as const])));
     const focus = cardFocus[owner] ?? null;
     const mine = (focus === null ? undefined : byCard.get(focus)) ?? candidates.at(-1);
