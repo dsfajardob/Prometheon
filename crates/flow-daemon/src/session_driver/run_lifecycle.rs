@@ -8,16 +8,15 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, ArtifactFilter, AssetKind, Blake3Hash, BoardColumn, CardExecutionState as Cp, CardId,
-    CardKind, CardMoveReason, ContractError, DeliveryDriver, EventFilter, EventPayload, EventStore,
-    FLOW_INPUT_SOURCE, FindingSeverity, FlowGateRole, FlowGraph, FlowTurnDef, FlowValue,
-    FolderAccessMode, GateKind, LinkedFolder, NodeId, NodeKind, NodeRunStatus, OutputCheckContext,
-    OutputCheckResult, OutputContract, OutputEvidence, OutputFinding, OutputKind,
-    OutputValidationRecord, PortId, RunDetailsResponse, RunEvent, RunId, RunKeyScope, RunStatus,
-    Session, SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionTimelineSpan,
-    StepId, StoredEvent, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
-    session_runtime::GateDecision,
+    AgentId, ArtifactFilter, BoardColumn, CardExecutionState as Cp, CardId, CardKind,
+    CardMoveReason, ContractError, DeliveryDriver, EventFilter, EventPayload, EventStore,
+    FindingSeverity, FlowGateRole, FlowGraph, FlowTurnDef, FlowValue, FolderAccessMode, GateKind,
+    LinkedFolder, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, PortId,
+    RunDetailsResponse, RunEvent, RunId, RunKeyScope, RunStatus, Session, SessionAssetRecord,
+    SessionCard, SessionCheckpoint, SessionEvent, SessionTimelineSpan, StoredEvent,
+    TimelineSpanKind, TurnId, TurnOutputRecord, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name, session_runtime::GateDecision,
 };
 use flow_contracts::{ContextNodeValue, StepInputDef};
 use flow_engine::{
@@ -30,7 +29,7 @@ use flow_engine::{
             LoopOutcome, card_loop, loop_outcome, once_without_checker, round_move, start_move,
         },
         cards::Mover,
-        custom_turns::{missing_fields, step_brief, step_input},
+        custom_turns::{step_brief, step_input},
         routing::{card_run_graph, checks_owners, merge_round_team, route_of},
         slice_compiler::{EntryInputs, compile_turn_slice, external_talk_peers},
         state::{EngineCard, EngineEvent, PlannedTurn, UnitKey, UnitPhase, read_verdict},
@@ -53,12 +52,19 @@ use crate::{
     trial_runs::{extract_value_and_cards, step_value},
 };
 
+pub(super) use super::output_eval::{
+    asked_missing, clip_reason, keep_outputs, missing_lines, promote_feedback_handoffs,
+    step_needs_agent_contracts,
+};
 use super::{
-    CardRun, CardStart, Driver, MAX_REASON_CHARS, Moved, RunResult, SwapsFirst, UnitBranch,
-    UnitBranches, UnitSlot,
+    CardRun, CardStart, Driver, Moved, RunResult, SwapsFirst, UnitBranch, UnitBranches, UnitSlot,
     cards::{SECRET_FINDING_REPLACEMENT, moved_or_gone, not_passed, start_count},
     delivery::session_folders,
     git_merge::{follow_branch_bases, git_text, move_unit_branch, record_folder_commits, unit_git},
+    output_eval::{
+        add_tokens, asset_kind, contract_for, files_not_in, pick_step_output_snapshot,
+        verdict_finding, with_comments,
+    },
     pass::stored_reason,
     spec_check::{asking_run_snapshots, handed_in_pictures, run_pending_question_nodes},
 };
@@ -2429,224 +2435,6 @@ impl Driver {
     }
 }
 
-/// The start of a long reason (Git's own words can run long), which the turn keeps; the run
-/// keeps all of it.
-pub(super) fn clip_reason(text: String) -> String {
-    match text.char_indices().nth(MAX_REASON_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
-    }
-}
-
-pub(super) fn add_tokens(total: &mut TokenUsage, used: TokenUsage) {
-    total.input_tokens = total.input_tokens.saturating_add(used.input_tokens);
-    total.output_tokens = total.output_tokens.saturating_add(used.output_tokens);
-}
-
-pub(super) fn asset_kind(mime: &str) -> AssetKind {
-    match mime.split('/').next() {
-        Some("text") => AssetKind::Text,
-        Some("image") => AssetKind::Image,
-        Some("video") => AssetKind::Video,
-        _ => AssetKind::Binary,
-    }
-}
-
-/// A send back's note followed by the open comments' brief, either alone when the other is empty.
-pub(super) fn with_comments(note: String, brief: String) -> String {
-    match (note.trim().is_empty(), brief.is_empty()) {
-        (_, true) => note,
-        (true, false) => brief,
-        (false, false) => format!("{}\n\n{brief}", note.trim()),
-    }
-}
-
-/// The fields `step` asks for of what the session was asked (`asked`) that it does not have.
-pub(super) fn asked_missing(step: &FlowTurnDef, asked: String) -> Vec<String> {
-    missing_fields(step_input(step, FLOW_INPUT_SOURCE), &FlowValue::Text(asked))
-}
-
-/// One line per value a step asked fields of and did not get them all from: the field names
-/// only, never a value. `asked` are those of what the session was asked; `handed` are by the
-/// node and port that handed the value on (labelled by `graph`'s node).
-pub(super) fn missing_lines(
-    graph: &FlowGraph,
-    asked: Vec<String>,
-    handed: &BTreeMap<(NodeId, PortId), Vec<String>>,
-) -> Vec<String> {
-    let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if !asked.is_empty() {
-        by_source.insert("what you asked for".to_owned(), asked);
-    }
-    for ((node, _), fields) in handed {
-        let found = graph.nodes.iter().find(|n| &n.id == node);
-        let label = found.map_or(node.as_str(), |n| n.label.as_str());
-        let names = by_source
-            .entry(format!("the output of '{label}'"))
-            .or_default();
-        names.extend(fields.iter().cloned());
-    }
-    (by_source.into_iter())
-        .map(|(source, fields)| {
-            let mut names: Vec<&str> = Vec::new();
-            for name in fields.iter().map(|f| f.trim()) {
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-            format!(
-                "Not found in {source}: {}. The step goes on without them",
-                names.join(", ")
-            )
-        })
-        .collect()
-}
-
-pub(super) fn node_output_kind(
-    node: &flow_contracts::FlowNode,
-    step_id: &StepId,
-    agents: &BTreeMap<AgentId, OutputContract>,
-) -> Option<OutputKind> {
-    if let Some(kind) = node
-        .ui_meta
-        .as_ref()
-        .and_then(|m| m.turn_tasks.as_deref())
-        .and_then(|tasks| tasks.iter().find(|t| &t.turn_id == step_id))
-        .and_then(|t| t.output_kind)
-    {
-        return Some(kind);
-    }
-    match &node.kind {
-        NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } => {
-            Some(*output_kind)
-        }
-        NodeKind::Agent {
-            agent_id,
-            required_output,
-            ..
-        } => required_output
-            .filter(|k| *k != OutputKind::Any)
-            .or_else(|| {
-                agent_id
-                    .as_ref()
-                    .and_then(|id| agents.get(id))
-                    .map(OutputContract::kind)
-            })
-            .or(*required_output),
-        NodeKind::Harness { agent_id, .. } => agent_id
-            .as_ref()
-            .and_then(|id| agents.get(id))
-            .map(OutputContract::kind),
-        NodeKind::Start {}
-        | NodeKind::End {}
-        | NodeKind::Input { .. }
-        | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => None,
-    }
-}
-
-/// Whether `node` is switched off in the flow graph itself (`ui_meta.enabled`,
-/// `ui_meta.override_patch.enabled`, or `NodeKind::Agent` overrides).
-#[must_use]
-pub fn node_is_disabled(node: &flow_contracts::FlowNode) -> bool {
-    let ui = node.ui_meta.as_ref();
-    ui.and_then(|m| m.enabled) == Some(false)
-        || ui
-            .and_then(|m| m.override_patch.as_ref())
-            .and_then(|o| o.enabled)
-            == Some(false)
-        || match &node.kind {
-            NodeKind::Agent {
-                overrides: Some(ov),
-                ..
-            } => ov.enabled == Some(false),
-            NodeKind::Agent {
-                overrides: None, ..
-            }
-            | NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. }
-            | NodeKind::SubFlow { .. } => false,
-        }
-}
-
-pub(super) fn step_needs_agent_contracts(graph: &FlowGraph, step: Option<&FlowTurnDef>) -> bool {
-    let Some(step) = step.filter(|s| s.output_kind.is_some()) else {
-        return false;
-    };
-    let off =
-        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
-    flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off).len() > 1
-}
-
-pub(super) fn ordered_step_last_nodes<'a>(
-    graph: &'a FlowGraph,
-    step: &FlowTurnDef,
-    agents: &BTreeMap<AgentId, OutputContract>,
-    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
-) -> Vec<&'a flow_contracts::FlowNode> {
-    let off = |n: &flow_contracts::FlowNode| {
-        disabled(n) || node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id)
-    };
-    let last = flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off);
-    let Some(wanted) = step.output_kind else {
-        return last;
-    };
-    let (mut matched, mut rest): (Vec<_>, Vec<_>) = last
-        .into_iter()
-        .partition(|n| node_output_kind(n, &step.id, agents) == Some(wanted));
-    matched.append(&mut rest);
-    matched
-}
-
-/// The node of `graph` that gives `step`'s value: one of [`flow_engine::custom_turns::step_last_nodes`]
-/// (never a loop controller, a router, `step.check_by`, or a node `disabled` marks off); with
-/// several last nodes, the first by `graph.nodes` order whose output kind matches
-/// `step.output_kind`, else the first of them.
-#[must_use]
-pub fn step_value_node<'a>(
-    graph: &'a FlowGraph,
-    step: &FlowTurnDef,
-    agents: &BTreeMap<AgentId, OutputContract>,
-    disabled: &dyn Fn(&flow_contracts::FlowNode) -> bool,
-) -> Option<&'a flow_contracts::FlowNode> {
-    ordered_step_last_nodes(graph, step, agents, disabled)
-        .into_iter()
-        .next()
-}
-
-pub(super) fn pick_step_output_snapshot<'a>(
-    graph: &FlowGraph,
-    step: &FlowTurnDef,
-    agents: &BTreeMap<AgentId, OutputContract>,
-    details: &'a RunDetailsResponse,
-) -> Option<&'a flow_contracts::NodeExecutionSnapshot> {
-    let candidates = ordered_step_last_nodes(graph, step, agents, &node_is_disabled);
-    let has_output = |s: &&flow_contracts::NodeExecutionSnapshot| {
-        !s.outputs.is_empty() && !s.outputs.values().all(FlowValue::is_skip)
-    };
-    candidates
-        .iter()
-        .find_map(|n| {
-            details
-                .nodes
-                .iter()
-                .find(|s| s.node_id == n.id && has_output(s))
-        })
-        .or_else(|| {
-            candidates.iter().find_map(|n| {
-                details
-                    .nodes
-                    .iter()
-                    .find(|s| s.node_id == n.id && !s.outputs.is_empty())
-            })
-        })
-}
-
 /// The files the asset collector kept in `run` for the nodes of `step`, those of `first` before
 /// the others: read only, each once by its bytes, its name masked as the store masks a file's
 /// name (MASKING). A store that cannot be read gives none, and the check then says so.
@@ -2669,257 +2457,6 @@ pub(super) async fn kept_step_files(
         }
     }
     files_not_in(None, files)
-}
-
-/// `files` without the one `value` holds and without repeats (by bytes), in their order, each
-/// name masked (MASKING).
-pub(super) fn files_not_in(
-    value: Option<&FlowValue>,
-    files: Vec<flow_contracts::AssetHandle>,
-) -> Vec<flow_contracts::AssetHandle> {
-    let mut seen: BTreeSet<Blake3Hash> = BTreeSet::new();
-    if let Some(FlowValue::Asset(held)) = value {
-        seen.insert(held.hash.clone());
-    }
-    (files.into_iter())
-        .filter(|f| seen.insert(f.hash.clone()))
-        .map(|mut f| {
-            f.filename = flow_engine::mask_secrets(&f.filename).into_owned();
-            f
-        })
-        .collect()
-}
-
-pub(super) fn keep_outputs(
-    entry: &mut EntryInputs,
-    graph: &FlowGraph,
-    step: Option<&FlowTurnDef>,
-    agents: &BTreeMap<AgentId, OutputContract>,
-    details: &RunDetailsResponse,
-) {
-    let Some(step) = step else {
-        for node in &details.nodes {
-            for (port, value) in &node.outputs {
-                entry.insert((node.node_id.clone(), port.clone()), value.clone());
-            }
-        }
-        return;
-    };
-    let kind = step.output_kind.unwrap_or(OutputKind::Any);
-    let off =
-        |n: &flow_contracts::FlowNode| node_is_disabled(n) || step.check_by.as_ref() == Some(&n.id);
-    let last_ids: BTreeSet<&NodeId> =
-        flow_engine::custom_turns::step_last_nodes(graph, &step.id, &off)
-            .into_iter()
-            .map(|n| &n.id)
-            .collect();
-    let winner = pick_step_output_snapshot(graph, step, agents, details);
-    let winner_id = winner.map(|n| &n.node_id);
-    let step_val = winner.and_then(|n| step_value(kind, &n.outputs));
-    let routers_in_step: BTreeSet<&NodeId> = (graph.nodes.iter())
-        .filter(|n| {
-            matches!(n.kind, NodeKind::Router { .. })
-                && n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
-        })
-        .map(|n| &n.id)
-        .collect();
-    for node in &details.nodes {
-        if last_ids.contains(&node.node_id) && Some(&node.node_id) != winner_id {
-            entry.retain(|(id, _), v| id != &node.node_id || matches!(v, FlowValue::Workspace(_)));
-            for (port, value) in &node.outputs {
-                if matches!(value, FlowValue::Workspace(_)) {
-                    entry.insert((node.node_id.clone(), port.clone()), value.clone());
-                }
-            }
-            continue;
-        }
-        for (port, value) in &node.outputs {
-            let stored = if routers_in_step.contains(&node.node_id)
-                && !value.is_skip()
-                && !matches!(value, FlowValue::Workspace(_))
-            {
-                step_val.as_ref().unwrap_or(value).clone()
-            } else {
-                value.clone()
-            };
-            entry.insert((node.node_id.clone(), port.clone()), stored);
-        }
-        if Some(&node.node_id) == winner_id
-            && let Some(val) = &step_val
-        {
-            entry.insert(
-                (
-                    node.node_id.clone(),
-                    PortId::from(flow_contracts::ports::HARNESS_OUT_RESULT),
-                ),
-                val.clone(),
-            );
-        }
-    }
-}
-
-/// Routes cross-step text/JSON stand-in handoffs targeting an agent's `feedback` port onto its
-/// `prompt` port when nothing else feeds `prompt` and no loop feeds `feedback`, so flows wiring
-/// `result -> feedback` or `text -> feedback` across steps deliver the step value to the prompt.
-pub(super) fn promote_feedback_handoffs(graph: &mut FlowGraph) {
-    let prompt = PortId::from(flow_contracts::ports::HARNESS_IN_PROMPT);
-    let feedback = PortId::from(flow_contracts::ports::HARNESS_IN_FEEDBACK);
-    let start_ids: BTreeSet<NodeId> = (graph.nodes.iter())
-        .filter(|n| matches!(n.kind, NodeKind::Start {}))
-        .map(|n| n.id.clone())
-        .collect();
-    let loop_ids: BTreeSet<NodeId> = (graph.nodes.iter())
-        .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
-        .map(|n| n.id.clone())
-        .collect();
-    let stand_in_texts: BTreeMap<NodeId, String> = (graph.nodes.iter())
-        .filter(|n| n.ui_meta.is_none())
-        .filter_map(|n| match &n.kind {
-            NodeKind::Input {
-                value: FlowValue::Text(s),
-            } => Some((n.id.clone(), s.clone())),
-            NodeKind::Input {
-                value: FlowValue::Json(v),
-            } => Some((n.id.clone(), v.to_string())),
-            NodeKind::Input { .. }
-            | NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Agent { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. }
-            | NodeKind::SubFlow { .. } => None,
-        })
-        .collect();
-    if stand_in_texts.is_empty() {
-        return;
-    }
-    let eligible: BTreeSet<NodeId> = (graph.nodes.iter())
-        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
-        .filter(|n| {
-            let has_prompt_in = (graph.edges.iter()).any(|e| {
-                e.kind == flow_contracts::EdgeKind::Forward
-                    && e.target_node == n.id
-                    && e.target_port == prompt
-                    && !start_ids.contains(&e.source_node)
-            });
-            let has_loop_fb = (graph.edges.iter()).any(|e| {
-                e.target_node == n.id
-                    && e.target_port == feedback
-                    && loop_ids.contains(&e.source_node)
-            });
-            !has_prompt_in && !has_loop_fb
-        })
-        .map(|n| n.id.clone())
-        .collect();
-    if eligible.is_empty() {
-        return;
-    }
-    let mut promoted_idx = BTreeSet::new();
-    let mut promoted_src = BTreeSet::new();
-    for (idx, edge) in graph.edges.iter().enumerate() {
-        if edge.kind == flow_contracts::EdgeKind::Forward
-            && edge.target_port == feedback
-            && eligible.contains(&edge.target_node)
-            && stand_in_texts.contains_key(&edge.source_node)
-        {
-            promoted_idx.insert(idx);
-            promoted_src.insert(edge.source_node.clone());
-        }
-    }
-    let shared_src: BTreeSet<NodeId> = (graph.edges.iter().enumerate())
-        .filter(|(idx, e)| !promoted_idx.contains(idx) && promoted_src.contains(&e.source_node))
-        .map(|(_, e)| e.source_node.clone())
-        .collect();
-    for src_id in &promoted_src {
-        let Some(text) = stand_in_texts.get(src_id) else {
-            continue;
-        };
-        if shared_src.contains(src_id) {
-            if let Some(orig) = graph.nodes.iter().find(|n| &n.id == src_id).cloned() {
-                let mut copy = orig;
-                copy.id = NodeId::from(format!("{src_id}__prompt"));
-                copy.kind = NodeKind::Input {
-                    value: FlowValue::Text(text.clone()),
-                };
-                for port in &mut copy.outputs {
-                    port.data_type = flow_contracts::PortDataType::Text;
-                }
-                graph.nodes.push(copy);
-            }
-        } else if let Some(node) = graph.nodes.iter_mut().find(|n| &n.id == src_id) {
-            node.kind = NodeKind::Input {
-                value: FlowValue::Text(text.clone()),
-            };
-            for port in &mut node.outputs {
-                port.data_type = flow_contracts::PortDataType::Text;
-            }
-        }
-    }
-    for idx in promoted_idx {
-        if let Some(edge) = graph.edges.get_mut(idx) {
-            if shared_src.contains(&edge.source_node) {
-                edge.source_node = NodeId::from(format!("{}__prompt", edge.source_node));
-            }
-            edge.target_port = prompt.clone();
-        }
-    }
-}
-
-/// A card's round and round limit once a unit starts with `limit` (its step's loop): round 1 of
-/// it, or `now` unchanged for a step with no loop (the rounds another step counted stay).
-/// The plain finding carried by a rejecting verdict output, with a leading `rejected`
-/// marker stripped when prose follows it.
-pub(super) fn verdict_finding(value: Option<&FlowValue>) -> Option<String> {
-    verdict_note(value, false)
-}
-
-/// The plain prose carried by a verdict output, stripping a leading `approved` or `rejected`
-/// marker when prose follows it. For an approval with no prose, returns `None`.
-pub(crate) fn verdict_note(value: Option<&FlowValue>, approved: bool) -> Option<String> {
-    let raw = match value? {
-        FlowValue::Text(text) => text.trim().to_owned(),
-        FlowValue::Json(json) => {
-            if let Some(s) = json
-                .get("summary")
-                .or_else(|| json.get("reason"))
-                .or_else(|| json.get("finding"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                s.to_owned()
-            } else if approved {
-                return None;
-            } else {
-                json.to_string()
-            }
-        }
-        FlowValue::Asset(_) | FlowValue::Skip | FlowValue::Workspace(_) => return None,
-    };
-    if raw.is_empty() {
-        return None;
-    }
-    let stripped = if approved {
-        raw.strip_prefix("approved")
-            .or_else(|| raw.strip_prefix("Approved"))
-            .or_else(|| raw.strip_prefix("APPROVED"))
-    } else {
-        raw.strip_prefix("rejected")
-            .or_else(|| raw.strip_prefix("Rejected"))
-            .or_else(|| raw.strip_prefix("REJECTED"))
-    }
-    .map(|rest| {
-        rest.trim_start_matches([':', '-', '.', ' ', '\t', '\r', '\n'])
-            .trim()
-    });
-    let body = match stripped {
-        Some(rest) if !rest.is_empty() => rest,
-        Some(_) if approved => return None,
-        Some(_) | None => raw.as_str(),
-    };
-    Some(clip_reason(body.to_owned()))
 }
 
 /// The next event of the store that starts a node of a watched per-card run; `None` when the
@@ -2969,57 +2506,5 @@ pub(super) async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult
         Ok(Some(details)) => Ok(details),
         Ok(None) => Err(format!("Run '{run_id}' is gone")),
         Err(err) => Err(err.to_string()),
-    }
-}
-
-/// The plainest contract of a step's declared output kind (`OutputKind::Text` is `text`).
-pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
-    let tag = format!("{kind:?}").to_lowercase();
-    let plain = serde_json::json!({"kind": tag, "expected_files": [], "accepted_mimes": []});
-    serde_json::from_value(plain).unwrap_or(OutputContract::Any)
-}
-
-#[cfg(test)]
-mod kept_asset_tests {
-    use super::*;
-
-    fn file(bytes: &str, filename: &str) -> flow_contracts::AssetHandle {
-        flow_contracts::AssetHandle {
-            hash: Blake3Hash::new(blake3::hash(bytes.as_bytes()).to_hex().to_string()),
-            kind: AssetKind::Image,
-            mime: "image/png".to_owned(),
-            size_bytes: 1,
-            filename: filename.to_owned(),
-            producer_node: NodeId::from("agent-code"),
-        }
-    }
-
-    #[test]
-    fn the_files_a_collector_kept_pass_an_asset_steps_check_each_once_and_masked() {
-        let check = output_check_for(OutputKind::Asset);
-        let checked = |value: Option<FlowValue>, assets| {
-            let evidence = OutputEvidence {
-                assets,
-                ..OutputEvidence::default()
-            };
-            let contract = contract_for(OutputKind::Asset);
-            (check.check(&OutputCheckContext {
-                contract,
-                value,
-                evidence,
-            }))
-            .findings
-        };
-        assert!(!checked(None, Vec::new()).is_empty(), "no file, no pass");
-        let key = format!("{}{}", "sk-", "a1".repeat(12));
-        let hero = file("hero", "hero.png");
-        let kept = vec![hero.clone(), file("tiles", &key), hero.clone()];
-        // The step's own `asset` port holds the hero: the evidence adds only the other file.
-        let value = Some(FlowValue::Asset(hero));
-        let more = files_not_in(value.as_ref(), kept);
-        assert_eq!(more.len(), 1);
-        assert!(more.iter().all(|f| !f.filename.contains(&key)), "{more:?}");
-        assert!(checked(None, more.clone()).is_empty());
-        assert!(checked(value, more).is_empty());
     }
 }

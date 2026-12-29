@@ -5,6 +5,7 @@
 mod cards;
 mod delivery;
 mod git_merge;
+mod output_eval;
 mod pass;
 mod rebuild;
 mod registry;
@@ -49,13 +50,13 @@ pub(crate) use delivery::{
     take_back_branch, undelivered_change_sets,
 };
 pub(crate) use git_merge::{git_text, remove_session_card_worktrees};
+pub(crate) use output_eval::{contract_for, verdict_note};
+pub use output_eval::{node_is_disabled, step_value_node};
 pub(crate) use pass::{commit_session_event, edit_session};
 pub use registry::SessionDrivers;
 #[cfg(test)]
 pub(crate) use registry::requeue_refusal;
 pub(crate) use registry::{Answer, DriverRefusal, ReturnCardOutcome, bring_target_refusal};
-pub(crate) use run_lifecycle::{contract_for, verdict_note};
-pub use run_lifecycle::{node_is_disabled, step_value_node};
 pub(crate) use spec_check::{StoredCheck, findings_note};
 
 use registry::AskQueue;

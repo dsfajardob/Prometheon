@@ -4,15 +4,13 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, AgentProfile, AgentRuntimeConfig, AssetCatalogId, AssetHandle, AttemptEnd, Blake3Hash,
-    BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
-    FieldValidationError, GateDecision, GateDecisionRecord, GateId, GateKind, MAX_CHILD_DEPTH,
-    MAX_CHILDREN_PER_SESSION, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
-    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
-    ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
-    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
-    session_runtime::CutRunRecord,
+    Actor, AssetCatalogId, AssetHandle, AttemptEnd, Blake3Hash, BoardColumn, CardExecutionState,
+    CardId, EventStore, FieldValidationError, GateDecision, GateDecisionRecord, GateId, GateKind,
+    MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, NodeId, OpenGate, ProjectId,
+    ProjectSpecStatus, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
+    ReviewCommentSide, ReviewCommentState, RunId, Session, SessionCheckpoint, SessionEvent,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TurnId, TurnStatus,
+    now_utc_ms, session_runtime::CutRunRecord,
 };
 pub use flow_engine::attention::WENT_ON_UNCHECKED;
 use flow_engine::attention::check_failed;
@@ -107,384 +105,15 @@ fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> 
     })
 }
 
-/// What review comments are about: a card, or a step in one round (CHANGES-04D). A card's id
-/// stands for its card, so a card's callers pass `&CardId` as they did.
-#[derive(Clone, Copy, Debug)]
-pub enum CommentSubject<'a> {
-    Card(&'a CardId),
-    Step { turn_id: &'a TurnId, round: u32 },
-}
+mod domain;
 
-impl<'a> From<&'a CardId> for CommentSubject<'a> {
-    fn from(card_id: &'a CardId) -> Self {
-        Self::Card(card_id)
-    }
-}
-
-impl<'a> CommentSubject<'a> {
-    /// The `card_id`, `turn_id` and `round` the subject's rows hold, matched by
-    /// `card_id = ?2 AND turn_id IS ?3 AND round IS ?4`: a step's comment holds `card_id = ''`,
-    /// a card's no turn and no round.
-    fn columns(self) -> (&'a str, Option<&'a str>, Option<i64>) {
-        match self {
-            Self::Card(card_id) => (card_id.as_str(), None, None),
-            Self::Step { turn_id, round } => ("", Some(turn_id.as_str()), Some(i64::from(round))),
-        }
-    }
-}
-
-/// Whether the user finished the session: it is completed and carries when they did.
-#[must_use]
-pub fn finished_by_user(session: &Session) -> bool {
-    session.status == SessionStatus::Completed && session.finished_by_user_at_utc_ms.is_some()
-}
-
-/// Whether the session is driven (launched from a flow) and its status is one the driver sets
-/// when it ends a session or waits between rounds, or a pause the user asked for (kept until
-/// it resumes). A later
-/// write that recomputes the status keeps it unless the user explicitly reopens the session;
-/// a session run by hand always recomputes.
-#[must_use]
-pub const fn keeps_ended_status(session: &Session) -> bool {
-    if session.launch_snapshot.is_none() {
-        return false;
-    }
-    match session.status {
-        SessionStatus::Completed
-        | SessionStatus::StoppedAtLimit
-        | SessionStatus::Stopped
-        | SessionStatus::Cancelled
-        | SessionStatus::BlockedNeedsYou
-        | SessionStatus::BetweenRounds
-        | SessionStatus::Failed => true,
-        SessionStatus::Paused | SessionStatus::Pausing => session.pause_reason.is_some(),
-        SessionStatus::Running | SessionStatus::NeedsYou => false,
-    }
-}
-
-/// Why an `ApproveCard` gate naming a card no longer holds `session`: its card was deleted or
-/// is no longer in Human Review.
-#[must_use]
-pub fn card_gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
-    if gate.kind != GateKind::ApproveCard {
-        return None;
-    }
-    let id = gate.card_id.as_ref()?;
-    match session.cards.iter().find(|c| &c.id == id) {
-        None => Some("Closed: its card was deleted"),
-        Some(c) if c.column != BoardColumn::HumanReview => {
-            Some("Closed: its card left Human Review")
-        }
-        Some(_) => None,
-    }
-}
-
-/// Why `gate` no longer waits for a decision although its row is open: its session ended,
-/// its turn was deleted, or (for a card review gate) its card is gone or left Human Review.
-/// `None` while it still holds the session.
-#[must_use]
-pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
-    let ended = match session.status {
-        SessionStatus::Completed
-        | SessionStatus::Stopped
-        | SessionStatus::StoppedAtLimit
-        | SessionStatus::Cancelled
-        | SessionStatus::Failed => true,
-        SessionStatus::Running
-        | SessionStatus::NeedsYou
-        | SessionStatus::BlockedNeedsYou
-        | SessionStatus::Paused
-        | SessionStatus::Pausing
-        | SessionStatus::BetweenRounds => false,
-    };
-    // A review node's gate closes with its own run, which the driver tells the store
-    // (`close_run_gates`): never because its turn's status changed.
-    let turn_gone =
-        (gate.turn_id.as_ref()).is_some_and(|id| !session.turns.iter().any(|t| &t.id == id));
-    if ended {
-        Some("Closed: the session ended")
-    } else if turn_gone {
-        Some("Closed: its turn was deleted")
-    } else {
-        card_gate_closed_by(session, gate)
-    }
-}
-
-/// Deterministically derives [`SessionStatus`] from turn and board-card states:
-/// - Any turn in `WaitingForYou` or any card in `HumanReview` / `Blocked` -> `NeedsYou`
-/// - Else any turn in `Failed` -> `Failed`
-/// - Else any turn in `Running` -> `Running`
-/// - Else if `!turns.is_empty()` and all turns are `Done` or `Skipped` -> `Completed`
-/// - Else `Paused`
-#[must_use]
-pub fn compute_session_status(turns: &[SessionTurn], cards: &[SessionCard]) -> SessionStatus {
-    let needs_you = turns
-        .iter()
-        .any(|turn| turn.status == TurnStatus::WaitingForYou)
-        || cards
-            .iter()
-            .any(|card| matches!(card.column, BoardColumn::HumanReview | BoardColumn::Blocked));
-    if needs_you {
-        return SessionStatus::NeedsYou;
-    }
-
-    if turns.iter().any(|turn| turn.status == TurnStatus::Failed) {
-        return SessionStatus::Failed;
-    }
-
-    if turns.iter().any(|turn| turn.status == TurnStatus::Running) {
-        return SessionStatus::Running;
-    }
-
-    if !turns.is_empty()
-        && turns
-            .iter()
-            .all(|turn| matches!(turn.status, TurnStatus::Done | TurnStatus::Skipped))
-    {
-        return SessionStatus::Completed;
-    }
-
-    SessionStatus::Paused
-}
-
-/// Builds a new [`SessionTurn`] from a [`CreateSessionTurnInput`], optionally enriching agent
-/// roles and model labels from known [`AgentProfile`]s.
-#[must_use]
-pub fn build_session_turn(
-    session_id: &SessionId,
-    order_index: u32,
-    input: CreateSessionTurnInput,
-    agents_by_name_lower: &HashMap<String, AgentProfile>,
-) -> SessionTurn {
-    let agents = input
-        .agent_names
-        .into_iter()
-        .map(|raw_name| {
-            let trimmed_name = raw_name.trim().to_owned();
-            let matched = agents_by_name_lower.get(&trimmed_name.to_lowercase());
-            let (agent_id, agent_role, model_label) = match matched {
-                Some(profile) => {
-                    let model = match &profile.runtime {
-                        AgentRuntimeConfig::CliHarness { model, .. } => model.clone(),
-                        AgentRuntimeConfig::CustomProgram { .. } => "CustomProgram".to_owned(),
-                    };
-                    (Some(profile.id.clone()), profile.role.clone(), model)
-                }
-                None => (None, "Agent".to_owned(), "Default".to_owned()),
-            };
-
-            TurnAgentExecution {
-                agent_id,
-                agent_name: trimmed_name,
-                agent_role,
-                model_label,
-                status: TurnStatus::Pending,
-                duration_ms: 0,
-                tokens: TokenUsage {
-                    input_tokens: 0,
-                    output_tokens: 0,
-                },
-                cached_tokens: 0,
-                note: None,
-                consult_targets: Vec::new(),
-                incomplete_metrics: false,
-                reported_tokens: None,
-                override_audit: None,
-            }
-        })
-        .collect();
-
-    SessionTurn {
-        id: TurnId::generate(),
-        session_id: session_id.clone(),
-        order_index,
-        round: input.round,
-        title: input.title.trim().to_owned(),
-        requires: input.requires,
-        output_spec: input.output_spec,
-        human_gate: input.human_gate,
-        loop_label: input
-            .loop_label
-            .map(|label| label.trim().to_owned())
-            .filter(|label| !label.is_empty()),
-        status: TurnStatus::Pending,
-        started_at_utc_ms: None,
-        ended_at_utc_ms: None,
-        duration_ms: 0,
-        tokens: TokenUsage {
-            input_tokens: 0,
-            output_tokens: 0,
-        },
-        agents,
-        outputs: Vec::new(),
-        conversation: Vec::new(),
-        activity: Vec::new(),
-        step_id: None,
-        stopped_by: None,
-        spec_checks: None,
-        spec_unchecked: None,
-        card_progress: None,
-    }
-}
-
-/// Applies a [`TurnStatus`] transition to a [`SessionTurn`], updating timestamps, elapsed
-/// duration, and per-agent statuses consistently.
-pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStatus, now_ms: i64) {
-    turn.status = new_status;
-
-    match new_status {
-        TurnStatus::Pending => {
-            for agent in &mut turn.agents {
-                agent.status = TurnStatus::Pending;
-            }
-        }
-        TurnStatus::Running => {
-            if turn.started_at_utc_ms.is_none() {
-                turn.started_at_utc_ms = Some(now_ms);
-            }
-            for agent in &mut turn.agents {
-                if matches!(
-                    agent.status,
-                    TurnStatus::Pending | TurnStatus::WaitingForYou
-                ) {
-                    agent.status = TurnStatus::Running;
-                }
-            }
-        }
-        TurnStatus::WaitingForYou => {
-            if turn.started_at_utc_ms.is_none() {
-                turn.started_at_utc_ms = Some(now_ms);
-            }
-            for agent in &mut turn.agents {
-                if matches!(agent.status, TurnStatus::Pending | TurnStatus::Running) {
-                    agent.status = TurnStatus::WaitingForYou;
-                }
-            }
-        }
-        TurnStatus::Done | TurnStatus::Skipped | TurnStatus::Failed => {
-            turn.ended_at_utc_ms = Some(now_ms);
-            if let Some(started_ms) = turn.started_at_utc_ms {
-                let elapsed = now_ms.saturating_sub(started_ms);
-                turn.duration_ms = u64::try_from(elapsed).unwrap_or(0);
-            }
-            for agent in &mut turn.agents {
-                agent.status = new_status;
-                if agent.duration_ms == 0 {
-                    agent.duration_ms = turn.duration_ms;
-                }
-            }
-        }
-    }
-}
-
-/// Finds the next actionable (`Pending`, `WaitingForYou`, or `Running`) [`TurnId`] after
-/// `after_idx`, wrapping around to earlier turns if needed.
-#[must_use]
-pub fn find_next_active_turn_id(turns: &[SessionTurn], after_idx: usize) -> Option<TurnId> {
-    let tail = turns.get(after_idx.saturating_add(1)..).unwrap_or(&[]);
-    let head = turns.get(..after_idx).unwrap_or(&[]);
-
-    tail.iter()
-        .chain(head.iter())
-        .find(|turn| {
-            matches!(
-                turn.status,
-                TurnStatus::Pending | TurnStatus::WaitingForYou | TurnStatus::Running
-            )
-        })
-        .map(|turn| turn.id.clone())
-}
-
-/// Creates a new [`TurnActivityItem`] stamped with `timestamp_utc_ms`.
-#[must_use]
-pub fn make_turn_activity_item(text: String, timestamp_utc_ms: i64) -> TurnActivityItem {
-    TurnActivityItem {
-        id: generate_prefixed_ulid("act"),
-        text,
-        timestamp_utc_ms,
-    }
-}
-
-/// The number of a `C-<n>` card code.
-fn card_code_number(code: &str) -> Option<u32> {
-    code.strip_prefix("C-")?.parse::<u32>().ok()
-}
-
-/// The highest `C-<n>` code among `cards` (0 when none).
-fn highest_card_code(cards: &[SessionCard]) -> u32 {
-    (cards.iter())
-        .filter_map(|card| card_code_number(&card.code))
-        .max()
-        .unwrap_or(0)
-}
-
-/// Generates the next sequential board card code (`C-1`, `C-2`, ...) above every code the
-/// session holds and above `issued`, the highest it ever issued
-/// (`WorkspaceDb::card_code_high`): a deleted card's code is never issued again, so a new
-/// card never gets the branch a deleted one left. A code whose branch a card of `sid` has
-/// ([`card_with_branch_of`], a typed `C 5` for `C-5`) is skipped.
-#[must_use]
-pub fn next_card_code(sid: &SessionId, cards: &[SessionCard], issued: u32) -> String {
-    let max_suffix = highest_card_code(cards).max(issued);
-
-    let mut candidate_num = max_suffix.saturating_add(1).max(1);
-    loop {
-        let candidate = format!("C-{candidate_num}");
-        if card_with_branch_of(sid, cards, &candidate).is_none() {
-            return candidate;
-        }
-        candidate_num = candidate_num.saturating_add(1);
-    }
-}
-
-/// The card of session `sid` on `cards` whose branch is the one `code` makes, compared without
-/// case (a file system that ignores case keeps one of the two): two such cards would share one
-/// branch. `None` when `code` makes no branch.
-#[must_use]
-pub fn card_with_branch_of<'a>(
-    sid: &SessionId,
-    cards: &'a [SessionCard],
-    code: &str,
-) -> Option<&'a SessionCard> {
-    let branch = flow_contracts::card_branch_name(sid, code)?.to_ascii_lowercase();
-    let same = |c: &&SessionCard| {
-        flow_contracts::card_branch_name(sid, &c.code)
-            .is_some_and(|b| b.eq_ignore_ascii_case(&branch))
-    };
-    cards.iter().find(same)
-}
-
-/// `code`, or when another card has its branch ([`card_with_branch_of`]) the first
-/// `<code>-<n>` (`n` from 2) whose branch is free: a card an agent syncs is renamed, never
-/// refused.
-#[must_use]
-pub fn free_card_code(sid: &SessionId, cards: &[SessionCard], code: String) -> String {
-    if card_with_branch_of(sid, cards, &code).is_none() {
-        return code;
-    }
-    let mut n: u32 = 2;
-    loop {
-        let candidate = format!("{code}-{n}");
-        if card_with_branch_of(sid, cards, &candidate).is_none() {
-            return candidate;
-        }
-        n = n.saturating_add(1);
-    }
-}
-
-/// The JSON a session is stored as: without what a read derives (active nodes, each turn's
-/// card progress, each card's round-selection mark), whoever filled it on the copy written.
-fn stored_session_json(session: &Session) -> serde_json::Result<String> {
-    let mut stored = session.clone();
-    stored.active_nodes = None;
-    for turn in &mut stored.turns {
-        turn.card_progress = None;
-    }
-    for card in &mut stored.cards {
-        card.chosen_for_round = None;
-    }
-    serde_json::to_string(&stored).map(|raw| mask_json_text(&raw).into_owned())
-}
+pub use domain::{
+    CommentSubject, RETRY_THE_CHECK, apply_turn_status_transition, build_session_turn,
+    card_gate_closed_by, card_with_branch_of, check_answer_gate, compute_session_status,
+    find_next_active_turn_id, finished_by_user, free_card_code, gate_closed_by, keeps_ended_status,
+    make_turn_activity_item, next_card_code,
+};
+use domain::{apply_session_folder_bindings, highest_card_code, stored_session_json};
 
 fn row_to_session(
     row: &SqliteRow,
@@ -521,19 +150,6 @@ fn row_to_session(
         pname.clone_into(&mut session.project_name);
     }
     Ok(session)
-}
-
-fn apply_session_folder_bindings(
-    session: &mut Session,
-    bindings: Option<Vec<SessionFolderBinding>>,
-) {
-    match bindings {
-        Some(list) if !list.is_empty() => session.folder_bindings = Some(list),
-        Some(_) | None if session.folder_bindings.is_some() => {
-            session.folder_bindings = Some(Vec::new());
-        }
-        Some(_) | None => {}
-    }
 }
 
 /// The keyset of a page of sessions: those after the `(updated_at_utc_ms, id)` bound to `?1`
@@ -2135,16 +1751,6 @@ impl WorkspaceDb {
     }
 }
 
-/// Where the answers to a turn's failed step checks are kept: a gate id no gate has, so they
-/// never answer a real gate.
-#[must_use]
-pub fn check_answer_gate(turn_id: &TurnId) -> GateId {
-    GateId::new(format!("chk_{turn_id}"))
-}
-
-/// What a turn says when a person asked to run a check that could not run once more.
-pub const RETRY_THE_CHECK: &str = "Retry the check";
-
 /// Records a gate on `conn`, inside a caller's transaction or on its own; recording it again
 /// changes nothing.
 async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(), DaemonError> {
@@ -2446,8 +2052,8 @@ async fn save_checkpoint_on(
 #[cfg(test)]
 mod tests {
     use flow_contracts::{
-        CardId, CardSize, CommitAuthorMode, DeliveryPolicy, OutputKind, TurnOutputRequirement,
-        TurnOutputSpec,
+        CardId, CardSize, CommitAuthorMode, DeliveryPolicy, OutputKind, SessionCard, TokenUsage,
+        TurnOutputRequirement, TurnOutputSpec,
     };
     use tempfile::TempDir;
 
@@ -2583,7 +2189,7 @@ mod tests {
         assert_eq!(session_status_to_str(between), "BetweenRounds");
         assert_eq!(session_status_from_str("BetweenRounds")?, between);
         let flow: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../definitions/flows/flw_single_agent.json"
+            "../../../../definitions/flows/flw_single_agent.json"
         ))?;
         let session: Session = serde_json::from_value(serde_json::json!({
             "id": "ses_1", "project_name": "P", "title": "S", "brief": "",

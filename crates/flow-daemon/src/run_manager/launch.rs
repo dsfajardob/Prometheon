@@ -158,14 +158,16 @@ async fn launch_attachments(
     let files = session.map_or(&[][..], crate::sessions_routes::attached_by_person);
     let mut attached = Vec::with_capacity(files.len());
     for file in files {
-        let mut picture = file.hash.clone();
-        if let Some(hash) = &picture
-            && crate::run_media::stored_picture_mime(assets, hash)
-                .await
-                .is_none()
-        {
-            picture = None;
-        }
+        let picture = match &file.hash {
+            Some(hash)
+                if crate::run_media::stored_picture_mime(assets, hash)
+                    .await
+                    .is_some() =>
+            {
+                Some(hash.clone())
+            }
+            Some(_) | None => None,
+        };
         attached.push(BriefAttachment {
             name: file.name.clone(),
             picture,
@@ -376,14 +378,14 @@ async fn execute_and_reconcile_run(task: RunExecutionTask) {
     let flusher_stop = CancellationToken::new();
     let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
 
+    let exec_run_id = run_id.clone();
     let outcome = match &controls {
         None => {
             coordinator
-                .execute_flow(run_id.clone(), exec_workspace, flow, cancel)
+                .execute_flow(exec_run_id, exec_workspace, flow, cancel)
                 .await
         }
         Some(controls) => {
-            let (id, ws) = (run_id.clone(), exec_workspace);
             let end = match &checkpoint {
                 Some(from) => {
                     // The nodes it picks up from are this run's too, so a second
@@ -392,12 +394,18 @@ async fn execute_and_reconcile_run(task: RunExecutionTask) {
                         sink.reconcile_final_node(&run_id, snapshot).await;
                     }
                     coordinator
-                        .execute_flow_from_checkpoint(id, ws, flow, controls, from)
+                        .execute_flow_from_checkpoint(
+                            exec_run_id,
+                            exec_workspace,
+                            flow,
+                            controls,
+                            from,
+                        )
                         .await
                 }
                 None => {
                     coordinator
-                        .execute_session_run(id, ws, flow, controls)
+                        .execute_session_run(exec_run_id, exec_workspace, flow, controls)
                         .await
                 }
             };
@@ -529,6 +537,356 @@ async fn execute_and_reconcile_run(task: RunExecutionTask) {
     }
 }
 
+/// Borrowed workspace/project inputs shared across the launch-variant binders.
+struct BindContext<'a> {
+    workspace: &'a WorkspacePaths,
+    project_ctx: Option<&'a (Project, Vec<ProjectFlowBinding>)>,
+    disabled_nodes: &'a BTreeSet<NodeId>,
+    project_changes: ProjectAgentChanges<'a>,
+}
+
+/// Borrowed store/workspace handles shared across session runtime setup stages.
+struct RuntimeContext<'a> {
+    workspace: &'a WorkspacePaths,
+    data_dir: Option<&'a Path>,
+    run_id: &'a RunId,
+    store: &'a Arc<WorkspaceStore>,
+    db: &'a WorkspaceDb,
+}
+
+/// Output of binding a `RunLaunch::Config` flow file.
+struct BoundConfigFlow {
+    flow: FlowGraph,
+    agents_btree: BTreeMap<AgentId, AgentProfile>,
+    plain_node_kinds: BTreeMap<NodeId, OutputKind>,
+}
+
+/// Output of binding a `RunLaunch::Graph` authored flow.
+struct BoundGraphFlow {
+    flow: FlowGraph,
+    authored_session_flow: Option<Box<FlowGraph>>,
+    plain_node_kinds: BTreeMap<NodeId, OutputKind>,
+}
+
+/// Outputs produced while wiring session/talk prompts, media catalog, and art direction.
+struct SessionPromptOutputs {
+    session_id: Option<SessionId>,
+    subflow_round_and_report: Option<(u32, Option<String>)>,
+    session_bridge: Option<crate::agent_executor::BridgeSession>,
+    supports_vision: BTreeMap<NodeId, Option<bool>>,
+    run_art: Option<crate::run_art::RunArt>,
+    art_dirs: Vec<PathBuf>,
+}
+
+async fn collect_disabled_nodes(
+    workspace: &WorkspacePaths,
+    launch: &RunLaunch,
+    project_ctx: Option<&(Project, Vec<ProjectFlowBinding>)>,
+    is_trial: bool,
+) -> BTreeSet<NodeId> {
+    let mut disabled_nodes = match launch {
+        RunLaunch::Graph { flow, .. } => {
+            read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await
+        }
+        RunLaunch::Config { config, .. } => {
+            read_disabled_nodes_for_flow(&workspace.settings_file, &config.flow_id).await
+        }
+        RunLaunch::Trial { .. } => BTreeSet::new(),
+    };
+    if !is_trial
+        && let Some(proj_off) = project_ctx
+            .and_then(|(proj, _)| proj.settings.as_ref())
+            .and_then(|s| s.disabled_node_ids.as_ref())
+    {
+        disabled_nodes.extend(proj_off.iter().cloned());
+    }
+    disabled_nodes
+}
+
+fn collect_node_overrides(
+    launch: &RunLaunch,
+    plugin: Option<&flow_contracts::PluginRunRef>,
+) -> BTreeMap<NodeId, AgentOverride> {
+    match launch {
+        RunLaunch::Graph { flow, .. } => flow
+            .nodes
+            .iter()
+            .filter_map(|n| {
+                let NodeKind::Agent {
+                    overrides: Some(ov),
+                    ..
+                } = &n.kind
+                else {
+                    return None;
+                };
+                Some((n.id.clone(), ov.clone()))
+            })
+            .collect(),
+        // The binder runs a flow file's agent with its node's overrides: the planned agent,
+        // and so the environment chosen for it, follows them.
+        RunLaunch::Config { config, .. } => (config.agents.iter())
+            .filter_map(|a| Some((a.node_id.clone(), a.overrides.clone()?)))
+            .collect(),
+        // A plugin's trial run starts no sub-agents: the person confirmed its cost from an
+        // estimate of its prompt alone. The same switch is set on the trial flow's own node
+        // below, which the binder reads.
+        RunLaunch::Trial { .. } if plugin.is_some() => BTreeMap::from([(
+            NodeId::from(flow_engine::TRIAL_AGENT_NODE_ID),
+            AgentOverride {
+                sub_agents: Some(false),
+                ..AgentOverride::default()
+            },
+        )]),
+        RunLaunch::Trial { .. } => BTreeMap::new(),
+    }
+}
+
+fn bypass_disabled_config_nodes(
+    config: flow_contracts::FlowConfigFile,
+    effective_disabled: &BTreeSet<NodeId>,
+) -> Result<flow_contracts::FlowConfigFile, StartRunError> {
+    use flow_contracts::FlowEngineBackend as _;
+    let bad_cfg = |err: ContractError| {
+        StartRunError::Spec002(Spec002ApiError::unprocessable(
+            format!("Flow '{}' is not ready to run", config.name),
+            vec![FieldValidationError {
+                field: "flow".to_owned(),
+                code: "invalid_flow_config".to_owned(),
+                message: err.to_string(),
+            }],
+        ))
+    };
+    let compiled = flow_engine::TurnRoundFlowEngine
+        .compile_config_to_graph(&config)
+        .map_err(bad_cfg)?;
+    let bypassed = flow_engine::bypass_disabled_nodes(&compiled, effective_disabled);
+    let mut extracted = flow_engine::TurnRoundFlowEngine
+        .extract_config_file(&bypassed, config.is_template)
+        .map_err(bad_cfg)?;
+    if extracted.agents.is_empty() && extracted.code_nodes.as_ref().is_none_or(Vec::is_empty) {
+        return Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
+            format!("Flow '{}' has no enabled agents to run", config.name),
+            vec![FieldValidationError {
+                field: "agents".to_owned(),
+                code: "no_enabled_agents".to_owned(),
+                message: "At least one agent must remain enabled".to_owned(),
+            }],
+        )));
+    }
+    extracted.appetite = config.appetite;
+    extracted.definition_version = config.definition_version;
+    Ok(extracted)
+}
+
+fn finalize_bound_flow(
+    flow: &mut FlowGraph,
+    bind_ctx: &BindContext<'_>,
+    workspace_git_head: Option<&str>,
+    is_trial: bool,
+    agents_btree: &BTreeMap<AgentId, AgentProfile>,
+    inactive: &BTreeMap<AgentId, flow_contracts::PluginId>,
+    external_talk: &mut ExternalTalk,
+) -> Result<BTreeMap<NodeId, String>, StartRunError> {
+    // An agent of a plugin that is not on any more (or whose files changed) does not run.
+    let off_plugin_fields: Vec<FieldValidationError> = (flow.nodes.iter())
+        .filter_map(|node| {
+            let NodeKind::Harness {
+                agent_id: Some(aid),
+                ..
+            } = &node.kind
+            else {
+                return None;
+            };
+            inactive.get(aid).map(|plugin_name| FieldValidationError {
+                field: format!("nodes.{}", node.id),
+                code: "plugin_not_on".to_owned(),
+                message: format!(
+                    "The agent '{aid}' comes from the plugin '{plugin_name}', which is not on. Turn the plugin on or choose another agent."
+                ),
+            })
+        })
+        .collect();
+    if let Some(first) = off_plugin_fields.first() {
+        return Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
+            first.message.clone(),
+            off_plugin_fields,
+        )));
+    }
+    external_talk.peers.retain(|p| {
+        p.agent_id
+            .as_ref()
+            .is_some_and(|aid| !inactive.contains_key(aid))
+    });
+
+    for node in &mut flow.nodes {
+        if let NodeKind::Input {
+            value: FlowValue::Workspace(snap),
+        } = &mut node.kind
+        {
+            snap.repo_root
+                .clone_from(&bind_ctx.workspace.workspace_root);
+            if let Some(head_sha) = workspace_git_head
+                && (snap.commit_sha.trim().is_empty() || snap.commit_sha.trim() == "HEAD")
+            {
+                head_sha.clone_into(&mut snap.commit_sha);
+            }
+        }
+    }
+
+    let mut node_output_subdirs = BTreeMap::new();
+    if !is_trial
+        && let Some(sub) = bind_ctx
+            .project_ctx
+            .map(|(project, _)| project.asset_output_subdir.trim())
+            .filter(|sub| is_safe_relative_path(sub))
+    {
+        for node in &flow.nodes {
+            if let NodeKind::Harness {
+                agent_id: Some(id), ..
+            } = &node.kind
+                && agents_btree.get(id).is_some_and(|p| {
+                    // An asset worker names its own folder (`output_path`): never nested.
+                    p.output_contract.kind() == OutputKind::Asset
+                        && agent_kind(&p.runtime) != AgentKind::AssetWorker
+                })
+            {
+                node_output_subdirs.insert(node.id.clone(), sub.to_owned());
+            }
+        }
+    }
+    Ok(node_output_subdirs)
+}
+
+fn index_agents(agents_list: Vec<AgentProfile>) -> BTreeMap<AgentId, AgentProfile> {
+    agents_list.into_iter().map(|p| (p.id.clone(), p)).collect()
+}
+
+async fn build_sink_and_controls(
+    rt: &RuntimeContext<'_>,
+    bound: &mut BoundLaunchFlow,
+    wiring: &mut PreparedRunWiring,
+    started_at_ms: u64,
+    cancel: &CancellationToken,
+    pause_drain: &CancellationToken,
+) -> (
+    Arc<DaemonEventSink>,
+    Option<RunControls>,
+    Option<Arc<NodeReviewHook>>,
+) {
+    let session_id = bound.session.as_ref().map(|ctx| ctx.session_id.clone());
+    let mut sink_val = DaemonEventSink::new(
+        rt.run_id.clone(),
+        session_id,
+        &bound.flow,
+        rt.db.clone(),
+        cancel.clone(),
+    );
+    if let Some(c) = &bound.session {
+        let cid = c.card.as_ref().map(|k| k.id.clone());
+        let bodies = flow_engine::loop_body_nodes_map(&bound.flow);
+        sink_val.session_unit = Some((c.turn_id.clone(), cid, bound.flow.clone(), bodies));
+    }
+    let sink = Arc::new(sink_val);
+    for (node_id, text) in std::mem::take(&mut wiring.injection.plugin_notes) {
+        let event = RunEvent::NodeLogChunk {
+            run_id: rt.run_id.clone(),
+            node_id,
+            stream: LogStream::System,
+            text,
+            timestamp_unix_ms: started_at_ms,
+        };
+        sink.emit(event).await;
+    }
+    // A session's step run can be cut by stop now: the nodes it cuts are kept to resume.
+    let controls = bound.session.as_ref().map(|ctx| RunControls {
+        session_id: ctx.session_id.clone(),
+        stop_now: cancel.clone(),
+        pause_drain: pause_drain.clone(),
+        guard_limits: SessionGuardLimits::default(),
+        cut_probe: Some(Arc::new(CasCutProbe {
+            store: Arc::clone(rt.store),
+        }) as Arc<dyn CutRunProbe>),
+        breakpoints: (ctx.breakpoints.as_ref())
+            .map(|b| b.for_run(rt.run_id, (pause_drain.clone(), cancel.clone()))),
+    });
+    set_system_prompts(&mut wiring.planned, &wiring.injection.composed_prompts);
+    for (id, parts) in std::mem::take(&mut wiring.injection.consult_prompts) {
+        if let Some(node) = wiring.planned.get_mut(&id) {
+            node.consult_system_parts = Some(parts);
+        }
+    }
+    for (id, servers) in std::mem::take(&mut wiring.injection.mcp) {
+        if let Some(node) = wiring.planned.get_mut(&id) {
+            node.mcp_servers = servers;
+        }
+    }
+    // A session step run's human review nodes wait at a gate the person decides.
+    let review_hook = bound.session.as_deref_mut().map(|ctx| {
+        Arc::new(NodeReviewHook {
+            store: Arc::clone(rt.store),
+            session_id: ctx.session_id.clone(),
+            turn_id: ctx.turn_id.clone(),
+            card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+            labels: (bound.flow.nodes.iter())
+                .map(|n| (n.id.clone(), n.label.clone()))
+                .collect(),
+            no_send_back: std::mem::take(&mut ctx.no_send_back),
+            resume: std::mem::take(&mut ctx.resume),
+        })
+    });
+    (sink, controls, review_hook)
+}
+
+async fn collect_read_only_dirs(
+    workspace: &WorkspacePaths,
+    run_id: &RunId,
+    project: Option<&Project>,
+    session_bridge: Option<&crate::agent_executor::BridgeSession>,
+    handover_session: Option<&SessionId>,
+    art_dirs: Vec<PathBuf>,
+) -> (Option<crate::session_storage::RunDocs>, Vec<PathBuf>) {
+    let mut read_only_dirs: Vec<PathBuf> = Vec::new();
+    let push_unique = |dirs: &mut Vec<PathBuf>, dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    // The project's read-only folders, as stored and as the system resolves them (on macOS
+    // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
+    let read_only = (project.iter().flat_map(|p| &p.linked_folders))
+        .filter(|f| f.access == flow_contracts::FolderAccessMode::ReadOnly);
+    for folder in read_only {
+        if !read_only_dirs.contains(&folder.path) {
+            read_only_dirs.push(folder.path.clone());
+        }
+        if let Ok(canonical) = tokio::fs::canonicalize(&folder.path).await {
+            push_unique(&mut read_only_dirs, canonical);
+        }
+    }
+    // A session step reads its session's documents from a fresh copy (as stored and as the
+    // system resolves it), removed when the run ends; whatever it writes there is dropped.
+    let run_docs = match session_bridge {
+        Some(bridge) => run_docs_snapshot(workspace, &bridge.session_id, run_id).await,
+        None => None,
+    };
+    if let Some(docs) = &run_docs {
+        read_only_dirs.push(docs.dir.clone());
+        if let Ok(canonical) = tokio::fs::canonicalize(&docs.dir).await {
+            read_only_dirs.push(canonical);
+        }
+    }
+    // A run of a session's tree reads what its sessions inside handed over beside the code.
+    if let Some(top) = handover_session {
+        for dir in crate::handover_assets::tree_handover_read_only(workspace, top).await {
+            push_unique(&mut read_only_dirs, dir);
+        }
+    }
+    for dir in art_dirs {
+        push_unique(&mut read_only_dirs, dir);
+    }
+    (run_docs, read_only_dirs)
+}
+
 impl RunManager {
     /// Single entry point starting any flow run: validates the workspace, validates the flow,
     /// resolves any project belonging to that workspace root, binds agent nodes once using cached
@@ -623,23 +981,8 @@ impl RunManager {
         let (agents_list, project_ctx) = self
             .resolve_workspace_project(&workspace.workspace_root, true)
             .await?;
-        let mut disabled_nodes = match &launch {
-            RunLaunch::Graph { flow, .. } => {
-                read_disabled_nodes_for_flow(&workspace.settings_file, &flow.id).await
-            }
-            RunLaunch::Config { config, .. } => {
-                read_disabled_nodes_for_flow(&workspace.settings_file, &config.flow_id).await
-            }
-            RunLaunch::Trial { .. } => BTreeSet::new(),
-        };
-        if !is_trial
-            && let Some(proj_off) = project_ctx
-                .as_ref()
-                .and_then(|(proj, _)| proj.settings.as_ref())
-                .and_then(|s| s.disabled_node_ids.as_ref())
-        {
-            disabled_nodes.extend(proj_off.iter().cloned());
-        }
+        let disabled_nodes =
+            collect_disabled_nodes(workspace, &launch, project_ctx.as_ref(), is_trial).await;
         if let Some(why) = plain_run_refusal(&launch, &disabled_nodes) {
             return Err(DaemonError::Unprocessable(why).into());
         }
@@ -658,236 +1001,55 @@ impl RunManager {
             Some(dir) => crate::plugin_definitions::inactive_agent_ids(dir, &agents_list).await,
             None => BTreeMap::new(),
         };
-        let mut agents_btree: BTreeMap<AgentId, AgentProfile> =
-            agents_list.into_iter().map(|p| (p.id.clone(), p)).collect();
         let detections = self.detection_cache.get().await;
+        let node_overrides = collect_node_overrides(&launch, plugin);
 
-        let node_overrides: BTreeMap<NodeId, AgentOverride> = match &launch {
-            RunLaunch::Graph { flow, .. } => flow
-                .nodes
-                .iter()
-                .filter_map(|n| {
-                    let NodeKind::Agent {
-                        overrides: Some(ov),
-                        ..
-                    } = &n.kind
-                    else {
-                        return None;
-                    };
-                    Some((n.id.clone(), ov.clone()))
-                })
-                .collect(),
-            // The binder runs a flow file's agent with its node's overrides: the planned agent,
-            // and so the environment chosen for it, follows them.
-            RunLaunch::Config { config, .. } => (config.agents.iter())
-                .filter_map(|a| Some((a.node_id.clone(), a.overrides.clone()?)))
-                .collect(),
-            // A plugin's trial run starts no sub-agents: the person confirmed its cost from an
-            // estimate of its prompt alone. The same switch is set on the trial flow's own node
-            // below, which the binder reads.
-            RunLaunch::Trial { .. } if plugin.is_some() => BTreeMap::from([(
-                NodeId::from(flow_engine::TRIAL_AGENT_NODE_ID),
-                AgentOverride {
-                    sub_agents: Some(false),
-                    ..AgentOverride::default()
-                },
-            )]),
-            RunLaunch::Trial { .. } => BTreeMap::new(),
+        let bind_ctx = BindContext {
+            workspace,
+            project_ctx: project_ctx.as_ref(),
+            disabled_nodes: &disabled_nodes,
+            project_changes,
         };
-
         let mut trial_meta = None;
         let mut session = None;
         let mut authored_session_flow = None;
         let mut plain_node_kinds = BTreeMap::new();
-        let mut flow = match launch {
+        let (mut flow, agents_btree) = match launch {
             RunLaunch::Config {
                 config,
                 workspace_root: _,
                 brief,
             } => {
-                let config = *config;
-                let Some((project, bindings)) = &project_ctx else {
-                    return Err(DaemonError::NotFound(format!(
-                        "project for workspace '{}' not found",
-                        workspace.workspace_root.display()
-                    ))
-                    .into());
-                };
-                let template_id = FlowTemplateId::new(config.flow_id.as_str());
-                let binding = bindings
-                    .iter()
-                    .find(|b| b.flow_template_id == template_id)
-                    .cloned()
-                    .unwrap_or_else(|| ProjectFlowBinding {
-                        project_id: project.id.clone(),
-                        flow_template_id: template_id,
-                        slot_assignments: HashMap::new(),
-                        updated_at_utc_ms: project.updated_at_utc_ms,
-                    });
-                let agents_hash: HashMap<AgentId, AgentProfile> = agents_btree
-                    .iter()
-                    .map(|(id, a)| (id.clone(), a.clone()))
-                    .collect();
-                let harnesses =
-                    build_harness_overviews(self.harness_registry.descriptors(), detections);
-                let effective_disabled = plain_config_disabled_ids(&config, &disabled_nodes);
-                let effective_config = if effective_disabled.is_empty() {
-                    config
-                } else {
-                    use flow_contracts::FlowEngineBackend as _;
-                    let bad_cfg = |err: ContractError| {
-                        StartRunError::Spec002(Spec002ApiError::unprocessable(
-                            format!("Flow '{}' is not ready to run", config.name),
-                            vec![FieldValidationError {
-                                field: "flow".to_owned(),
-                                code: "invalid_flow_config".to_owned(),
-                                message: err.to_string(),
-                            }],
-                        ))
-                    };
-                    let compiled = flow_engine::TurnRoundFlowEngine
-                        .compile_config_to_graph(&config)
-                        .map_err(bad_cfg)?;
-                    let bypassed =
-                        flow_engine::bypass_disabled_nodes(&compiled, &effective_disabled);
-                    let mut extracted = flow_engine::TurnRoundFlowEngine
-                        .extract_config_file(&bypassed, config.is_template)
-                        .map_err(bad_cfg)?;
-                    if extracted.agents.is_empty()
-                        && extracted.code_nodes.as_ref().is_none_or(Vec::is_empty)
-                    {
-                        return Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
-                            format!("Flow '{}' has no enabled agents to run", config.name),
-                            vec![FieldValidationError {
-                                field: "agents".to_owned(),
-                                code: "no_enabled_agents".to_owned(),
-                                message: "At least one agent must remain enabled".to_owned(),
-                            }],
-                        )));
-                    }
-                    extracted.appetite.clone_from(&config.appetite);
-                    extracted.definition_version = config.definition_version;
-                    extracted
-                };
-                plain_node_kinds = (effective_config.agents.iter())
-                    .filter_map(|a| {
-                        let task_kind = a.turn_id.as_ref().and_then(|tid| {
-                            a.turn_tasks
-                                .as_deref()?
-                                .iter()
-                                .find(|t| &t.turn_id == tid)?
-                                .output_kind
-                        });
-                        Some((a.node_id.clone(), task_kind.or(a.output_kind)?))
-                    })
-                    .collect();
-                let mut bound = bind_flow_config(
-                    &effective_config,
-                    &binding,
-                    &agents_hash,
-                    &harnesses,
-                    self.harness_registry.as_ref(),
-                    project,
-                    &brief,
-                    RunAgentChanges {
-                        project: project_changes,
-                        session: None,
-                    },
-                )
-                .map_err(|fields| {
-                    StartRunError::Spec002(Spec002ApiError::unprocessable(
-                        format!("Flow '{}' is not ready to run", effective_config.name),
-                        fields,
-                    ))
-                })?;
-                bound.id = FlowId::from(format!("{}_{}", effective_config.flow_id, project.id));
-                bound
+                let BoundConfigFlow {
+                    flow,
+                    agents_btree,
+                    plain_node_kinds: kinds,
+                } = self.bind_config_launch(*config, &bind_ctx, agents_list, detections, &brief)?;
+                plain_node_kinds = kinds;
+                (flow, agents_btree)
             }
             RunLaunch::Graph {
                 flow,
                 workspace_root: _,
                 session: launched_for,
             } => {
-                let mut flow = *flow;
+                let agents_btree = index_agents(agents_list);
                 session = launched_for;
-                validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
-                let project = project_ctx.as_ref().map(|(proj, _)| proj);
-                let binding = (project_ctx.as_ref()).and_then(|(_, bindings)| {
-                    flow_engine::project_rules::apply_slot_assignments(&mut flow, bindings)
-                });
-                if let Some(b) = binding {
-                    for peer in &mut external_talk.peers {
-                        if let Some(assigned) = b.slot_assignments.get(peer.node_id.as_str()) {
-                            peer.agent_id = Some(assigned.clone());
-                        }
-                    }
-                }
-                let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = self
-                    .harness_registry
-                    .descriptors()
-                    .into_iter()
-                    .map(|desc| (desc.harness_id.clone(), desc))
-                    .collect();
-                let installed_harnesses: BTreeSet<HarnessId> = detections
-                    .iter()
-                    .filter(|det| det.installed)
-                    .map(|det| det.harness_id.clone())
-                    .collect();
-                let ctx = ValidationContext {
-                    agents: &agents_btree,
-                    harnesses: &harnesses,
-                    installed_harnesses: &installed_harnesses,
-                    disabled_nodes: &disabled_nodes,
-                };
-                // A session step's slice reads the nodes of its earlier steps by name.
-                let diag = match session.as_ref().and_then(|s| s.session_flow.as_deref()) {
-                    Some(whole) => validate_step_diagnostics(&flow, whole, &ctx),
-                    None => validate_flow_diagnostics(&flow, &ctx),
-                };
-                let has_ui_meta = flow.ui_meta.is_some();
-                let raw_blocking: Vec<ValidationDiagnostic> = diag
-                    .errors
-                    .into_iter()
-                    .filter(|err| has_ui_meta || !is_legacy_unauthored_only_code(&err.code))
-                    .collect();
-                if !raw_blocking.is_empty() {
-                    let validation_errors: Vec<ValidationError> = raw_blocking
-                        .iter()
-                        .filter_map(|d| diagnostic_to_validation_error(d, &flow))
-                        .collect();
-                    let fields: Vec<FieldValidationError> = raw_blocking
-                        .into_iter()
-                        .map(diagnostic_to_field_error)
-                        .collect();
-                    return Err(StartRunError::Diagnostics {
-                        validation_errors,
-                        fields,
-                    });
-                }
-                if session.is_some() {
-                    authored_session_flow = Some(Box::new(flow.clone()));
-                } else {
-                    let effective_disabled = plain_graph_disabled_ids(&flow, &disabled_nodes);
-                    if !effective_disabled.is_empty() {
-                        flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
-                    }
-                    plain_node_kinds = crate::agent_executor::node_kinds(&flow);
-                }
-                bind_flow_graph(
+                let BoundGraphFlow {
                     flow,
-                    &workspace.workspace_root,
-                    project,
-                    binding,
+                    authored_session_flow: authored,
+                    plain_node_kinds: kinds,
+                } = self.bind_graph_launch(
+                    *flow,
+                    &bind_ctx,
                     &agents_btree,
                     &detections,
-                    self.harness_registry.as_ref(),
-                    None,
-                    RunAgentChanges {
-                        project: project_changes,
-                        session: session.as_ref().map(|c| &c.node_overrides),
-                    },
-                )
-                .map_err(DaemonError::Validation)?
+                    session.as_deref(),
+                    &mut external_talk,
+                )?;
+                authored_session_flow = authored;
+                plain_node_kinds = kinds;
+                (flow, agents_btree)
             }
             RunLaunch::Trial {
                 agent_id,
@@ -895,106 +1057,28 @@ impl RunManager {
                 brief,
                 agent,
             } => {
-                if let Some(agent) = agent {
-                    agents_btree.insert(agent_id.clone(), *agent);
-                }
-                let mut authored = trial_flow(&agent_id, &brief);
-                // A plugin's trial run keeps sub-agents off so it stays within its tool limits.
-                let no_sub_agents = plugin.is_some();
-                for node in &mut authored.nodes {
-                    if let (true, NodeKind::Agent { overrides, .. }) =
-                        (no_sub_agents, &mut node.kind)
-                    {
-                        overrides.get_or_insert_default().sub_agents = Some(false);
-                    }
-                }
-                validate_authored_flow(&authored).map_err(DaemonError::Validation)?;
-                let bound = bind_flow_graph(
-                    authored,
-                    &workspace.workspace_root,
-                    None,
-                    None,
-                    &agents_btree,
+                let mut agents_btree = index_agents(agents_list);
+                let (bound, meta) = self.bind_trial_launch(
+                    (agent_id, brief, agent),
+                    workspace,
+                    &mut agents_btree,
                     &detections,
-                    self.harness_registry.as_ref(),
-                    None,
-                    RunAgentChanges::default(),
-                )
-                .map_err(map_trial_bind_errors)?;
-                let contract = agents_btree
-                    .get(&agent_id)
-                    .map_or(OutputContract::Any, |p| p.output_contract.clone());
-                trial_meta = Some((agent_id, brief, contract));
-                bound
+                    plugin,
+                )?;
+                trial_meta = Some(meta);
+                (bound, agents_btree)
             }
         };
 
-        // An agent of a plugin that is not on any more (or whose files changed) does not run.
-        let off_plugin_fields: Vec<FieldValidationError> = (flow.nodes.iter())
-            .filter_map(|node| {
-                let NodeKind::Harness {
-                    agent_id: Some(aid),
-                    ..
-                } = &node.kind
-                else {
-                    return None;
-                };
-                inactive.get(aid).map(|plugin_name| FieldValidationError {
-                    field: format!("nodes.{}", node.id),
-                    code: "plugin_not_on".to_owned(),
-                    message: format!(
-                        "The agent '{aid}' comes from the plugin '{plugin_name}', which is not on. Turn the plugin on or choose another agent."
-                    ),
-                })
-            })
-            .collect();
-        if !off_plugin_fields.is_empty() {
-            return Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
-                off_plugin_fields[0].message.clone(),
-                off_plugin_fields,
-            )));
-        }
-        external_talk.peers.retain(|p| {
-            p.agent_id
-                .as_ref()
-                .is_some_and(|aid| !inactive.contains_key(aid))
-        });
-
-        for node in &mut flow.nodes {
-            if let NodeKind::Input {
-                value: FlowValue::Workspace(snap),
-            } = &mut node.kind
-            {
-                snap.repo_root.clone_from(&workspace.workspace_root);
-                if let Some(head_sha) = &workspace_git_head
-                    && (snap.commit_sha.trim().is_empty() || snap.commit_sha.trim() == "HEAD")
-                {
-                    snap.commit_sha.clone_from(head_sha);
-                }
-            }
-        }
-
-        let mut node_output_subdirs = BTreeMap::new();
-        if !is_trial
-            && let Some(sub) = project_ctx
-                .as_ref()
-                .map(|(project, _)| project.asset_output_subdir.trim())
-                .filter(|sub| is_safe_relative_path(sub))
-        {
-            for node in &flow.nodes {
-                if let NodeKind::Harness {
-                    agent_id: Some(id), ..
-                } = &node.kind
-                    && agents_btree.get(id).is_some_and(|p| {
-                        // An asset worker names its own folder (`output_path`): never nested.
-                        p.output_contract.kind() == OutputKind::Asset
-                            && agent_kind(&p.runtime) != AgentKind::AssetWorker
-                    })
-                {
-                    node_output_subdirs.insert(node.id.clone(), sub.to_owned());
-                }
-            }
-        }
+        let node_output_subdirs = finalize_bound_flow(
+            &mut flow,
+            &bind_ctx,
+            workspace_git_head.as_deref(),
+            is_trial,
+            &agents_btree,
+            &inactive,
+            &mut external_talk,
+        )?;
 
         // The project's other writable Git folders: each node works on them in run worktrees,
         // or inside its own worktree for a folder its own branch holds.
@@ -1027,6 +1111,221 @@ impl RunManager {
             inside_folders,
             external_talk,
         })
+    }
+
+    fn bind_config_launch(
+        &self,
+        config: flow_contracts::FlowConfigFile,
+        bind_ctx: &BindContext<'_>,
+        agents_list: Vec<AgentProfile>,
+        detections: Vec<flow_contracts::HarnessDetection>,
+        brief: &str,
+    ) -> Result<BoundConfigFlow, StartRunError> {
+        let Some((project, bindings)) = bind_ctx.project_ctx else {
+            return Err(DaemonError::NotFound(format!(
+                "project for workspace '{}' not found",
+                bind_ctx.workspace.workspace_root.display()
+            ))
+            .into());
+        };
+        let template_id = FlowTemplateId::new(config.flow_id.as_str());
+        let fallback_binding;
+        let binding =
+            if let Some(found) = bindings.iter().find(|b| b.flow_template_id == template_id) {
+                found
+            } else {
+                fallback_binding = ProjectFlowBinding {
+                    project_id: project.id.clone(),
+                    flow_template_id: template_id,
+                    slot_assignments: HashMap::new(),
+                    updated_at_utc_ms: project.updated_at_utc_ms,
+                };
+                &fallback_binding
+            };
+        // Move profiles into HashMap for bind_flow_config, then into BTreeMap — zero profile clones.
+        let agents_hash: HashMap<AgentId, AgentProfile> =
+            agents_list.into_iter().map(|p| (p.id.clone(), p)).collect();
+        let harnesses = build_harness_overviews(self.harness_registry.descriptors(), detections);
+        let effective_disabled = plain_config_disabled_ids(&config, bind_ctx.disabled_nodes);
+        let effective_config = if effective_disabled.is_empty() {
+            config
+        } else {
+            bypass_disabled_config_nodes(config, &effective_disabled)?
+        };
+        let mut bound = bind_flow_config(
+            &effective_config,
+            binding,
+            &agents_hash,
+            &harnesses,
+            self.harness_registry.as_ref(),
+            project,
+            brief,
+            RunAgentChanges {
+                project: bind_ctx.project_changes,
+                session: None,
+            },
+        )
+        .map_err(|fields| {
+            StartRunError::Spec002(Spec002ApiError::unprocessable(
+                format!("Flow '{}' is not ready to run", effective_config.name),
+                fields,
+            ))
+        })?;
+        bound.id = FlowId::from(format!("{}_{}", effective_config.flow_id, project.id));
+        let plain_node_kinds = effective_config
+            .agents
+            .into_iter()
+            .filter_map(|a| {
+                let task_kind = a.turn_id.as_ref().and_then(|tid| {
+                    a.turn_tasks
+                        .as_deref()?
+                        .iter()
+                        .find(|t| &t.turn_id == tid)?
+                        .output_kind
+                });
+                Some((a.node_id, task_kind.or(a.output_kind)?))
+            })
+            .collect();
+        let agents_btree: BTreeMap<AgentId, AgentProfile> = agents_hash.into_iter().collect();
+        Ok(BoundConfigFlow {
+            flow: bound,
+            agents_btree,
+            plain_node_kinds,
+        })
+    }
+
+    fn bind_graph_launch(
+        &self,
+        mut flow: FlowGraph,
+        bind_ctx: &BindContext<'_>,
+        agents_btree: &BTreeMap<AgentId, AgentProfile>,
+        detections: &[flow_contracts::HarnessDetection],
+        session: Option<&SessionRunContext>,
+        external_talk: &mut ExternalTalk,
+    ) -> Result<BoundGraphFlow, StartRunError> {
+        validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
+        let project = bind_ctx.project_ctx.map(|(proj, _)| proj);
+        let binding = bind_ctx.project_ctx.and_then(|(_, bindings)| {
+            flow_engine::project_rules::apply_slot_assignments(&mut flow, bindings)
+        });
+        if let Some(b) = binding {
+            for peer in &mut external_talk.peers {
+                if let Some(assigned) = b.slot_assignments.get(peer.node_id.as_str()) {
+                    peer.agent_id = Some(assigned.clone());
+                }
+            }
+        }
+        let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = self
+            .harness_registry
+            .descriptors()
+            .into_iter()
+            .map(|desc| (desc.harness_id.clone(), desc))
+            .collect();
+        let installed_harnesses: BTreeSet<HarnessId> = detections
+            .iter()
+            .filter(|det| det.installed)
+            .map(|det| det.harness_id.clone())
+            .collect();
+        let ctx = ValidationContext {
+            agents: agents_btree,
+            harnesses: &harnesses,
+            installed_harnesses: &installed_harnesses,
+            disabled_nodes: bind_ctx.disabled_nodes,
+        };
+        // A session step's slice reads the nodes of its earlier steps by name.
+        let diag = match session.and_then(|s| s.session_flow.as_deref()) {
+            Some(whole) => validate_step_diagnostics(&flow, whole, &ctx),
+            None => validate_flow_diagnostics(&flow, &ctx),
+        };
+        let has_ui_meta = flow.ui_meta.is_some();
+        let raw_blocking: Vec<ValidationDiagnostic> = diag
+            .errors
+            .into_iter()
+            .filter(|err| has_ui_meta || !is_legacy_unauthored_only_code(&err.code))
+            .collect();
+        if !raw_blocking.is_empty() {
+            let validation_errors: Vec<ValidationError> = raw_blocking
+                .iter()
+                .filter_map(|d| diagnostic_to_validation_error(d, &flow))
+                .collect();
+            let fields: Vec<FieldValidationError> = raw_blocking
+                .into_iter()
+                .map(diagnostic_to_field_error)
+                .collect();
+            return Err(StartRunError::Diagnostics {
+                validation_errors,
+                fields,
+            });
+        }
+        let mut authored_session_flow = None;
+        let mut plain_node_kinds = BTreeMap::new();
+        if session.is_some() {
+            authored_session_flow = Some(Box::new(flow.clone()));
+        } else {
+            let effective_disabled = plain_graph_disabled_ids(&flow, bind_ctx.disabled_nodes);
+            if !effective_disabled.is_empty() {
+                flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
+            }
+            plain_node_kinds = crate::agent_executor::node_kinds(&flow);
+        }
+        let bound = bind_flow_graph(
+            flow,
+            &bind_ctx.workspace.workspace_root,
+            project,
+            binding,
+            agents_btree,
+            detections,
+            self.harness_registry.as_ref(),
+            None,
+            RunAgentChanges {
+                project: bind_ctx.project_changes,
+                session: session.map(|c| &c.node_overrides),
+            },
+        )
+        .map_err(DaemonError::Validation)?;
+        Ok(BoundGraphFlow {
+            flow: bound,
+            authored_session_flow,
+            plain_node_kinds,
+        })
+    }
+
+    fn bind_trial_launch(
+        &self,
+        (agent_id, brief, agent): (AgentId, String, Option<Box<AgentProfile>>),
+        workspace: &WorkspacePaths,
+        agents_btree: &mut BTreeMap<AgentId, AgentProfile>,
+        detections: &[flow_contracts::HarnessDetection],
+        plugin: Option<&flow_contracts::PluginRunRef>,
+    ) -> Result<(FlowGraph, TrialMeta), StartRunError> {
+        if let Some(agent) = agent {
+            agents_btree.insert(agent_id.clone(), *agent);
+        }
+        let mut authored = trial_flow(&agent_id, &brief);
+        // A plugin's trial run keeps sub-agents off so it stays within its tool limits.
+        let no_sub_agents = plugin.is_some();
+        for node in &mut authored.nodes {
+            if let (true, NodeKind::Agent { overrides, .. }) = (no_sub_agents, &mut node.kind) {
+                overrides.get_or_insert_default().sub_agents = Some(false);
+            }
+        }
+        validate_authored_flow(&authored).map_err(DaemonError::Validation)?;
+        let bound = bind_flow_graph(
+            authored,
+            &workspace.workspace_root,
+            None,
+            None,
+            agents_btree,
+            detections,
+            self.harness_registry.as_ref(),
+            None,
+            RunAgentChanges::default(),
+        )
+        .map_err(map_trial_bind_errors)?;
+        let contract = agents_btree
+            .get(&agent_id)
+            .map_or(OutputContract::Any, |p| p.output_contract.clone());
+        Ok((bound, (agent_id, brief, contract)))
     }
 
     /// Phase 3: plans nodes & answer-only peers, wires talk/asset/step/question tool grants,
@@ -1186,361 +1485,96 @@ impl RunManager {
             .await
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
-        let session_id = bound.session.as_ref().map(|ctx| ctx.session_id.clone());
-        let session_row = match &session_id {
-            Some(sid) => db.get_session(sid, None).await?,
+        let session_row = match bound.session.as_deref() {
+            Some(ctx) => db.get_session(&ctx.session_id, None).await?,
             None => None,
         };
-        // A child session's agents wait in line with the rest of its tree.
-        let top_session_id = (session_row.as_ref())
-            .and_then(|s| s.child_of.as_ref())
-            .map(|link| link.top_session_id.clone());
         // The files the person attached at launch, named in every brief (SHELL-01).
         let attached = launch_attachments(session_row.as_ref(), store.asset_store().as_ref()).await;
-        // Flow steps find or start their child sessions, with the round's values for a brief.
-        let has_subflow =
-            (bound.flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
-        let subflows = match (self.subflows.get().and_then(Weak::upgrade), &bound.session) {
-            (Some(driver), Some(ctx)) if has_subflow => {
-                let round = ctx.key_scope.as_ref().map_or(0, |k| k.round);
-                let context =
-                    crate::subflow_driver::round_context(&db, &ctx.session_id, round).await;
-                let root = workspace.workspace_root.clone();
-                let bases = (bound.run_folders.iter()).map(|f| (f.id.clone(), f.base.clone()));
-                let runner = crate::subflow_driver::RunSubFlows(
-                    driver,
-                    root,
-                    bound.workspace_git_head.clone(),
-                    bases.collect(),
-                );
-                let report = ctx.round_report.as_ref().map(|part| part.content.clone());
-                Some((Arc::new(runner), context, report))
-            }
-            (Some(_) | None, _) => None,
-        };
-        let asset_store: Arc<crate::db::PersistingAssetStore> = match (&session_id, &bound.session)
-        {
-            (Some(sid), Some(c)) => {
-                Arc::new(store.asset_store().without_on_saved().with_artifact_events(
-                    crate::db::ArtifactEventScope {
-                        session_id: sid.clone(),
-                        run_id: Some(run_id.clone()),
-                        turn_id: c.turn_id.clone(),
-                        card_id: c.card.as_ref().map(|k| k.id.clone()),
-                        invocation_id: None,
-                        iteration: 1,
-                    },
-                ))
-            }
-            _ => Arc::clone(store.asset_store()),
+        // A child session's agents wait in line with the rest of its tree.
+        let top_session_id = session_row
+            .and_then(|s| s.child_of)
+            .map(|link| link.top_session_id);
+        let asset_store: Arc<crate::db::PersistingAssetStore> = match bound.session.as_deref() {
+            Some(c) => Arc::new(store.asset_store().without_on_saved().with_artifact_events(
+                crate::db::ArtifactEventScope {
+                    session_id: c.session_id.clone(),
+                    run_id: Some(run_id.clone()),
+                    turn_id: c.turn_id.clone(),
+                    card_id: c.card.as_ref().map(|k| k.id.clone()),
+                    invocation_id: None,
+                    iteration: 1,
+                },
+            )),
+            None => Arc::clone(store.asset_store()),
         };
         let check_assets: Arc<dyn AssetStore> = Arc::clone(&asset_store) as Arc<dyn AssetStore>;
         let worktree_driver = Arc::clone(store.worktree_driver());
 
         let started_at_ms = now_unix_ms();
         let cancel = CancellationToken::new();
+        let pause_drain = CancellationToken::new();
         let (done_tx, done_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
 
-        let queue_watch = session_id.clone().map(|sid| {
+        let queue_watch = bound.session.as_deref().map(|ctx| {
             let events = Arc::clone(db.event_store()) as Arc<dyn EventStore>;
-            self.permits.watch_run(run_id.clone(), sid, events)
+            self.permits
+                .watch_run(run_id.clone(), ctx.session_id.clone(), events)
         });
         let permit_facts = node_permit_facts(
             &wiring.planned,
             std::mem::take(&mut wiring.injection.one_at_a_time),
         );
-        let mut sink_val = DaemonEventSink::new(
-            run_id.clone(),
-            session_id.clone(),
-            &bound.flow,
-            db.clone(),
-            cancel.clone(),
-        );
-        if let Some(c) = &bound.session {
-            let cid = c.card.as_ref().map(|k| k.id.clone());
-            let bodies = flow_engine::loop_body_nodes_map(&bound.flow);
-            sink_val.session_unit = Some((c.turn_id.clone(), cid, bound.flow.clone(), bodies));
-        }
-        let sink = Arc::new(sink_val);
-        sink.set_composed_prompts(wiring.injection.composed_prompts.clone())
-            .await;
-        for (node_id, text) in std::mem::take(&mut wiring.injection.plugin_notes) {
-            let event = RunEvent::NodeLogChunk {
-                run_id: run_id.clone(),
-                node_id,
-                stream: LogStream::System,
-                text,
-                timestamp_unix_ms: started_at_ms,
-            };
-            sink.emit(event).await;
-        }
-        // A session's step run can be cut by stop now: the nodes it cuts are kept to resume.
-        let pause_drain = CancellationToken::new();
-        let controls = bound.session.as_ref().map(|ctx| RunControls {
-            session_id: ctx.session_id.clone(),
-            stop_now: cancel.clone(),
-            pause_drain: pause_drain.clone(),
-            guard_limits: SessionGuardLimits::default(),
-            cut_probe: Some(Arc::new(CasCutProbe {
-                store: Arc::clone(&store),
-            }) as Arc<dyn CutRunProbe>),
-            breakpoints: (ctx.breakpoints.as_ref())
-                .map(|b| b.for_run(run_id, (pause_drain.clone(), cancel.clone()))),
-        });
-        set_system_prompts(&mut wiring.planned, &wiring.injection.composed_prompts);
-        for (id, parts) in std::mem::take(&mut wiring.injection.consult_prompts) {
-            if let Some(node) = wiring.planned.get_mut(&id) {
-                node.consult_system_parts = Some(parts);
-            }
-        }
-        for (id, servers) in std::mem::take(&mut wiring.injection.mcp) {
-            if let Some(node) = wiring.planned.get_mut(&id) {
-                node.mcp_servers = servers;
-            }
-        }
-        // A session step run's human review nodes wait at a gate the person decides.
-        let review_hook = bound.session.as_ref().map(|ctx| {
-            Arc::new(NodeReviewHook {
-                store: Arc::clone(&store),
-                session_id: ctx.session_id.clone(),
-                turn_id: ctx.turn_id.clone(),
-                card_id: ctx.card.as_ref().map(|c| c.id.clone()),
-                labels: (bound.flow.nodes.iter())
-                    .map(|n| (n.id.clone(), n.label.clone()))
-                    .collect(),
-                no_send_back: ctx.no_send_back.clone(),
-                resume: ctx.resume.clone(),
-            })
-        });
+        let rt = RuntimeContext {
+            workspace,
+            data_dir,
+            run_id,
+            store: &store,
+            db: &db,
+        };
+        let (sink, controls, review_hook) =
+            build_sink_and_controls(&rt, bound, wiring, started_at_ms, &cancel, &pause_drain).await;
         // A session unit's agent and code nodes run under their run keys; any other run does not.
         let start_commit = bound.workspace_git_head.as_deref();
         let keying =
             (bound.session.as_deref()).and_then(|ctx| RunKeying::of(&db, ctx, start_commit));
-        let project = bound.project_ctx.as_ref().map(|(proj, _)| proj);
-        // A session step's work gets the context its agents' plugin providers return for its brief.
-        let mut pinned = match bound
-            .session
-            .as_deref()
-            .zip(project)
-            .filter(|_| !bound.is_trial)
-        {
-            Some((ctx, _)) => {
-                let nodes: Vec<ContextNode<'_>> = (bound.flow.nodes.iter())
-                    .filter_map(|n| {
-                        let NodeKind::Harness {
-                            agent_id: Some(aid),
-                            ..
-                        } = &n.kind
-                        else {
-                            return None;
-                        };
-                        Some(ContextNode {
-                            node_id: &n.id,
-                            agent_id: aid,
-                            agent_file: (bound.agents_btree.get(aid)?.ui_meta.as_ref())
-                                .and_then(|m| m.plugins.as_ref()),
-                            flow_node: (bound.node_overrides.get(&n.id))
-                                .and_then(|o| o.plugins.as_ref()),
-                        })
-                    })
-                    .collect();
-                let card_brief = ctx.card.as_ref().map(|c| c.brief.as_str());
-                let query = Some(ctx.brief.as_str())
-                    .filter(|b| !b.trim().is_empty())
-                    .or(card_brief)
-                    .unwrap_or_default();
-                let run = ContextRun {
-                    run_id: Some(run_id),
-                    session: Some((&ctx.session_id, &ctx.turn_id)),
-                    inflight: &self.invocation_runner.tools.plugin_inflight,
-                };
-                let calls = pinned_plugin_context(
-                    flow_contracts::PluginRunKind::Work,
-                    &nodes,
-                    workspace,
-                    data_dir,
-                    query,
-                    (run, &cancel),
-                );
-                tokio::pin!(calls);
-                // The run is not registered yet: a daemon stop ends the calls and the run.
-                let pinned = loop {
-                    tokio::select! {
-                        pinned = &mut calls => break pinned,
-                        () = tokio::time::sleep(Duration::from_millis(200)) => {
-                            if self.stopping() {
-                                cancel.cancel();
-                            }
-                        }
-                    }
-                };
-                if cancel.is_cancelled() {
-                    return Err(StartRunError::Spec002(Spec002ApiError::conflict(
-                        "The daemon is stopping; nothing new starts",
-                        Vec::new(),
-                    )));
-                }
-                pinned
-            }
-            None => BTreeMap::new(),
-        };
-        // The project's pinned context files open each worker's main prompt, unless a layer turns
-        // the agent's knowledge off (FTR-FILES); never in a trial.
-        if bound.session.is_some() && !bound.is_trial {
-            let files = match crate::context_files::pinned_context_texts(store.db().pool()).await {
-                Ok(files) => flow_engine::context_files::pinned_for_prompt(
-                    &files,
-                    flow_engine::context_files::PINNED_PROMPT_MAX_BYTES,
-                ),
-                Err(err) => {
-                    tracing::warn!(%run_id, error = %err, "pinned context files could not be read");
-                    Vec::new()
-                }
-            };
-            if !files.is_empty() {
-                for node in &bound.flow.nodes {
-                    if matches!(node.kind, NodeKind::Harness { .. }) {
-                        pinned
-                            .entry(node.id.clone())
-                            .or_default()
-                            .files
-                            .clone_from(&files);
-                    }
-                }
-            }
-        }
-        let (art_direction, effective_node_kinds) = if bound.is_trial {
-            (None, BTreeMap::new())
-        } else if let Some(ctx) = &bound.session {
-            (ctx.art_direction.clone(), ctx.node_kinds.clone())
-        } else {
-            (
-                project_art_direction(&db).await?,
-                std::mem::take(&mut bound.plain_node_kinds),
+        let pinned = self.resolve_pinned_context(&rt, bound, &cancel).await?;
+
+        let SessionPromptOutputs {
+            session_id,
+            subflow_round_and_report,
+            session_bridge,
+            supports_vision,
+            run_art,
+            art_dirs,
+        } = self
+            .apply_session_and_media_prompts(&rt, bound, wiring, &attached, &pinned)
+            .await?;
+        let subflows = self
+            .build_subflow_wiring(
+                workspace,
+                &db,
+                bound,
+                session_id.as_ref(),
+                subflow_round_and_report,
             )
-        };
-        let mut media_prep =
-            prepare_run_media_context(data_dir, &db, bound.session.as_deref(), bound.is_trial)
-                .await;
-        let supports_vision = resolve_planned_vision(
-            &wiring.planned,
-            media_prep.catalog.as_ref(),
-            self.harness_registry.as_ref(),
-        );
-        if let Some(rework) = &mut media_prep.rework {
-            rework.asset_generation =
-                resolve_planned_asset_generation(&wiring.planned, self.harness_registry.as_ref());
-        }
-        let session_bridge = if let Some((ctx, project)) = bound.session.take().zip(project) {
-            let scope = match ctx.card.as_ref() {
-                Some(card) => crate::questions_db::QuestionScope::Card(card.id.clone()),
-                None => crate::questions_db::QuestionScope::Turn(ctx.turn_id.clone()),
-            };
-            let mut answered = BTreeMap::new();
-            for node_id in wiring.planned.keys() {
-                let rows = db
-                    .questions_of_scope(&ctx.session_id, &scope, node_id)
-                    .await
-                    .unwrap_or_default();
-                if rows.iter().any(|q| q.answered_by.is_some()) {
-                    answered.insert(node_id.clone(), rows);
-                }
-            }
-            Some(apply_session_context_with_media(
-                &mut bound.flow,
-                &mut wiring.planned,
-                &wiring.answer_only_peers,
-                &SessionPromptContext {
-                    session: &ctx,
-                    project,
-                    talk: &wiring.talk,
-                    pinned: &pinned,
-                    answered_questions: &answered,
-                    rework_media: media_prep.rework.as_ref(),
-                    has_session_assets: media_prep.has_session_assets,
-                },
-            ))
-        } else {
-            apply_talk_roster(
-                &mut bound.flow,
-                &mut wiring.planned,
-                &wiring.answer_only_peers,
-                &wiring.talk,
-            );
-            None
-        };
-        // A CLI that reads pictures is handed the attached ones as picture lines.
-        let reads_images: BTreeMap<NodeId, bool> = (wiring.planned.keys())
-            .map(|id| {
-                (
-                    id.clone(),
-                    supports_vision.get(id).copied().flatten() == Some(true),
-                )
-            })
-            .collect();
-        attach_files_to_briefs(&mut bound.flow, &attached, &reads_images);
-        let (run_art, art_dirs) = match art_direction
-            .as_ref()
-            .filter(|_| run_has_asset_node(&bound.flow, &wiring.planned, &effective_node_kinds))
-        {
-            Some(art) => {
-                let assets = store.asset_store().as_ref();
-                let made = materialize_run_art_dirs(workspace, assets, run_id, art);
-                let (materialized, dirs) = made.await.map_err(DaemonError::Unprocessable)?;
-                let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
-                apply_art_direction(
-                    &mut bound.flow,
-                    &mut wiring.planned,
-                    &effective_node_kinds,
-                    art,
-                    art_dir,
-                    &supports_vision,
-                );
-                (materialized, dirs)
-            }
-            None => (None, Vec::new()),
-        };
-        // The project's read-only folders, as stored and as the system resolves them (on macOS
-        // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
-        let mut read_only_dirs: Vec<PathBuf> = Vec::new();
-        let read_only = (project.iter().flat_map(|p| &p.linked_folders))
-            .filter(|f| f.access == flow_contracts::FolderAccessMode::ReadOnly);
-        for folder in read_only {
-            let canonical = tokio::fs::canonicalize(&folder.path).await.ok();
-            for dir in std::iter::once(folder.path.clone()).chain(canonical) {
-                if !read_only_dirs.contains(&dir) {
-                    read_only_dirs.push(dir);
-                }
-            }
-        }
-        // A session step reads its session's documents from a fresh copy (as stored and as the
-        // system resolves it), removed when the run ends; whatever it writes there is dropped.
-        let run_docs = match &session_bridge {
-            Some(bridge) => run_docs_snapshot(workspace, &bridge.session_id, run_id).await,
-            None => None,
-        };
-        if let Some(docs) = &run_docs {
-            let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
-            read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
-        }
+            .await;
+
+        let project = bound.project_ctx.as_ref().map(|(proj, _)| proj);
+        let (run_docs, read_only_dirs) = collect_read_only_dirs(
+            workspace,
+            run_id,
+            project,
+            session_bridge.as_ref(),
+            top_session_id.as_ref().or(session_id.as_ref()),
+            art_dirs,
+        )
+        .await;
         // The CLI and agent of each planned node, for the Plans page while the run goes on.
         let clis = (wiring.planned.values())
             .map(|p| (p.snapshot.provider.clone(), p.snapshot.agent_id.clone()))
             .collect();
-        // A run of a session's tree reads what its sessions inside handed over beside the code.
-        if let Some(top) = top_session_id.as_ref().or(session_id.as_ref()) {
-            for dir in crate::handover_assets::tree_handover_read_only(workspace, top).await {
-                if !read_only_dirs.contains(&dir) {
-                    read_only_dirs.push(dir);
-                }
-            }
-        }
-        for dir in art_dirs {
-            if !read_only_dirs.contains(&dir) {
-                read_only_dirs.push(dir);
-            }
-        }
         // The record's main template is the one each node renders, without the library text in
         // front of it, which its system parts already hold.
         refresh_main_parts(&bound.flow, &wiring.injection.prepends, &mut wiring.planned);
@@ -1574,6 +1608,280 @@ impl RunManager {
             read_only_dirs,
             clis,
         })
+    }
+
+    /// Resolves pinned plugin context and project pinned context files for non-trial session runs.
+    async fn resolve_pinned_context(
+        &self,
+        rt: &RuntimeContext<'_>,
+        bound: &BoundLaunchFlow,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<NodeId, crate::plugin_context::PinnedContext>, StartRunError> {
+        let project = bound.project_ctx.as_ref().map(|(proj, _)| proj);
+        let mut pinned = match bound
+            .session
+            .as_deref()
+            .zip(project)
+            .filter(|_| !bound.is_trial)
+        {
+            Some((ctx, _)) => {
+                let nodes: Vec<ContextNode<'_>> = (bound.flow.nodes.iter())
+                    .filter_map(|n| {
+                        let NodeKind::Harness {
+                            agent_id: Some(aid),
+                            ..
+                        } = &n.kind
+                        else {
+                            return None;
+                        };
+                        Some(ContextNode {
+                            node_id: &n.id,
+                            agent_id: aid,
+                            agent_file: (bound.agents_btree.get(aid)?.ui_meta.as_ref())
+                                .and_then(|m| m.plugins.as_ref()),
+                            flow_node: (bound.node_overrides.get(&n.id))
+                                .and_then(|o| o.plugins.as_ref()),
+                        })
+                    })
+                    .collect();
+                let card_brief = ctx.card.as_ref().map(|c| c.brief.as_str());
+                let query = Some(ctx.brief.as_str())
+                    .filter(|b| !b.trim().is_empty())
+                    .or(card_brief)
+                    .unwrap_or_default();
+                let run = ContextRun {
+                    run_id: Some(rt.run_id),
+                    session: Some((&ctx.session_id, &ctx.turn_id)),
+                    inflight: &self.invocation_runner.tools.plugin_inflight,
+                };
+                let calls = pinned_plugin_context(
+                    flow_contracts::PluginRunKind::Work,
+                    &nodes,
+                    rt.workspace,
+                    rt.data_dir,
+                    query,
+                    (run, cancel),
+                );
+                tokio::pin!(calls);
+                // The run is not registered yet: a daemon stop ends the calls and the run.
+                let pinned = loop {
+                    tokio::select! {
+                        pinned = &mut calls => break pinned,
+                        () = tokio::time::sleep(Duration::from_millis(200)) => {
+                            if self.stopping() {
+                                cancel.cancel();
+                            }
+                        }
+                    }
+                };
+                if cancel.is_cancelled() {
+                    return Err(StartRunError::Spec002(Spec002ApiError::conflict(
+                        "The daemon is stopping; nothing new starts",
+                        Vec::new(),
+                    )));
+                }
+                pinned
+            }
+            None => BTreeMap::new(),
+        };
+        // The project's pinned context files open each worker's main prompt, unless a layer turns
+        // the agent's knowledge off (FTR-FILES); never in a trial.
+        if bound.session.is_some() && !bound.is_trial {
+            let files = match crate::context_files::pinned_context_texts(rt.store.db().pool()).await
+            {
+                Ok(files) => flow_engine::context_files::pinned_for_prompt(
+                    &files,
+                    flow_engine::context_files::PINNED_PROMPT_MAX_BYTES,
+                ),
+                Err(err) => {
+                    tracing::warn!(run_id = %rt.run_id, error = %err, "pinned context files could not be read");
+                    Vec::new()
+                }
+            };
+            if !files.is_empty() {
+                for node in &bound.flow.nodes {
+                    if matches!(node.kind, NodeKind::Harness { .. }) {
+                        pinned
+                            .entry(node.id.clone())
+                            .or_default()
+                            .files
+                            .clone_from(&files);
+                    }
+                }
+            }
+        }
+        Ok(pinned)
+    }
+
+    /// Loads media/catalog overrides, applies session or talk prompts, attaches launch files,
+    /// materializes run art direction, and consumes `bound.session` by value to avoid clones.
+    async fn apply_session_and_media_prompts(
+        &self,
+        rt: &RuntimeContext<'_>,
+        bound: &mut BoundLaunchFlow,
+        wiring: &mut PreparedRunWiring,
+        attached: &[BriefAttachment],
+        pinned: &BTreeMap<NodeId, crate::plugin_context::PinnedContext>,
+    ) -> Result<SessionPromptOutputs, StartRunError> {
+        let mut media_prep =
+            prepare_run_media_context(rt.data_dir, rt.db, bound.session.as_deref(), bound.is_trial)
+                .await;
+        let supports_vision = resolve_planned_vision(
+            &wiring.planned,
+            media_prep.catalog.as_ref(),
+            self.harness_registry.as_ref(),
+        );
+        if let Some(rework) = &mut media_prep.rework {
+            rework.asset_generation =
+                resolve_planned_asset_generation(&wiring.planned, self.harness_registry.as_ref());
+        }
+
+        let project = bound.project_ctx.as_ref().map(|(proj, _)| proj);
+        let owned_session = bound.session.take();
+        let (session_bridge, session_id, subflow_round_and_report, art_direction, node_kinds) =
+            if let Some(ctx) = owned_session {
+                let bridge = if let Some(project) = project {
+                    let scope = match ctx.card.as_ref() {
+                        Some(card) => crate::questions_db::QuestionScope::Card(card.id.clone()),
+                        None => crate::questions_db::QuestionScope::Turn(ctx.turn_id.clone()),
+                    };
+                    let mut answered = BTreeMap::new();
+                    for node_id in wiring.planned.keys() {
+                        let rows = rt
+                            .db
+                            .questions_of_scope(&ctx.session_id, &scope, node_id)
+                            .await
+                            .unwrap_or_default();
+                        if rows.iter().any(|q| q.answered_by.is_some()) {
+                            answered.insert(node_id.clone(), rows);
+                        }
+                    }
+                    Some(apply_session_context_with_media(
+                        &mut bound.flow,
+                        &mut wiring.planned,
+                        &wiring.answer_only_peers,
+                        &SessionPromptContext {
+                            session: &ctx,
+                            project,
+                            talk: &wiring.talk,
+                            pinned,
+                            answered_questions: &answered,
+                            rework_media: media_prep.rework.as_ref(),
+                            has_session_assets: media_prep.has_session_assets,
+                        },
+                    ))
+                } else {
+                    apply_talk_roster(
+                        &mut bound.flow,
+                        &mut wiring.planned,
+                        &wiring.answer_only_peers,
+                        &wiring.talk,
+                    );
+                    None
+                };
+                // Move session fields directly out of `ctx` now that prompt wiring is complete.
+                let round = ctx.key_scope.as_ref().map_or(0, |k| k.round);
+                let report = ctx.round_report.map(|part| part.content);
+                let (art, kinds) = if bound.is_trial {
+                    (None, BTreeMap::new())
+                } else {
+                    (ctx.art_direction, ctx.node_kinds)
+                };
+                (
+                    bridge,
+                    Some(ctx.session_id),
+                    Some((round, report)),
+                    art,
+                    kinds,
+                )
+            } else {
+                apply_talk_roster(
+                    &mut bound.flow,
+                    &mut wiring.planned,
+                    &wiring.answer_only_peers,
+                    &wiring.talk,
+                );
+                let (art, kinds) = if bound.is_trial {
+                    (None, BTreeMap::new())
+                } else {
+                    (
+                        project_art_direction(rt.db).await?,
+                        std::mem::take(&mut bound.plain_node_kinds),
+                    )
+                };
+                (None, None, None, art, kinds)
+            };
+
+        // A CLI that reads pictures is handed the attached ones as picture lines.
+        let reads_images: BTreeMap<NodeId, bool> = (wiring.planned.keys())
+            .map(|id| {
+                (
+                    id.clone(),
+                    supports_vision.get(id).copied().flatten() == Some(true),
+                )
+            })
+            .collect();
+        attach_files_to_briefs(&mut bound.flow, attached, &reads_images);
+        let (run_art, art_dirs) = match art_direction
+            .as_ref()
+            .filter(|_| run_has_asset_node(&bound.flow, &wiring.planned, &node_kinds))
+        {
+            Some(art) => {
+                let assets = rt.store.asset_store().as_ref();
+                let made = materialize_run_art_dirs(rt.workspace, assets, rt.run_id, art);
+                let (materialized, dirs) = made.await.map_err(DaemonError::Unprocessable)?;
+                let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
+                apply_art_direction(
+                    &mut bound.flow,
+                    &mut wiring.planned,
+                    &node_kinds,
+                    art,
+                    art_dir,
+                    &supports_vision,
+                );
+                (materialized, dirs)
+            }
+            None => (None, Vec::new()),
+        };
+
+        Ok(SessionPromptOutputs {
+            session_id,
+            subflow_round_and_report,
+            session_bridge,
+            supports_vision,
+            run_art,
+            art_dirs,
+        })
+    }
+
+    /// Wires `SubFlow` child-session execution when the bound graph contains subflow nodes.
+    async fn build_subflow_wiring(
+        &self,
+        workspace: &WorkspacePaths,
+        db: &WorkspaceDb,
+        bound: &BoundLaunchFlow,
+        session_id: Option<&SessionId>,
+        round_and_report: Option<(u32, Option<String>)>,
+    ) -> Option<SubflowWiring> {
+        let has_subflow =
+            (bound.flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
+        if !has_subflow {
+            return None;
+        }
+        let (driver, sid, (round, report)) = (
+            self.subflows.get().and_then(Weak::upgrade)?,
+            session_id?,
+            round_and_report?,
+        );
+        let context = crate::subflow_driver::round_context(db, sid, round).await;
+        let bases = (bound.run_folders.iter()).map(|f| (f.id.clone(), f.base.clone()));
+        let runner = crate::subflow_driver::RunSubFlows(
+            driver,
+            workspace.workspace_root.clone(),
+            bound.workspace_git_head.clone(),
+            bases.collect(),
+        );
+        Some((Arc::new(runner), context, report))
     }
 
     /// Phase 5: builds the permit-gated & serialized executors, assembles [`FlowCoordinator`],
@@ -1623,10 +1931,13 @@ impl RunManager {
                     f.access == flow_contracts::FolderAccessMode::ReadWrite
                         && f.is_git_repo == Some(false)
                 })
-                .map(|f| f.path.clone());
-            let own = (!bound.is_git_workspace).then(|| workspace.workspace_root.clone());
+                .map(|f| f.path.as_path());
+            let own = (!bound.is_git_workspace).then_some(workspace.workspace_root.as_path());
             for dir in own.into_iter().chain(plain) {
-                shared.insert(tokio::fs::canonicalize(&dir).await.unwrap_or(dir));
+                let resolved = tokio::fs::canonicalize(dir)
+                    .await
+                    .unwrap_or_else(|_| dir.to_path_buf());
+                shared.insert(resolved);
             }
         }
         let lanes: Vec<_> = {
@@ -1868,6 +2179,10 @@ impl RunManager {
             .db
             .set_run_composed_prompts(&run_id, &wiring.injection.composed_prompts)
             .await?;
+        runtime
+            .sink
+            .set_composed_prompts(std::mem::take(&mut wiring.injection.composed_prompts))
+            .await;
         let run_media_cleanup =
             crate::run_media::RunMediaCleanupGuard::new(workspace.clone(), run_id.clone());
         let (exec_workspace, trial_exec) = match bound.trial_meta.take() {
