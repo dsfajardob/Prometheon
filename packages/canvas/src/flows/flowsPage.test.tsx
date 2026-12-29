@@ -2133,7 +2133,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       readableTopology.rfEdges.some(
         (e) =>
           e.id.startsWith('__visual_consult') ||
-          e.data?.interaction === 'Conversation',
+          e.data?.['interaction'] === 'Conversation',
       ),
     ).toBe(false);
 
@@ -2160,7 +2160,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       selectedAgentTopology.rfEdges.some(
         (e) =>
           e.id.startsWith('__visual_consult') ||
-          e.data?.interaction === 'Conversation',
+          e.data?.['interaction'] === 'Conversation',
       ),
     ).toBe(false);
 

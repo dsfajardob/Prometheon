@@ -201,7 +201,7 @@ describe('the status badges and the chips carry their parts', () => {
     const statuses = contractAt('statuses');
     const folded = new Map<string, string>();
     for (const [status, entry] of Object.entries(isRecord(statuses) ? statuses : {})) {
-      const shapes = isRecord(entry) ? entry.shapes : undefined;
+      const shapes = isRecord(entry) ? entry['shapes'] : undefined;
       for (const shape of Array.isArray(shapes) ? shapes : []) folded.set(String(shape), status);
     }
     expect([...folded.keys()].sort()).toEqual([...SHAPES].sort());

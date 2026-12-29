@@ -74,8 +74,8 @@ function toJsonValue(raw: unknown): Value {
 
 function toFlowValue(val: Value): FlowValue {
   if (val === 'Skip') return 'Skip';
-  if (isRecord(val) && 'Text' in val && typeof val.Text === 'string') return { Text: val.Text };
-  if (isRecord(val) && 'Json' in val && val.Json !== undefined) return { Json: val.Json };
+  if (isRecord(val) && 'Text' in val && typeof val['Text'] === 'string') return { Text: val['Text'] };
+  if (isRecord(val) && 'Json' in val && val['Json'] !== undefined) return { Json: val['Json'] };
   return { Json: val };
 }
 
@@ -108,15 +108,15 @@ function resolveWorkspaceRoot(explicit: string | undefined, graph: FlowGraph | u
 function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
   if (!isRecord(raw)) throw new CodeNodeTestRunError('invalid_payload', 'Invalid test-run response payload.');
   return {
-    ok: raw.ok === true,
-    exit_code: typeof raw.exit_code === 'number' ? raw.exit_code : null,
-    timed_out: raw.timed_out === true,
-    duration_ms: typeof raw.duration_ms === 'number' ? raw.duration_ms : 0,
-    parsed_output: raw.parsed_output !== undefined && raw.parsed_output !== null ? toFlowValue(toJsonValue(raw.parsed_output)) : null,
-    brief: typeof raw.brief === 'string' ? raw.brief : null,
-    stdout: typeof raw.stdout === 'string' ? raw.stdout : '',
-    stderr: typeof raw.stderr === 'string' ? raw.stderr : '',
-    error: typeof raw.error === 'string' ? raw.error : null,
+    ok: raw['ok'] === true,
+    exit_code: typeof raw['exit_code'] === 'number' ? raw['exit_code'] : null,
+    timed_out: raw['timed_out'] === true,
+    duration_ms: typeof raw['duration_ms'] === 'number' ? raw['duration_ms'] : 0,
+    parsed_output: raw['parsed_output'] !== undefined && raw['parsed_output'] !== null ? toFlowValue(toJsonValue(raw['parsed_output'])) : null,
+    brief: typeof raw['brief'] === 'string' ? raw['brief'] : null,
+    stdout: typeof raw['stdout'] === 'string' ? raw['stdout'] : '',
+    stderr: typeof raw['stderr'] === 'string' ? raw['stderr'] : '',
+    error: typeof raw['error'] === 'string' ? raw['error'] : null,
   };
 }
 

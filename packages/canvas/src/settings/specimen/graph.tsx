@@ -10,14 +10,15 @@ function edgeRecord(edges: Readonly<Record<string, Value>>, kind: string): Reado
 }
 
 function edgeDash(entry: Readonly<Record<string, Value>>): string | undefined {
-  if (!Array.isArray(entry.dash) || entry.dash.length === 0) return undefined;
-  const nums = entry.dash.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const dash = entry['dash'];
+  if (!Array.isArray(dash) || dash.length === 0) return undefined;
+  const nums = dash.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   return nums.length > 0 ? nums.join(' ') : undefined;
 }
 
 function GraphSpecimen(): ReactElement {
   const { graph } = useThemeRuntime();
-  const rawEdges = graph.edges;
+  const rawEdges = graph['edges'];
   const edges = typeof rawEdges === 'object' && rawEdges !== null && !Array.isArray(rawEdges) ? rawEdges : {};
 
   return (
@@ -47,9 +48,9 @@ function GraphSpecimen(): ReactElement {
       <div className="grid grid-cols-2 gap-1.5">
         {THEME_PART_KINDS['edge-label'].map((kind) => {
           const entry = edgeRecord(edges, kind);
-          const color = typeof entry.color === 'string' && entry.color.length > 0 ? entry.color : 'var(--edge-default)';
-          const width = typeof entry.width === 'number' && Number.isFinite(entry.width) ? entry.width : 1.75;
-          const opacity = typeof entry.opacity === 'number' && Number.isFinite(entry.opacity) ? entry.opacity : 1;
+          const color = typeof entry['color'] === 'string' && entry['color'].length > 0 ? entry['color'] : 'var(--edge-default)';
+          const width = typeof entry['width'] === 'number' && Number.isFinite(entry['width']) ? entry['width'] : 1.75;
+          const opacity = typeof entry['opacity'] === 'number' && Number.isFinite(entry['opacity']) ? entry['opacity'] : 1;
           return (
             <div key={kind} {...part('well')} className="flex items-center gap-2 rounded-sm bg-card/70 px-2 py-1">
               <svg aria-hidden="true" viewBox="0 0 44 10" className="h-2.5 w-11 shrink-0 overflow-visible">

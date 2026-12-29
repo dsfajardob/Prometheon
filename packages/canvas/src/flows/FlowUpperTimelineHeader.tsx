@@ -357,7 +357,7 @@ export function FlowUpperTimelineHeader(
     if (stepId === null) return;
     focusStepIdRef.current = null;
     railRef.current?.querySelectorAll<HTMLButtonElement>('button[data-step-node="true"]').forEach((button) => {
-      if (button.dataset.stepId === stepId) button.focus();
+      if (button.dataset['stepId'] === stepId) button.focus();
     });
   });
 
