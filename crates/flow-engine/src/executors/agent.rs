@@ -21,6 +21,115 @@ use crate::{
     replay_keys::{hand_long_prompt_as_file, hand_long_texts_as_files, input_folder, inputs_dir},
 };
 
+#[derive(Default)]
+struct FailureState {
+    worktree_path: Option<PathBuf>,
+    log_asset: Option<AssetHandle>,
+    token_usage: TokenUsage,
+    quota_status: QuotaStatus,
+    rolled_back_to_ref: Option<String>,
+    rollback: bool,
+}
+
+struct HarnessSpec<'a> {
+    cli_bin: &'a str,
+    args_template: &'a [String],
+    prompt_template: &'a str,
+    output_globs: &'a [String],
+    harness_id: Option<&'a flow_contracts::HarnessId>,
+    env: Option<&'a EnvChanges>,
+    scratch_files: Option<&'a [ScratchFile]>,
+    stdin: Option<&'a str>,
+    static_vars: Option<&'a BTreeMap<String, String>>,
+}
+
+impl<'a> HarnessSpec<'a> {
+    fn from_node(node: &'a flow_contracts::FlowNode) -> ContractResult<Self> {
+        match &node.kind {
+            NodeKind::Harness {
+                cli_bin,
+                args_template,
+                prompt_template,
+                output_globs,
+                agent_id: _,
+                harness_id,
+                env,
+                scratch_files,
+                stdin,
+                static_vars,
+            } => Ok(Self {
+                cli_bin: cli_bin.as_str(),
+                args_template: args_template.as_slice(),
+                prompt_template: prompt_template.as_str(),
+                output_globs: output_globs.as_slice(),
+                harness_id: harness_id.as_ref(),
+                env: env.as_ref(),
+                scratch_files: scratch_files.as_deref(),
+                stdin: stdin.as_deref(),
+                static_vars: static_vars.as_ref(),
+            }),
+            NodeKind::Agent { .. } => Err(ContractError::Other(format!(
+                "internal error: unbound Agent node '{}' reached AgentExecutor (binding was skipped)",
+                node.id
+            ))),
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => Err(ContractError::InvalidInput(format!(
+                "AgentExecutor cannot execute non-Harness node '{}'",
+                node.id
+            ))),
+        }
+    }
+}
+
+struct CommandBuildContext<'a> {
+    run_id: &'a RunId,
+    node_id: &'a NodeId,
+    iteration: u32,
+    workdir: &'a Path,
+    inputs: &'a BTreeMap<PortId, FlowValue>,
+    materialized_inputs: Option<(&'a Path, &'a [PathBuf])>,
+}
+
+struct CommandTemplate<'a> {
+    cli_bin: &'a str,
+    args_template: &'a [String],
+    prompt_template: &'a str,
+    env: Option<&'a EnvChanges>,
+    scratch_files: Option<&'a [ScratchFile]>,
+    stdin: Option<&'a str>,
+    static_vars: Option<&'a BTreeMap<String, String>>,
+}
+
+impl<'a> From<&HarnessSpec<'a>> for CommandTemplate<'a> {
+    fn from(spec: &HarnessSpec<'a>) -> Self {
+        Self {
+            cli_bin: spec.cli_bin,
+            args_template: spec.args_template,
+            prompt_template: spec.prompt_template,
+            env: spec.env,
+            scratch_files: spec.scratch_files,
+            stdin: spec.stdin,
+            static_vars: spec.static_vars,
+        }
+    }
+}
+
+enum WorkspaceAcquireOutcome {
+    Ready {
+        base_dir: PathBuf,
+        worktree_path: Option<PathBuf>,
+    },
+    Failed {
+        worktree_path: Option<PathBuf>,
+        failure: NodeExecutionFailure,
+    },
+}
+
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
     worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
@@ -73,20 +182,17 @@ impl AgentExecutor {
         self
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn failed_result(
         &self,
         req: &NodeExecutionRequest,
-        worktree_path: Option<PathBuf>,
-        log_asset: Option<AssetHandle>,
-        token_usage: TokenUsage,
-        quota_status: QuotaStatus,
-        rolled_back_to_ref: Option<String>,
-        rollback: bool,
+        state: FailureState,
         failure: NodeExecutionFailure,
     ) -> NodeExecutionResult {
-        let rolled_back_to_ref = if rollback {
-            match (worktree_path.as_deref(), req.prev_clean_snapshot.as_ref()) {
+        let rolled_back_to_ref = if state.rollback {
+            match (
+                state.worktree_path.as_deref(),
+                req.prev_clean_snapshot.as_ref(),
+            ) {
                 (Some(wt_path), Some(prev_snap)) => match self
                     .worktree_driver
                     .rollback(wt_path, &prev_snap.hidden_ref)
@@ -107,271 +213,147 @@ impl AgentExecutor {
                 (None, _) | (_, None) => None,
             }
         } else {
-            rolled_back_to_ref
+            state.rolled_back_to_ref
         };
 
         NodeExecutionResult {
-            token_usage,
-            quota_status,
-            log_asset,
-            worktree_path,
+            token_usage: state.token_usage,
+            quota_status: state.quota_status,
+            log_asset: state.log_asset,
+            worktree_path: state.worktree_path,
             rolled_back_to_ref,
             failure: Some(failure),
             ..NodeExecutionResult::default()
         }
     }
-}
 
-#[async_trait]
-impl NodeExecutor for AgentExecutor {
-    async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
-        let (
-            cli_bin,
-            args_template,
-            prompt_template,
-            output_globs,
-            harness_id,
-            env,
-            scratch_files,
-            stdin,
-            static_vars,
-        ) = match &req.node.kind {
-            NodeKind::Harness {
-                cli_bin,
-                args_template,
-                prompt_template,
-                output_globs,
-                agent_id: _,
-                harness_id,
-                env,
-                scratch_files,
-                stdin,
-                static_vars,
-            } => (
-                cli_bin.clone(),
-                args_template.clone(),
-                prompt_template.clone(),
-                output_globs.clone(),
-                harness_id.clone(),
-                env.clone(),
-                scratch_files.clone(),
-                stdin.clone(),
-                static_vars.clone(),
-            ),
-            NodeKind::Agent { .. } => {
-                return Err(ContractError::Other(format!(
-                    "internal error: unbound Agent node '{}' reached AgentExecutor (binding was skipped)",
-                    req.node.id
-                )));
-            }
-            NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. }
-            | NodeKind::SubFlow { .. } => {
-                return Err(ContractError::InvalidInput(format!(
-                    "AgentExecutor cannot execute non-Harness node '{}'",
-                    req.node.id
-                )));
-            }
-        };
+    async fn acquire_workspace(
+        &self,
+        req: &NodeExecutionRequest,
+        ws_inputs: &[(NodeId, GitSnapshot)],
+    ) -> ContractResult<WorkspaceAcquireOutcome> {
+        if !self.workspace_is_git {
+            return Ok(WorkspaceAcquireOutcome::Ready {
+                base_dir: req.workspace.workspace_root.clone(),
+                worktree_path: None,
+            });
+        }
 
-        let node_id = req.node.id.clone();
-        let iteration = req.iteration;
-
-        let scratch_dir = req
+        let default_snap;
+        let (first_source, base_snap, further_inputs) =
+            if let Some(((src, snap), rest)) = ws_inputs.split_first() {
+                (Some(src), snap, rest)
+            } else {
+                default_snap = GitSnapshot {
+                    repo_root: req.workspace.workspace_root.clone(),
+                    commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
+                    hidden_ref: String::new(),
+                    diff_asset: None,
+                    folder_heads: None,
+                };
+                (None, &default_snap, &[][..])
+            };
+        let dest = req
             .workspace
-            .run_scratch_dir(&req.run_id, &node_id)
+            .run_worktree(&req.run_id, &req.node.id)
             .ok_or_else(|| {
                 ContractError::InvalidInput(format!(
-                    "invalid run_id '{}' or node_id '{}' for workspace scratch path",
-                    req.run_id, node_id
+                    "invalid run_id '{}' or node_id '{}' for workspace worktree path",
+                    req.run_id, req.node.id
                 ))
             })?;
-        let logs_dir = req.workspace.run_logs_dir(&req.run_id).ok_or_else(|| {
-            ContractError::InvalidInput(format!(
-                "invalid run_id '{}' for workspace logs path",
-                req.run_id
-            ))
-        })?;
-        let log_file = logs_dir.join(format!("{}.log", node_id.as_str()));
-
-        tokio::fs::create_dir_all(&scratch_dir).await?;
-        tokio::fs::create_dir_all(&logs_dir).await?;
-
-        let mut ws_inputs = req.workspace_inputs.clone();
-        if ws_inputs.is_empty()
-            && let Some(snap) = extract_workspace_input(&req.inputs)
-        {
-            ws_inputs.push((NodeId::from("workspace"), snap));
-        }
-        let output_subdir = self
-            .node_output_subdirs
-            .get(&node_id)
-            .map(String::as_str)
-            .filter(|sub| flow_contracts::is_safe_relative_path(sub));
-
-        let mut worktree_path: Option<PathBuf> = None;
-        let base_dir = if self.workspace_is_git {
-            let (first_source, base_snap, further_inputs) = match ws_inputs.split_first() {
-                Some(((src, snap), rest)) => (Some(src.clone()), snap.clone(), rest),
-                None => (
-                    None,
-                    GitSnapshot {
-                        repo_root: req.workspace.workspace_root.clone(),
-                        commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
-                        hidden_ref: String::new(),
-                        diff_asset: None,
-                        folder_heads: None,
-                    },
-                    &[][..],
-                ),
-            };
-            let dest = req
-                .workspace
-                .run_worktree(&req.run_id, &node_id)
-                .ok_or_else(|| {
-                    ContractError::InvalidInput(format!(
-                        "invalid run_id '{}' or node_id '{}' for workspace worktree path",
-                        req.run_id, node_id
-                    ))
-                })?;
-            let reuse_existing = iteration > 1
-                && further_inputs.is_empty()
-                && self
-                    .worktree_driver
-                    .can_reuse_worktree(&req.run_id, &node_id, &base_snap.commit_sha)
-                    .await;
-            let path = self
+        let reuse_existing = req.iteration > 1
+            && further_inputs.is_empty()
+            && self
                 .worktree_driver
-                .acquire(&req.run_id, &node_id, &base_snap, &dest, reuse_existing)
-                .await?;
-            worktree_path = Some(path.clone());
+                .can_reuse_worktree(&req.run_id, &req.node.id, &base_snap.commit_sha)
+                .await;
+        let path = self
+            .worktree_driver
+            .acquire(&req.run_id, &req.node.id, base_snap, &dest, reuse_existing)
+            .await?;
 
-            if let Some(first_src) = first_source {
-                let mut merged_sources = vec![first_src.as_str().to_owned()];
-                for (other_src, other_snap) in further_inputs {
-                    match self.worktree_driver.merge_snapshot(&path, other_snap).await {
-                        Ok(WorktreeMergeOutcome::Clean) => {
-                            merged_sources.push(other_src.as_str().to_owned());
-                        }
-                        Ok(WorktreeMergeOutcome::Conflict) => {
-                            let left = merged_sources.join(", ");
-                            return Ok(self
-                                .failed_result(
-                                    &req,
-                                    worktree_path,
-                                    None,
-                                    TokenUsage::default(),
-                                    QuotaStatus::Healthy,
-                                    None,
-                                    false,
-                                    NodeExecutionFailure::Execution(format!(
-                                        "the work of {left} and {other_src} conflicts"
-                                    )),
-                                )
-                                .await);
-                        }
-                        Err(err) => {
-                            return Ok(self
-                                .failed_result(
-                                    &req,
-                                    worktree_path,
-                                    None,
-                                    TokenUsage::default(),
-                                    QuotaStatus::Healthy,
-                                    None,
-                                    false,
-                                    NodeExecutionFailure::Contract(err),
-                                )
-                                .await);
-                        }
+        if let Some(first_src) = first_source {
+            let mut merged_sources = vec![first_src.as_str()];
+            for (other_src, other_snap) in further_inputs {
+                match self.worktree_driver.merge_snapshot(&path, other_snap).await {
+                    Ok(WorktreeMergeOutcome::Clean) => {
+                        merged_sources.push(other_src.as_str());
+                    }
+                    Ok(WorktreeMergeOutcome::Conflict) => {
+                        let left = merged_sources.join(", ");
+                        return Ok(WorkspaceAcquireOutcome::Failed {
+                            worktree_path: Some(path),
+                            failure: NodeExecutionFailure::Execution(format!(
+                                "the work of {left} and {other_src} conflicts"
+                            )),
+                        });
+                    }
+                    Err(err) => {
+                        return Ok(WorkspaceAcquireOutcome::Failed {
+                            worktree_path: Some(path),
+                            failure: NodeExecutionFailure::Contract(err),
+                        });
                     }
                 }
             }
-            path
-        } else {
-            req.workspace.workspace_root.clone()
-        };
+        }
 
-        let driver = self.worktree_driver.as_ref();
-        let folder_trees = match acquire_folders(driver, &req, &self.folders, &ws_inputs).await {
-            Ok(trees) => trees,
-            Err(failure) => {
-                let (usage, healthy) = (TokenUsage::default(), QuotaStatus::Healthy);
-                let failed = self.failed_result(
-                    &req,
-                    worktree_path,
-                    None,
-                    usage,
-                    healthy,
-                    None,
-                    false,
-                    failure,
+        let worktree_path = Some(path.clone());
+        Ok(WorkspaceAcquireOutcome::Ready {
+            base_dir: path,
+            worktree_path,
+        })
+    }
+
+    async fn resolve_output_workdir(
+        base_dir: PathBuf,
+        output_subdir: Option<&str>,
+    ) -> ContractResult<Result<PathBuf, NodeExecutionFailure>> {
+        let Some(sub) = output_subdir else {
+            return Ok(Ok(base_dir));
+        };
+        // A link on the way would put the agent's work outside the project.
+        let mut target = base_dir;
+        for part in Path::new(sub).components() {
+            target.push(part);
+            let meta = tokio::fs::symlink_metadata(&target).await;
+            if meta.is_ok_and(|m| m.file_type().is_symlink()) {
+                let why = format!(
+                    "The output path '{sub}' goes through a link. Choose a folder inside the project."
                 );
-                return Ok(failed.await);
+                return Ok(Err(NodeExecutionFailure::Execution(why)));
             }
-        };
+        }
+        tokio::fs::create_dir_all(&target).await?;
+        Ok(Ok(target))
+    }
 
-        let workdir = if let Some(sub) = output_subdir {
-            // A link on the way would put the agent's work outside the project.
-            let mut target = base_dir.clone();
-            for part in Path::new(sub).components() {
-                target.push(part);
-                let meta = tokio::fs::symlink_metadata(&target).await;
-                if meta.is_ok_and(|m| m.file_type().is_symlink()) {
-                    let why = format!(
-                        "The output path '{sub}' goes through a link. Choose a folder inside the project."
-                    );
-                    return Ok(self
-                        .failed_result(
-                            &req,
-                            worktree_path,
-                            None,
-                            TokenUsage::default(),
-                            QuotaStatus::Healthy,
-                            None,
-                            false,
-                            NodeExecutionFailure::Execution(why),
-                        )
-                        .await);
-                }
-            }
-            tokio::fs::create_dir_all(&target).await?;
-            target
-        } else {
-            base_dir
-        };
-
+    async fn materialize_inputs(
+        &self,
+        inputs: &BTreeMap<PortId, FlowValue>,
+        scratch_dir: &Path,
+    ) -> ContractResult<(BTreeMap<PortId, FlowValue>, Vec<PathBuf>)> {
         // The brief names a long text's file; the whole value stays in `req.inputs`, as hashed.
-        let (shown_inputs, handed_files) = hand_long_texts_as_files(&req.inputs, &scratch_dir)
-            .map_err(ContractError::InvalidInput)?;
-        let inputs_dir = inputs_dir(&scratch_dir);
-        let mut materialized_inputs = Vec::new();
-        for (port_id, value) in &req.inputs {
-            match value {
-                FlowValue::Asset(handle) => {
-                    let dest_dir = input_folder(&scratch_dir, port_id);
-                    tokio::fs::create_dir_all(&dest_dir).await?;
-                    let safe_filename = Path::new(&handle.filename)
-                        .file_name()
-                        .unwrap_or_else(|| OsStr::new("asset.bin"));
-                    let dest_path = dest_dir.join(safe_filename);
-                    self.asset_store
-                        .materialize(&handle.hash, &dest_path)
-                        .await?;
-                    materialized_inputs.push(dest_path);
-                }
-                FlowValue::Text(_)
-                | FlowValue::Json(_)
-                | FlowValue::Workspace(_)
-                | FlowValue::Skip => {}
+        let (shown_inputs, handed_files) =
+            hand_long_texts_as_files(inputs, scratch_dir).map_err(ContractError::InvalidInput)?;
+        let mut materialized = Vec::with_capacity(handed_files.len());
+        for (port_id, value) in inputs {
+            if let FlowValue::Asset(handle) = value {
+                let dest_dir = input_folder(scratch_dir, port_id);
+                tokio::fs::create_dir_all(&dest_dir).await?;
+                let safe_filename = Path::new(&handle.filename)
+                    .file_name()
+                    .unwrap_or_else(|| OsStr::new("asset.bin"));
+                let dest_path = dest_dir.join(safe_filename);
+                self.asset_store
+                    .materialize(&handle.hash, &dest_path)
+                    .await?;
+                materialized.push(dest_path);
             }
         }
         // Written whole beside the assets; an error names the port and the file, never the text.
-        for file in &handed_files {
+        for file in handed_files {
             let failed = |err: std::io::Error| {
                 let (port, path) = (&file.port, file.path.display());
                 ContractError::Other(format!(
@@ -384,116 +366,39 @@ impl NodeExecutor for AgentExecutor {
             tokio::fs::write(&file.path, &file.text)
                 .await
                 .map_err(failed)?;
-            materialized_inputs.push(file.path.clone());
+            materialized.push(file.path);
         }
+        Ok((shown_inputs, materialized))
+    }
 
-        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(256);
-        let log_sink = Arc::clone(&self.event_sink);
-        let log_run_id = req.run_id.clone();
-        let log_forwarder = tokio::spawn(async move {
-            while let Some(chunk) = log_rx.recv().await {
-                let text = String::from_utf8_lossy(&chunk.bytes).into_owned();
-                log_sink
-                    .emit(RunEvent::NodeLogChunk {
-                        run_id: log_run_id.clone(),
-                        node_id: chunk.node_id,
-                        stream: chunk.stream,
-                        text,
-                        timestamp_unix_ms: chunk.timestamp_unix_ms,
-                    })
-                    .await;
-            }
-        });
-
-        let mut command_line = build_node_command_line(
-            &req.run_id,
-            &node_id,
-            iteration,
-            &workdir,
-            &shown_inputs,
-            (!materialized_inputs.is_empty())
-                .then_some((inputs_dir.as_path(), materialized_inputs.as_slice())),
-            cli_bin,
-            &args_template,
-            &prompt_template,
-            env,
-            scratch_files.as_deref(),
-            stdin.as_deref(),
-            static_vars.as_ref(),
-        );
-        hand_long_prompt_as_file(&mut command_line, &scratch_dir);
-        // A session unit's node hands its process its run key, by the daemon, never by a name.
-        if let Some(key) = &req.run_key {
-            command_line.set_run_key(key);
-        }
-
-        let harness_req = HarnessRequest {
-            run_id: req.run_id.clone(),
-            node_id: node_id.clone(),
-            iteration,
-            harness_id,
-            command_line,
-            output_globs,
-            workdir,
-            scratch_dir,
-            log_file: log_file.clone(),
-            inputs: req.inputs.clone(),
-            tool_access: None,
-        };
-
-        let exec_result = self
-            .harness_adapter
-            .execute(harness_req, log_tx, req.cancel.clone())
-            .await;
-
-        let _ = log_forwarder.await;
-
-        let log_asset = seal_log_file_if_present(
-            self.asset_store.as_ref(),
-            self.event_sink.as_ref(),
-            &req.run_id,
-            &node_id,
-            &log_file,
-        )
-        .await;
-
-        let outcome = match exec_result {
-            Ok(outcome) => outcome,
-            Err(ContractError::Cancelled) => return Err(ContractError::Cancelled),
-            Err(err) => {
-                return Ok(self
-                    .failed_result(
-                        &req,
-                        worktree_path,
-                        log_asset,
-                        TokenUsage::default(),
-                        QuotaStatus::Healthy,
-                        None,
-                        true,
-                        NodeExecutionFailure::Contract(err),
-                    )
-                    .await);
-            }
-        };
-
+    async fn finalize_execution(
+        &self,
+        req: &NodeExecutionRequest,
+        worktree_path: Option<PathBuf>,
+        folder_trees: &[super::FolderTree<'_>],
+        log_asset: Option<AssetHandle>,
+        outcome: flow_contracts::HarnessOutcome,
+    ) -> NodeExecutionResult {
         let quota_exhausted = is_quota_exhausted(&outcome.quota_status);
 
         if outcome.exit_code != 0 && !quota_exhausted && outcome.stdout_json.is_none() {
-            return Ok(self
+            return self
                 .failed_result(
-                    &req,
-                    worktree_path,
-                    log_asset,
-                    outcome.token_usage,
-                    outcome.quota_status,
-                    None,
-                    true,
+                    req,
+                    FailureState {
+                        worktree_path,
+                        log_asset,
+                        token_usage: outcome.token_usage,
+                        quota_status: outcome.quota_status,
+                        rolled_back_to_ref: None,
+                        rollback: true,
+                    },
                     NodeExecutionFailure::Execution(format!(
                         "harness node {} exited with status {}",
-                        node_id, outcome.exit_code
+                        req.node.id, outcome.exit_code
                     )),
                 )
-                .await);
+                .await;
         }
 
         let mut outputs = BTreeMap::new();
@@ -502,28 +407,31 @@ impl NodeExecutor for AgentExecutor {
 
         // Each other folder is checkpointed under its own hidden ref, unless the node rolls back
         // (its folders roll back with its worktree).
-        let hidden_ref = format!("refs/flows/{}/{}/iter_{}", req.run_id, node_id, iteration);
+        let hidden_ref = format!(
+            "refs/flows/{}/{}/iter_{}",
+            req.run_id, req.node.id, req.iteration
+        );
         let rolls_back =
             quota_exhausted && req.prev_clean_snapshot.is_some() && worktree_path.is_some();
-        let trees = if rolls_back {
-            &[][..]
-        } else {
-            &folder_trees[..]
-        };
-        let folder_heads = match checkpoint_folders(driver, &req, trees).await {
+        let trees = if rolls_back { &[][..] } else { folder_trees };
+        let folder_heads = match checkpoint_folders(self.worktree_driver.as_ref(), req, trees).await
+        {
             Ok(heads) => heads,
             Err(err) => {
-                let failed = self.failed_result(
-                    &req,
-                    worktree_path,
-                    log_asset,
-                    outcome.token_usage,
-                    outcome.quota_status,
-                    None,
-                    false,
-                    NodeExecutionFailure::Contract(err),
-                );
-                return Ok(failed.await);
+                return self
+                    .failed_result(
+                        req,
+                        FailureState {
+                            worktree_path,
+                            log_asset,
+                            token_usage: outcome.token_usage,
+                            quota_status: outcome.quota_status,
+                            rolled_back_to_ref: None,
+                            rollback: false,
+                        },
+                        NodeExecutionFailure::Contract(err),
+                    )
+                    .await;
             }
         };
 
@@ -534,18 +442,20 @@ impl NodeExecutor for AgentExecutor {
                     .rollback(wt_path, &prev_snap.hidden_ref)
                     .await
                 {
-                    return Ok(self
+                    return self
                         .failed_result(
-                            &req,
-                            worktree_path,
-                            log_asset,
-                            outcome.token_usage,
-                            outcome.quota_status,
-                            None,
-                            false,
+                            req,
+                            FailureState {
+                                worktree_path,
+                                log_asset,
+                                token_usage: outcome.token_usage,
+                                quota_status: outcome.quota_status,
+                                rolled_back_to_ref: None,
+                                rollback: false,
+                            },
                             NodeExecutionFailure::Contract(err),
                         )
-                        .await);
+                        .await;
                 }
                 rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
                 outputs.insert(
@@ -556,21 +466,23 @@ impl NodeExecutor for AgentExecutor {
                 let mut snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
                     Ok(snap) => snap,
                     Err(err) => {
-                        return Ok(self
+                        return self
                             .failed_result(
-                                &req,
-                                worktree_path,
-                                log_asset,
-                                outcome.token_usage,
-                                outcome.quota_status,
-                                None,
-                                false,
+                                req,
+                                FailureState {
+                                    worktree_path,
+                                    log_asset,
+                                    token_usage: outcome.token_usage,
+                                    quota_status: outcome.quota_status,
+                                    rolled_back_to_ref: None,
+                                    rollback: false,
+                                },
                                 NodeExecutionFailure::Contract(err),
                             )
-                            .await);
+                            .await;
                     }
                 };
-                snap.repo_root = req.workspace.workspace_root.clone();
+                req.workspace.workspace_root.clone_into(&mut snap.repo_root);
                 snap.folder_heads = folder_heads;
                 checkpoint_ref = Some(hidden_ref);
                 outputs.insert(
@@ -596,23 +508,25 @@ impl NodeExecutor for AgentExecutor {
             let (kind, mime) = classify_captured_file(captured_path);
             let handle = match self
                 .asset_store
-                .put_file(captured_path, kind, mime, &node_id)
+                .put_file(captured_path, kind, mime, &req.node.id)
                 .await
             {
                 Ok(handle) => handle,
                 Err(err) => {
-                    return Ok(self
+                    return self
                         .failed_result(
-                            &req,
-                            worktree_path,
-                            log_asset,
-                            outcome.token_usage,
-                            outcome.quota_status,
-                            rolled_back_to_ref,
-                            false,
+                            req,
+                            FailureState {
+                                worktree_path,
+                                log_asset,
+                                token_usage: outcome.token_usage,
+                                quota_status: outcome.quota_status,
+                                rolled_back_to_ref,
+                                rollback: false,
+                            },
                             NodeExecutionFailure::Contract(err),
                         )
-                        .await);
+                        .await;
                 }
             };
             if first_captured_asset.is_none() {
@@ -637,7 +551,7 @@ impl NodeExecutor for AgentExecutor {
             FlowValue::Text(outcome.stdout_text),
         );
 
-        Ok(NodeExecutionResult {
+        NodeExecutionResult {
             outputs,
             token_usage: outcome.token_usage,
             quota_status: outcome.quota_status,
@@ -646,7 +560,199 @@ impl NodeExecutor for AgentExecutor {
             checkpoint_ref,
             rolled_back_to_ref,
             failure: None,
-        })
+        }
+    }
+}
+
+#[async_trait]
+impl NodeExecutor for AgentExecutor {
+    async fn execute(&self, mut req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
+        // Validate node kind up front before touching the filesystem or worktrees.
+        let _ = HarnessSpec::from_node(&req.node)?;
+
+        let scratch_dir = req
+            .workspace
+            .run_scratch_dir(&req.run_id, &req.node.id)
+            .ok_or_else(|| {
+                ContractError::InvalidInput(format!(
+                    "invalid run_id '{}' or node_id '{}' for workspace scratch path",
+                    req.run_id, req.node.id
+                ))
+            })?;
+        let logs_dir = req.workspace.run_logs_dir(&req.run_id).ok_or_else(|| {
+            ContractError::InvalidInput(format!(
+                "invalid run_id '{}' for workspace logs path",
+                req.run_id
+            ))
+        })?;
+        let log_file = logs_dir.join(format!("{}.log", req.node.id.as_str()));
+
+        tokio::fs::create_dir_all(&scratch_dir).await?;
+        tokio::fs::create_dir_all(&logs_dir).await?;
+
+        let mut ws_inputs = std::mem::take(&mut req.workspace_inputs);
+        if ws_inputs.is_empty()
+            && let Some(snap) = extract_workspace_input(&req.inputs)
+        {
+            ws_inputs.push((NodeId::from("workspace"), snap.clone()));
+        }
+        let output_subdir = self
+            .node_output_subdirs
+            .get(&req.node.id)
+            .map(String::as_str)
+            .filter(|sub| flow_contracts::is_safe_relative_path(sub));
+
+        let (base_dir, worktree_path) = match self.acquire_workspace(&req, &ws_inputs).await? {
+            WorkspaceAcquireOutcome::Ready {
+                base_dir,
+                worktree_path,
+            } => (base_dir, worktree_path),
+            WorkspaceAcquireOutcome::Failed {
+                worktree_path,
+                failure,
+            } => {
+                return Ok(self
+                    .failed_result(
+                        &req,
+                        FailureState {
+                            worktree_path,
+                            ..FailureState::default()
+                        },
+                        failure,
+                    )
+                    .await);
+            }
+        };
+
+        let driver = self.worktree_driver.as_ref();
+        let folder_trees = match acquire_folders(driver, &req, &self.folders, &ws_inputs).await {
+            Ok(trees) => trees,
+            Err(failure) => {
+                return Ok(self
+                    .failed_result(
+                        &req,
+                        FailureState {
+                            worktree_path,
+                            ..FailureState::default()
+                        },
+                        failure,
+                    )
+                    .await);
+            }
+        };
+
+        let workdir = match Self::resolve_output_workdir(base_dir, output_subdir).await? {
+            Ok(dir) => dir,
+            Err(failure) => {
+                return Ok(self
+                    .failed_result(
+                        &req,
+                        FailureState {
+                            worktree_path,
+                            ..FailureState::default()
+                        },
+                        failure,
+                    )
+                    .await);
+            }
+        };
+
+        let (shown_inputs, materialized_inputs) =
+            self.materialize_inputs(&req.inputs, &scratch_dir).await?;
+        let inputs_dir = inputs_dir(&scratch_dir);
+
+        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(256);
+        let log_sink = Arc::clone(&self.event_sink);
+        let log_run_id = req.run_id.clone();
+        let log_forwarder = tokio::spawn(async move {
+            while let Some(chunk) = log_rx.recv().await {
+                let text = String::from_utf8_lossy(&chunk.bytes).into_owned();
+                log_sink
+                    .emit(RunEvent::NodeLogChunk {
+                        run_id: log_run_id.clone(),
+                        node_id: chunk.node_id,
+                        stream: chunk.stream,
+                        text,
+                        timestamp_unix_ms: chunk.timestamp_unix_ms,
+                    })
+                    .await;
+            }
+        });
+
+        let harness_req = {
+            let spec = HarnessSpec::from_node(&req.node)?;
+            let mut command_line = build_node_command_line(
+                &CommandBuildContext {
+                    run_id: &req.run_id,
+                    node_id: &req.node.id,
+                    iteration: req.iteration,
+                    workdir: &workdir,
+                    inputs: &shown_inputs,
+                    materialized_inputs: (!materialized_inputs.is_empty())
+                        .then_some((inputs_dir.as_path(), materialized_inputs.as_slice())),
+                },
+                &CommandTemplate::from(&spec),
+            );
+            hand_long_prompt_as_file(&mut command_line, &scratch_dir);
+            // A session unit's node hands its process its run key, by the daemon, never by a name.
+            if let Some(key) = &req.run_key {
+                command_line.set_run_key(key);
+            }
+            let harness_id = spec.harness_id.cloned();
+            let output_globs = spec.output_globs.to_vec();
+            HarnessRequest {
+                run_id: req.run_id.clone(),
+                node_id: req.node.id.clone(),
+                iteration: req.iteration,
+                harness_id,
+                command_line,
+                output_globs,
+                workdir,
+                scratch_dir,
+                log_file: log_file.clone(),
+                inputs: std::mem::take(&mut req.inputs),
+                tool_access: None,
+            }
+        };
+
+        let exec_result = self
+            .harness_adapter
+            .execute(harness_req, log_tx, req.cancel.clone())
+            .await;
+
+        let _ = log_forwarder.await;
+
+        let log_asset = seal_log_file_if_present(
+            self.asset_store.as_ref(),
+            self.event_sink.as_ref(),
+            &req.run_id,
+            &req.node.id,
+            &log_file,
+        )
+        .await;
+
+        let outcome = match exec_result {
+            Ok(outcome) => outcome,
+            Err(ContractError::Cancelled) => return Err(ContractError::Cancelled),
+            Err(err) => {
+                return Ok(self
+                    .failed_result(
+                        &req,
+                        FailureState {
+                            worktree_path,
+                            log_asset,
+                            rollback: true,
+                            ..FailureState::default()
+                        },
+                        NodeExecutionFailure::Contract(err),
+                    )
+                    .await);
+            }
+        };
+
+        Ok(self
+            .finalize_execution(&req, worktree_path, &folder_trees, log_asset, outcome)
+            .await)
     }
 }
 
@@ -687,14 +793,14 @@ async fn seal_log_file_if_present(
 }
 
 #[must_use]
-fn extract_workspace_input(inputs: &BTreeMap<PortId, FlowValue>) -> Option<GitSnapshot> {
+fn extract_workspace_input(inputs: &BTreeMap<PortId, FlowValue>) -> Option<&GitSnapshot> {
     if let Some(FlowValue::Workspace(snap)) = inputs.get(&PortId::from(ports::HARNESS_IN_WORKSPACE))
     {
-        return Some(snap.clone());
+        return Some(snap);
     }
     if let Some(FlowValue::Workspace(snap)) = inputs.get(&PortId::from(ports::HARNESS_IN_FEEDBACK))
     {
-        return Some(snap.clone());
+        return Some(snap);
     }
     None
 }
@@ -734,64 +840,70 @@ pub(crate) fn classify_captured_file(path: &Path) -> (AssetKind, &'static str) {
 }
 
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 fn build_node_command_line(
-    run_id: &RunId,
-    node_id: &NodeId,
-    iteration: u32,
-    workdir: &Path,
-    inputs: &BTreeMap<PortId, FlowValue>,
-    materialized_inputs: Option<(&Path, &[PathBuf])>,
-    cli_bin: String,
-    args_template: &[String],
-    prompt_template: &str,
-    env: Option<EnvChanges>,
-    scratch_files: Option<&[ScratchFile]>,
-    stdin: Option<&str>,
-    static_vars: Option<&BTreeMap<String, String>>,
+    ctx: &CommandBuildContext<'_>,
+    template: &CommandTemplate<'_>,
 ) -> HarnessCommandLine {
-    let mut vars = node_prompt_variables(static_vars, inputs);
+    let mut vars = node_prompt_variables(template.static_vars, ctx.inputs);
 
-    let workdir_str = workdir.to_string_lossy().into_owned();
-    vars.insert("iteration", iteration.to_string());
+    let workdir_str = ctx.workdir.to_string_lossy().into_owned();
+    vars.insert("iteration", ctx.iteration.to_string());
     vars.insert("workdir", workdir_str.clone());
     vars.insert("project.root_path", workdir_str);
-    vars.insert("node_id", node_id.as_str().to_owned());
-    vars.insert("run_id", run_id.as_str().to_owned());
+    vars.insert("node_id", ctx.node_id.as_str().to_owned());
+    vars.insert("run_id", ctx.run_id.as_str().to_owned());
 
-    let copied_inputs = materialized_inputs.filter(|(_, files)| !files.is_empty());
+    let copied_inputs = ctx
+        .materialized_inputs
+        .filter(|(_, files)| !files.is_empty());
     let inputs_dir_str = copied_inputs.map(|(dir, _)| {
         let dir_str = dir.to_string_lossy().into_owned();
         vars.insert("inputs_dir", dir_str.clone());
         dir_str
     });
 
-    let mut rendered_prompt = render_node_prompt(prompt_template, &vars);
+    let mut rendered_prompt = render_node_prompt(template.prompt_template, &vars);
     if let (Some(dir_str), Some((_, files))) = (inputs_dir_str.as_deref(), copied_inputs) {
         // A file the prompt names (a long text's note) is not listed again; only a prompt that
         // names the folder itself goes without the list.
-        let paths: Vec<String> = (files.iter())
+        let paths: Vec<String> = files
+            .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        let bare = (paths.iter()).fold(rendered_prompt.clone(), |p, f| p.replace(f.as_str(), ""));
-        let unnamed: Vec<&str> = (paths.iter().map(String::as_str))
-            .filter(|f| !rendered_prompt.contains(*f))
-            .collect();
-        if !bare.contains(dir_str) && !unnamed.is_empty() {
-            if !rendered_prompt.is_empty() && !rendered_prompt.ends_with('\n') {
-                rendered_prompt.push('\n');
+        let prompt_names_dir = rendered_prompt.contains(dir_str)
+            && paths
+                .iter()
+                .fold(rendered_prompt.clone(), |p, f| p.replace(f.as_str(), ""))
+                .contains(dir_str);
+        if !prompt_names_dir {
+            let unnamed: Vec<&str> = paths
+                .iter()
+                .map(String::as_str)
+                .filter(|f| !rendered_prompt.contains(*f))
+                .collect();
+            if !unnamed.is_empty() {
+                if !rendered_prompt.is_empty() && !rendered_prompt.ends_with('\n') {
+                    rendered_prompt.push('\n');
+                }
+                rendered_prompt.push_str("Input files: ");
+                for (idx, path) in unnamed.into_iter().enumerate() {
+                    if idx > 0 {
+                        rendered_prompt.push_str(", ");
+                    }
+                    rendered_prompt.push_str(path);
+                }
             }
-            rendered_prompt.push_str("Input files: ");
-            rendered_prompt.push_str(&unnamed.join(", "));
         }
     }
     vars.insert("prompt", rendered_prompt);
 
-    let args = args_template
+    let args = template
+        .args_template
         .iter()
         .map(|arg| render_agent_main_prompt(arg, &vars))
         .collect();
-    let rendered_scratch_files = scratch_files
+    let rendered_scratch_files = template
+        .scratch_files
         .unwrap_or(&[])
         .iter()
         .map(|sf| ScratchFile {
@@ -799,12 +911,12 @@ fn build_node_command_line(
             contents: render_agent_main_prompt(&sf.contents, &vars),
         })
         .collect();
-    let rendered_stdin = stdin.map(|s| render_agent_main_prompt(s, &vars));
+    let rendered_stdin = template.stdin.map(|s| render_agent_main_prompt(s, &vars));
 
     HarnessCommandLine {
-        program: cli_bin,
+        program: template.cli_bin.to_owned(),
         args,
-        env: env.unwrap_or_default(),
+        env: template.env.cloned().unwrap_or_default(),
         scratch_files: rendered_scratch_files,
         stdin: rendered_stdin,
     }
@@ -1026,10 +1138,24 @@ mod tests {
             ["{{prompt}}".to_owned()],
         );
         let prompt = |template: &str| {
-            let files = Some((dir, files.as_slice()));
-            let cli = "fake-cli".to_owned();
             let cmd = build_node_command_line(
-                &run, &node, 1, dir, &inputs, files, cli, &args, template, None, None, None, None,
+                &CommandBuildContext {
+                    run_id: &run,
+                    node_id: &node,
+                    iteration: 1,
+                    workdir: dir,
+                    inputs: &inputs,
+                    materialized_inputs: Some((dir, files.as_slice())),
+                },
+                &CommandTemplate {
+                    cli_bin: "fake-cli",
+                    args_template: &args,
+                    prompt_template: template,
+                    env: None,
+                    scratch_files: None,
+                    stdin: None,
+                    static_vars: None,
+                },
             );
             cmd.args.concat()
         };
@@ -1159,20 +1285,26 @@ mod tests {
         }];
         let mut env = EnvChanges::default();
         env.set.insert("MODE".to_owned(), "ci".to_owned());
+        let run_id = RunId::from("run-1");
+        let node_id = NodeId::from("coder");
         let cmd = build_node_command_line(
-            &RunId::from("run-1"),
-            &NodeId::from("coder"),
-            2,
-            Path::new("/tmp/work"),
-            &inputs,
-            None,
-            "fake-harness".to_owned(),
-            &args,
-            "Task: {{prompt}} about {{topic}} (iter {{iteration}})",
-            Some(env.clone()),
-            Some(&scratch),
-            Some("stdin={{prompt}}"),
-            None,
+            &CommandBuildContext {
+                run_id: &run_id,
+                node_id: &node_id,
+                iteration: 2,
+                workdir: Path::new("/tmp/work"),
+                inputs: &inputs,
+                materialized_inputs: None,
+            },
+            &CommandTemplate {
+                cli_bin: "fake-harness",
+                args_template: &args,
+                prompt_template: "Task: {{prompt}} about {{topic}} (iter {{iteration}})",
+                env: Some(&env),
+                scratch_files: Some(&scratch),
+                stdin: Some("stdin={{prompt}}"),
+                static_vars: None,
+            },
         );
 
         assert_eq!(cmd.program, "fake-harness");
@@ -1215,20 +1347,26 @@ mod tests {
             "--query".to_owned(),
             "{{prompt}}".to_owned(),
         ];
+        let run_id = RunId::from("run-once");
+        let node_id = NodeId::from("writer");
         let cmd = build_node_command_line(
-            &RunId::from("run-once"),
-            &NodeId::from("writer"),
-            3,
-            Path::new("/tmp/ws"),
-            &inputs,
-            None,
-            "fake-harness".to_owned(),
-            &args,
-            "Round {{iteration}}/{{max_iterations}} on {{topic}}: {{brief}}",
-            None,
-            None,
-            None,
-            Some(&static_vars),
+            &CommandBuildContext {
+                run_id: &run_id,
+                node_id: &node_id,
+                iteration: 3,
+                workdir: Path::new("/tmp/ws"),
+                inputs: &inputs,
+                materialized_inputs: None,
+            },
+            &CommandTemplate {
+                cli_bin: "fake-harness",
+                args_template: &args,
+                prompt_template: "Round {{iteration}}/{{max_iterations}} on {{topic}}: {{brief}}",
+                env: None,
+                scratch_files: None,
+                stdin: None,
+                static_vars: Some(&static_vars),
+            },
         );
 
         assert_eq!(

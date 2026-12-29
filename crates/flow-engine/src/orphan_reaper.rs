@@ -110,13 +110,13 @@ pub fn classify_tracked_process(
         Ok(pgid) => pgid,
         Err(reason) => return OrphanSweepDecision::RetireIdentityMismatch { reason },
     };
-    let reason = if record.daemon_pid != current_daemon_pid {
+    let reason = if record.daemon_pid == current_daemon_pid {
+        "verified leftover process group without an active run".to_owned()
+    } else {
         format!(
             "verified leftover process group from exited daemon {}",
             record.daemon_pid
         )
-    } else {
-        "verified leftover process group without an active run".to_owned()
     };
     OrphanSweepDecision::TerminateOrphan {
         pid: expected_pid,
