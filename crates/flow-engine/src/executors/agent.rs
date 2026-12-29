@@ -8,10 +8,10 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, EnvChanges, FlowValue,
-    GitSnapshot, HarnessAdapter, HarnessCommandLine, HarnessRequest, NodeExecutionRequest,
-    NodeExecutionResult, NodeExecutor, NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk,
-    RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver, WorktreeMergeOutcome,
-    ports, traits::NodeExecutionFailure,
+    GitSnapshot, HarnessAdapter, HarnessCommandLine, HarnessRequest, LogStream,
+    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeId, NodeKind, PortId, QuotaStatus,
+    RawLogChunk, RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver,
+    WorktreeMergeOutcome, ports, traits::NodeExecutionFailure,
 };
 use tokio::sync::mpsc;
 
@@ -20,6 +20,139 @@ use crate::{
     project_rules::{node_prompt_variables, render_agent_main_prompt, render_node_prompt},
     replay_keys::{hand_long_prompt_as_file, hand_long_texts_as_files, input_folder, inputs_dir},
 };
+
+/// Stateful streaming UTF-8 decoder holding 1–3 incomplete trailing code-point bytes across
+/// chunk boundaries so split multi-byte characters round-trip losslessly, flushing `\u{FFFD}`
+/// only on truly invalid bytes or truncated trailing bytes at EOF.
+#[derive(Default)]
+struct Utf8ChunkDecoder {
+    pending: [u8; 3],
+    pending_len: usize,
+}
+
+impl Utf8ChunkDecoder {
+    fn push(&mut self, input: &[u8]) -> String {
+        if input.is_empty() {
+            return String::new();
+        }
+        let combined;
+        let mut slice = if self.pending_len > 0 {
+            let mut buf = Vec::with_capacity(self.pending_len + input.len());
+            buf.extend_from_slice(&self.pending[..self.pending_len]);
+            buf.extend_from_slice(input);
+            self.pending_len = 0;
+            combined = buf;
+            combined.as_slice()
+        } else {
+            input
+        };
+
+        let mut out = String::with_capacity(slice.len());
+        loop {
+            match std::str::from_utf8(slice) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    break;
+                }
+                Err(err) => {
+                    let valid_len = err.valid_up_to();
+                    if valid_len > 0
+                        && let Some(prefix) = slice.get(..valid_len)
+                        && let Ok(valid) = std::str::from_utf8(prefix)
+                    {
+                        out.push_str(valid);
+                    }
+                    let rest = slice.get(valid_len..).unwrap_or_default();
+                    if let Some(invalid_len) = err.error_len() {
+                        out.push('\u{FFFD}');
+                        slice = rest.get(invalid_len..).unwrap_or_default();
+                        if slice.is_empty() {
+                            break;
+                        }
+                    } else {
+                        let hold = rest.len().min(self.pending.len());
+                        if let (Some(dst), Some(src)) =
+                            (self.pending.get_mut(..hold), rest.get(..hold))
+                        {
+                            dst.copy_from_slice(src);
+                            self.pending_len = hold;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn finish(&mut self) -> String {
+        if self.pending_len > 0 {
+            self.pending_len = 0;
+            "\u{FFFD}".to_owned()
+        } else {
+            String::new()
+        }
+    }
+}
+
+const fn log_stream_slot(stream: LogStream) -> usize {
+    match stream {
+        LogStream::Stdout => 0,
+        LogStream::Stderr => 1,
+        LogStream::System => 2,
+    }
+}
+
+const fn log_stream_from_slot(slot: usize) -> LogStream {
+    match slot {
+        0 => LogStream::Stdout,
+        1 => LogStream::Stderr,
+        _ => LogStream::System,
+    }
+}
+
+async fn forward_log_chunks(
+    mut log_rx: mpsc::Receiver<RawLogChunk>,
+    log_sink: Arc<dyn RunEventSink>,
+    log_run_id: RunId,
+) {
+    let mut decoders: BTreeMap<NodeId, [(Utf8ChunkDecoder, u64); 3]> = BTreeMap::new();
+    while let Some(chunk) = log_rx.recv().await {
+        let slot = log_stream_slot(chunk.stream);
+        let text = {
+            let entry = decoders.entry(chunk.node_id.clone()).or_default();
+            entry[slot].1 = chunk.timestamp_unix_ms;
+            entry[slot].0.push(&chunk.bytes)
+        };
+        if !text.is_empty() {
+            log_sink
+                .emit(RunEvent::NodeLogChunk {
+                    run_id: log_run_id.clone(),
+                    node_id: chunk.node_id,
+                    stream: chunk.stream,
+                    text,
+                    timestamp_unix_ms: chunk.timestamp_unix_ms,
+                })
+                .await;
+        }
+    }
+    for (node_id, mut slots) in decoders {
+        for (slot_idx, (decoder, last_ts)) in slots.iter_mut().enumerate() {
+            let tail = decoder.finish();
+            if !tail.is_empty() {
+                log_sink
+                    .emit(RunEvent::NodeLogChunk {
+                        run_id: log_run_id.clone(),
+                        node_id: node_id.clone(),
+                        stream: log_stream_from_slot(slot_idx),
+                        text: tail,
+                        timestamp_unix_ms: *last_ts,
+                    })
+                    .await;
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 struct FailureState {
@@ -661,23 +794,10 @@ impl NodeExecutor for AgentExecutor {
             self.materialize_inputs(&req.inputs, &scratch_dir).await?;
         let inputs_dir = inputs_dir(&scratch_dir);
 
-        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(256);
+        let (log_tx, log_rx) = mpsc::channel::<RawLogChunk>(256);
         let log_sink = Arc::clone(&self.event_sink);
         let log_run_id = req.run_id.clone();
-        let log_forwarder = tokio::spawn(async move {
-            while let Some(chunk) = log_rx.recv().await {
-                let text = String::from_utf8_lossy(&chunk.bytes).into_owned();
-                log_sink
-                    .emit(RunEvent::NodeLogChunk {
-                        run_id: log_run_id.clone(),
-                        node_id: chunk.node_id,
-                        stream: chunk.stream,
-                        text,
-                        timestamp_unix_ms: chunk.timestamp_unix_ms,
-                    })
-                    .await;
-            }
-        });
+        let log_forwarder = tokio::spawn(forward_log_chunks(log_rx, log_sink, log_run_id));
 
         let harness_req = {
             let spec = HarnessSpec::from_node(&req.node)?;
@@ -1378,5 +1498,74 @@ mod tests {
                 "Round 3/4 on runtime-topic: Document literal {{iteration}} and {{workdir}} syntax",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn log_forwarder_preserves_multibyte_utf8_split_one_byte_at_a_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Mutex;
+
+        struct CollectingSink(Mutex<Vec<RunEvent>>);
+
+        #[async_trait]
+        impl RunEventSink for CollectingSink {
+            async fn emit(&self, event: RunEvent) {
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push(event);
+                }
+            }
+        }
+
+        let sink = Arc::new(CollectingSink(Mutex::new(Vec::new())));
+        let (tx, rx) = mpsc::channel::<RawLogChunk>(64);
+        let forwarder = tokio::spawn(forward_log_chunks(
+            rx,
+            Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            RunId::from("run-utf8"),
+        ));
+
+        let sample = "héllo ─ 世界 🚀 ✓";
+        for (idx, &byte) in sample.as_bytes().iter().enumerate() {
+            tx.send(RawLogChunk {
+                node_id: NodeId::from("agent-1"),
+                stream: LogStream::Stdout,
+                bytes: vec![byte],
+                timestamp_unix_ms: u64::try_from(idx).unwrap_or(0),
+            })
+            .await?;
+        }
+        // Separate stream with an invalid byte and a truncated 2-byte prefix of a 4-byte emoji.
+        tx.send(RawLogChunk {
+            node_id: NodeId::from("agent-1"),
+            stream: LogStream::Stderr,
+            bytes: vec![b'a', 0xFF, b'b', 0xF0, 0x9F],
+            timestamp_unix_ms: 99,
+        })
+        .await?;
+        drop(tx);
+        forwarder.await?;
+
+        let events = sink
+            .0
+            .lock()
+            .map_err(|_| "poisoned")?
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        for ev in events {
+            if let RunEvent::NodeLogChunk { stream, text, .. } = ev {
+                match stream {
+                    LogStream::Stdout => stdout.push_str(&text),
+                    LogStream::Stderr => stderr.push_str(&text),
+                    LogStream::System => {}
+                }
+            }
+        }
+        assert_eq!(stdout, sample);
+        assert!(!stdout.contains('\u{FFFD}'));
+        assert_eq!(stderr, "a\u{FFFD}b\u{FFFD}");
+        Ok(())
     }
 }

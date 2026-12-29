@@ -19,8 +19,9 @@ use tokio::{
 };
 
 use crate::{
-    platform::{ProcessTreeGuard, native_platform_services},
+    platform::{ProcessTreeGuard, native_platform_services, terminate_process_tree},
     registry::DefaultHarnessRegistry,
+    runner::AbortOnDrop,
 };
 
 /// Default per-CLI `--version` probe timeout (1500 ms per SPEC-002).
@@ -32,6 +33,7 @@ pub const LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_VERSION_OUTPUT_BYTES: usize = 16 * 1024;
 const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(100);
+const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Host-native CLI harness detector with concurrent probing.
 ///
@@ -345,22 +347,62 @@ async fn run_probe(
     };
 
     let mut guard = ProcessTreeGuard::attach(&child).ok();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let probe_future = async {
-        tokio::join!(
-            child.wait(),
-            read_bounded(stdout_pipe, MAX_VERSION_OUTPUT_BYTES),
-            read_bounded(stderr_pipe, MAX_VERSION_OUTPUT_BYTES),
-        )
-    };
-
-    match tokio::time::timeout(probe_timeout, probe_future).await {
-        Ok((Ok(status), stdout_bytes, stderr_bytes)) => {
-            if let Some(ref mut process_guard) = guard {
-                process_guard.disarm();
+    let stdout_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stderr_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stdout_task = tokio::spawn({
+        let pipe = child.stdout.take();
+        let buf = Arc::clone(&stdout_buf);
+        async move {
+            let bytes = read_bounded(pipe, MAX_VERSION_OUTPUT_BYTES).await;
+            match buf.lock() {
+                Ok(mut slot) => *slot = bytes,
+                Err(poisoned) => *poisoned.into_inner() = bytes,
             }
+        }
+    });
+    let stderr_task = tokio::spawn({
+        let pipe = child.stderr.take();
+        let buf = Arc::clone(&stderr_buf);
+        async move {
+            let bytes = read_bounded(pipe, MAX_VERSION_OUTPUT_BYTES).await;
+            match buf.lock() {
+                Ok(mut slot) => *slot = bytes,
+                Err(poisoned) => *poisoned.into_inner() = bytes,
+            }
+        }
+    });
+    let abort_readers =
+        AbortOnDrop::from_handles([stdout_task.abort_handle(), stderr_task.abort_handle()]);
+
+    match tokio::time::timeout(probe_timeout, child.wait()).await {
+        Ok(Ok(status)) => {
+            let drained = tokio::time::timeout(POST_EXIT_DRAIN_TIMEOUT, async {
+                let _ = tokio::join!(stdout_task, stderr_task);
+            })
+            .await
+            .is_ok();
+            if drained {
+                if let Some(ref mut process_guard) = guard {
+                    process_guard.disarm();
+                }
+            } else {
+                tracing::debug!(
+                    path = %resolved_path.display(),
+                    "CLI probe exited while descendants still held stdio open; terminating process tree"
+                );
+                if let Some(ref mut process_guard) = guard {
+                    terminate_process_tree(&mut child, process_guard, 0).await;
+                }
+                abort_readers.abort_all();
+            }
+            let stdout_bytes = match stdout_buf.lock() {
+                Ok(mut slot) => std::mem::take(&mut *slot),
+                Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+            };
+            let stderr_bytes = match stderr_buf.lock() {
+                Ok(mut slot) => std::mem::take(&mut *slot),
+                Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+            };
             Some(HarnessCommandOutput {
                 exit_code: status.code(),
                 timed_out: false,
@@ -368,10 +410,11 @@ async fn run_probe(
                 stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
             })
         }
-        Ok((Err(err), _, _)) => {
+        Ok(Err(err)) => {
             if let Some(ref mut process_guard) = guard {
-                process_guard.disarm();
+                terminate_process_tree(&mut child, process_guard, 0).await;
             }
+            abort_readers.abort_all();
             tracing::debug!(
                 path = %resolved_path.display(),
                 error = %err,
@@ -385,9 +428,17 @@ async fn run_probe(
                 timeout_ms = probe_timeout.as_millis(),
                 "CLI probe timed out; terminating process tree"
             );
-            let _ = child.kill().await;
-            drop(guard);
-            let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, child.wait()).await;
+            if let Some(ref mut process_guard) = guard {
+                terminate_process_tree(&mut child, process_guard, 0).await;
+            } else {
+                let _ = child.kill().await;
+                let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, child.wait()).await;
+            }
+            abort_readers.abort_all();
+            let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, async {
+                let _ = tokio::join!(stdout_task, stderr_task);
+            })
+            .await;
             None
         }
     }
@@ -542,5 +593,73 @@ mod tests {
             candidate_filenames("claude", true),
             vec!["claude.exe", "claude.cmd", "claude.bat", "claude"]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_probe_terminates_descendants_on_timeout_and_bounds_post_exit_pipe_drain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let pid_file = dir.path().join("grandchild.pid");
+        let hanging_script = dir.path().join("hanging-probe");
+        std::fs::write(
+            &hanging_script,
+            format!(
+                "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+                pid_file.display()
+            ),
+        )?;
+        std::fs::set_permissions(&hanging_script, std::fs::Permissions::from_mode(0o755))?;
+
+        let platform = native_platform_services();
+        let probe = Probe {
+            platform: platform.as_ref(),
+            timeout: Duration::from_millis(200),
+        };
+        let timed_out = run_probe(probe, &hanging_script, &["--version".to_owned()]).await;
+        assert!(timed_out.is_none());
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(gpid) = raw.trim().parse::<u32>()
+        {
+            assert!(
+                !crate::platform::is_process_alive(gpid),
+                "descendant pid {gpid} survived timed-out probe"
+            );
+        }
+
+        // Script exits 0 after printing version while a background child keeps stdout open.
+        let pid_file2 = dir.path().join("lingering.pid");
+        let lingering_script = dir.path().join("lingering-probe");
+        std::fs::write(
+            &lingering_script,
+            format!(
+                "#!/bin/sh\necho 'fake 1.2.3'\nsleep 60 &\necho $! > '{}'\nexit 0\n",
+                pid_file2.display()
+            ),
+        )?;
+        std::fs::set_permissions(&lingering_script, std::fs::Permissions::from_mode(0o755))?;
+
+        let probe_long = Probe {
+            platform: platform.as_ref(),
+            timeout: Duration::from_secs(5),
+        };
+        let started = std::time::Instant::now();
+        let out = run_probe(probe_long, &lingering_script, &["--version".to_owned()]).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "post-exit pipe drain did not bound lingering descendant"
+        );
+        assert!(out.is_some());
+        if let Ok(raw) = std::fs::read_to_string(&pid_file2)
+            && let Ok(gpid) = raw.trim().parse::<u32>()
+        {
+            assert!(
+                !crate::platform::is_process_alive(gpid),
+                "lingering pipe holder pid {gpid} survived probe drain cutoff"
+            );
+        }
+        Ok(())
     }
 }

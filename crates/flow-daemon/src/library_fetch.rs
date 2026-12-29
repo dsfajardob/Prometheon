@@ -9,11 +9,29 @@ use std::{
 
 use flow_contracts::*;
 use flow_engine::library_scan::*;
-use tokio::process::Command;
+use flow_harnesses::{ProcessTreeGuard, configure_process_group, terminate_process_tree};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+    task::AbortHandle,
+};
 
 use crate::{error::DaemonError, library_db::LibraryConfigStore};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_TERMINATE_GRACE_MS: u64 = 500;
+const GIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+const MAX_GIT_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GIT_STDERR_BYTES: usize = 1024 * 1024;
+
+const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+];
 
 fn verr(f: &str, c: &str, m: impl Into<String>) -> DaemonError {
     DaemonError::FieldValidation(vec![FieldValidationError {
@@ -28,11 +46,179 @@ fn esc_err(m: impl Into<String>) -> DaemonError {
 fn loc_err(m: impl Into<String>) -> DaemonError {
     verr("location", "invalid_location", m)
 }
-struct TempDirGuard(PathBuf);
+struct TempDirGuard(Option<PathBuf>);
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+
+    async fn cleanup(mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = tokio::fs::remove_dir_all(path).await;
+        }
+    }
+}
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(path) = self.0.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(path);
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
     }
+}
+
+struct AbortHandlesOnDrop(Vec<AbortHandle>);
+impl Drop for AbortHandlesOnDrop {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
+        }
+    }
+}
+
+async fn read_stream_bounded<R: AsyncRead + Unpin>(
+    pipe: Option<R>,
+    max_bytes: usize,
+) -> (Vec<u8>, bool) {
+    let Some(mut pipe) = pipe else {
+        return (Vec::new(), false);
+    };
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    // Heap-allocate the scratch chunk to keep the async future frame compact.
+    let mut chunk = vec![0_u8; 4096];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                let keep = read.min(remaining);
+                if keep > 0
+                    && let Some(slice) = chunk.get(..keep)
+                {
+                    buf.extend_from_slice(slice);
+                }
+                if read > keep {
+                    truncated = true;
+                }
+            }
+        }
+    }
+    (buf, truncated)
+}
+
+pub(crate) enum BoundedGitError {
+    TimedOut,
+    Spawn(std::io::Error),
+    OutputTooLarge,
+    Failed(String),
+}
+
+/// Runs `git` in its own process group with bounded stdout/stderr capture, timeout, and
+/// full process-tree cleanup on timeout or future drop.
+pub(crate) async fn run_bounded_git_bytes(
+    dir: Option<&Path>,
+    args: &[&str],
+    timeout: Duration,
+    disable_hooks_and_env_config: bool,
+) -> Result<Vec<u8>, BoundedGitError> {
+    let mut cmd = Command::new("git");
+    if let Some(d) = dir {
+        cmd.arg("-C").arg(d);
+    }
+    if disable_hooks_and_env_config {
+        cmd.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for k in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(k);
+    }
+    if disable_hooks_and_env_config {
+        // No configuration comes in through the environment (`GIT_CONFIG`, `GIT_CONFIG_GLOBAL`,
+        // `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`).
+        let config_vars = std::env::vars_os().map(|(k, _)| k);
+        for k in config_vars.filter(|k| k.to_string_lossy().starts_with("GIT_CONFIG")) {
+            cmd.env_remove(k);
+        }
+    }
+    configure_process_group(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(BoundedGitError::Spawn)?;
+    let mut guard = ProcessTreeGuard::attach(&child).map_err(BoundedGitError::Spawn)?;
+
+    let stdout_task = tokio::spawn(read_stream_bounded(
+        child.stdout.take(),
+        MAX_GIT_STDOUT_BYTES,
+    ));
+    let stderr_task = tokio::spawn(read_stream_bounded(
+        child.stderr.take(),
+        MAX_GIT_STDERR_BYTES,
+    ));
+    let abort_guard =
+        AbortHandlesOnDrop(vec![stdout_task.abort_handle(), stderr_task.abort_handle()]);
+
+    let wait_res = tokio::time::timeout(timeout, child.wait()).await;
+    let status = match wait_res {
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => {
+            terminate_process_tree(&mut child, &mut guard, GIT_TERMINATE_GRACE_MS).await;
+            drop(abort_guard);
+            return Err(BoundedGitError::Spawn(err));
+        }
+        Err(_) => {
+            terminate_process_tree(&mut child, &mut guard, GIT_TERMINATE_GRACE_MS).await;
+            drop(abort_guard);
+            return Err(BoundedGitError::TimedOut);
+        }
+    };
+
+    let (stdout_res, stderr_res) = tokio::join!(
+        tokio::time::timeout(GIT_DRAIN_TIMEOUT, stdout_task),
+        tokio::time::timeout(GIT_DRAIN_TIMEOUT, stderr_task),
+    );
+    let stdout_timed_out = stdout_res.is_err();
+    let stderr_timed_out = stderr_res.is_err();
+    if stdout_timed_out || stderr_timed_out {
+        terminate_process_tree(&mut child, &mut guard, GIT_TERMINATE_GRACE_MS).await;
+    } else {
+        guard.disarm();
+    }
+    drop(abort_guard);
+
+    let (stdout_bytes, stdout_truncated) = match stdout_res {
+        Ok(Ok(pair)) => pair,
+        _ => (Vec::new(), false),
+    };
+    let (stderr_bytes, stderr_truncated) = match stderr_res {
+        Ok(Ok(pair)) => pair,
+        _ => (Vec::new(), false),
+    };
+
+    if !status.success() {
+        let mut msg = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
+        if stderr_truncated {
+            msg.push_str(" [stderr truncated]");
+        }
+        return Err(BoundedGitError::Failed(msg));
+    }
+    if stdout_truncated {
+        return Err(BoundedGitError::OutputTooLarge);
+    }
+    Ok(stdout_bytes)
 }
 
 struct WalkState<'a> {
@@ -145,44 +331,21 @@ fn visit_dir(dir: &Path, st: &mut WalkState<'_>) -> Result<(), DaemonError> {
 }
 
 async fn run_git(dir: Option<&Path>, args: &[&str]) -> Result<String, DaemonError> {
-    let mut cmd = Command::new("git");
-    if let Some(d) = dir {
-        cmd.arg("-C").arg(d);
-    }
-    cmd.args(["-c", "core.hooksPath=/dev/null"])
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for k in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-    ] {
-        cmd.env_remove(k);
-    }
-    // No configuration comes in through the environment (`GIT_CONFIG`, `GIT_CONFIG_GLOBAL`,
-    // `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_PARAMETERS`).
-    let config_vars = std::env::vars_os().map(|(k, _)| k);
-    for k in config_vars.filter(|k| k.to_string_lossy().starts_with("GIT_CONFIG")) {
-        cmd.env_remove(k);
-    }
-    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+    let stdout = run_bounded_git_bytes(dir, args, GIT_TIMEOUT, true)
         .await
-        .map_err(|_| DaemonError::Unprocessable("Git timed out.".into()))?
-        .map_err(|e| DaemonError::Unprocessable(format!("Git spawn failed: {e}")))?;
-    if !out.status.success() {
-        return Err(DaemonError::Unprocessable(format!(
-            "Git failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|err| match err {
+            BoundedGitError::TimedOut => DaemonError::Unprocessable("Git timed out.".into()),
+            BoundedGitError::Spawn(e) => {
+                DaemonError::Unprocessable(format!("Git spawn failed: {e}"))
+            }
+            BoundedGitError::OutputTooLarge => {
+                DaemonError::Unprocessable("Git output exceeded size limit.".into())
+            }
+            BoundedGitError::Failed(stderr) => {
+                DaemonError::Unprocessable(format!("Git failed: {stderr}"))
+            }
+        })?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 async fn git_clone_once(repo: &str, branch: Option<&str>, dest: &str) -> Result<(), DaemonError> {
@@ -211,9 +374,12 @@ async fn clone_temp(
     r: Option<&str>,
 ) -> Result<(TempDirGuard, PathBuf, String), DaemonError> {
     let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root)?;
-    let temp = TempDirGuard(root);
-    let dir = temp.0.join("repo");
+    tokio::fs::create_dir_all(&root).await?;
+    let temp = TempDirGuard::new(root);
+    let dir = temp
+        .path()
+        .ok_or_else(|| DaemonError::Internal("missing temp directory".into()))?
+        .join("repo");
     let commit = shallow_clone_git(url, r, &dir).await?;
     Ok((temp, dir, commit))
 }
@@ -228,6 +394,18 @@ fn scan_dir(
     let (files, wt) = walk_library_files(dir, sub)?;
     let (items, warnings, st) = scan_library_tree(id, &files, h, caps);
     Ok((items, warnings, wt || st))
+}
+
+async fn scan_dir_blocking(
+    id: LibrarySourceId,
+    dir: PathBuf,
+    sub: Option<String>,
+    h: Vec<HarnessDescriptor>,
+    caps: BTreeMap<HarnessId, HarnessCapabilities>,
+) -> Result<(Vec<LibraryScannedItem>, Vec<LibraryWarningKind>, bool), DaemonError> {
+    tokio::task::spawn_blocking(move || scan_dir(&id, &dir, sub.as_deref(), &h, &caps))
+        .await
+        .map_err(|err| DaemonError::Internal(format!("library scan task failed: {err}")))?
 }
 
 /// Performs a shallow, hook-disabled host `git` clone to `dest_dir` and returns the 40-hex `HEAD` SHA.
@@ -273,7 +451,7 @@ pub async fn preview_library_source(
     git_url_override: Option<&str>,
 ) -> Result<LibraryScanPreview, DaemonError> {
     let parsed = parse_library_location(location).map_err(loc_err)?;
-    let (dir, sub, pinned_commit, _temp) = match parsed.kind {
+    let (dir, sub, pinned_commit, temp) = match parsed.kind {
         LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
             let p = parsed
                 .local_path
@@ -292,7 +470,11 @@ pub async fn preview_library_source(
         LibrarySourceKind::LocalMcp => return Err(loc_err("Local MCP cannot be scanned.")),
     };
     let pid = LibrarySourceId::new("preview");
-    let (items, warnings, truncated) = scan_dir(&pid, &dir, sub.as_deref(), h, caps)?;
+    let scanned = scan_dir_blocking(pid, dir, sub, h.to_vec(), caps.clone()).await;
+    if let Some(temp) = temp {
+        temp.cleanup().await;
+    }
+    let (items, warnings, truncated) = scanned?;
     let (normalized_url, git_ref, subpath) =
         (parsed.normalized_url, parsed.git_ref, parsed.subpath);
     Ok(LibraryScanPreview {
@@ -337,7 +519,7 @@ pub async fn fetch_pinned_source(
     if url.is_empty() || url.starts_with('-') {
         return Err(loc_err("Invalid git location."));
     }
-    if std::fs::symlink_metadata(dest).is_ok() {
+    if tokio::fs::symlink_metadata(dest).await.is_ok() {
         return Err(DaemonError::Internal(format!(
             "'{}' exists",
             dest.display()
@@ -388,14 +570,14 @@ pub async fn ensure_workspace_source_dir(
             let target_ref = src.pinned_commit.as_deref().or(src.git_ref.as_deref());
             // Git runs in an existing copy only when its `.git` is a real folder of its own (a
             // `.git` file or link would point Git at another repository).
-            let git_dir = std::fs::symlink_metadata(dest.join(".git"));
+            let git_dir = tokio::fs::symlink_metadata(dest.join(".git")).await;
             if git_dir.as_ref().is_ok_and(|m| !m.is_dir()) {
                 return Err(DaemonError::Unprocessable(
                     "The workspace copy's .git is not a folder of its own.".into(),
                 ));
             }
             if git_dir.is_err() {
-                if dest.exists() {
+                if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
                     tokio::fs::remove_dir_all(&dest).await?;
                 }
                 shallow_clone_git(&url, target_ref, &dest).await?;
@@ -420,8 +602,15 @@ pub async fn compute_source_update_diff(
     git_url_override: Option<&str>,
 ) -> Result<LibraryUpdateDiff, DaemonError> {
     let old_dir = ensure_workspace_source_dir(ws, src, git_url_override).await?;
-    let sub = src.subpath.as_deref();
-    let (old_items, _, _) = scan_dir(&src.id, &old_dir, sub, h, caps)?;
+    let sub = src.subpath.clone();
+    let (old_items, _, _) = scan_dir_blocking(
+        src.id.clone(),
+        old_dir.clone(),
+        sub.clone(),
+        h.to_vec(),
+        caps.clone(),
+    )
+    .await?;
     if src.kind != LibrarySourceKind::GitHub {
         return Ok(LibraryUpdateDiff {
             source_id: src.id.clone(),
@@ -439,8 +628,10 @@ pub async fn compute_source_update_diff(
     let url = resolve_git_url(src, git_url_override);
     let (temp, clone_dir, new_commit) =
         clone_temp("prometheon-lib-update", &url, src.git_ref.as_deref()).await?;
-    let (mut new_items, _, _) = scan_dir(&src.id, &clone_dir, sub, h, caps)?;
-    drop(temp);
+    let scanned_new =
+        scan_dir_blocking(src.id.clone(), clone_dir, sub, h.to_vec(), caps.clone()).await;
+    temp.cleanup().await;
+    let (mut new_items, _, _) = scanned_new?;
 
     let enabled: HashSet<_> = src.enabled_item_ids.iter().collect();
     for item in &mut new_items {
@@ -477,4 +668,51 @@ pub async fn compute_source_update_diff(
         removed_ids,
         unchanged_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn temp_dir_guard_async_cleanup_removes_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = tempfile::tempdir()?;
+        let target = base.path().join("staged-clone");
+        tokio::fs::create_dir_all(&target).await?;
+        tokio::fs::write(target.join("a.txt"), "hi").await?;
+        let guard = TempDirGuard::new(target.clone());
+        guard.cleanup().await;
+        assert!(!target.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_bounded_git_terminates_process_group_on_timeout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let pid_file = tmp.path().join("child.pid");
+        let alias = format!(
+            "alias.hang=!sh -c 'sleep 60 & echo $! > \"{}\"; wait'",
+            pid_file.display()
+        );
+        let res = run_bounded_git_bytes(
+            Some(tmp.path()),
+            &["-c", &alias, "hang"],
+            Duration::from_millis(250),
+            false,
+        )
+        .await;
+        assert!(matches!(res, Err(BoundedGitError::TimedOut)));
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(gpid) = raw.trim().parse::<u32>()
+        {
+            assert!(
+                !flow_harnesses::is_process_alive(gpid),
+                "git descendant pid {gpid} survived timeout"
+            );
+        }
+        Ok(())
+    }
 }

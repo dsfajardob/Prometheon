@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 use async_trait::async_trait;
@@ -116,6 +116,89 @@ const UNKNOWN_EVENT_SAMPLE_CHARS: usize = 160;
 
 /// Most raw bytes that may wait behind an undecided streamed piece before it counts as removed.
 const MAX_PIECE_WAIT_BYTES: usize = 64 * 1024;
+
+/// Maximum bytes buffered for a single unterminated stream line before truncation and discard
+/// until the next newline (prevents OOM and quadratic scans on newline-free bursts).
+const MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// RAII guard that aborts every tracked Tokio task handle when dropped so cancelled/dropped
+/// runner futures never leak stdin/stdout/stderr pipe tasks.
+pub(crate) struct AbortOnDrop {
+    handles: Vec<AbortHandle>,
+}
+
+impl AbortOnDrop {
+    pub(crate) fn from_handles(handles: impl IntoIterator<Item = AbortHandle>) -> Self {
+        Self {
+            handles: handles.into_iter().collect(),
+        }
+    }
+
+    pub(crate) fn abort_all(&self) {
+        for handle in &self.handles {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
+/// RAII guard around a registered [`TrackedProcessRecord`]. On normal exit [`Self::remove_now`]
+/// awaits `sink.remove(&id)` synchronously; if `execute()` is dropped mid-flight, `Drop` spawns
+/// best-effort async removal on the active Tokio runtime so process-registry entries never leak.
+struct TrackedProcessGuard {
+    sink: Option<Arc<dyn ProcessRegistrySink>>,
+    record: Option<TrackedProcessRecord>,
+}
+
+impl TrackedProcessGuard {
+    fn new(
+        sink: Option<Arc<dyn ProcessRegistrySink>>,
+        record: Option<TrackedProcessRecord>,
+    ) -> Self {
+        Self { sink, record }
+    }
+
+    fn record_mut(&mut self) -> Option<&mut TrackedProcessRecord> {
+        self.record.as_mut()
+    }
+
+    async fn remove_now(&mut self) {
+        if let (Some(sink), Some(rec)) = (self.sink.as_ref(), self.record.take())
+            && let Err(err) = sink.remove(&rec.id).await
+        {
+            let err_text = err.to_string();
+            tracing::warn!(
+                process_id = %rec.id,
+                error = %mask_secrets(&err_text),
+                "failed to remove process row"
+            );
+        }
+    }
+}
+
+impl Drop for TrackedProcessGuard {
+    fn drop(&mut self) {
+        if let (Some(sink), Some(rec)) = (self.sink.take(), self.record.take())
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                if let Err(err) = sink.remove(&rec.id).await {
+                    let err_text = err.to_string();
+                    tracing::warn!(
+                        process_id = %rec.id,
+                        error = %mask_secrets(&err_text),
+                        "failed to remove process row after dropped harness future"
+                    );
+                }
+            });
+        }
+    }
+}
 
 /// Drains a stream reader task for at most [`PIPE_DRAIN_TIMEOUT`], aborting it if the pipe
 /// stays open past the bound. Returns `true` when the drain was cut off.
@@ -864,10 +947,7 @@ pub fn collect_output_globs(
 }
 
 fn now_unix_ms() -> u64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis());
-    u64::try_from(millis).unwrap_or(u64::MAX)
+    u64::try_from(now_utc_ms()).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1168,6 +1248,11 @@ struct StreamCaptureState {
     /// When this stream gave its first bytes.
     first_output_at: Option<i64>,
     pending_line: Vec<u8>,
+    /// Next byte offset in `pending_line` to scan for `\n` so incremental chunks stay O(N).
+    pending_scan_from: usize,
+    /// Set once an unterminated line exceeds [`MAX_STREAM_LINE_BYTES`]; subsequent bytes are
+    /// skipped in O(1) memory until the next `\n`.
+    discarding_oversized_line: bool,
     pending_tail_parsed: bool,
     masked: MaskedStream,
     pieces: PieceLineFilter,
@@ -1189,6 +1274,25 @@ fn lock_capture_state(
     }
 }
 
+fn process_complete_line(
+    state: &mut StreamCaptureState,
+    backend_ref: Option<&dyn CliHarnessBackend>,
+    stream: LogStream,
+    line_bytes: Vec<u8>,
+    out: &mut Vec<EmittedChunk>,
+) {
+    let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
+    let armed = state.tool_failure_tx.is_some();
+    let (tool_failed, line_pieces) =
+        process_parsed_line(&mut state.summary, backend_ref, stream, without_nl, armed);
+    if tool_failed && let Some(tx) = &state.tool_failure_tx {
+        let _ = tx.try_send(());
+    }
+    if backend_ref.is_some() {
+        state.pieces.feed_line(line_bytes, line_pieces, out);
+    }
+}
+
 fn ingest_masked_bytes(
     state: &mut StreamCaptureState,
     backend_ref: Option<&dyn CliHarnessBackend>,
@@ -1199,18 +1303,60 @@ fn ingest_masked_bytes(
     if backend_ref.is_none() {
         push_stream_bytes(&mut out, masked_bytes);
     }
-    state.pending_line.extend_from_slice(masked_bytes);
-    while let Some(newline_pos) = state.pending_line.iter().position(|&byte| byte == b'\n') {
-        let line_bytes: Vec<u8> = state.pending_line.drain(..=newline_pos).collect();
-        let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
-        let armed = state.tool_failure_tx.is_some();
-        let (tool_failed, line_pieces) =
-            process_parsed_line(&mut state.summary, backend_ref, stream, without_nl, armed);
-        if tool_failed && let Some(tx) = &state.tool_failure_tx {
-            let _ = tx.try_send(());
+    let mut remaining = masked_bytes;
+    while !remaining.is_empty() {
+        if state.discarding_oversized_line {
+            if let Some(nl_pos) = remaining.iter().position(|&b| b == b'\n') {
+                state.discarding_oversized_line = false;
+                remaining = remaining.get(nl_pos + 1..).unwrap_or_default();
+                continue;
+            }
+            break;
         }
-        if backend_ref.is_some() {
-            state.pieces.feed_line(line_bytes, line_pieces, &mut out);
+
+        // Process at most enough bytes to keep `pending_line` bounded to `MAX_STREAM_LINE_BYTES`.
+        let room = MAX_STREAM_LINE_BYTES.saturating_sub(state.pending_line.len());
+        let step_len = remaining.len().min(room.max(1));
+        let step = remaining.get(..step_len).unwrap_or_default();
+        remaining = remaining.get(step_len..).unwrap_or_default();
+
+        let prev_len = state.pending_line.len();
+        state.pending_line.extend_from_slice(step);
+        let mut cursor = 0_usize;
+        let mut search_from = state.pending_scan_from.min(prev_len);
+
+        while let Some(rel_pos) = state
+            .pending_line
+            .get(search_from..)
+            .and_then(|slice| slice.iter().position(|&byte| byte == b'\n'))
+        {
+            let newline_pos = search_from + rel_pos;
+            let line_bytes = state
+                .pending_line
+                .get(cursor..=newline_pos)
+                .unwrap_or_default()
+                .to_vec();
+            process_complete_line(state, backend_ref, stream, line_bytes, &mut out);
+            cursor = newline_pos + 1;
+            search_from = cursor;
+        }
+
+        if cursor > 0 {
+            state.pending_line.drain(..cursor);
+        }
+
+        if state.pending_line.len() >= MAX_STREAM_LINE_BYTES {
+            // Drop the oversized unterminated line from structured line parsing so a single
+            // multi-megabyte blob cannot bloat `pending_line` or `StreamSummary`, while still
+            // emitting the bounded raw prefix to the log pipeline for harness streams.
+            let truncated = std::mem::take(&mut state.pending_line);
+            state.pending_scan_from = 0;
+            state.discarding_oversized_line = true;
+            if backend_ref.is_some() {
+                state.pieces.feed_line(truncated, Vec::new(), &mut out);
+            }
+        } else {
+            state.pending_scan_from = state.pending_line.len();
         }
     }
     if let Some(id) = &state.summary.session_id
@@ -1236,22 +1382,16 @@ fn finish_stream_capture(
     } else {
         ingest_masked_bytes(state, backend_ref, stream, &tail)
     };
+    state.pending_scan_from = 0;
+    state.discarding_oversized_line = false;
     if !state.pending_line.is_empty() && !state.pending_tail_parsed {
         state.pending_tail_parsed = true;
         let final_line = std::mem::take(&mut state.pending_line);
-        let armed = state.tool_failure_tx.is_some();
-        let (tool_failed, line_pieces) =
-            process_parsed_line(&mut state.summary, backend_ref, stream, &final_line, armed);
-        if tool_failed && let Some(tx) = &state.tool_failure_tx {
-            let _ = tx.try_send(());
-        }
+        process_complete_line(state, backend_ref, stream, final_line, &mut out);
         if let Some(id) = &state.summary.session_id
             && let Some(tx) = state.session_tx.take()
         {
             let _ = tx.send(id.clone());
-        }
-        if backend_ref.is_some() {
-            state.pieces.feed_line(final_line, line_pieces, &mut out);
         }
     }
     if backend_ref.is_some() {
@@ -1446,6 +1586,7 @@ impl HeadlessHarnessAdapter {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .env("TMPDIR", ctx.scratch_dir)
             .env("TEMP", ctx.scratch_dir)
             .env("TMP", ctx.scratch_dir);
@@ -1472,6 +1613,12 @@ impl HeadlessHarnessAdapter {
             .stderr
             .take()
             .map(|r| tokio::spawn(read_pipe_bounded(r, MAX_EXPORT_OUTPUT_BYTES)));
+        let _abort_readers = AbortOnDrop::from_handles(
+            [&out_task, &err_task]
+                .into_iter()
+                .flatten()
+                .map(JoinHandle::abort_handle),
+        );
         let wait_res = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
@@ -1766,7 +1913,7 @@ fn spawn_stream_pipeline(
 
     let cut_guard = CutNoteGuard {
         captures: [Arc::clone(&stdout_capture), Arc::clone(&stderr_capture)],
-        tasks: [&stdout_task, &stderr_task]
+        tasks: [&stdin_task, &stdout_task, &stderr_task]
             .into_iter()
             .flatten()
             .map(JoinHandle::abort_handle)
@@ -2183,16 +2330,18 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             "spawning headless harness"
         );
 
-        let mut tracked_record = self
+        let tracked_record = self
             .register_launching_process(&req, &program, harness.as_deref())
             .await?;
+        let mut tracked_guard =
+            TrackedProcessGuard::new(self.process_registry.clone(), tracked_record);
 
         // Before the spawn: a session record the CLI makes from its first moment is this run's.
         let run_started = SystemTime::now();
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(source) => {
-                self.remove_tracked_row(tracked_record.as_ref()).await;
+                tracked_guard.remove_now().await;
                 if effective_path.is_none() && source.kind() == std::io::ErrorKind::NotFound {
                     return Err(HarnessError::SpawnWithoutPath { binary: program }.into());
                 }
@@ -2209,13 +2358,18 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             Err(source) => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                self.remove_tracked_row(tracked_record.as_ref()).await;
+                tracked_guard.remove_now().await;
                 return Err(HarnessError::ProcessGuard(source).into());
             }
         };
 
-        self.mark_process_running(tracked_record.as_mut(), &mut child, &mut guard)
-            .await?;
+        if let Err(err) = self
+            .mark_process_running(tracked_guard.record_mut(), &mut child, &mut guard)
+            .await
+        {
+            tracked_guard.remove_now().await;
+            return Err(err);
+        }
 
         // The run is marked running: its process watch starts, when the adapter has a policy.
         // Its looks share the guard on a blocking thread; the run still ends the group itself.
@@ -2266,7 +2420,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         if let Some(watch) = watch.take() {
             watch.send_last_note().await;
         }
-        self.remove_tracked_row(tracked_record.as_ref()).await;
+        tracked_guard.remove_now().await;
 
         flush_remaining_captures(
             &[
@@ -3413,6 +3567,113 @@ mod tests {
             notes_slow.is_empty(),
             "expected no inside note on timed-out export, got {notes_slow:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ingest_masked_bytes_caps_oversized_unterminated_line_in_linear_time() {
+        let mut state = StreamCaptureState::default();
+        let chunk = vec![b'a'; 8192];
+        let started = std::time::Instant::now();
+        // Feed 6 MiB of newline-free bytes (exceeds 4 MiB cap) in 8 KiB chunks.
+        for _ in 0..768 {
+            let _ = ingest_masked_bytes(&mut state, None, LogStream::Stdout, &chunk);
+            assert!(
+                state.pending_line.len() <= MAX_STREAM_LINE_BYTES,
+                "pending_line exceeded cap: {}",
+                state.pending_line.len()
+            );
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "oversized newline-free scan took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(state.discarding_oversized_line);
+        assert!(
+            state.summary.text.is_empty(),
+            "oversized unterminated line must not bloat StreamSummary text"
+        );
+        // Once a newline arrives, normal parsing resumes cleanly on the following line.
+        let _ = ingest_masked_bytes(
+            &mut state,
+            None,
+            LogStream::Stdout,
+            b"tail-discarded\nrecovered\n",
+        );
+        assert!(!state.discarding_oversized_line);
+        assert!(state.pending_line.is_empty());
+        assert_eq!(state.summary.text, "recovered");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_execute_future_mid_flight_removes_tracked_process_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir()?;
+        let script = tmp.path().join("slow-cli");
+        std::fs::write(&script, "#!/bin/sh\necho ready\nexec sleep 30\n")?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+
+        let sink = Arc::new(RecordingProcessSink::default());
+        let adapter = HeadlessHarnessAdapter::new(100)
+            .with_process_registry(Arc::clone(&sink) as Arc<dyn ProcessRegistrySink>);
+
+        let req = HarnessRequest {
+            run_id: RunId::from("run-drop-tracked"),
+            node_id: NodeId::from("n-drop"),
+            iteration: 1,
+            harness_id: None,
+            command_line: HarnessCommandLine {
+                program: script.to_string_lossy().into_owned(),
+                args: Vec::new(),
+                env: EnvChanges::default(),
+                scratch_files: Vec::new(),
+                stdin: Some("hello".to_owned()),
+            },
+            output_globs: Vec::new(),
+            workdir: tmp.path().to_path_buf(),
+            scratch_dir: tmp.path().join("scratch"),
+            log_file: tmp.path().join("drop.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let (log_tx, mut log_rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+
+        // Start execute() and drop the future as soon as the child prints its first chunk.
+        let mut fut = Box::pin(adapter.execute(req, log_tx, cancel));
+        tokio::select! {
+            _ = &mut fut => return Err("slow-cli exited unexpectedly before drop".into()),
+            chunk = log_rx.recv() => {
+                assert!(chunk.is_some());
+            }
+        }
+        assert!(
+            !sink.events.lock().map_err(|_| "poisoned")?.is_empty(),
+            "expected tracked process registration before drop"
+        );
+        assert!(
+            !sink.open.lock().map_err(|_| "poisoned")?.is_empty(),
+            "expected open tracked process row while execute() is running"
+        );
+        drop(fut);
+
+        // The RAII TrackedProcessGuard::drop must asynchronously invoke sink.remove(&id).
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = sink.open.lock().map_err(|_| "poisoned")?.len();
+            if remaining == 0 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected TrackedProcessGuard::drop to remove tracked process row"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         Ok(())
     }
 }

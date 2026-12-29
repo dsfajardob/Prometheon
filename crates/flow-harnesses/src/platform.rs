@@ -1,3 +1,5 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::{collections::BTreeSet, path::PathBuf};
 
 use flow_contracts::{
@@ -54,6 +56,116 @@ mod macos;
 pub mod paths;
 #[cfg(windows)]
 mod windows;
+
+/// Maximum theme application icon file size accepted for OS icon sync (4 MiB).
+#[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
+pub(crate) const MAX_ICON_PNG_BYTES: usize = 4 * 1024 * 1024;
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+/// Returns `true` when `bytes` begins with the 8-byte PNG file signature.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(crate) fn is_png_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(PNG_MAGIC)
+}
+
+/// Reads a regular, non-symlink file into memory with a strict byte cap.
+///
+/// On Unix this opens with `O_NOFOLLOW | O_NONBLOCK` to avoid symlink-swap TOCTOU races and
+/// blocking on FIFOs, then verifies `file.metadata()?.is_file()` on the opened descriptor.
+#[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
+pub(crate) fn read_bounded_regular_file(
+    path: &std::path::Path,
+    max_bytes: usize,
+) -> ContractResult<Vec<u8>> {
+    use std::io::Read as _;
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|err| {
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    ContractError::InvalidInput("theme app icon must be a regular file".to_owned())
+                } else {
+                    ContractError::Io(err)
+                }
+            })?
+    };
+
+    #[cfg(not(unix))]
+    let file = {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(ContractError::InvalidInput(
+                "theme app icon must be a regular file".to_owned(),
+            ));
+        }
+        std::fs::File::open(path)?
+    };
+
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(ContractError::InvalidInput(
+            "theme app icon must be a regular file".to_owned(),
+        ));
+    }
+    let cap = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if meta.len() > cap {
+        return Err(ContractError::InvalidInput(format!(
+            "theme app icon exceeds {max_bytes} bytes"
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(ContractError::InvalidInput(format!(
+            "theme app icon exceeds {max_bytes} bytes"
+        )));
+    }
+    Ok(bytes)
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
+static ATOMIC_TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Writes `bytes` to a unique sibling temp file (`create_new`), flushes to disk (`sync_all`),
+/// and atomically renames it into place at `dest`, removing the temp file on any error.
+#[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
+pub(crate) fn write_file_atomically(dest: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("prometheon-icon");
+    let seq = ATOMIC_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, dest)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
+}
 
 /// Disables OS application icon updates when set to `"1"` or `"true"`.
 pub const DISABLE_OS_ICON_SYNC_ENV: &str = "PROMETHEON_DISABLE_OS_ICON_SYNC";
@@ -958,6 +1070,8 @@ mod imp {
                 return Ok(guard);
             };
 
+            // Note: Tokio's `Command` does not expose `CREATE_SUSPENDED` + `ResumeThread`, so a
+            // narrow spawn-to-assign window exists on Windows before `AssignProcessToJobObject`.
             // SAFETY: Both `job` and `process_handle` are valid open kernel handles.
             let assigned = unsafe { AssignProcessToJobObject(job, process_handle) };
             let assign_err = (assigned == 0).then(std::io::Error::last_os_error);
@@ -992,10 +1106,19 @@ mod imp {
 
         /// [`terminate_process_tree`] through a shared guard (the process watch's looks hold one).
         pub(crate) async fn end_tree(&self, child: &mut Child, grace_ms: u64) {
+            const WINDOWS_FINAL_WAIT: Duration = Duration::from_secs(5);
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_millis(grace_ms), child.wait()).await;
             let _ = self.end_group();
-            let _ = child.wait().await;
+            if tokio::time::timeout(WINDOWS_FINAL_WAIT, child.wait())
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    pid = child.id(),
+                    "timed out waiting for Windows child exit after TerminateJobObject"
+                );
+            }
         }
 
         /// The processes of this run now: the members of its Job Object (every descendant of
@@ -1573,7 +1696,70 @@ fn other(message: impl std::fmt::Display) -> ContractError {
 /// How long an opener or a notifier may take before it is left to finish on its own.
 const HOST_TOOL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Runs a host tool with closed input and output; one still running after the wait is reaped later.
+/// Maximum concurrent detached reaper threads waiting on slow host tools (>5s).
+const MAX_HOST_TOOL_REAPERS: usize = 16;
+
+static ACTIVE_HOST_TOOL_REAPERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct HostToolReaperSlot;
+
+impl HostToolReaperSlot {
+    fn try_acquire() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        ACTIVE_HOST_TOOL_REAPERS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < MAX_HOST_TOOL_REAPERS).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for HostToolReaperSlot {
+    fn drop(&mut self) {
+        ACTIVE_HOST_TOOL_REAPERS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+fn reap_slow_host_tool(mut child: std::process::Child) {
+    let Some(slot) = HostToolReaperSlot::try_acquire() else {
+        tracing::warn!(
+            cap = MAX_HOST_TOOL_REAPERS,
+            "host tool reaper thread cap reached; terminating slow child"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let thread_child = std::sync::Arc::clone(&shared);
+    let spawned = std::thread::Builder::new()
+        .name("prometheon-host-reaper".into())
+        .spawn(move || {
+            let _slot = slot;
+            let maybe_child = match thread_child.lock() {
+                Ok(mut guard) => guard.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            if let Some(mut child) = maybe_child {
+                let _ = child.wait();
+            }
+        });
+    if spawned.is_err() {
+        let maybe_child = match shared.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(mut child) = maybe_child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Runs a host tool with closed input and output; one still running after the wait is reaped
+/// later by a bounded pool of at most [`MAX_HOST_TOOL_REAPERS`] background waiter threads.
 fn run_host_tool(mut command: std::process::Command, check_exit: bool) -> ContractResult<()> {
     use std::process::Stdio;
     command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -1589,7 +1775,7 @@ fn run_host_tool(mut command: std::process::Command, check_exit: bool) -> Contra
             None => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
     }
-    std::thread::spawn(move || child.wait());
+    reap_slow_host_tool(child);
     Ok(())
 }
 
@@ -2699,5 +2885,56 @@ mod tests {
         let served: BTreeSet<_> = report.capabilities.iter().map(|r| r.capability).collect();
         assert_eq!(served.len(), 6);
         Ok(())
+    }
+
+    #[test]
+    fn read_bounded_regular_file_and_write_file_atomically_enforce_safety_invariants()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let ok_file = tmp.path().join("icon.png");
+        write_file_atomically(&ok_file, b"\x89PNG\r\n\x1a\nhello")?;
+        assert_eq!(
+            read_bounded_regular_file(&ok_file, MAX_ICON_PNG_BYTES)?,
+            b"\x89PNG\r\n\x1a\nhello"
+        );
+        // Atomic overwrite leaves no sibling temp files behind.
+        write_file_atomically(&ok_file, b"\x89PNG\r\n\x1a\nupdated")?;
+        assert_eq!(
+            read_bounded_regular_file(&ok_file, MAX_ICON_PNG_BYTES)?,
+            b"\x89PNG\r\n\x1a\nupdated"
+        );
+        let entries: Vec<_> = std::fs::read_dir(tmp.path())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(entries.len(), 1);
+
+        // Oversized file refused.
+        let big = tmp.path().join("big.png");
+        std::fs::write(&big, vec![0_u8; 64])?;
+        assert!(read_bounded_regular_file(&big, 32).is_err());
+
+        // Directory refused.
+        assert!(read_bounded_regular_file(tmp.path(), MAX_ICON_PNG_BYTES).is_err());
+
+        // Symlink refused.
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link.png");
+            std::os::unix::fs::symlink(&ok_file, &link)?;
+            assert!(read_bounded_regular_file(&link, MAX_ICON_PNG_BYTES).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn host_tool_reaper_slot_enforces_hard_cap_and_releases_on_drop() {
+        let mut slots = Vec::new();
+        for _ in 0..MAX_HOST_TOOL_REAPERS {
+            let Some(slot) = HostToolReaperSlot::try_acquire() else {
+                break;
+            };
+            slots.push(slot);
+        }
+        assert!(HostToolReaperSlot::try_acquire().is_none());
+        drop(slots);
+        assert!(HostToolReaperSlot::try_acquire().is_some());
     }
 }

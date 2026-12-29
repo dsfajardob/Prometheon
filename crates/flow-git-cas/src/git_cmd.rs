@@ -48,6 +48,15 @@ pub(crate) fn safe_git_env() -> [(&'static str, Option<&'static OsStr>); 5] {
 /// The longest any standard git process may run before being stopped.
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Timeout for larger worktree/checkout/bundle git operations in [`run_git_checked`].
+pub(crate) const GIT_CHECKED_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Maximum stderr bytes retained from a single git invocation (excess bytes are drained and
+/// discarded so verbose hooks never cause pipe deadlock or unbounded memory growth).
+pub(crate) const MAX_GIT_STDERR_BYTES: usize = 1024 * 1024;
+
+const STDERR_TRUNCATION_MARKER: &str = "\n[stderr truncated at 1 MiB]";
+
 /// Timeout for lightweight metadata probes (`rev-parse`, `config --get`, etc.).
 pub(crate) const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -190,7 +199,7 @@ where
         tokio::try_join!(
             child.wait(),
             read_pipe(stdout, stdout_cap),
-            read_pipe(stderr, None)
+            read_pipe_bounded_drain(stderr, MAX_GIT_STDERR_BYTES)
         )
     };
     let Ok(finished) = tokio::time::timeout(timeout, finished).await else {
@@ -207,15 +216,19 @@ where
             leftover_index_lock(cwd).await
         )));
     };
-    let (status, stdout, stderr) = finished?;
+    let (status, stdout, (stderr_bytes, stderr_truncated)) = finished?;
     #[cfg(unix)]
     {
         group.0 = None;
     }
+    let mut stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
+    if stderr_truncated {
+        stderr.push_str(STDERR_TRUNCATION_MARKER);
+    }
     Ok(GitBytes {
         code: status.code(),
         stdout,
-        stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+        stderr,
     })
 }
 
@@ -235,6 +248,40 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
         return Err(std::io::ErrorKind::FileTooLarge.into());
     }
     Ok(buf)
+}
+
+/// Drains `pipe` to EOF while retaining at most `max_bytes` in memory, returning `(bytes, truncated)`.
+/// Continuing to drain past `max_bytes` prevents pipe-full deadlocks when a noisy hook writes huge
+/// stderr output.
+async fn read_pipe_bounded_drain<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<R>,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let Some(mut pipe) = pipe else {
+        return Ok((Vec::new(), false));
+    };
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    // Heap-allocate the scratch chunk so this async state machine does not embed a 4 KiB array
+    // into every caller's future frame (which would bloat `clippy::large_futures` callers).
+    let mut chunk = vec![0_u8; 4096];
+    loop {
+        let read = pipe.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        let remaining = max_bytes.saturating_sub(buf.len());
+        let keep = read.min(remaining);
+        if keep > 0
+            && let Some(slice) = chunk.get(..keep)
+        {
+            buf.extend_from_slice(slice);
+        }
+        if read > keep {
+            truncated = true;
+        }
+    }
+    Ok((buf, truncated))
 }
 
 /// Stops a git process that ran too long: SIGTERM first, so git removes its lock files, then a
@@ -414,8 +461,9 @@ where
     )))
 }
 
-/// Runs git without a hard 120s timeout (for potentially large worktree/submodule/LFS operations),
-/// returning raw stdout on success or a detailed `ContractError::Git` on failure.
+/// Runs git under [`GIT_CHECKED_TIMEOUT`] with `kill_on_drop(true)`, process-group isolation on
+/// Unix, and bounded stderr capture ([`MAX_GIT_STDERR_BYTES`]), returning raw stdout on success or
+/// a detailed `ContractError::Git` on failure.
 pub(crate) async fn run_git_checked<I, S>(cwd: &Path, args: I) -> ContractResult<Vec<u8>>
 where
     I: IntoIterator<Item = S>,
@@ -425,16 +473,19 @@ where
         .into_iter()
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
-    let mut cmd = base_command(cwd);
-    cmd.args(&arg_list);
+    let out = git_exec(
+        cwd,
+        &arg_list,
+        None,
+        &[],
+        GIT_CHECKED_TIMEOUT,
+        Hooks::On(None),
+        None,
+    )
+    .await?;
 
-    let output = cmd.output().await.map_err(|err| {
-        ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
-    })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+    if out.code != Some(0) {
+        let stdout = String::from_utf8_lossy(&out.stdout);
         let rendered_args: Vec<String> = arg_list
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -443,13 +494,13 @@ where
             "git -C {} {} failed (status {:?}): stderr='{}' stdout='{}'",
             cwd.display(),
             rendered_args.join(" "),
-            output.status.code(),
-            stderr.trim(),
+            out.code,
+            out.stderr.trim(),
             stdout.trim()
         )));
     }
 
-    Ok(output.stdout)
+    Ok(out.stdout)
 }
 
 /// Runs [`run_git_checked`] and returns UTF-8 trimmed stdout.
@@ -550,4 +601,74 @@ pub(crate) async fn git_paths(cwd: &Path, args: &[&str]) -> ContractResult<Vec<S
 /// Whether `id` is a full 40-char (SHA-1) or 64-char (SHA-256) hexadecimal object id.
 pub(crate) fn is_full_hex(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_pipe_bounded_drain_caps_memory_and_drains_without_deadlock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncWriteExt as _;
+
+        let (reader, mut writer) = tokio::io::duplex(4096);
+        let total_bytes = 256 * 1024;
+        let producer = tokio::spawn(async move {
+            let block = vec![b'x'; 8192];
+            for _ in 0..(total_bytes / block.len()) {
+                let _ = writer.write_all(&block).await;
+            }
+            let _ = writer.shutdown().await;
+        });
+
+        let (captured, truncated) = read_pipe_bounded_drain(Some(reader), 16 * 1024).await?;
+        producer.await?;
+        assert!(truncated);
+        assert_eq!(captured.len(), 16 * 1024);
+        assert!(captured.iter().all(|&b| b == b'x'));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_exec_caps_large_stderr_and_enforces_timeout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let _ = run_git_checked(dir.path(), ["init", "-q"]).await?;
+
+        // Emit >1 MiB to stderr from a git alias shell command; verify bounded cap and no hang.
+        let alias_cmd = "!sh -c 'dd if=/dev/zero bs=4096 count=320 2>/dev/null | tr \"\\0\" \"e\" >&2; echo ok'";
+        let out = git_exec(
+            dir.path(),
+            ["-c", &format!("alias.noisy={alias_cmd}"), "noisy"],
+            None,
+            &[],
+            Duration::from_secs(15),
+            Hooks::On(None),
+            None,
+        )
+        .await?;
+        assert_eq!(out.code, Some(0));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+        assert!(out.stderr.ends_with(STDERR_TRUNCATION_MARKER));
+        assert!(out.stderr.len() <= MAX_GIT_STDERR_BYTES + STDERR_TRUNCATION_MARKER.len() + 16);
+
+        // Verify timeout stops a hung git command promptly.
+        let err = git_exec(
+            dir.path(),
+            ["-c", "alias.hang=!sh -c 'sleep 30'", "hang"],
+            None,
+            &[],
+            Duration::from_millis(250),
+            Hooks::On(None),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(err, Err(ContractError::Git(ref msg)) if msg.contains("took longer than")),
+            "expected git timeout error"
+        );
+        Ok(())
+    }
 }

@@ -5,7 +5,7 @@
 
 use std::{
     io::{Read, Write},
-    net::TcpStream,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     path::PathBuf,
     time::Duration,
 };
@@ -19,6 +19,12 @@ use super::{HELPER_COMMANDS, HELPER_NAME, base_wiring, helper_dir, tool_wire_nam
 
 /// How long the helper waits for the endpoint. A question to a person can take a while.
 const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Maximum time allowed for loopback TCP connection establishment.
+const TOOL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum time allowed for writing the HTTP request body to the loopback endpoint.
+const TOOL_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum raw HTTP response bytes read from the tool endpoint (32 MiB).
+pub const MAX_TOOL_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Wires a run through the `prometheon-tool` helper on a per-run `PATH`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,35 +78,69 @@ pub enum ToolCallError {
     Malformed,
 }
 
-/// Splits a loopback `http://host:port/path` URL into a socket address and a path.
-fn loopback_target(url: &str) -> Result<(String, String), ToolCallError> {
+fn contains_header_control_chars(value: &str) -> bool {
+    value.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
+}
+
+/// Splits a loopback `http://host:port/path` URL into a socket address, host header, and path.
+fn loopback_target(url: &str) -> Result<(SocketAddr, String, String), ToolCallError> {
     let refuse = || ToolCallError::NotLoopback(url.to_owned());
+    if contains_header_control_chars(url) {
+        return Err(refuse());
+    }
     let rest = url.strip_prefix("http://").ok_or_else(refuse)?;
     let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let (host, port) = authority.rsplit_once(':').ok_or_else(refuse)?;
     let port: u16 = port.parse().map_err(|_| refuse())?;
-    let ip = match host {
-        "127.0.0.1" | "localhost" => "127.0.0.1",
-        "[::1]" => "[::1]",
+    let (ip, host_header) = match host {
+        "127.0.0.1" | "localhost" => (IpAddr::V4(Ipv4Addr::LOCALHOST), format!("127.0.0.1:{port}")),
+        "[::1]" => (IpAddr::V6(Ipv6Addr::LOCALHOST), format!("[::1]:{port}")),
         _ => return Err(refuse()),
     };
     let path = if path.is_empty() { "/" } else { path };
-    Ok((format!("{ip}:{port}"), path.to_owned()))
+    if path.bytes().any(|b| b.is_ascii_whitespace()) {
+        return Err(refuse());
+    }
+    Ok((SocketAddr::new(ip, port), host_header, path.to_owned()))
 }
 
 /// Posts one JSON-RPC body to the loopback endpoint with the run's ticket. Returns the HTTP
 /// status and the response body.
 pub fn post_mcp(url: &str, ticket: &str, body: &str) -> Result<(u16, String), ToolCallError> {
-    let (addr, path) = loopback_target(url)?;
-    let mut stream = TcpStream::connect(&addr)?;
+    post_mcp_with_cap(url, ticket, body, MAX_TOOL_RESPONSE_BYTES)
+}
+
+fn post_mcp_with_cap(
+    url: &str,
+    ticket: &str,
+    body: &str,
+    max_response_bytes: usize,
+) -> Result<(u16, String), ToolCallError> {
+    if contains_header_control_chars(ticket) {
+        return Err(ToolCallError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "tool ticket must not contain CR, LF, or NUL",
+        )));
+    }
+    let (sock_addr, host_header, path) = loopback_target(url)?;
+    let mut stream = TcpStream::connect_timeout(&sock_addr, TOOL_CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(TOOL_CALL_TIMEOUT))?;
+    stream.set_write_timeout(Some(TOOL_WRITE_TIMEOUT))?;
     write!(
         stream,
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {ticket}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: Bearer {ticket}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )?;
+    stream.flush()?;
+    let cap = u64::try_from(max_response_bytes).unwrap_or(u64::MAX);
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
+    stream.take(cap.saturating_add(1)).read_to_end(&mut raw)?;
+    if raw.len() > max_response_bytes {
+        return Err(ToolCallError::Io(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("tool endpoint response exceeded {max_response_bytes} bytes"),
+        )));
+    }
     let raw = String::from_utf8_lossy(&raw);
     let (head, payload) = raw.split_once("\r\n\r\n").ok_or(ToolCallError::Malformed)?;
     let status = head
@@ -267,4 +307,78 @@ fn call_tool(
     let result = reply.get("result").cloned().unwrap_or(Value::Null);
     let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
     Ok((is_error, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_crlf_and_nul_in_url_path_and_ticket() {
+        assert!(matches!(
+            post_mcp("http://127.0.0.1:8080/mcp\r\nX-Injected: 1", "tkt", "{}"),
+            Err(ToolCallError::NotLoopback(_))
+        ));
+        assert!(matches!(
+            post_mcp("http://127.0.0.1:8080/mcp\nfoo", "tkt", "{}"),
+            Err(ToolCallError::NotLoopback(_))
+        ));
+        assert!(matches!(
+            post_mcp("http://127.0.0.1:8080/mcp", "bad\r\nheader", "{}"),
+            Err(ToolCallError::Io(ref err)) if err.kind() == std::io::ErrorKind::InvalidInput
+        ));
+        assert!(matches!(
+            post_mcp("http://127.0.0.1:8080/mcp", "bad\0ticket", "{}"),
+            Err(ToolCallError::Io(ref err)) if err.kind() == std::io::ErrorKind::InvalidInput
+        ));
+    }
+
+    #[test]
+    fn post_mcp_rejects_oversized_response_body() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !stop_server.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut req = [0_u8; 512];
+                        let _ = stream.read(&mut req);
+                        let body = "x".repeat(512);
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.flush();
+                        return;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        let url = format!("http://{addr}/mcp");
+        let res = post_mcp_with_cap(&url, "ok-ticket", "{}", 128);
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+        assert!(
+            matches!(res, Err(ToolCallError::Io(ref err)) if err.kind() == std::io::ErrorKind::FileTooLarge),
+            "expected FileTooLarge error, got {res:?}"
+        );
+        Ok(())
+    }
 }

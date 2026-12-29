@@ -4,7 +4,7 @@
 //! preceded by a 22-byte header (6-byte `ICONDIR` + 16-byte `ICONDIRENTRY`).
 
 /// Maximum PNG input size accepted for ICO wrapping (4 MiB, matching the theme image cap).
-pub(crate) const MAX_ICON_PNG_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_ICON_PNG_BYTES: usize = super::MAX_ICON_PNG_BYTES;
 
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const ICO_HEADER_BYTES: usize = 22;

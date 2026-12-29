@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -39,7 +38,6 @@ use flow_harnesses::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -47,6 +45,7 @@ use crate::{
     db::{WorkspaceDb, now_unix_ms},
     env_policy::{EnvFor, workspace_process_env},
     error::{DaemonError, Spec002ApiError},
+    library_fetch::{BoundedGitError, run_bounded_git_bytes},
     projects_routes::find_agent_location,
     routes::AppState,
     run_manager::{RunLaunch, StartRunError},
@@ -58,14 +57,6 @@ use crate::{
 
 const MAX_RETAINED_TRIAL_REPOS: usize = 10;
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
-const GIT_ENV_CLEAR: [&str; 6] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-];
 
 pub(crate) struct TrialExec {
     pub contract: OutputContract,
@@ -516,27 +507,20 @@ pub(crate) fn map_trial_bind_errors(errors: Vec<ValidationError>) -> StartRunErr
 }
 
 pub(crate) async fn run_git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, DaemonError> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(cwd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for key in GIT_ENV_CLEAR {
-        cmd.env_remove(key);
-    }
-    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+    run_bounded_git_bytes(Some(cwd), args, GIT_TIMEOUT, false)
         .await
-        .map_err(|_| DaemonError::Contract(ContractError::Git("git timed out".into())))?
-        .map_err(|e| DaemonError::Contract(ContractError::Git(format!("git spawn: {e}"))))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(DaemonError::Contract(ContractError::Git(stderr)));
-    }
-    Ok(out.stdout)
+        .map_err(|err| match err {
+            BoundedGitError::TimedOut => {
+                DaemonError::Contract(ContractError::Git("git timed out".into()))
+            }
+            BoundedGitError::Spawn(e) => {
+                DaemonError::Contract(ContractError::Git(format!("git spawn: {e}")))
+            }
+            BoundedGitError::OutputTooLarge => {
+                DaemonError::Contract(ContractError::Git("git output exceeded size limit".into()))
+            }
+            BoundedGitError::Failed(stderr) => DaemonError::Contract(ContractError::Git(stderr)),
+        })
 }
 
 pub(crate) async fn start_trial_repo(

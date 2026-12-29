@@ -18,7 +18,7 @@ use tokio::{
 use crate::{
     platform::{ProcessTreeGuard, configure_process_group},
     registry::known_harness_ids,
-    runner::{DEFAULT_GRACE_PERIOD_MS, cleanup_process_group_and_drain},
+    runner::{AbortOnDrop, DEFAULT_GRACE_PERIOD_MS, cleanup_process_group_and_drain},
 };
 
 /// Bounded wall-clock timeout for a personalized harness command.
@@ -281,6 +281,8 @@ pub async fn run_harness_command(
         Arc::clone(&stderr_capture),
         MAX_COMMAND_STREAM_BYTES,
     ));
+    let _abort_readers =
+        AbortOnDrop::from_handles([stdout_task.abort_handle(), stderr_task.abort_handle()]);
 
     let wait_outcome = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => Ok((status.code(), false)),

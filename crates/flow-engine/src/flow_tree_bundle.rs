@@ -715,6 +715,7 @@ mod tests {
     #[test]
     fn the_typescript_twins_hold_the_same_limits() -> TestResult {
         let ts = [
+            include_str!("../../../packages/domain/src/definitionParsers.ts"),
             include_str!("../../../packages/domain/src/definitionRegistry.ts"),
             include_str!("../../../packages/domain/src/expandedPipeline.ts"),
         ]

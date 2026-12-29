@@ -4,8 +4,10 @@
 //! bytes off the async runtime with a strict size cap, and updates the running application icon
 //! on the UI main thread without restarting the app.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use std::{
-    fs::{File, symlink_metadata},
+    fs::File,
     io::{self, Read},
     path::Path,
 };
@@ -67,11 +69,103 @@ fn effective_icon_for_mode(icon: ActiveThemeIcon, theme_mode: ThemeLaunchMode) -
     }
 }
 
+/// Opens `path` without following symlinks on Unix (`O_NOFOLLOW | O_NONBLOCK`) where platform
+/// flag constants are known, falling back to a `symlink_metadata` check before opening on other
+/// targets. In all cases callers must verify `file.metadata()?.is_file()` on the opened descriptor.
+fn open_regular_icon_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        // Platform ABI constants for `O_NOFOLLOW | O_NONBLOCK` (`flow-tauri` has no `libc` dep).
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+        ))]
+        const FLAGS: i32 = 0x0100 | 0x0004;
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64")
+        ))]
+        const FLAGS: i32 = 0o400_000 | 0o4_000;
+        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+        const FLAGS: i32 = 0o100_000 | 0o4_000;
+
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            all(
+                target_os = "linux",
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "riscv64",
+                    target_arch = "aarch64",
+                    target_arch = "arm"
+                )
+            )
+        ))]
+        {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FLAGS)
+                .open(path)
+        }
+
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            all(
+                target_os = "linux",
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "riscv64",
+                    target_arch = "aarch64",
+                    target_arch = "arm"
+                )
+            )
+        )))]
+        {
+            let meta = std::fs::symlink_metadata(path)?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "theme application icon must be a regular file",
+                ));
+            }
+            File::open(path)
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "theme application icon must be a regular file",
+            ));
+        }
+        File::open(path)
+    }
+}
+
 /// Reads an icon PNG file safely from disk: refuses symlinks, non-regular files, and files larger
 /// than [`MAX_ICON_PNG_BYTES`].
 pub(crate) fn read_bounded_icon_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let meta = symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    let file = open_regular_icon_file(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "theme application icon must be a regular file",
@@ -84,7 +178,6 @@ pub(crate) fn read_bounded_icon_bytes(path: &Path) -> io::Result<Vec<u8>> {
             format!("theme application icon exceeds {MAX_ICON_PNG_BYTES} bytes"),
         ));
     }
-    let file = File::open(path)?;
     let mut bytes = Vec::new();
     file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_ICON_PNG_BYTES {
@@ -97,7 +190,10 @@ pub(crate) fn read_bounded_icon_bytes(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "AppKit NSApplication::setApplicationIconImage is an Objective-C FFI call proven on the main thread via MainThreadMarker"
+)]
 fn apply_macos_dock_icon(png_bytes: Option<&[u8]>) {
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};

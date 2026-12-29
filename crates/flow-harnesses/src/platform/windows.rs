@@ -4,8 +4,6 @@
 //! NOT RUN on the machine this was written on.
 
 use std::{
-    fs::File,
-    io::Read as _,
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc,
@@ -20,7 +18,9 @@ use windows_sys::Win32::{
     UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify},
 };
 
-use super::{ico, is_os_icon_sync_disabled, other};
+use super::{
+    ico, is_os_icon_sync_disabled, other, read_bounded_regular_file, write_file_atomically,
+};
 
 const BROWSER_ONLY: &str = "Notifications show in the browser only: Prometheon does not send \
     Windows desktop notifications yet.";
@@ -55,7 +55,17 @@ pub struct WindowsPlatform;
 /// Keeps the computer from sleeping while it lives: a thread of its own holds the request,
 /// because Windows ties it to the thread that made it, and gives it back when this is dropped.
 struct PowerRequest {
-    _release: mpsc::Sender<()>,
+    release: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PowerRequest {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl KeepAwakeGuard for PowerRequest {}
@@ -64,30 +74,6 @@ fn theme_ico_path() -> Option<PathBuf> {
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
     base.is_absolute()
         .then(|| base.join("Prometheon").join("theme-app-icon.ico"))
-}
-
-fn read_icon_png_bounded(path: &Path) -> ContractResult<Vec<u8>> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(ContractError::InvalidInput(
-            "theme app icon must be a regular file".to_owned(),
-        ));
-    }
-    let cap = u64::try_from(ico::MAX_ICON_PNG_BYTES).unwrap_or(u64::MAX);
-    if meta.len() > cap {
-        return Err(ContractError::InvalidInput(format!(
-            "theme app icon exceeds {cap} bytes"
-        )));
-    }
-    let file = File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() > ico::MAX_ICON_PNG_BYTES {
-        return Err(ContractError::InvalidInput(format!(
-            "theme app icon exceeds {cap} bytes"
-        )));
-    }
-    Ok(bytes)
 }
 
 fn shortcut_update_command(mode: &str, ico_path: Option<&Path>) -> Command {
@@ -136,7 +122,7 @@ impl PlatformServices for WindowsPlatform {
         let (release, released) = mpsc::channel::<()>();
         let (started, held) = mpsc::channel::<bool>();
         let holder = std::thread::Builder::new().name("prometheon-keep-awake".into());
-        holder.spawn(move || {
+        let thread = holder.spawn(move || {
             // SAFETY: plain flags for this thread's own execution state; no pointers.
             let ok = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) } != 0;
             let _ = started.send(ok);
@@ -147,10 +133,17 @@ impl PlatformServices for WindowsPlatform {
             }
         })?;
         match held.recv() {
-            Ok(true) => Ok(Box::new(PowerRequest { _release: release })),
-            Ok(false) | Err(_) => Err(ContractError::Other(
-                "Windows refused to keep the computer awake".into(),
-            )),
+            Ok(true) => Ok(Box::new(PowerRequest {
+                release: Some(release),
+                thread: Some(thread),
+            })),
+            Ok(false) | Err(_) => {
+                drop(release);
+                let _ = thread.join();
+                Err(ContractError::Other(
+                    "Windows refused to keep the computer awake".into(),
+                ))
+            }
         }
     }
 
@@ -185,12 +178,12 @@ impl PlatformServices for WindowsPlatform {
         };
         match icon_png_path {
             Some(png_path) => {
-                let png_bytes = read_icon_png_bounded(png_path)?;
+                let png_bytes = read_bounded_regular_file(png_path, ico::MAX_ICON_PNG_BYTES)?;
                 let ico_bytes = ico::build_png_ico(&png_bytes).map_err(other)?;
                 if let Some(parent) = ico_path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(&ico_path, ico_bytes)?;
+                write_file_atomically(&ico_path, &ico_bytes)?;
                 let _ =
                     super::run_host_tool(shortcut_update_command("set", Some(&ico_path)), false);
                 notify_shell_icon_change();

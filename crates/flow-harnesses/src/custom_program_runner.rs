@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     platform::{ProcessTreeGuard, configure_process_group},
-    runner::{DEFAULT_GRACE_PERIOD_MS, cleanup_process_group_and_drain},
+    runner::{AbortOnDrop, DEFAULT_GRACE_PERIOD_MS, cleanup_process_group_and_drain},
 };
 
 /// Embedded zero-dependency Python 3 helper module shipped for custom-program agents.
@@ -397,6 +397,12 @@ impl CustomProgramRunner {
             MAX_CUSTOM_PROGRAM_STREAM_BYTES,
             spec.live_stderr,
         )));
+        let _abort_tasks = AbortOnDrop::from_handles(
+            [&stdin_task, &stdout_task, &stderr_task]
+                .into_iter()
+                .flatten()
+                .map(tokio::task::JoinHandle::abort_handle),
+        );
 
         let wait_outcome = tokio::select! {
             biased;

@@ -7,17 +7,22 @@
 //! `state.db`; never follow a link out. A workspace's `.prometheon/` is never inside the data
 //! folder, so it is out of reach.
 
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::{
     ffi::OsStr,
-    io::{BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    io::{BufRead, IsTerminal, Read, Write},
+    path::{Component, Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flow_contracts::PlatformServices;
 
-use crate::{cli::UI_DIR_NAME, lock::data_dir_in_use};
+use crate::{
+    cli::UI_DIR_NAME,
+    lock::{DirLockError, DirectoryLock, acquire_dir_lock, data_dir_in_use},
+};
 
 /// Written by the daemon at its first start over a data folder: `--remove-data` deletes nothing
 /// in a folder without it.
@@ -49,6 +54,10 @@ const DATA_PREFIXES: &[&str] = &["state.db", crate::lock::LOCK_FILE_NAME];
 const VERSION_PREFIX: &str = "flow-daemon ";
 /// How long the unpacked binary may take to print its version.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+/// Maximum wall-clock time allowed for each `tar` invocation during `update`.
+const TAR_TIMEOUT: Duration = Duration::from_secs(60);
+/// Maximum bytes captured from `tar` stdout/stderr (8 MiB).
+const MAX_TAR_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const MANIFEST_TEXT: &str =
     "Installed by Prometheon: `prometheon uninstall` removes this folder.\n";
 
@@ -220,6 +229,31 @@ fn list(lines: &mut Vec<String>, title: &str, paths: &[PathBuf]) {
     }
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_REMOVE_BIN_ENV: &str = "PROMETHEON_OLD_BIN";
+#[cfg(any(windows, test))]
+const WINDOWS_REMOVE_DIR_ENV: &str = "PROMETHEON_OLD_DIR";
+
+/// Static `cmd.exe` cleanup script referencing only environment variables so arbitrary Windows
+/// path metacharacters (`&`, `^`, `%`, `)`) are never interpolated into the command string.
+#[cfg(any(windows, test))]
+fn build_windows_remove_script(has_folder: bool) -> &'static str {
+    if has_folder {
+        "/d /c for /l %i in (1,1,60) do @(if exist \"%PROMETHEON_OLD_BIN%\" (del /f /q \"%PROMETHEON_OLD_BIN%\" >nul 2>&1 & if exist \"%PROMETHEON_OLD_BIN%\" ping -n 2 127.0.0.1 >nul)) & rmdir \"%PROMETHEON_OLD_DIR%\" >nul 2>&1"
+    } else {
+        "/d /c for /l %i in (1,1,60) do @(if exist \"%PROMETHEON_OLD_BIN%\" (del /f /q \"%PROMETHEON_OLD_BIN%\" >nul 2>&1 & if exist \"%PROMETHEON_OLD_BIN%\" ping -n 2 127.0.0.1 >nul))"
+    }
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_remove_envs(aside: &Path, folder: Option<&Path>) -> Vec<(&'static str, OsString)> {
+    let mut envs = vec![(WINDOWS_REMOVE_BIN_ENV, aside.as_os_str().to_owned())];
+    if let Some(dir) = folder {
+        envs.push((WINDOWS_REMOVE_DIR_ENV, dir.as_os_str().to_owned()));
+    }
+    envs
+}
+
 /// The binary goes first, so nothing else is removed when it cannot be. Unix deletes a running
 /// program's file.
 #[cfg(not(windows))]
@@ -238,21 +272,18 @@ fn remove_binary(exe: &Path, folder: Option<&Path>) -> Result<Option<String>, St
     let aside = exe.with_extension("removed");
     let _ = std::fs::remove_file(&aside);
     std::fs::rename(exe, &aside).map_err(io("Cannot remove this binary; nothing was removed"))?;
-    let file = aside.display();
-    let mut script = format!(
-        "/d /c for /l %i in (1,1,60) do @(if exist \"{file}\" (del /f /q \"{file}\" >nul 2>&1 & if exist \"{file}\" ping -n 2 127.0.0.1 >nul))"
-    );
-    if let Some(folder) = folder {
-        script.push_str(&format!(" & rmdir \"{}\" >nul 2>&1", folder.display()));
-    }
-    let scheduled = std::process::Command::new("cmd")
-        .raw_arg(script)
+    let script = build_windows_remove_script(folder.is_some());
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.raw_arg(script)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .is_ok();
+        .creation_flags(CREATE_NO_WINDOW);
+    for (key, value) in build_windows_remove_envs(&aside, folder) {
+        cmd.env(key, value);
+    }
+    let scheduled = cmd.spawn().is_ok();
+    let file = aside.display();
     Ok(Some(if scheduled {
         format!("Windows deletes '{file}' once this command has ended.")
     } else {
@@ -320,9 +351,9 @@ fn carry_out(removal: &Removal, data_dir: &Path) -> Result<String, String> {
     let made_lock = !exists(&lock_path);
     let removes_data = !removal.data.is_empty();
     let lock = if exists(data_dir) && (!made_lock || removes_data) {
-        match crate::lock::acquire_dir_lock(data_dir) {
+        match acquire_dir_lock(data_dir) {
             Ok(lock) => Some(lock),
-            Err(crate::lock::DirLockError::AlreadyLocked { .. }) => {
+            Err(DirLockError::AlreadyLocked { .. }) => {
                 return Err(format!(
                     "Prometheon started over '{}' meanwhile: quit it or run `prometheon stop` first; nothing was removed.",
                     data_dir.display()
@@ -330,8 +361,8 @@ fn carry_out(removal: &Removal, data_dir: &Path) -> Result<String, String> {
             }
             // Nothing in a kept data folder is touched, so a lock that cannot be taken there
             // (read-only, another user's) is no reason to stop.
-            Err(crate::lock::DirLockError::Io { .. }) if !removes_data => None,
-            Err(err @ crate::lock::DirLockError::Io { .. }) => {
+            Err(DirLockError::Io { .. }) if !removes_data => None,
+            Err(err @ DirLockError::Io { .. }) => {
                 return Err(format!(
                     "Cannot lock the data folder ({err}); nothing was removed."
                 ));
@@ -420,27 +451,180 @@ impl Drop for Staging {
     }
 }
 
-/// Unpacks `archive` into `into` with the system `tar`, capturing what it prints. The path is
-/// absolute, so GNU tar never reads a colon in it as `host:file`.
+/// Drains a synchronous pipe up to `max_bytes`, discarding any excess to avoid pipe deadlocks.
+fn read_sync_bounded(mut pipe: impl Read, max_bytes: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                let keep = read.min(remaining);
+                if keep > 0
+                    && let Some(slice) = chunk.get(..keep)
+                {
+                    buf.extend_from_slice(slice);
+                }
+            }
+        }
+    }
+    buf
+}
+
+/// Runs `tar` with `args` under [`TAR_TIMEOUT`] and bounded stdout/stderr readers, killing and
+/// reaping the process on timeout.
+fn run_tar_bounded(args: &[&OsStr], timeout: Duration) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+    let mut child = std::process::Command::new("tar")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(io("Cannot run tar; nothing was changed"))?;
+
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|pipe| std::thread::spawn(move || read_sync_bounded(pipe, MAX_TAR_OUTPUT_BYTES)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || read_sync_bounded(pipe, MAX_TAR_OUTPUT_BYTES)));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Cannot wait for tar: {err}; nothing was changed."));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    let Some(status) = status else {
+        return Err(format!(
+            "tar timed out after {}s; nothing was changed.",
+            timeout.as_secs()
+        ));
+    };
+    Ok((status.success(), stdout, stderr))
+}
+
+/// Validates tar entry names (`tar -tf`) and entry modes (`tar -tvf`) before extraction: refuses
+/// absolute paths, `..` traversal, Windows drive prefixes, NUL bytes, symlinks, hardlinks, and
+/// device/FIFO entries.
+fn validate_tar_entries(names_listing: &str, verbose_listing: &str) -> Result<(), String> {
+    for raw_line in names_listing.lines() {
+        let entry = raw_line.trim_end_matches('\r');
+        if entry.is_empty() {
+            continue;
+        }
+        if entry.contains('\0')
+            || entry.starts_with('/')
+            || entry.starts_with('\\')
+            || (entry.len() >= 2 && entry.as_bytes()[1] == b':')
+        {
+            return Err(format!(
+                "archive entry '{entry}' is an unsafe absolute path"
+            ));
+        }
+        if entry.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err(format!("archive entry '{entry}' contains path traversal"));
+        }
+        for component in Path::new(entry).components() {
+            match component {
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(format!("archive entry '{entry}' escapes target directory"));
+                }
+                Component::CurDir | Component::Normal(_) => {}
+            }
+        }
+    }
+
+    for raw_line in verbose_listing.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        match line.as_bytes().first().copied() {
+            Some(b'-' | b'd') => {}
+            Some(b'l' | b'h') => {
+                return Err(format!(
+                    "archive contains a symlink or hardlink entry ('{line}')"
+                ));
+            }
+            Some(_) | None => {
+                return Err(format!(
+                    "archive contains an unsupported special entry ('{line}')"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Unpacks `archive` into `into` with the system `tar` after inspecting entries for traversal,
+/// absolute paths, and links, bounded by [`TAR_TIMEOUT`]. The path is absolute, so GNU tar never
+/// reads a colon in it as `host:file`.
 fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
     let absolute = std::path::absolute(archive).map_err(io("Cannot read the archive's path"))?;
-    let out = std::process::Command::new("tar")
-        .arg("-xf")
-        .arg(&absolute)
-        .arg("-C")
-        .arg(into)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(io("Cannot run tar; nothing was changed"))?;
-    if out.status.success() {
+    let fail = |stderr: &[u8]| {
+        let said = String::from_utf8_lossy(stderr);
+        format!(
+            "'{}' could not be unpacked ({}); nothing was changed.",
+            archive.display(),
+            said.lines().next().unwrap_or("tar failed").trim()
+        )
+    };
+
+    let (ok_list, names_raw, list_err) =
+        run_tar_bounded(&[OsStr::new("-tf"), absolute.as_os_str()], TAR_TIMEOUT)?;
+    if !ok_list {
+        return Err(fail(&list_err));
+    }
+    let (ok_verbose, verbose_raw, verbose_err) =
+        run_tar_bounded(&[OsStr::new("-tvf"), absolute.as_os_str()], TAR_TIMEOUT)?;
+    if !ok_verbose {
+        return Err(fail(&verbose_err));
+    }
+    let names_str = String::from_utf8_lossy(&names_raw);
+    let verbose_str = String::from_utf8_lossy(&verbose_raw);
+    validate_tar_entries(&names_str, &verbose_str).map_err(|why| {
+        format!(
+            "'{}' refused ({why}); nothing was changed.",
+            archive.display()
+        )
+    })?;
+
+    let (ok_extract, _, extract_err) = run_tar_bounded(
+        &[
+            OsStr::new("-xf"),
+            absolute.as_os_str(),
+            OsStr::new("-C"),
+            into.as_os_str(),
+        ],
+        TAR_TIMEOUT,
+    )?;
+    if ok_extract {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&out.stderr);
-    Err(format!(
-        "'{}' could not be unpacked ({}); nothing was changed.",
-        archive.display(),
-        said.lines().next().unwrap_or("tar failed").trim()
-    ))
+    Err(fail(&extract_err))
 }
 
 /// The version `program --version` reports, run with stdin closed and bounded in time.
@@ -496,6 +680,51 @@ fn roll_back(at: &Path, old: &Path) {
     }
 }
 
+/// Guard holding the data folder's writer lock during `update()` when `data_dir` exists so no
+/// daemon can start concurrently mid-swap; removes a freshly created `.writer.lock` if none
+/// existed before `update()`.
+struct UpdateDataLock {
+    lock: Option<DirectoryLock>,
+    remove_lock_file: Option<PathBuf>,
+}
+
+impl UpdateDataLock {
+    fn acquire(data_dir: &Path) -> Result<Self, String> {
+        refuse_in_use(data_dir, "changed")?;
+        if !exists(data_dir) {
+            return Ok(Self {
+                lock: None,
+                remove_lock_file: None,
+            });
+        }
+        let lock_path = data_dir.join(crate::lock::LOCK_FILE_NAME);
+        let had_lock = exists(&lock_path);
+        match acquire_dir_lock(data_dir) {
+            Ok(lock) => Ok(Self {
+                lock: Some(lock),
+                remove_lock_file: (!had_lock).then_some(lock_path),
+            }),
+            Err(DirLockError::AlreadyLocked { .. }) => Err(format!(
+                "Prometheon is running over '{}': quit it or run `prometheon stop` first; nothing was changed.",
+                data_dir.display()
+            )),
+            Err(DirLockError::Io { .. }) => Ok(Self {
+                lock: None,
+                remove_lock_file: None,
+            }),
+        }
+    }
+}
+
+impl Drop for UpdateDataLock {
+    fn drop(&mut self) {
+        drop(self.lock.take());
+        if let Some(path) = self.remove_lock_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// `update`: replaces this binary, and `ui/` when the archive holds one, from a release archive
 /// on this computer; it never downloads. The new binary must run here and report a version. The
 /// old binary and UI stay as `<name>.old` and `ui.old`; any failure puts both back.
@@ -506,39 +735,44 @@ fn roll_back(at: &Path, old: &Path) {
 pub async fn update(archive: &Path, data_dir: &Path) -> Result<String, String> {
     let archive_owned = archive.to_path_buf();
     let data_dir_owned = data_dir.to_path_buf();
-    let (exe, dir, staging, new_exe, name_display) = tokio::task::spawn_blocking(move || {
-        if !archive_owned.is_file() {
-            return Err(format!(
-                "'{}' is not a file on this computer: `update` takes a downloaded release archive and never downloads one.",
-                archive_owned.display()
-            ));
-        }
-        refuse_in_use(&data_dir_owned, "changed")?;
-        let (exe, dir) = installed_binary()?;
-        let name = exe
-            .file_name()
-            .ok_or_else(|| "Cannot find this binary's name.".to_owned())?
-            .to_os_string();
-        let name_display = name.to_string_lossy().into_owned();
-        let refuse =
-            |why: String| format!("'{}' {why}; nothing was changed.", archive_owned.display());
-        let staging = Staging(dir.join(STAGING_DIR));
-        let _ = std::fs::remove_dir_all(&staging.0);
-        std::fs::create_dir(&staging.0).map_err(io("Cannot unpack next to the binary"))?;
-        unpack(&archive_owned, &staging.0)?;
+    let (exe, dir, staging, new_exe, name_display, data_lock) =
+        tokio::task::spawn_blocking(move || {
+            if !archive_owned.is_file() {
+                return Err(format!(
+                    "'{}' is not a file on this computer: `update` takes a downloaded release archive and never downloads one.",
+                    archive_owned.display()
+                ));
+            }
+            let data_lock = UpdateDataLock::acquire(&data_dir_owned)?;
+            let (exe, dir) = installed_binary()?;
+            let name = exe
+                .file_name()
+                .ok_or_else(|| "Cannot find this binary's name.".to_owned())?
+                .to_os_string();
+            let name_display = name.to_string_lossy().into_owned();
+            let refuse =
+                |why: String| format!("'{}' {why}; nothing was changed.", archive_owned.display());
+            let staging = Staging(dir.join(STAGING_DIR));
+            let _ = std::fs::remove_dir_all(&staging.0);
+            std::fs::create_dir(&staging.0).map_err(io("Cannot unpack next to the binary"))?;
+            unpack(&archive_owned, &staging.0)?;
 
-        let new_exe = staging.0.join(&name);
-        if !std::fs::symlink_metadata(&new_exe).is_ok_and(|meta| meta.is_file()) {
-            return Err(refuse(format!("holds no `{name_display}`")));
-        }
-        make_executable(&new_exe).map_err(io("Cannot make the new binary executable"))?;
-        Ok((exe, dir, staging, new_exe, name_display))
-    })
-    .await
-    .map_err(|err| format!("Update preparation task failed: {err}"))??;
+            let new_exe = staging.0.join(&name);
+            if !std::fs::symlink_metadata(&new_exe).is_ok_and(|meta| meta.is_file()) {
+                return Err(refuse(format!("holds no `{name_display}`")));
+            }
+            make_executable(&new_exe).map_err(io("Cannot make the new binary executable"))?;
+            Ok((exe, dir, staging, new_exe, name_display, data_lock))
+        })
+        .await
+        .map_err(|err| format!("Update preparation task failed: {err}"))??;
 
     let Some(version) = version_of(&new_exe).await else {
-        let _ = tokio::task::spawn_blocking(move || drop(staging)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(staging);
+            drop(data_lock);
+        })
+        .await;
         return Err(format!(
             "'{}' holds a `{name_display}` that does not run on this computer as Prometheon; nothing was changed.",
             archive.display()
@@ -547,6 +781,7 @@ pub async fn update(archive: &Path, data_dir: &Path) -> Result<String, String> {
 
     let archive_owned = archive.to_path_buf();
     tokio::task::spawn_blocking(move || {
+        let _data_lock = data_lock;
         let _staging = staging;
         let refuse =
             |why: String| format!("'{}' {why}; nothing was changed.", archive_owned.display());
@@ -638,5 +873,92 @@ mod tests {
         assert!(data_marker_path(&data).is_file());
         daemon.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn validate_tar_entries_refuses_traversal_absolute_paths_and_links() {
+        assert!(
+            validate_tar_entries(
+                "prometheon\nui/\nui/index.html\n",
+                "-rwxr-xr-x 0 user staff 100 Dec 29 12:00 prometheon\ndrwxr-xr-x 0 user staff 0 Dec 29 12:00 ui/\n-rw-r--r-- 0 user staff 10 Dec 29 12:00 ui/index.html\n",
+            )
+            .is_ok()
+        );
+        assert!(validate_tar_entries("../escape\n", "-rw-r--r-- 0 u s 1 D 1 ../escape\n").is_err());
+        assert!(
+            validate_tar_entries(
+                "ui/../../escape\n",
+                "-rw-r--r-- 0 u s 1 D 1 ui/../../escape\n"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_tar_entries("/etc/passwd\n", "-rw-r--r-- 0 u s 1 D 1 /etc/passwd\n").is_err()
+        );
+        assert!(
+            validate_tar_entries("C:\\evil.exe\n", "-rw-r--r-- 0 u s 1 D 1 C:\\evil.exe\n")
+                .is_err()
+        );
+        assert!(
+            validate_tar_entries(
+                "prometheon\n",
+                "lrwxr-xr-x 0 user staff 0 Dec 29 12:00 prometheon -> /etc/passwd\n",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_tar_entries(
+                "prometheon\n",
+                "hrw-r--r-- 0 user staff 0 Dec 29 12:00 prometheon link to /etc/passwd\n",
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_refuses_real_tar_archives_with_symlinks() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        std::fs::create_dir_all(&src)?;
+        std::fs::create_dir_all(&dest)?;
+        std::os::unix::fs::symlink("/etc/hosts", src.join("prometheon"))?;
+        let archive = tmp.path().join("symlink.tar.gz");
+        let status = std::process::Command::new("tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg("prometheon")
+            .status()?;
+        assert!(status.success());
+
+        let err = unpack(&archive, &dest);
+        assert!(err.is_err());
+        assert!(!dest.join("prometheon").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn windows_remove_binary_passes_paths_via_env_vars_without_cmd_interpolation() {
+        let hostile_bin = Path::new(r"C:\Users\A&B^%TEMP%)\prometheon.removed");
+        let hostile_dir = Path::new(r"C:\Users\A&B^%TEMP%)\lib");
+
+        let script_only_bin = build_windows_remove_script(false);
+        assert!(script_only_bin.contains("%PROMETHEON_OLD_BIN%"));
+        assert!(!script_only_bin.contains("A&B"));
+
+        let script_with_dir = build_windows_remove_script(true);
+        assert!(script_with_dir.contains("%PROMETHEON_OLD_BIN%"));
+        assert!(script_with_dir.contains("%PROMETHEON_OLD_DIR%"));
+        assert!(!script_with_dir.contains("A&B"));
+
+        let envs = build_windows_remove_envs(hostile_bin, Some(hostile_dir));
+        assert_eq!(envs.len(), 2);
+        assert_eq!(envs[0].0, WINDOWS_REMOVE_BIN_ENV);
+        assert_eq!(envs[0].1, hostile_bin.as_os_str());
+        assert_eq!(envs[1].0, WINDOWS_REMOVE_DIR_ENV);
+        assert_eq!(envs[1].1, hostile_dir.as_os_str());
     }
 }

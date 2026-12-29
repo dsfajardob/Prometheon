@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
-    runner::drain_reader_task,
+    runner::{AbortOnDrop, drain_reader_task},
 };
 
 /// Bound of a call that declares none.
@@ -193,6 +193,7 @@ async fn run_bounded(
         over: CancellationToken::new(),
     });
     let stderr_task = tokio::spawn(count_stderr(stderr, Arc::clone(&meter)));
+    let _abort_stderr = AbortOnDrop::from_handles([stderr_task.abort_handle()]);
     let mut reader = FrameReader {
         inner: stdout,
         buf: Vec::new(),
