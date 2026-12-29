@@ -1,7 +1,7 @@
 //! Pure agent override resolution, authored-graph migration, and run-start agent binding
 //! (decision D-051). Zero I/O.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
 
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
@@ -63,6 +63,13 @@ pub fn resolve_agent(
     profile: &AgentProfile,
     layers: &[(OverrideLayer, &AgentOverride)],
 ) -> ResolvedAgent {
+    let empty_tools = ToolPermissions {
+        read: false,
+        edit: false,
+        shell: false,
+        web: false,
+        library_item_ids: Vec::new(),
+    };
     let (harness_id, mut model, mut effort, mut system_prompt, mut main_prompt, mut tools) =
         match &profile.runtime {
             AgentRuntimeConfig::CliHarness {
@@ -75,39 +82,29 @@ pub fn resolve_agent(
                 asset_worker: _,
             } => (
                 provider.clone(),
-                (!model.trim().is_empty()).then(|| model.clone()),
-                effort
-                    .as_ref()
-                    .filter(|e| !e.as_str().trim().is_empty())
-                    .cloned(),
-                system_prompt.clone(),
-                main_prompt.clone(),
-                tools.clone(),
+                (!model.trim().is_empty()).then_some(model.as_str()),
+                effort.as_ref().filter(|e| !e.as_str().trim().is_empty()),
+                system_prompt.as_str(),
+                main_prompt.as_str(),
+                tools,
             ),
             AgentRuntimeConfig::CustomProgram { .. } => (
                 HarnessId::new(String::new()),
                 None,
                 None,
-                String::new(),
-                String::new(),
-                ToolPermissions {
-                    read: false,
-                    edit: false,
-                    shell: false,
-                    web: false,
-                    library_item_ids: Vec::new(),
-                },
+                "",
+                "",
+                &empty_tools,
             ),
         };
 
-    let mut budgets = profile.budgets.clone();
-    let mut fallback_models = profile
+    let mut budgets = &profile.budgets;
+    let mut fallback_models: &[String] = profile
         .ui_meta
         .as_ref()
-        .map(|meta| meta.fallback_models.clone())
-        .unwrap_or_default();
+        .map_or(&[], |meta| meta.fallback_models.as_slice());
     let mut context_mode = ContextMode::default();
-    let mut env_names = Vec::new();
+    let mut env_names: &[String] = &[];
 
     let mut origins = SettingOrigins {
         model: OverrideLayer::Agent,
@@ -121,42 +118,42 @@ pub fn resolve_agent(
         env_names: OverrideLayer::Agent,
     };
 
-    for (layer, ov) in layers {
+    for &(layer, ov) in layers {
         if let Some(m) = &ov.model {
-            model = (!m.trim().is_empty()).then(|| m.clone());
-            origins.model = *layer;
+            model = (!m.trim().is_empty()).then_some(m.as_str());
+            origins.model = layer;
         }
         if let Some(e) = &ov.effort {
-            effort = (!e.as_str().trim().is_empty()).then(|| e.clone());
-            origins.effort = *layer;
+            effort = (!e.as_str().trim().is_empty()).then_some(e);
+            origins.effort = layer;
         }
         if let Some(sp) = &ov.system_prompt {
-            system_prompt.clone_from(sp);
-            origins.system_prompt = *layer;
+            system_prompt = sp.as_str();
+            origins.system_prompt = layer;
         }
         if let Some(mp) = &ov.main_prompt {
-            main_prompt.clone_from(mp);
-            origins.main_prompt = *layer;
+            main_prompt = mp.as_str();
+            origins.main_prompt = layer;
         }
         if let Some(t) = &ov.tools {
-            tools.clone_from(t);
-            origins.tools = *layer;
+            tools = t;
+            origins.tools = layer;
         }
         if let Some(b) = &ov.budgets {
-            budgets.clone_from(b);
-            origins.budgets = *layer;
+            budgets = b;
+            origins.budgets = layer;
         }
         if let Some(fb) = &ov.fallback_models {
-            fallback_models.clone_from(fb);
-            origins.fallback_models = *layer;
+            fallback_models = fb.as_slice();
+            origins.fallback_models = layer;
         }
         if let Some(cm) = ov.context_mode {
             context_mode = cm;
-            origins.context_mode = *layer;
+            origins.context_mode = layer;
         }
         if let Some(en) = &ov.env_names {
-            env_names.clone_from(en);
-            origins.env_names = *layer;
+            env_names = en.as_slice();
+            origins.env_names = layer;
         }
     }
 
@@ -164,16 +161,16 @@ pub fn resolve_agent(
         agent_id: profile.id.clone(),
         harness_id,
         name: profile.name.clone(),
-        model,
-        effort,
-        system_prompt,
-        main_prompt,
+        model: model.map(str::to_owned),
+        effort: effort.cloned(),
+        system_prompt: system_prompt.to_owned(),
+        main_prompt: main_prompt.to_owned(),
         output_contract: profile.output_contract.clone(),
-        tools,
-        budgets,
-        fallback_models,
+        tools: tools.clone(),
+        budgets: budgets.clone(),
+        fallback_models: fallback_models.to_vec(),
         context_mode,
-        env_names,
+        env_names: env_names.to_vec(),
         origins,
     }
 }
@@ -192,9 +189,7 @@ pub fn ensure_prompt_input_placeholder(
 ) -> String {
     let fallback = incoming_text_port.or_else(|| has_brief.then_some("brief"));
     if main_prompt.trim().is_empty() {
-        return fallback
-            .map(|key| format!("{{{{{key}}}}}"))
-            .unwrap_or_default();
+        return fallback.map_or_default(|key| format!("{{{{{key}}}}}"));
     }
     let mut has_input_placeholder = false;
     let _ = render_template_with_lookup(main_prompt, |key| {
@@ -229,6 +224,15 @@ pub fn ensure_prompt_input_placeholder(
 /// applies it, and a session again once its own brief is in `vars`. Not guarded: when the
 /// handing node is skipped at run time the port falls back to an earlier connection's value,
 /// which may be the brief again (a flow with conditional edges).
+fn template_placeholders(template: &str) -> Vec<String> {
+    let mut named = Vec::new();
+    let _ = render_template_with_lookup(template, |key| {
+        named.push(key.to_owned());
+        None
+    });
+    named
+}
+
 #[must_use]
 pub fn with_handed_text_slot(
     graph: &FlowGraph,
@@ -236,11 +240,7 @@ pub fn with_handed_text_slot(
     template: &str,
     vars: &BTreeMap<String, String>,
 ) -> String {
-    let mut named: Vec<String> = Vec::new();
-    let _ = render_template_with_lookup(template, |key| {
-        named.push(key.to_owned());
-        None
-    });
+    let named = template_placeholders(template);
     let names = |key: &str| named.iter().any(|k| k == key);
     let briefs: Vec<&str> = (["brief", "requirement"].iter())
         .filter(|key| names(key))
@@ -306,11 +306,7 @@ pub fn with_handed_back_slots(
     template: &str,
     vars: &mut BTreeMap<String, String>,
 ) -> String {
-    let mut named: Vec<String> = Vec::new();
-    let _ = render_template_with_lookup(template, |key| {
-        named.push(key.to_owned());
-        None
-    });
+    let named = template_placeholders(template);
     let from_loop = |edge: &FlowEdge| {
         edge.source_port.as_str() == ports::LOOP_CONTINUE
             && (graph.nodes.iter()).any(|src| {
@@ -327,7 +323,7 @@ pub fn with_handed_back_slots(
         let fed = (graph.edges.iter())
             .any(|e| e.target_node == node.id && e.target_port.as_str() == port && from_loop(e));
         if fed && !template.trim().is_empty() && !named.iter().any(|k| k == port || *k == slot) {
-            out.push_str(&format!("{{{{{slot}}}}}"));
+            let _ = write!(out, "{{{{{slot}}}}}");
             vars.insert(slot, String::new());
         }
     }
@@ -340,11 +336,7 @@ pub fn with_handed_back_slots(
 /// text handed on the port at run time still fills it
 /// ([`crate::project_rules::node_prompt_variables`]).
 fn with_empty_port_slots(node: &FlowNode, template: &str, vars: &mut BTreeMap<String, String>) {
-    let mut named: Vec<String> = Vec::new();
-    let _ = render_template_with_lookup(template, |key| {
-        named.push(key.to_owned());
-        None
-    });
+    let named = template_placeholders(template);
     for port in (node.inputs.iter()).filter(|p| p.data_type != PortDataType::Text) {
         if named.iter().any(|k| k == port.id.as_str()) {
             vars.entry(port.id.as_str().to_owned()).or_default();
@@ -408,6 +400,26 @@ pub fn bind_agent_nodes_under(
     static_vars: &BTreeMap<String, String>,
     changes: RunAgentChanges<'_>,
 ) -> Result<FlowGraph, Vec<ValidationError>> {
+    bind_agent_nodes_with_lookup(
+        graph,
+        |id| agents.get(id),
+        registry,
+        binaries,
+        project_system_prompt,
+        static_vars,
+        changes,
+    )
+}
+
+pub(crate) fn bind_agent_nodes_with_lookup<'a>(
+    graph: &FlowGraph,
+    agent_lookup: impl Fn(&AgentId) -> Option<&'a AgentProfile>,
+    registry: &dyn HarnessRegistry,
+    binaries: &BTreeMap<HarnessId, PathBuf>,
+    project_system_prompt: Option<&str>,
+    static_vars: &BTreeMap<String, String>,
+    changes: RunAgentChanges<'_>,
+) -> Result<FlowGraph, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let mut bound_nodes = Vec::with_capacity(graph.nodes.len());
     let trimmed_project_sys = project_system_prompt
@@ -449,7 +461,7 @@ pub fn bind_agent_nodes_under(
                     continue;
                 };
 
-                let Some(profile) = agents.get(chosen_id) else {
+                let Some(profile) = agent_lookup(chosen_id) else {
                     errors.push(ValidationError::UnknownAgent {
                         node_id: node.id.clone(),
                         agent_id: chosen_id.clone(),
@@ -500,24 +512,23 @@ pub fn bind_agent_nodes_under(
                     Some(lid) => loop_max_by_id.get(lid).copied(),
                     None => loop_max_by_member.get(&node.id).copied(),
                 }
-                .map(|n| n.to_string())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string());
 
                 let trimmed_sys = resolved.system_prompt.trim();
                 let combined_sys = match (trimmed_sys.is_empty(), trimmed_project_sys) {
                     (true, Some(extra)) => extra.to_owned(),
                     (false, Some(extra)) => format!("{trimmed_sys}\n\n{extra}"),
                     (true, None) => String::new(),
-                    (false, None) => resolved.system_prompt.clone(),
+                    (false, None) => resolved.system_prompt,
                 };
                 let invocation = AgentInvocation {
                     read_only_dirs: None,
-                    model: resolved.model.clone(),
-                    effort: resolved.effort.clone(),
+                    model: resolved.model,
+                    effort: resolved.effort,
                     system_prompt: combined_sys,
                     prompt: "{{prompt}}".to_owned(),
                     conversation: ConversationMode::Fresh,
-                    permissions: resolved.tools.clone(),
+                    permissions: resolved.tools,
                     working_dir: PathBuf::new(),
                     extra_dirs: Vec::new(),
                     mcp_servers: Vec::new(),
@@ -554,20 +565,26 @@ pub fn bind_agent_nodes_under(
                     (!cmd.env.set.is_empty() || !cmd.env.remove.is_empty()).then_some(cmd.env);
                 let scratch_files = (!cmd.scratch_files.is_empty()).then_some(cmd.scratch_files);
 
-                let mut bound_node: FlowNode = node.clone();
-                bound_node.kind = NodeKind::Harness {
-                    cli_bin: binary_path.to_string_lossy().into_owned(),
-                    args_template: cmd.args,
-                    prompt_template,
-                    output_globs: output_globs.clone(),
-                    agent_id: Some(chosen_id.clone()),
-                    harness_id: Some(resolved.harness_id),
-                    env,
-                    scratch_files,
-                    stdin: cmd.stdin,
-                    static_vars: Some(node_static_vars),
-                };
-                bound_nodes.push(bound_node);
+                bound_nodes.push(FlowNode {
+                    id: node.id.clone(),
+                    label: node.label.clone(),
+                    position: node.position,
+                    kind: NodeKind::Harness {
+                        cli_bin: binary_path.to_string_lossy().into_owned(),
+                        args_template: cmd.args,
+                        prompt_template,
+                        output_globs: output_globs.clone(),
+                        agent_id: Some(chosen_id.clone()),
+                        harness_id: Some(resolved.harness_id),
+                        env,
+                        scratch_files,
+                        stdin: cmd.stdin,
+                        static_vars: Some(node_static_vars),
+                    },
+                    inputs: node.inputs.clone(),
+                    outputs: node.outputs.clone(),
+                    ui_meta: node.ui_meta.clone(),
+                });
             }
             NodeKind::Harness { .. } => {
                 errors.push(ValidationError::RawCommandNode {
@@ -688,7 +705,11 @@ pub fn authored_graph_from_json(json: &str) -> Result<FlowGraph, serde_json::Err
             ..
         } = &mut node.kind
         {
-            if is_legacy_harness && non_empty_agent_id(agent_id.clone()).is_none() {
+            if is_legacy_harness
+                && agent_id
+                    .as_ref()
+                    .is_none_or(|id| id.as_str().trim().is_empty())
+            {
                 *agent_id = non_empty_agent_id(meta.agent_id);
             }
             if required_output.is_none() {

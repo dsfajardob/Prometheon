@@ -58,25 +58,25 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
     let mut folded_ids: BTreeSet<String> = BTreeSet::new();
 
     for node in &graph.nodes {
-        if !folded_ids.insert(node.id.as_str().to_lowercase()) {
+        if folded_ids.insert(node.id.as_str().to_lowercase()) {
+            nodes_by_id.insert(&node.id, node);
+        } else {
             errors.push(ValidationError::DuplicateNodeId {
                 node_id: node.id.clone(),
             });
-        } else {
-            nodes_by_id.insert(&node.id, node);
         }
     }
 
     let mut seen_edge_ids: BTreeSet<&str> = BTreeSet::new();
-    let mut forward_graph: DiGraph<NodeId, ()> = DiGraph::new();
+    let mut forward_graph: DiGraph<&NodeId, ()> = DiGraph::new();
     let mut node_indices: BTreeMap<&NodeId, NodeIndex> = BTreeMap::new();
 
-    for node_id in nodes_by_id.keys() {
-        let idx = forward_graph.add_node((*node_id).clone());
-        node_indices.insert(*node_id, idx);
+    for &node_id in nodes_by_id.keys() {
+        let idx = forward_graph.add_node(node_id);
+        node_indices.insert(node_id, idx);
     }
 
-    let mut forward_self_loops: BTreeSet<NodeId> = BTreeSet::new();
+    let mut forward_self_loops: BTreeSet<&NodeId> = BTreeSet::new();
 
     for edge in &graph.edges {
         if !seen_edge_ids.insert(edge.id.as_str()) {
@@ -161,7 +161,7 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
                     node_indices.get(&edge.target_node),
                 ) {
                     if edge.source_node == edge.target_node {
-                        forward_self_loops.insert(edge.source_node.clone());
+                        forward_self_loops.insert(&edge.source_node);
                     }
                     forward_graph.add_edge(src_idx, dst_idx, ());
                 }
@@ -203,7 +203,7 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
             cycle_nodes.sort();
             unguarded_cycles.push(cycle_nodes);
         } else if let Some(&only_idx) = scc.first() {
-            let node_id = &forward_graph[only_idx];
+            let node_id = forward_graph[only_idx];
             if forward_self_loops.contains(node_id) {
                 unguarded_cycles.push(vec![node_id.clone()]);
             }
@@ -289,17 +289,30 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
 /// against the whitelisted grammar of [`crate::conditions`], naming where each refusal sits
 /// (an edge id or a node id). A blank condition means "always" and passes.
 pub fn validate_conditions(graph: &FlowGraph) -> Result<(), Vec<(String, ConditionError)>> {
-    let mut found: Vec<(String, &str)> = Vec::new();
+    let mut errors = Vec::new();
+    let mut check = |at: &str, raw: &str| {
+        if !raw.trim().is_empty()
+            && let Err(err) = parse_condition(raw)
+        {
+            errors.push((at.to_owned(), err));
+        }
+    };
     for edge in &graph.edges {
-        found.extend(edge.when.as_deref().map(|w| (edge.id.clone(), w)));
+        if let Some(raw) = edge.when.as_deref() {
+            check(&edge.id, raw);
+        }
     }
     for node in &graph.nodes {
-        let conditions: Vec<&str> = match &node.kind {
+        match &node.kind {
             NodeKind::Router { routes, .. } => {
-                routes.iter().filter_map(|r| r.when.as_deref()).collect()
+                for raw in routes.iter().filter_map(|r| r.when.as_deref()) {
+                    check(node.id.as_str(), raw);
+                }
             }
             NodeKind::LoopController { policy } => {
-                policy.exit_when.as_deref().into_iter().collect()
+                if let Some(raw) = policy.exit_when.as_deref() {
+                    check(node.id.as_str(), raw);
+                }
             }
             NodeKind::Start {}
             | NodeKind::End {}
@@ -307,15 +320,9 @@ pub fn validate_conditions(graph: &FlowGraph) -> Result<(), Vec<(String, Conditi
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
-            | NodeKind::SubFlow { .. } => Vec::new(),
-        };
-        found.extend(conditions.into_iter().map(|w| (node.id.to_string(), w)));
+            | NodeKind::SubFlow { .. } => {}
+        }
     }
-    let errors: Vec<_> = found
-        .into_iter()
-        .filter(|(_, raw)| !raw.trim().is_empty())
-        .filter_map(|(at, raw)| parse_condition(raw).err().map(|e| (at, e)))
-        .collect();
     if errors.is_empty() {
         Ok(())
     } else {

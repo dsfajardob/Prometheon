@@ -30,7 +30,7 @@ pub fn project_card_timeline(
         .filter(|r| r.card_id.as_ref() == Some(card_id))
         .map(|r| (r.id.as_str(), r))
         .collect();
-    let mut own_invocations: BTreeSet<String> = records.keys().map(|id| (*id).to_owned()).collect();
+    let mut own_invocations: BTreeSet<&str> = records.keys().copied().collect();
     let mut iterations: BTreeMap<u32, Vec<CardTimelineEntry>> = BTreeMap::new();
     let mut current = 1_u32;
     for event in events {
@@ -58,7 +58,7 @@ pub fn project_card_timeline(
                 iteration,
                 ..
             } if c == card_id => {
-                own_invocations.insert(invocation_id.clone());
+                own_invocations.insert(invocation_id.as_str());
                 current = (*iteration).max(1);
                 continue;
             }
@@ -89,7 +89,7 @@ pub fn project_card_timeline(
                 duration_ms,
                 output_summary,
                 ..
-            } if own_invocations.contains(invocation_id) => {
+            } if own_invocations.contains(invocation_id.as_str()) => {
                 let record = records.get(invocation_id.as_str());
                 let consult = record.is_some_and(|r| r.kind == Some(InvocationKind::Consult));
                 let kind = if consult {
@@ -119,11 +119,11 @@ pub fn project_card_timeline(
                 ..
             } if on_card
                 || from_invocation_id
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(|i| own_invocations.contains(i)) =>
             {
                 if let Some(id) = consult_invocation_id {
-                    own_invocations.insert(id.clone());
+                    own_invocations.insert(id.as_str());
                 }
                 let mut item = entry(CardTimelineEntryKind::Consult, preview.clone());
                 item.invocation_id.clone_from(consult_invocation_id);
@@ -171,7 +171,8 @@ pub fn project_card_timeline(
                 current,
                 entry(CardTimelineEntryKind::Error, message.clone()),
             ),
-            // A variant above whose guard did not hold: not on this card's line.
+            // A variant above whose guard did not hold, or an event never on a card's line.
+            // Named one by one so a new event has to be placed.
             SessionEvent::InvocationStarted { .. }
             | SessionEvent::LoopIteration { .. }
             | SessionEvent::CardMoved { .. }
@@ -182,9 +183,8 @@ pub fn project_card_timeline(
             | SessionEvent::ArtifactCreated { .. }
             | SessionEvent::GateResolved { .. }
             | SessionEvent::IntegrationResult { .. }
-            | SessionEvent::ErrorOccurred { .. } => continue,
-            // Never on a card's line. Named one by one so a new event has to be placed.
-            SessionEvent::SessionStarted { .. }
+            | SessionEvent::ErrorOccurred { .. }
+            | SessionEvent::SessionStarted { .. }
             | SessionEvent::SettingsChanged { .. }
             | SessionEvent::SessionPausing { .. }
             | SessionEvent::SessionPaused { .. }
@@ -287,17 +287,23 @@ pub fn project_replay(
     let mut frames = Vec::new();
     let mut round = 1_u32;
     for event in events {
-        let frame = |kind, label: String| ReplayFrame {
+        let make = |kind,
+                    label,
+                    node_id: Option<&flow_contracts::NodeId>,
+                    node_status,
+                    card_id: Option<&CardId>,
+                    column,
+                    turn_id: Option<&flow_contracts::TurnId>| ReplayFrame {
             seq: event.seq,
             at_utc_ms: event.ts_utc_ms,
             kind,
             round,
             label,
-            node_id: event.node_id.clone(),
-            node_status: None,
-            card_id: event.card_id.clone(),
-            column: None,
-            turn_id: event.turn_id.clone(),
+            node_id: node_id.or(event.node_id.as_ref()).cloned(),
+            node_status,
+            card_id: card_id.or(event.card_id.as_ref()).cloned(),
+            column,
+            turn_id: turn_id.or(event.turn_id.as_ref()).cloned(),
             round_summary: None,
         };
         let item = match &event.payload {
@@ -308,33 +314,51 @@ pub fn project_replay(
             _ if summarized.contains_key(&round) => continue,
             EventPayload::Run(RunEvent::NodeStateChanged {
                 node_id, status, ..
-            }) => {
-                let mut f = frame(ReplayFrameKind::NodeState, wire_name(status));
-                f.node_id = Some(node_id.clone());
-                f.node_status = Some(*status);
-                f
-            }
-            EventPayload::Run(RunEvent::NodeOutputProduced { node_id, value, .. }) => {
-                let mut f = frame(ReplayFrameKind::ValueEmitted, value_preview(value));
-                f.node_id = Some(node_id.clone());
-                f
-            }
-            EventPayload::Session(SessionEvent::CardMoved { card_id, to, .. }) => {
-                let mut f = frame(ReplayFrameKind::CardMoved, wire_name(to));
-                f.card_id = Some(card_id.clone());
-                f.column = Some(*to);
-                f
-            }
-            EventPayload::Session(SessionEvent::TurnStarted { turn_id, .. }) => {
-                let mut f = frame(ReplayFrameKind::TurnStarted, String::new());
-                f.turn_id = Some(turn_id.clone());
-                f
-            }
-            EventPayload::Session(SessionEvent::TurnFinished { turn_id, status }) => {
-                let mut f = frame(ReplayFrameKind::TurnFinished, wire_name(status));
-                f.turn_id = Some(turn_id.clone());
-                f
-            }
+            }) => make(
+                ReplayFrameKind::NodeState,
+                wire_name(status),
+                Some(node_id),
+                Some(*status),
+                None,
+                None,
+                None,
+            ),
+            EventPayload::Run(RunEvent::NodeOutputProduced { node_id, value, .. }) => make(
+                ReplayFrameKind::ValueEmitted,
+                value_preview(value),
+                Some(node_id),
+                None,
+                None,
+                None,
+                None,
+            ),
+            EventPayload::Session(SessionEvent::CardMoved { card_id, to, .. }) => make(
+                ReplayFrameKind::CardMoved,
+                wire_name(to),
+                None,
+                None,
+                Some(card_id),
+                Some(*to),
+                None,
+            ),
+            EventPayload::Session(SessionEvent::TurnStarted { turn_id, .. }) => make(
+                ReplayFrameKind::TurnStarted,
+                String::new(),
+                None,
+                None,
+                None,
+                None,
+                Some(turn_id),
+            ),
+            EventPayload::Session(SessionEvent::TurnFinished { turn_id, status }) => make(
+                ReplayFrameKind::TurnFinished,
+                wire_name(status),
+                None,
+                None,
+                None,
+                None,
+                Some(turn_id),
+            ),
             EventPayload::Run(_) | EventPayload::Session(_) => continue,
         };
         frames.push(item);
@@ -360,12 +384,16 @@ pub fn project_replay(
 }
 
 fn value_preview(value: &FlowValue) -> String {
+    let owned;
     let text = match value {
-        FlowValue::Text(text) => text.clone(),
-        FlowValue::Json(json) => json.to_string(),
-        FlowValue::Asset(asset) => asset.filename.clone(),
-        FlowValue::Workspace(_) => "workspace".to_owned(),
-        FlowValue::Skip => "skipped".to_owned(),
+        FlowValue::Text(text) => text.as_str(),
+        FlowValue::Json(json) => {
+            owned = json.to_string();
+            owned.as_str()
+        }
+        FlowValue::Asset(asset) => asset.filename.as_str(),
+        FlowValue::Workspace(_) => "workspace",
+        FlowValue::Skip => "skipped",
     };
     text.chars().take(VALUE_PREVIEW_CHARS).collect()
 }

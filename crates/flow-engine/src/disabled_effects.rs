@@ -16,23 +16,13 @@ pub(crate) fn is_disabled(node: &FlowNode) -> bool {
             .and_then(|m| m.override_patch.as_ref())
             .and_then(|o| o.enabled)
             == Some(false)
-        || match &node.kind {
+        || matches!(
+            &node.kind,
             NodeKind::Agent {
                 overrides: Some(ov),
                 ..
-            } => ov.enabled == Some(false),
-            NodeKind::Agent {
-                overrides: None, ..
-            }
-            | NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. }
-            | NodeKind::SubFlow { .. } => false,
-        }
+            } if ov.enabled == Some(false)
+        )
 }
 
 fn turn_id(node: &FlowNode) -> Option<&StepId> {
@@ -56,32 +46,31 @@ fn affected_downstream(graph: &FlowGraph, start_id: &NodeId) -> Vec<NodeId> {
         .map(|n| &n.id)
         .collect();
     let (mut visited, mut out, mut q) = (
-        BTreeSet::from([start_id.clone()]),
+        BTreeSet::from([start_id]),
         BTreeSet::new(),
-        VecDeque::from([start_id.clone()]),
+        VecDeque::from([start_id]),
     );
     while let Some(cur) = q.pop_front() {
         for e in &graph.edges {
-            if e.source_node != cur {
+            if &e.source_node != cur {
                 continue;
             }
             let keep = match e.interaction.unwrap_or_default() {
                 EdgeInteraction::OutputHandoff | EdgeInteraction::Conversation => true,
                 EdgeInteraction::NextRound => false,
             };
-            if keep && visited.insert(e.target_node.clone()) {
+            if keep && visited.insert(&e.target_node) {
                 if !ends.contains(&e.target_node) {
-                    out.insert(e.target_node.clone());
+                    out.insert(&e.target_node);
                 }
-                q.push_back(e.target_node.clone());
+                q.push_back(&e.target_node);
             }
         }
     }
-    out.into_iter().collect()
+    out.into_iter().cloned().collect()
 }
 
-pub(crate) fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> FlowGraph {
-    let mut reduced = graph.clone();
+fn reduce_graph_in_place(reduced: &mut FlowGraph, disabled: &BTreeSet<&NodeId>) {
     reduced.nodes.retain(|n| !disabled.contains(&n.id));
     for n in &mut reduced.nodes {
         if matches!(n.kind, NodeKind::LoopController { .. })
@@ -93,6 +82,12 @@ pub(crate) fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> Fl
     reduced
         .edges
         .retain(|e| !disabled.contains(&e.source_node) && !disabled.contains(&e.target_node));
+}
+
+pub(crate) fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> FlowGraph {
+    let mut reduced = graph.clone();
+    let refs: BTreeSet<&NodeId> = disabled.iter().collect();
+    reduce_graph_in_place(&mut reduced, &refs);
     reduced
 }
 
@@ -338,9 +333,9 @@ pub fn predict_disabled_node_effects(
 #[must_use]
 pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> FlowGraph {
     let anchor = |n: &FlowNode| matches!(n.kind, NodeKind::Start {} | NodeKind::End {});
-    let disabled: Vec<NodeId> = (graph.nodes.iter())
+    let disabled: Vec<&NodeId> = (graph.nodes.iter())
         .filter(|n| !anchor(n) && (is_disabled(n) || extra.contains(&n.id)))
-        .map(|n| n.id.clone())
+        .map(|n| &n.id)
         .collect();
     let handoff = |e: &FlowEdge| {
         e.kind == EdgeKind::Forward && e.interaction != Some(EdgeInteraction::Conversation)
@@ -381,12 +376,22 @@ pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> Flo
             .map(|p| p.id.clone())
     };
     let mut out = graph.clone();
-    for id in &disabled {
-        let ins: Vec<FlowEdge> = (out.edges.iter())
+    for &id in &disabled {
+        if !out
+            .edges
+            .iter()
+            .any(|e| &e.source_node == id || &e.target_node == id)
+        {
+            continue;
+        }
+        let prev_edges = std::mem::take(&mut out.edges);
+        let ins: Vec<FlowEdge> = prev_edges
+            .iter()
             .filter(|e| &e.target_node == id && handoff(e))
             .cloned()
             .collect();
-        let outs: Vec<FlowEdge> = (out.edges.iter())
+        let outs: Vec<FlowEdge> = prev_edges
+            .iter()
             .filter(|e| &e.source_node == id && handoff(e))
             .cloned()
             .collect();
@@ -402,32 +407,33 @@ pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> Flo
         };
         // Each outgoing hand-off gives way, in its own place, to one edge per incoming hand-off:
         // the last value on a port wins, so the bypass keeps the order of the flow's edges.
-        out.edges = (out.edges.iter())
-            .flat_map(|e| {
-                let replaced = (&e.source_node == id && handoff(e)).then_some(e);
-                let replacements = replaced.into_iter().flat_map(|o| {
-                    ins.iter().filter_map(move |i| {
-                        let target_port = if carries(i, o) {
-                            o.target_port.clone()
-                        } else {
-                            rerouted(i, o)?
-                        };
-                        Some(FlowEdge {
-                            id: format!("{}~{}", i.id, o.id),
-                            source_node: i.source_node.clone(),
-                            source_port: i.source_port.clone(),
-                            target_port,
-                            ..o.clone()
-                        })
-                    })
-                });
-                let kept = (&e.source_node != id && &e.target_node != id).then(|| e.clone());
-                kept.into_iter().chain(replacements)
-            })
-            .collect();
+        out.edges = Vec::with_capacity(prev_edges.len());
+        for e in prev_edges {
+            if &e.source_node == id && handoff(&e) {
+                for i in &ins {
+                    let target_port = if carries(i, &e) {
+                        e.target_port.clone()
+                    } else if let Some(port) = rerouted(i, &e) {
+                        port
+                    } else {
+                        continue;
+                    };
+                    out.edges.push(FlowEdge {
+                        id: format!("{}~{}", i.id, e.id),
+                        source_node: i.source_node.clone(),
+                        source_port: i.source_port.clone(),
+                        target_port,
+                        ..e.clone()
+                    });
+                }
+            } else if &e.source_node != id && &e.target_node != id {
+                out.edges.push(e);
+            }
+        }
     }
-    let gone: BTreeSet<NodeId> = disabled.into_iter().collect();
-    reduce_graph(&out, &gone)
+    let gone: BTreeSet<&NodeId> = disabled.into_iter().collect();
+    reduce_graph_in_place(&mut out, &gone);
+    out
 }
 
 #[cfg(test)]

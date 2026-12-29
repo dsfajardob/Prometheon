@@ -80,16 +80,16 @@ fn turn_side(turn: &SessionTurn) -> CompareTurnSide {
 type Field = (
     &'static str,
     &'static str,
-    fn(&AgentSettingsSnapshot) -> Option<String>,
+    fn(&AgentSettingsSnapshot) -> Option<&str>,
 );
 const AGENT_FIELDS: [Field; 5] = [
     ("agent", "Agent", |a| {
-        a.agent_id.as_ref().map(|id| id.as_str().to_owned())
+        a.agent_id.as_ref().map(AgentId::as_str)
     }),
-    ("harness", "CLI", |a| a.harness.clone()),
-    ("model", "Model", |a| a.model.clone()),
-    ("effort", "Effort", |a| a.effort.clone()),
-    ("prompt", "Instructions", |a| a.prompt.clone()),
+    ("harness", "CLI", |a| a.harness.as_deref()),
+    ("model", "Model", |a| a.model.as_deref()),
+    ("effort", "Effort", |a| a.effort.as_deref()),
+    ("prompt", "Instructions", |a| a.prompt.as_deref()),
 ];
 
 fn flow_label(name: &str) -> String {
@@ -118,9 +118,7 @@ pub fn setting_differences(
     for node in nodes {
         let l = left.agents.iter().find(|a| &a.node_id == node);
         let r = right.agents.iter().find(|a| &a.node_id == node);
-        let label = l
-            .or(r)
-            .map_or_else(|| node.as_str().to_owned(), |a| a.label.clone());
+        let label = l.or(r).map_or(node.as_str(), |a| a.label.as_str());
         if l.is_none() || r.is_none() {
             // An agent in one session only shows once, by its name.
             out.push(SettingDifference {
@@ -137,8 +135,8 @@ pub fn setting_differences(
                 out.push(SettingDifference {
                     key: format!("agent.{node}.{field}"),
                     label: format!("{label} · {words}"),
-                    left: lv,
-                    right: rv,
+                    left: lv.map(str::to_owned),
+                    right: rv.map(str::to_owned),
                 });
             }
         }
@@ -164,18 +162,18 @@ pub fn setting_differences(
 
 /// A turn's place in its flow: its step (or its title), its round, and which repeat of that
 /// pair it is in its session.
-fn turn_keys(session: &Session) -> Vec<((String, u32, usize), &SessionTurn)> {
+fn turn_keys(session: &Session) -> Vec<((&str, u32, usize), &SessionTurn)> {
     let mut turns: Vec<&SessionTurn> = session.turns.iter().collect();
     turns.sort_by_key(|t| (t.round, t.order_index));
-    let mut seen: BTreeMap<(String, u32), usize> = BTreeMap::new();
+    let mut seen: BTreeMap<(&str, u32), usize> = BTreeMap::new();
     turns
         .into_iter()
         .map(|t| {
             let key = t
                 .step_id
                 .as_ref()
-                .map_or_else(|| t.title.clone(), |s| s.as_str().to_owned());
-            let n = seen.entry((key.clone(), t.round)).or_default();
+                .map_or(t.title.as_str(), flow_contracts::StepId::as_str);
+            let n = seen.entry((key, t.round)).or_default();
             let at = *n;
             *n += 1;
             ((key, t.round, at), t)
@@ -196,11 +194,12 @@ fn differs(left: Option<&CompareTurnSide>, right: Option<&CompareTurnSide>) -> b
 /// after the right turn before it.
 #[must_use]
 pub fn align_turns(left: &Session, right: &Session) -> Vec<ComparedTurn> {
-    type Key = (String, u32, usize);
-    let mut rows: Vec<(Key, Option<CompareTurnSide>, Option<CompareTurnSide>)> = turn_keys(left)
-        .into_iter()
-        .map(|(k, t)| (k, Some(turn_side(t)), None))
-        .collect();
+    type Key<'a> = (&'a str, u32, usize);
+    let mut rows: Vec<(Key<'_>, Option<CompareTurnSide>, Option<CompareTurnSide>)> =
+        turn_keys(left)
+            .into_iter()
+            .map(|(k, t)| (k, Some(turn_side(t)), None))
+            .collect();
     let mut after: Option<usize> = None;
     for (key, turn) in turn_keys(right) {
         if let Some(i) = rows.iter().position(|(k, _, _)| *k == key) {
@@ -217,7 +216,7 @@ pub fn align_turns(left: &Session, right: &Session) -> Vec<ComparedTurn> {
     rows.into_iter()
         .map(|((key, round, _), l, r)| ComparedTurn {
             differs: differs(l.as_ref(), r.as_ref()),
-            key,
+            key: key.to_owned(),
             round,
             left: l,
             right: r,
