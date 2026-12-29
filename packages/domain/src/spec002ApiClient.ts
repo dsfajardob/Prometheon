@@ -14,7 +14,6 @@ import type {
   ProjectTileMode,
   ProjectTilePatch,
   ProjectTileSource,
-  LoopGuardConfig,
   AgentBackingKind,
   AgentCategory,
   AgentId,
@@ -30,12 +29,8 @@ import type {
   CreateAgentProfileRequest,
   CreateProjectRequest,
   CreateProjectSpecRequest,
-  DataFieldDef,
-  DataFieldType,
   DefaultCli,
   DeliveryPolicy,
-  DiffFileStatus,
-  EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
   FlowSlotLoopBack,
@@ -49,12 +44,9 @@ import type {
   FolderPreflightReport,
   FolderPreflightStatus,
   GitInitPreview,
-  HarnessId,
   ImportProjectSpecRequest,
-  InvocationBudgets,
   LinkedFolder,
   LinkedFolderInput,
-  OutputContract,
   PlanQuotaWindow,
   Project,
   ProjectFlowBinding,
@@ -74,7 +66,6 @@ import type {
   SlotReadiness,
   SpecCardColumnCounts,
   SpecDiffLine,
-  SpecDiffLineKind,
   SpecDocument,
   SpecDocumentDiff,
   SpecId,
@@ -82,17 +73,27 @@ import type {
   SpecProgressReport,
   SpecVersionDiff,
   StartRunResponse,
-  ToolPermissions,
   UpdateAgentProfileRequest,
   UpdateFlowBindingRequest,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
-  Value,
   YoloConfig,
 } from '@prometheon/contracts';
 import { ASSET_WAYS } from '@prometheon/contracts';
-import { ALL_DATA_FIELD_TYPES } from './agentFormRules';
-import { parseFallbackEntry, parseGateKind, parsePluginOverrides } from './apiClient';
+import {
+  parseDiffKind,
+  parseDiffStatus,
+  parseEffortId,
+  parseFallbackEntry,
+  parseGateKind,
+  parseHarnessId,
+  parseInvocationBudgets,
+  parseLoopGuard,
+  parseNullableEffortId,
+  parseOutputContract,
+  parsePluginOverrides,
+  parseToolPermissions,
+} from './wireParsers';
 import {
   expectArray,
   expectBoolean,
@@ -117,6 +118,19 @@ import {
 } from './wireHelpers';
 
 export { Spec002ApiError, Spec002ConcurrencyConflictError };
+export {
+  parseDataFieldDef,
+  parseDataFieldType,
+  parseDiffKind,
+  parseDiffStatus,
+  parseEffortId,
+  parseHarnessId,
+  parseInvocationBudgets,
+  parseLoopGuard,
+  parseNullableEffortId,
+  parseOutputContract,
+  parseToolPermissions,
+} from './wireParsers';
 
 export interface UpdateAgentRequestOptions {
   readonly ifMatchRevision?: number | undefined;
@@ -201,61 +215,6 @@ export interface Spec002ApiClient {
   deleteProjectTile?: (projectId: ProjectId, tileId: ProjectTileId) => Promise<void>;
   /** The last 30 days across the projects, from the daemon's kept session numbers. */
   getHomeStrip?: () => Promise<HomeStripResponse>;
-}
-
-function parseJsonValue(value: unknown, field: string): Value {
-  if (
-    value === null ||
-    typeof value === 'boolean' ||
-    typeof value === 'string'
-  ) {
-    return value;
-  }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      throw new Error(`Expected finite number for ${field}`);
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item, idx) =>
-      parseJsonValue(item, `${field}[${String(idx)}]`),
-    );
-  }
-  if (isRecord(value)) {
-    const out: Record<string, Value> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (entry !== undefined) {
-        out[key] = parseJsonValue(entry, `${field}.${key}`);
-      }
-    }
-    return out;
-  }
-  throw new Error(`Expected JSON value for ${field}`);
-}
-
-export function parseHarnessId(value: unknown, field: string): HarnessId {
-  if (typeof value === 'string' && value.trim().length > 0) {
-    return value.trim();
-  }
-  throw new Error(`Invalid HarnessId for ${field}`);
-}
-
-export function parseEffortId(value: unknown, field: string): EffortId {
-  if (typeof value === 'string' && value.trim().length > 0) {
-    return value.trim().toLowerCase();
-  }
-  throw new Error(`Invalid EffortId for ${field}`);
-}
-
-export function parseNullableEffortId(
-  value: unknown,
-  field: string,
-): EffortId | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  return parseEffortId(value, field);
 }
 
 function parseFolderAccessMode(
@@ -588,8 +547,6 @@ function parseProjectSpecVersion(value: unknown, field: string): ProjectSpecVers
   };
 }
 
-export const parseDiffStatus = (v: unknown, f: string): DiffFileStatus => { if (v === 'added' || v === 'modified' || v === 'deleted' || v === 'renamed') return v; throw new Error(`Invalid DiffFileStatus for ${f}`); };
-export const parseDiffKind = (v: unknown, f: string): SpecDiffLineKind => { if (v === 'context' || v === 'added' || v === 'removed') return v; throw new Error(`Invalid SpecDiffLineKind for ${f}`); };
 const parseSessStatus = (v: unknown, f: string): SessionStatus => { if (v === 'Running' || v === 'NeedsYou' || v === 'BlockedNeedsYou' || v === 'Paused' || v === 'Completed' || v === 'Failed' || v === 'Stopped' || v === 'StoppedAtLimit' || v === 'Pausing' || v === 'Cancelled' || v === 'BetweenRounds') return v; throw new Error(`Invalid SessionStatus for ${f}`); };
 const parseCardCounts = (v: unknown, f: string): SpecCardColumnCounts => {
   const r = expectRecord(v, f);
@@ -803,20 +760,6 @@ function parseStartRunResponse(value: unknown, field: string): StartRunResponse 
   };
 }
 
-export function parseToolPermissions(value: unknown, field: string): ToolPermissions {
-  const rec = expectRecord(value, field);
-  return {
-    read: expectBoolean(rec['read'], `${field}.read`),
-    edit: expectBoolean(rec['edit'], `${field}.edit`),
-    shell: expectBoolean(rec['shell'], `${field}.shell`),
-    web: expectBoolean(rec['web'], `${field}.web`),
-    library_item_ids: expectStringArray(
-      rec['library_item_ids'],
-      `${field}.library_item_ids`,
-    ),
-  };
-}
-
 /** Reads a block as Rust does: an unknown way is refused, each way is kept once in the enum's order. */
 export function parseAssetWorkerConfig(value: unknown, field: string): AssetWorkerConfig {
   const rec = expectRecord(value, field);
@@ -906,93 +849,6 @@ export function parseCoordinatorCommands(value: unknown, field: string): Coordin
     if (isCoordinatorCommandKind(item)) return item;
     throw new Error(`Invalid CoordinatorCommandKind for ${field}[${String(idx)}]`);
   });
-}
-
-export function parseDataFieldType(value: unknown, field: string): DataFieldType {
-  const matched = ALL_DATA_FIELD_TYPES.find((item) => item === value);
-  if (matched !== undefined) return matched;
-  throw new Error(`Invalid DataFieldType for ${field}`);
-}
-
-export function parseDataFieldDef(value: unknown, field: string): DataFieldDef {
-  const rec = expectRecord(value, field);
-  return {
-    name: expectString(rec['name'], `${field}.name`),
-    field_type: parseDataFieldType(rec['field_type'], `${field}.field_type`),
-    ...(rec['required'] !== undefined ? { required: expectBoolean(rec['required'], `${field}.required`) } : {}),
-    ...(rec['description'] !== undefined ? { description: expectNullableString(rec['description'], `${field}.description`) } : {}),
-  };
-}
-
-export function parseOutputContract(value: unknown, field: string): OutputContract {
-  const rec = expectRecord(value, field);
-  const kind = expectString(rec['kind'], `${field}.kind`);
-  switch (kind) {
-    case 'any':
-      return { kind: 'any' };
-    case 'text':
-      return {
-        kind: 'text',
-        expected_files: expectStringArray(
-          rec['expected_files'],
-          `${field}.expected_files`,
-        ),
-      };
-    case 'code':
-      return {
-        kind: 'code',
-        check_command: expectNullableString(
-          rec['check_command'],
-          `${field}.check_command`,
-        ),
-      };
-    case 'data':
-      return {
-        kind: 'data',
-        json_schema:
-          rec['json_schema'] === undefined || rec['json_schema'] === null
-            ? null
-            : parseJsonValue(rec['json_schema'], `${field}.json_schema`),
-        ...(rec['fields'] !== undefined
-          ? { fields: rec['fields'] === null ? null : expectArray(rec['fields'], `${field}.fields`).map((item, idx) => parseDataFieldDef(item, `${field}.fields[${String(idx)}]`)) }
-          : {}),
-      };
-    case 'verdict':
-      return { kind: 'verdict' };
-    case 'asset':
-      return {
-        kind: 'asset',
-        accepted_mimes: expectStringArray(
-          rec['accepted_mimes'],
-          `${field}.accepted_mimes`,
-        ),
-      };
-    case 'cards':
-      return {
-        kind: 'cards',
-        placeholder_note: expectNullableString(
-          rec['placeholder_note'],
-          `${field}.placeholder_note`,
-        ),
-      };
-    default:
-      throw new Error(`Invalid OutputContract.kind for ${field}`);
-  }
-}
-
-export function parseInvocationBudgets(
-  value: unknown,
-  field: string,
-): InvocationBudgets {
-  const rec = expectRecord(value, field);
-  return {
-    timeout_secs: expectNumber(rec['timeout_secs'], `${field}.timeout_secs`),
-    max_turns: expectNullableNumber(rec['max_turns'], `${field}.max_turns`),
-    max_consults: expectNullableNumber(
-      rec['max_consults'],
-      `${field}.max_consults`,
-    ),
-  };
 }
 
 export function parseAgentCategory(value: unknown, field: string): AgentCategory {
@@ -1100,14 +956,6 @@ function parseAgentUiMetadata(
     ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
     ...(rec['coordinator_commands'] !== undefined ? { coordinator_commands: parseCoordinatorCommands(rec['coordinator_commands'], `${field}.coordinator_commands`) } : {}),
     ...(rec['avatar_file'] !== undefined ? { avatar_file: expectNullableString(rec['avatar_file'], `${field}.avatar_file`) } : {}),
-  };
-}
-
-export function parseLoopGuard(value: unknown, field: string): LoopGuardConfig {
-  const rec = expectRecord(value, field);
-  return {
-    ...(rec['enabled'] !== undefined ? { enabled: expectBoolean(rec['enabled'], `${field}.enabled`) } : {}),
-    ...(rec['repeat_threshold'] !== undefined ? { repeat_threshold: expectNumber(rec['repeat_threshold'], `${field}.repeat_threshold`) } : {}),
   };
 }
 

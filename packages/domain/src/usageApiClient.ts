@@ -5,7 +5,7 @@ import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
   expectStringArray, fetchJson, normalizeBaseUrl,
 } from './wireHelpers';
-import { parseMoney } from './plansStore';
+import { parseMoney } from './wireParsers';
 
 /** `GET /api/sessions/{id}/usage`: a session's usage, summed in SQL by the daemon. */
 export interface UsageApiClient {

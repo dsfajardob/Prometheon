@@ -6,12 +6,16 @@ import type {
   BuilderToolCallSummary, FieldValidationError, FlowId, ProjectId, TokenUsage,
 } from '@prometheon/contracts';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
-import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   Spec002ApiError, expectArray, expectBoolean, expectNullableNumber, expectNullableString,
   expectNumber, expectRecord, expectString, expectStringArray, fetchJson, fetchVoid,
   isRecord, normalizeBaseUrl, parseFieldValidationError,
 } from './wireHelpers';
+import { toWebSocketBaseUrl } from './wireParsers';
+import type { BuilderWebSocketLike, WebSocketConnectionState } from './wireParsers';
+
+export { toWebSocketBaseUrl } from './wireParsers';
+export type { BuilderWebSocketLike } from './wireParsers';
 
 export interface CreateBuilderApiClientOptions { readonly baseUrl: string; readonly fetchImpl?: typeof fetch | undefined }
 export interface ListBuilderChatsOptions { readonly projectId?: ProjectId | undefined; readonly includeArchived?: boolean | undefined }
@@ -37,7 +41,6 @@ export interface SendBuilderMessageRequest {
   readonly orchestrator_agent_id?: AgentId | undefined;
 }
 export interface SendBuilderMessageResponse { readonly user_message: BuilderMessage; readonly assistant_message: BuilderMessage; readonly draft: BuilderDraft | null }
-export interface BuilderWebSocketLike { readonly readyState: number; close(): void; addEventListener(type: string, listener: (event: unknown) => void): void }
 export type BuilderStreamFrame =
   | { readonly type: 'text_delta'; readonly delta: string }
   | { readonly type: 'tool_summary'; readonly summary: BuilderToolCallSummary }
@@ -201,18 +204,6 @@ function withQuery(path: string, params: Record<string, string | boolean | undef
   for (const [k, v] of Object.entries(params)) { if (v !== undefined) qs.set(k, String(v)); }
   const s = qs.toString();
   return s.length > 0 ? `${path}?${s}` : path;
-}
-
-export function toWebSocketBaseUrl(normalizedBaseUrl: string): string {
-  if (normalizedBaseUrl.startsWith('https://')) return `wss://${normalizedBaseUrl.slice(8)}`;
-  if (normalizedBaseUrl.startsWith('http://')) return `ws://${normalizedBaseUrl.slice(7)}`;
-  if (normalizedBaseUrl.startsWith('ws://') || normalizedBaseUrl.startsWith('wss://')) return normalizedBaseUrl;
-  if (typeof window !== 'undefined' && window.location.host.length > 0) {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const prefix = normalizedBaseUrl.length === 0 || normalizedBaseUrl.startsWith('/') ? normalizedBaseUrl : `/${normalizedBaseUrl}`;
-    return `${proto}//${window.location.host}${prefix}`;
-  }
-  return `ws://127.0.0.1${normalizedBaseUrl.startsWith('/') || normalizedBaseUrl.length === 0 ? normalizedBaseUrl : `/${normalizedBaseUrl}`}`;
 }
 
 async function readErrorResponse(res: Response): Promise<never> {

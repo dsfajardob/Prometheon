@@ -1,13 +1,13 @@
 import type {
   AssetCatalogId, AssetDiffPair, AssetDiffSide, AssetMeasures, AssetUsedBy, CandidateSwap, CardId,
-  MediaCommentAnchor, ReportAssetEntry, ReviewComment, SelectCandidateRequest, SelectCandidateResponse,
+  ReportAssetEntry, SelectCandidateRequest, SelectCandidateResponse,
   SessionId, SessionReportAssetManifest,
 } from '@prometheon/contracts';
 import { readAssetKind } from '@prometheon/contracts';
-// spec003ApiClient's `parseReviewComment` calls `parseReviewCommentMediaFields` below;
-// both call each other only from inside functions.
 import { parseReviewComment } from './spec003ApiClient';
 import { expectArray, expectBoolean, expectNumber, expectRecord, expectString, fetchJson, normalizeBaseUrl } from './wireHelpers';
+
+export { parseMediaCommentAnchor, parseReviewCommentMediaFields } from './wireParsers';
 
 /** Daemon API client for media review diffs, zero-regeneration candidate swaps, and report asset manifests. */
 export interface MediaReviewApiClient {
@@ -47,47 +47,6 @@ function parseAssetMeasures(value: unknown, field: string): AssetMeasures {
     ...optionalNullable(rec, 'duration_ms', field, expectNonNegInt),
     ...optionalNullable(rec, 'file_count', field, expectNonNegInt),
     ...optionalNullable(rec, 'total_bytes', field, expectNonNegInt),
-  };
-}
-
-export function parseMediaCommentAnchor(value: unknown, field: string = 'MediaCommentAnchor'): MediaCommentAnchor {
-  const rec = expectRecord(value, field);
-  switch (rec['kind']) {
-    case 'image_point':
-      return { kind: 'image_point', x_norm: expectNumber(rec['x_norm'], `${field}.x_norm`), y_norm: expectNumber(rec['y_norm'], `${field}.y_norm`) };
-    case 'image_box':
-      return {
-        kind: 'image_box',
-        x_norm: expectNumber(rec['x_norm'], `${field}.x_norm`),
-        y_norm: expectNumber(rec['y_norm'], `${field}.y_norm`),
-        width_norm: expectNumber(rec['width_norm'], `${field}.width_norm`),
-        height_norm: expectNumber(rec['height_norm'], `${field}.height_norm`),
-      };
-    case 'media_timestamp':
-      return {
-        kind: 'media_timestamp',
-        start_ms: expectNonNegInt(rec['start_ms'], `${field}.start_ms`),
-        ...optionalNullable(rec, 'end_ms', field, expectNonNegInt),
-      };
-    case 'candidate_choice':
-      return {
-        kind: 'candidate_choice',
-        try_id: expectString(rec['try_id'], `${field}.try_id`),
-        candidate_index: expectNonNegInt(rec['candidate_index'], `${field}.candidate_index`),
-      };
-    default:
-      throw new Error(`Invalid MediaCommentAnchor.kind for ${field}`);
-  }
-}
-
-/** Parses optional `asset_id` and `media_anchor` fields on a `ReviewComment` wire record. */
-export function parseReviewCommentMediaFields(
-  rec: Record<string, unknown>,
-  field: string,
-): Pick<ReviewComment, 'asset_id' | 'media_anchor'> {
-  return {
-    ...optionalNullable(rec, 'asset_id', field, expectString),
-    ...optionalNullable(rec, 'media_anchor', field, parseMediaCommentAnchor),
   };
 }
 

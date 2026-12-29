@@ -5,7 +5,6 @@ import type {
   FlowGraph,
   PromptTarget,
   RecentlyDeletedItem,
-  Value,
   VersionDiffResponse,
   VersionOrigin,
   VersionedEntityKind,
@@ -21,12 +20,12 @@ import {
   extractConcurrencyConflict,
   fetchJson,
   fetchVoid,
-  isRecord,
   normalizeBaseUrl,
   parseConcurrencyConflictPayload,
   parseVersionDiffEntry,
   tryParseConcurrencyConflictPayload,
 } from './wireHelpers';
+import { parseJsonValue } from './wireParsers';
 
 export {
   extractConcurrencyConflict,
@@ -88,35 +87,6 @@ function parseVersionedEntityKind(
     default:
       throw new Error(`Invalid VersionedEntityKind for ${field}`);
   }
-}
-
-function parseJsonValue(value: unknown, field: string): Value {
-  if (
-    value === null ||
-    typeof value === 'boolean' ||
-    typeof value === 'string'
-  ) {
-    return value;
-  }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      throw new Error(`Expected finite number for ${field}`);
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item, idx) =>
-      parseJsonValue(item, `${field}[${String(idx)}]`),
-    );
-  }
-  if (isRecord(value)) {
-    const out: { [key in string]: Value } = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = parseJsonValue(v, `${field}.${k}`);
-    }
-    return out;
-  }
-  throw new Error(`Invalid JSON value for ${field}`);
 }
 
 function parseVersionOrigin(

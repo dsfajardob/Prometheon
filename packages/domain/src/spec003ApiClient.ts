@@ -22,8 +22,6 @@ import type {
   AppetiteChoice,
   AttemptEnd,
   AutoDisabledNode,
-  AttentionItem,
-  AttentionKind,
   BoardColumn,
   BreakpointActionRequest,
   BreakpointTarget,
@@ -71,7 +69,6 @@ import type {
   DashboardValueKind,
   DeliverResponse,
   DeliveryOutcome,
-  DeliveryPolicy,
   DeliveryWaitInfo,
   DiffHunk,
   DiffLinesResponse,
@@ -95,7 +92,6 @@ import type {
   MergeOutcome,
   NewReviewComment,
   NodeId,
-  OpenGate,
   OutputFinding, OutputValidationRecord,
   PauseReason,
   PinDashboardMetricRequest,
@@ -191,29 +187,36 @@ import type {
   Weekday,
 } from '@prometheon/contracts';
 import { readAssetKind } from '@prometheon/contracts';
-import { toWebSocketBaseUrl } from './builderApiClient';
 import { parseAttentionSnapshot } from './attentionApiClient';
-import type { AttentionLists, AttentionRow } from './attentionApiClient';
+import type { AttentionLists } from './attentionApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseEnvAuditSummary } from './environmentApiClient';
-import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
-import { parseReviewCommentMediaFields } from './mediaReviewApiClient';
-import type { BuilderWebSocketLike } from './builderApiClient';
-import { parseAgentOverride, parseFlowRepeat, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
+import { parseAgentOverride, parseFlowRepeat, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
 import { parseReportedTokens } from './usageApiClient';
 import { parseHandoverRecord } from './handoversApiClient';
-import { LIMIT_KINDS as LIVE_LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './eventStreamClient';
 import { PROCESS_KINDS, SUB_AGENT_TOKEN_ACCOUNTINGS, SUB_RUN_MODES, SUB_RUN_STATES } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
-import { parseDiffKind, parseDiffStatus, parseOutputContract } from './spec002ApiClient';
 import { parseAgentConfigFile, parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import { createPreviewApiClient } from './previewApiClient';
 import type { PreviewListQuery } from './previewApiClient';
-import type { WebSocketConnectionState } from './runTelemetryStore';
+import {
+  LIMIT_KINDS as LIVE_LIMIT_KINDS,
+  knownWord,
+  parseDeliveryPolicy,
+  parseDiffKind,
+  parseDiffStatus,
+  parseIdentityChanged,
+  parseLiveToolCall,
+  parseOutputContract,
+  parseReviewCommentMediaFields,
+  parseWorkerState,
+  toWebSocketBaseUrl,
+} from './wireParsers';
+import type { BuilderWebSocketLike, WebSocketConnectionState } from './wireParsers';
 import {
   expectArray,
   expectBoolean,
@@ -227,11 +230,15 @@ import {
   fetchVoid,
   isRecord,
   normalizeBaseUrl,
+  parseMissingGitIdentities,
   parseNullableOutputKind,
   parseOutputKind,
   Spec002ApiError,
   deleteWithBranches,
 } from './wireHelpers';
+
+export { parseAttentionItem } from './attentionApiClient';
+export { parseOpenGate } from './wireParsers';
 
 /** One stored event of a session's log: its place in the workspace log and what kind it is. */
 export interface SessionEventFrame {
@@ -942,18 +949,6 @@ function parseSessionStatus(value: unknown, field: string): SessionStatus {
   }
 }
 
-function parseDeliveryPolicy(value: unknown, field: string): DeliveryPolicy {
-  switch (value) {
-    case 'AfterEachCard':
-    case 'AfterEachRoundIntegration':
-    case 'AfterFinalTurn':
-    case 'Manual':
-      return value;
-    default:
-      throw new Error(`Invalid DeliveryPolicy for ${field}`);
-  }
-}
-
 function parseCommitAuthorMode(
   value: unknown,
   field: string,
@@ -1055,30 +1050,6 @@ function parseTimelineSpanKind(
 }
 
 /** An item's kind, or null for a word this build does not know (a newer daemon): the item is kept. */
-function parseAttentionKind(value: unknown): AttentionKind | null {
-  switch (value) {
-    case 'HumanReviewGate':
-    case 'TurnWaitingForYou':
-    case 'BlockedCard':
-    case 'FailedTurn':
-    case 'AgentQuestion':
-    case 'QuotaWarning':
-    case 'ModelRemoved':
-    case 'BreakpointReached':
-    case 'BlockedTrigger':
-    case 'AppetiteExceeded':
-    case 'SessionPaused':
-    case 'DeliveryWaiting':
-    case 'QuotaExhausted':
-    case 'UnreadProgram':
-    case 'UnreadCodeNode':
-    case 'PictureWanted':
-      return value;
-    default:
-      return null;
-  }
-}
-
 const APPETITES: readonly AppetiteChoice[] = ['auto', 'small', 'medium', 'large'];
 
 /** A missing or null appetite stays as sent; any other value must be one of the four. */
@@ -2226,63 +2197,6 @@ async function postGate(url: string, body: GateDecisionRequest | SelectCardsRequ
     }
     throw err;
   }
-}
-
-export function parseOpenGate(value: unknown, field: string): OpenGate {
-  const rec = expectRecord(value, field);
-  return {
-    gate_id: expectString(rec['gate_id'], `${field}.gate_id`),
-    session_id: expectString(rec['session_id'], `${field}.session_id`),
-    kind: parseGateKind(rec['kind'], `${field}.kind`),
-    version: expectNumber(rec['version'], `${field}.version`),
-    prompt: expectString(rec['prompt'], `${field}.prompt`),
-    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
-    card_id: expectNullableString(rec['card_id'], `${field}.card_id`),
-    node_id: expectNullableString(rec['node_id'], `${field}.node_id`),
-    opened_at_utc_ms: expectNumber(rec['opened_at_utc_ms'], `${field}.opened_at_utc_ms`),
-    closed_note: expectNullableString(rec['closed_note'], `${field}.closed_note`),
-    run_id: expectNullableString(rec['run_id'], `${field}.run_id`),
-    ...(rec['sends_back'] === undefined || rec['sends_back'] === null
-      ? {}
-      : { sends_back: expectBoolean(rec['sends_back'], `${field}.sends_back`) }),
-  };
-}
-
-const ATTENTION_OPTIONAL_TEXT = [
-  'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
-  'top_session_id',
-] as const satisfies readonly (keyof AttentionItem)[];
-
-/** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
-export function parseAttentionItem(
-  value: unknown,
-  field: string = 'AttentionItem',
-): AttentionRow {
-  const rec = expectRecord(value, field);
-  const item: AttentionRow = {
-    id: expectString(rec['id'], `${field}.id`),
-    kind: parseAttentionKind(rec['kind']),
-    session_id: expectString(rec['session_id'], `${field}.session_id`),
-    session_title: expectString(
-      rec['session_title'],
-      `${field}.session_title`,
-    ),
-    project_name: expectString(rec['project_name'], `${field}.project_name`),
-    sentence: expectString(rec['sentence'], `${field}.sentence`),
-    action_label: expectString(rec['action_label'], `${field}.action_label`),
-    waiting_since_utc_ms: expectNumber(
-      rec['waiting_since_utc_ms'],
-      `${field}.waiting_since_utc_ms`,
-    ),
-  };
-  for (const key of ATTENTION_OPTIONAL_TEXT) {
-    if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
-  }
-  if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
-  // The titles above a session inside, the top first (its path in "Needs you").
-  const path = rec['session_path_titles'];
-  if (path !== undefined && path !== null) item.session_path_titles = expectStringArray(path, `${field}.session_path_titles`);
-  return item;
 }
 
 const DASHBOARD_VALUE_KINDS: readonly DashboardValueKind[] = ['number', 'list', 'text', 'boolean', 'json'];

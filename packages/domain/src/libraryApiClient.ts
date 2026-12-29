@@ -5,7 +5,7 @@ import type {
   LocalMcpServerConfig, PluginActionDef, PluginActionPresentation, PluginCapabilityKind, PluginContextProviderDef, PluginContributions,
   PluginHostApiRange, PluginInspectorTraceDef, PluginMcpServerDef, PluginPermissions, PluginSessionView,
   PluginSettingField, PluginSettingFieldType, PluginSettingScope, PluginSlot, PluginSurfaceDef, PluginViewKind,
-  PreviewLibrarySourceRequest, ProjectId, PrometheonPluginManifest, UpdateLibrarySourceRequest, Value,
+  PreviewLibrarySourceRequest, ProjectId, PrometheonPluginManifest, UpdateLibrarySourceRequest,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNullableString, expectNumber,
@@ -62,20 +62,9 @@ function parseEnum<T extends string>(value: unknown, allowed: readonly T[], fiel
   throw new Error(`Invalid enum value for ${field}`);
 }
 
-export function parseJsonValue(value: unknown, field: string): Value {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error(`Expected finite number for ${field}`);
-    return value;
-  }
-  if (Array.isArray(value)) return value.map((item, i) => parseJsonValue(item, `${field}[${String(i)}]`));
-  if (isRecord(value)) {
-    const out: { [key in string]: Value } = {};
-    for (const [k, v] of Object.entries(value)) out[k] = parseJsonValue(v, `${field}.${k}`);
-    return out;
-  }
-  throw new Error(`Invalid JSON value for ${field}`);
-}
+import { parseJsonValue } from './wireParsers';
+
+export { parseJsonValue } from './wireParsers';
 
 function parseSettingField(value: unknown, field: string): PluginSettingField {
   const r = expectRecord(value, field);

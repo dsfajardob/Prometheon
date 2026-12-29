@@ -1,13 +1,28 @@
 import type {
-  DataFieldDef, DataFieldType, FlowContextSnapshot, FlowGraph, FlowId, FlowInterfaceBreakage, FlowInterfaceDef, FlowNode, FlowReturnDef,
-  FlowTurnDef, FlowUsageRef, NodeId, OutputContract, OutputKind, Value,
+  DataFieldDef, DataFieldType, FlowAgentBindingDef, FlowCodeBindingDef, FlowContextSnapshot, FlowGraph, FlowId, FlowInterfaceBreakage,
+  FlowInterfaceDef, FlowNode, FlowReturnDef, FlowSubFlowBindingDef, FlowTurnDef, FlowUsageRef, NodeId, OutputContract, OutputKind, Value,
 } from './bindings';
 import { dataFieldFindings, dataFieldFindingText, isValidDataFieldName } from './agentProfileRules';
 import type { DataFieldFinding } from './agentProfileRules';
 import { checkContextRef, checkContextRefWithTakes, contextRefProblemText, parseContextRef, quotedName, resolveContextRef } from './contextNames';
 import type { ContextRefProblem } from './contextNames';
 import { trimStepText } from './stepRules';
-import type { SubflowRulesFlow, SubflowStepDef } from './subflowRules';
+
+/** The parts of a flow step the subflow and handover rules read. */
+export type SubflowStepDef = Pick<
+  FlowSubFlowBindingDef, 'node_id' | 'label' | 'flow_id' | 'pinned_version' | 'output_kind' | 'turn_id' | 'enabled' | 'input_template' | 'given_bindings'
+>;
+
+/** The parts of a flow file the subflow and handover rules read; a `FlowConfigFile` is one. */
+export interface SubflowRulesFlow {
+  readonly flow_id: FlowId;
+  readonly name: string;
+  readonly turns: readonly Pick<FlowTurnDef, 'id' | 'order_index' | 'output_kind' | 'step_mode'>[];
+  readonly agents: readonly Pick<FlowAgentBindingDef, 'turn_id' | 'output_kind' | 'enabled' | 'turn_tasks'>[];
+  readonly code_nodes?: readonly Pick<FlowCodeBindingDef, 'turn_id' | 'output_kind' | 'enabled'>[] | null | undefined;
+  readonly subflow_nodes?: readonly SubflowStepDef[] | null | undefined;
+  readonly interface?: FlowInterfaceDef | null | undefined;
+}
 
 // Team handovers: twin of the engine's `flow_engine::handover` (and of `interface_problems` and
 // `return_kind_ok` of `flow_engine::subflow_validation`) and of the bounds of

@@ -1,6 +1,6 @@
 import type {
-  AgentId, AgentProfile, DataFieldDef, FlowAgentBindingDef, FlowCodeBindingDef, FlowGraph, FlowId, FlowInterfaceDef, FlowNode,
-  FlowSubFlowBindingDef, FlowTurnDef, NodeId, OutputContract, OutputKind, StepId, SubFlowGiven, ValidationDiagnostic,
+  AgentId, AgentProfile, DataFieldDef, FlowGraph, FlowId, FlowNode,
+  NodeId, OutputContract, OutputKind, StepId, SubFlowGiven, ValidationDiagnostic,
 } from './bindings';
 import type { ContextRefProblem } from './contextNames';
 import { isValidDataFieldName } from './agentProfileRules';
@@ -8,7 +8,10 @@ import { contextRefProblemText, nodeContracts, parseContextRef, quotedName } fro
 import {
   BROKEN_RETURN_REF, contextNameProblem, MISSING_REQUIRED_GIVEN, returnKindOk, stepBreakages, templateNames, validateFlowInterface,
 } from './handoverRules';
+import type { SubflowRulesFlow, SubflowStepDef } from './handoverRules';
 import { trimStepText } from './stepRules';
+
+export type { SubflowRulesFlow, SubflowStepDef } from './handoverRules';
 
 // The rules of flow steps, the nodes that run another flow: twin of the engine's
 // `flow_engine::subflow_validation` and of the constants of `flow_contracts::child_sessions`, with the
@@ -27,22 +30,7 @@ export const SUBFLOW_GIVEN_VALUE_MAX_BYTES: number = 16384;
 /** The sentence of a talk line that ends in a flow step (`TALK_LINE_INTO_SUBFLOW`). */
 export const TALK_LINE_INTO_SUBFLOW: string = 'A talk line cannot end in a flow step: nobody asks a flow.';
 
-/** The parts of a flow step these rules read. */
-export type SubflowStepDef = Pick<
-  FlowSubFlowBindingDef, 'node_id' | 'label' | 'flow_id' | 'pinned_version' | 'output_kind' | 'turn_id' | 'enabled' | 'input_template' | 'given_bindings'
->;
 type FlowStepDef = SubflowStepDef;
-
-/** The parts of a flow file these rules read; a `FlowConfigFile` is one. */
-export interface SubflowRulesFlow {
-  readonly flow_id: FlowId;
-  readonly name: string;
-  readonly turns: readonly Pick<FlowTurnDef, 'id' | 'order_index' | 'output_kind' | 'step_mode'>[];
-  readonly agents: readonly Pick<FlowAgentBindingDef, 'turn_id' | 'output_kind' | 'enabled' | 'turn_tasks'>[];
-  readonly code_nodes?: readonly Pick<FlowCodeBindingDef, 'turn_id' | 'output_kind' | 'enabled'>[] | null | undefined;
-  readonly subflow_nodes?: readonly FlowStepDef[] | null | undefined;
-  readonly interface?: FlowInterfaceDef | null | undefined;
-}
 
 /** Finds a flow by id and pinned version (`null`: the flow as it is when the top session starts). */
 export type LoadSubflow = (flowId: FlowId, pinnedVersion: number | null) => SubflowRulesFlow | undefined;

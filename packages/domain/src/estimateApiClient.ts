@@ -2,7 +2,7 @@ import type {
   CardActual, CardEstimate, CardId, CardSize, EstimateProvenance, EstimateRange, FlowAppetitePolicy, PreRunEstimateResponse,
   SessionEstimate, SessionEstimateResponse, UsdMissing,
 } from '@prometheon/contracts';
-import { parseHarnessId } from './spec002ApiClient';
+import { parseHarnessId } from './wireParsers';
 import {
   expectArray, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectStringArray, fetchJson,
   normalizeBaseUrl,

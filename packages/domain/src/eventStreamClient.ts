@@ -1,15 +1,17 @@
 import type {
-  CardId, EphemeralEvent, EphemeralPayload, LiveLimitKind, LiveToolCall, LiveWorkerState, LogStream, NodeId,
+  CardId, EphemeralEvent, EphemeralPayload, LogStream, NodeId,
   PlansChangedFrame, RunId, SessionId, SubRunLive, TelemetryReportingState, TurnId, WsClientCommand,
 } from '@prometheon/contracts';
 import { parseAttentionChangedFrame } from './attentionApiClient';
 import type { AttentionFrame } from './attentionApiClient';
-import { toWebSocketBaseUrl } from './builderApiClient';
-import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
   expectStringArray, isRecord, normalizeBaseUrl,
 } from './wireHelpers';
+import { LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState, toWebSocketBaseUrl } from './wireParsers';
+import type { WebSocketConnectionState } from './wireParsers';
+
+export { LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './wireParsers';
 
 /** WebSocket close code sent by the daemon when a live subscriber lagged past the broadcast buffer. */
 export const WS_CLOSE_CODE_LAGGED: number = 1013;
@@ -107,35 +109,8 @@ export function serializeWsClientCommand(command: WsClientCommand): string {
   return JSON.stringify(command);
 }
 
-// A state, telemetry or limit word a newer daemon added is read as not known (`null`), like a missing field.
-export const parseWorkerState = (value: unknown, field: string): LiveWorkerState | null => {
-  if (value === undefined || value === null) return null;
-  const rec = expectRecord(value, field), kind = rec['kind'];
-  switch (kind) {
-    case 'starting': case 'thinking': case 'writing': case 'waiting_answer': case 'waiting_plan': case 'checking_output': case 'stuck':
-      return { kind };
-    case 'tool_call': return { kind, tool_name: expectString(rec['tool_name'], `${field}.tool_name`) };
-    default: return null;
-  }
-};
-
 // Every word of the union, so the compiler says when the contract gains one.
 const TELEMETRY_STATES: Readonly<Record<TelemetryReportingState, true>> = { reported: true, not_reported_until_end: true, unreported: true, incomplete: true };
-export const LIMIT_KINDS: Readonly<Record<LiveLimitKind, true>> = { time: true, turns: true, questions: true, plan_window: true };
-/** The word of `words` that `value` is; `null`: a word this client does not know (a newer daemon's). */
-export const knownWord = <T extends string>(words: Readonly<Record<T, unknown>>, value: unknown): T | null =>
-  Object.keys(words).find((word): word is T => word === value) ?? null;
-
-export const parseLiveToolCall = (value: unknown, field: string): LiveToolCall => {
-  const rec = expectRecord(value, field);
-  const ok = rec['ok'];
-  return {
-    seq: expectNumber(rec['seq'], `${field}.seq`),
-    name: expectString(rec['name'], `${field}.name`),
-    summary: expectNullableString(rec['summary'], `${field}.summary`),
-    ok: ok === undefined || ok === null ? null : expectBoolean(ok, `${field}.ok`),
-  };
-};
 
 /** The `progress` frame, every optional field read; a missing one is `null` (not known), never 0. */
 const parseProgressPayload = (rec: Record<string, unknown>, field: string): EphemeralPayload => {

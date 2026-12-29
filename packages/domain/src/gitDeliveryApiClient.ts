@@ -1,5 +1,5 @@
 import type {
-  CopySessionDocsRequest, CopySessionDocsResponse, FolderIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview,
+  CopySessionDocsRequest, CopySessionDocsResponse, FolderIdentity, GitIdentityReading, IdentityOverview,
   MissingGitIdentity, ProjectId, SessionDocumentItem, SessionDocumentKind, SessionId,
 } from '@prometheon/contracts';
 import type {
@@ -11,8 +11,10 @@ import {
 } from './wireHelpers';
 import { expectNumber } from './wireHelpers';
 import { parseSession } from './spec003ApiClient';
+import { parseGitIdentitySource } from './wireParsers';
 
 export { parseMissingGitIdentities } from './wireHelpers';
+export { parseGitIdentitySource, parseIdentityChanged } from './wireParsers';
 
 /**
  * `GET /api/git/identity` and `POST /api/git/identity/read`. The GET answers what the daemon
@@ -64,14 +66,6 @@ async function postCopy(url: string, req: CopySessionDocsRequest): Promise<CopyS
   if (response.ok || listsExisting) return parseCopyResponse(raw);
   const envelope = tryParseApiErrorEnvelope(raw, response.status);
   throw new Spec002ApiError(response.status, envelope?.detail ?? (text.length > 0 ? text : `HTTP ${String(response.status)}`), envelope?.fields ?? []);
-}
-
-const SOURCES: readonly GitIdentitySource[] = ['environment', 'worktree', 'local', 'global', 'system'];
-
-export function parseGitIdentitySource(value: unknown, field: string): GitIdentitySource {
-  const found = SOURCES.find((s) => s === value);
-  if (found === undefined) throw new Error(`${field} is not a known Git identity source`);
-  return found;
 }
 
 function parseReading(value: unknown, field: string): GitIdentityReading | null {
@@ -180,18 +174,6 @@ export function gitIdentityBlockers(err: unknown): readonly GitIdentityBlocker[]
 /** The preflight's folders without an identity, as blockers with their commands. */
 export function blockersFromPreflight(missing: readonly MissingGitIdentity[] | null | undefined): readonly GitIdentityBlocker[] {
   return (missing ?? []).map((m) => ({ message: `Git has no name and email to commit with in ${m.path}.`, commands: m.commands }));
-}
-
-/** `folder_id` and `source` of a `git_identity_changed` session event; null for any other event. */
-export function parseIdentityChanged(
-  type: string,
-  event: unknown,
-): { readonly folderId: string; readonly source: GitIdentitySource } | null {
-  if (type !== 'git_identity_changed' || !isRecord(event)) return null;
-  return {
-    folderId: expectString(event['folder_id'], 'git_identity_changed.folder_id'),
-    source: parseGitIdentitySource(event['source'], 'git_identity_changed.source'),
-  };
 }
 
 // ─── Take back a delivery and put its cards back on the Backlog ─────────────

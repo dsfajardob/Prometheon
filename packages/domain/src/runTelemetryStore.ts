@@ -23,12 +23,9 @@ import { appendLiveText, applyProgressFrame, applyRunningInvocationEvent, choose
 import type { LiveInvocationView, LiveText, RunningInvocation } from './liveProgress';
 import { useSessionStore } from './sessionStore';
 import { parseRunProcessRecord, parseSubRunRecord } from './spec003ApiClient';
+import type { WebSocketConnectionState } from './wireParsers';
 
-export type WebSocketConnectionState =
-  | 'disconnected'
-  | 'connecting'
-  | 'connected'
-  | 'error';
+export type { WebSocketConnectionState } from './wireParsers';
 
 export const MAX_LOG_LINES_PER_NODE: number = 2000;
 

@@ -3,7 +3,6 @@ import type {
   AgentConfigFile,
   AgentProfile,
   CommitAuthorMode,
-  DeliveryPolicy,
   FallbackEntry,
   FlowConfigFile,
   FlowGraph,
@@ -61,6 +60,7 @@ import {
   parseHarnessModelDef,
   parseNullableOutputKind,
 } from './wireHelpers';
+import { parseDeliveryPolicy } from './wireParsers';
 
 export type ParseAgentConfigResult =
   | {
@@ -1114,18 +1114,6 @@ export function validateStepCheckFields(raw: unknown, agents: readonly AgentProf
     }
   }
   return errors;
-}
-
-function parseDeliveryPolicy(value: unknown, field: string): DeliveryPolicy {
-  switch (value) {
-    case 'AfterEachCard':
-    case 'AfterEachRoundIntegration':
-    case 'AfterFinalTurn':
-    case 'Manual':
-      return value;
-    default:
-      throw new Error(`Invalid DeliveryPolicy for ${field}`);
-  }
 }
 
 function parseCommitAuthorMode(

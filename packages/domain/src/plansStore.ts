@@ -11,6 +11,8 @@ import {
 } from './wireHelpers';
 import type { EventStreamClient } from './eventStreamClient';
 
+export { parseMoney } from './wireParsers';
+
 /** The daemon's money routes: plan prices, plan worth, a model's price and a session's cost limit. */
 export interface PlansApiClient {
   readonly planPrices: () => Promise<PlanPriceEntry[]>;
@@ -95,24 +97,6 @@ function parseLimitView(value: unknown, field: string): SessionCostLimitView {
     billed_unpriced_runs: expectNumber(rec['billed_unpriced_runs'], `${field}.billed_unpriced_runs`),
   };
 }
-
-/** A totals row's money, as the daemon sums it; a row from an older daemon has none. */
-export function parseMoney(value: unknown, field: string): MoneyBreakdown | undefined {
-  if (value == null) return undefined;
-  const rec = expectRecord(value, field);
-  const count = (key: 'billed_priced_runs' | 'billed_unpriced_runs' | 'plan_priced_runs' | 'plan_unpriced_runs'): number =>
-    rec[key] == null ? 0 : expectNumber(rec[key], `${field}.${key}`);
-  return {
-    billed_usd: expectNumber(rec['billed_usd'], `${field}.billed_usd`),
-    plan_api_equivalent_usd: expectNumber(rec['plan_api_equivalent_usd'], `${field}.plan_api_equivalent_usd`),
-    unpriced_runs: expectNumber(rec['unpriced_runs'], `${field}.unpriced_runs`),
-    billed_priced_runs: count('billed_priced_runs'),
-    billed_unpriced_runs: count('billed_unpriced_runs'),
-    plan_priced_runs: count('plan_priced_runs'),
-    plan_unpriced_runs: count('plan_unpriced_runs'),
-  };
-}
-
 
 const json = (method: string, body: unknown): RequestInit => ({
   method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),

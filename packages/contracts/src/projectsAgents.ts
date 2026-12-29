@@ -12,7 +12,7 @@ import type {
   TurnOutputRequirement,
   Value,
 } from './bindings';
-import { getFlowNodeAgentId } from './plugins';
+import { getFlowNodeAgentId } from './flowNodeUtils';
 
 export const DEFAULT_CORE_INSTRUCTION: string =
   '## Global rules\n\n## Architecture guidelines\n\n## Working with the folders\n';

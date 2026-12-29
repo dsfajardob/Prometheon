@@ -22,7 +22,6 @@ import type {
   DashboardPinSource,
   DashboardValueKind,
   DataPredicate,
-  FallbackEntry,
   EdgeInteraction,
   EdgeKind,
   BreakRule,
@@ -48,7 +47,6 @@ import type {
   FlowTalkLineDef,
   FlowTurnDef,
   FlowValue,
-  GateKind,
   GitSnapshot,
   HandoffMode,
   LogStream,
@@ -61,7 +59,6 @@ import type {
   OutputKind,
   PortDataType,
   PortDirection,
-  PluginOverride,
   PortSpec,
   PromptPartOrigin,
   QuotaStatus,
@@ -88,22 +85,27 @@ import type {
   TalkDirection,
   TalkLineStepOverride,
   FieldValidationError,
-  TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
+  TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
   YoloConfig,
 } from '@prometheon/contracts';
 import { readAssetKind } from '@prometheon/contracts';
-import type { WebSocketConnectionState } from './runTelemetryStore';
 import { createEventStreamClient } from './eventStreamClient';
 import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
 import {
   parseDataFieldDef,
   parseDataFieldType,
+  parseFallbackEntry,
+  parseGateKind,
   parseHarnessId,
   parseInvocationBudgets,
+  parseJsonValue,
   parseLoopGuard,
   parseNullableEffortId,
+  parsePluginOverrides,
   parseToolPermissions,
-} from './spec002ApiClient';
+  toWebSocketBaseUrl,
+} from './wireParsers';
+import type { WebSocketConnectionState } from './wireParsers';
 import {
   parseEtagRevision,
   tryParseApiErrorEnvelope,
@@ -111,6 +113,8 @@ import {
   archivedQuery,
   type ListArchivedOptions,
 } from './wireHelpers';
+
+export { parseFallbackEntry, parseGateKind, parsePluginOverrides } from './wireParsers';
 
 export interface RunEventHandlers {
   readonly onEvent: (event: RunEvent, seq?: number) => void;
@@ -271,37 +275,6 @@ function expectStringArray(value: unknown, field: string): string[] {
   return expectArray(value, field).map((item, idx) =>
     expectString(item, `${field}[${String(idx)}]`),
   );
-}
-
-function parseJsonValue(value: unknown, field: string): Value {
-  if (
-    value === null ||
-    typeof value === 'boolean' ||
-    typeof value === 'string'
-  ) {
-    return value;
-  }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      throw new Error(`Expected finite number for ${field}`);
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item, idx) =>
-      parseJsonValue(item, `${field}[${String(idx)}]`),
-    );
-  }
-  if (isRecord(value)) {
-    const out: Record<string, Value> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (entry !== undefined) {
-        out[key] = parseJsonValue(entry, `${field}.${key}`);
-      }
-    }
-    return out;
-  }
-  throw new Error(`Expected JSON value for ${field}`);
 }
 
 export function parseEdgeKind(value: unknown, field: string): EdgeKind {
@@ -635,43 +608,6 @@ function parseNullableContextMode(
     default:
       throw new Error(`Invalid ContextMode for ${field}`);
   }
-}
-
-export function parseFallbackEntry(value: unknown, field: string): FallbackEntry {
-  const rec = expectRecord(value, field);
-  return {
-    harness_id: parseHarnessId(rec.harness_id, `${field}.harness_id`),
-    model: expectString(rec.model, `${field}.model`),
-    ...(rec.effort !== undefined ? { effort: parseNullableEffortId(rec.effort, `${field}.effort`) } : {}),
-  };
-}
-
-/** An agent's or a node's `plugins` map (plugin id to its change); `null` stays `null`. */
-export function parsePluginOverrides(value: unknown, field: string): Record<string, PluginOverride> | null {
-  if (value === null) return null;
-  return Object.fromEntries(
-    Object.entries(expectRecord(value, field)).map(([id, v]) => [id, parsePluginOverride(v, `${field}.${id}`)]),
-  );
-}
-
-function parsePluginOverride(value: unknown, field: string): PluginOverride {
-  const rec = expectRecord(value, field);
-  const out: PluginOverride = {};
-  if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);
-  if (rec.settings !== undefined) {
-    out.settings = rec.settings === null ? null : Object.fromEntries(
-      Object.entries(expectRecord(rec.settings, `${field}.settings`)).map(([k, v]) => [k, parseJsonValue(v, `${field}.settings.${k}`)]),
-    );
-  }
-  if (rec.context_providers !== undefined) {
-    out.context_providers = rec.context_providers === null ? null : expectStringArray(rec.context_providers, `${field}.context_providers`);
-  }
-  if (rec.switches !== undefined) {
-    out.switches = rec.switches === null ? null : Object.fromEntries(
-      Object.entries(expectRecord(rec.switches, `${field}.switches`)).map(([k, v]) => [k, expectBoolean(v, `${field}.switches.${k}`)]),
-    );
-  }
-  return out;
 }
 
 export function parseAgentOverride(value: unknown, field: string): AgentOverride {
@@ -1094,22 +1030,6 @@ export function parseYoloConfig(value: unknown, field: string): YoloConfig {
       : {}),
     ...(rec['auto_answer_questions'] !== undefined ? { auto_answer_questions: expectNullableBoolean(rec['auto_answer_questions'], `${field}.auto_answer_questions`) } : {}),
   };
-}
-
-export function parseGateKind(value: unknown, field: string): GateKind {
-  if (
-    value === 'approve_output' ||
-    value === 'select_items' ||
-    value === 'approve_card' ||
-    value === 'approve_fix' ||
-    value === 'confirm_delivery' ||
-    value === 'limit_decision' ||
-    value === 'pre_turn_wait_for_me' ||
-    value === 'node_human_review'
-  ) {
-    return value;
-  }
-  throw new Error(`Invalid GateKind for ${field}`);
 }
 
 export function parseStepGateDef(value: unknown, field: string): StepGateDef {
@@ -2297,32 +2217,6 @@ const MAX_RECONNECT_ATTEMPTS = 10;
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
-}
-
-function toWebSocketBaseUrl(normalizedBaseUrl: string): string {
-  if (normalizedBaseUrl.startsWith('https://')) {
-    return `wss://${normalizedBaseUrl.slice('https://'.length)}`;
-  }
-  if (normalizedBaseUrl.startsWith('http://')) {
-    return `ws://${normalizedBaseUrl.slice('http://'.length)}`;
-  }
-  if (
-    normalizedBaseUrl.startsWith('ws://') ||
-    normalizedBaseUrl.startsWith('wss://')
-  ) {
-    return normalizedBaseUrl;
-  }
-  if (typeof window !== 'undefined' && window.location.host.length > 0) {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const prefix =
-      normalizedBaseUrl.length === 0
-        ? ''
-        : normalizedBaseUrl.startsWith('/')
-          ? normalizedBaseUrl
-          : `/${normalizedBaseUrl}`;
-    return `${protocol}//${window.location.host}${prefix}`;
-  }
-  return `ws://127.0.0.1${normalizedBaseUrl.startsWith('/') || normalizedBaseUrl.length === 0 ? normalizedBaseUrl : `/${normalizedBaseUrl}`}`;
 }
 
 async function throwForErrorResponse(response: Response): Promise<never> {

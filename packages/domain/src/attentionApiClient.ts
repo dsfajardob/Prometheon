@@ -1,10 +1,8 @@
 import type {
   ActivityFeedItem, ActivityKind, AttentionChangedFrame, AttentionItem, AttentionKind, AttentionSnapshot,
 } from '@prometheon/contracts';
-// spec003ApiClient's `listAttention` reads through `parseAttentionSnapshot` below: the two call
-// each other only from inside functions.
-import { parseAttentionItem } from './spec003ApiClient';
-import { expectArray, expectNullableString, expectNumber, expectRecord, expectString } from './wireHelpers';
+import { expectArray, expectNullableString, expectNumber, expectRecord, expectString, expectStringArray } from './wireHelpers';
+import { parseOpenGate } from './wireParsers';
 
 /**
  * A row of "Needs you" as the client holds it: the daemon's item, whose `kind` is null when a
@@ -23,6 +21,67 @@ export type AttentionLists = { readonly [K in keyof AttentionSnapshot]: readonly
 
 /** The `attention.changed` frame of `/ws/global` as held: the whole new snapshot. */
 export type AttentionFrame = Omit<AttentionChangedFrame, 'attention'> & { readonly attention: AttentionLists };
+
+function parseAttentionKind(value: unknown): AttentionKind | null {
+  switch (value) {
+    case 'HumanReviewGate':
+    case 'TurnWaitingForYou':
+    case 'BlockedCard':
+    case 'FailedTurn':
+    case 'AgentQuestion':
+    case 'QuotaWarning':
+    case 'ModelRemoved':
+    case 'BreakpointReached':
+    case 'BlockedTrigger':
+    case 'AppetiteExceeded':
+    case 'SessionPaused':
+    case 'DeliveryWaiting':
+    case 'QuotaExhausted':
+    case 'UnreadProgram':
+    case 'UnreadCodeNode':
+    case 'PictureWanted':
+      return value;
+    default:
+      return null;
+  }
+}
+
+const ATTENTION_OPTIONAL_TEXT = [
+  'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+  'top_session_id',
+] as const satisfies readonly (keyof AttentionItem)[];
+
+/** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
+export function parseAttentionItem(
+  value: unknown,
+  field: string = 'AttentionItem',
+): AttentionRow {
+  const rec = expectRecord(value, field);
+  const item: AttentionRow = {
+    id: expectString(rec['id'], `${field}.id`),
+    kind: parseAttentionKind(rec['kind']),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    session_title: expectString(
+      rec['session_title'],
+      `${field}.session_title`,
+    ),
+    project_name: expectString(rec['project_name'], `${field}.project_name`),
+    sentence: expectString(rec['sentence'], `${field}.sentence`),
+    action_label: expectString(rec['action_label'], `${field}.action_label`),
+    waiting_since_utc_ms: expectNumber(
+      rec['waiting_since_utc_ms'],
+      `${field}.waiting_since_utc_ms`,
+    ),
+  };
+  for (const key of ATTENTION_OPTIONAL_TEXT) {
+    if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
+  }
+  if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  // The titles above a session inside, the top first (its path in "Needs you").
+  const path = rec['session_path_titles'];
+  if (path !== undefined && path !== null) item.session_path_titles = expectStringArray(path, `${field}.session_path_titles`);
+  return item;
+}
 
 /** The kind of a row of "What happened", or null for a word this build does not know. */
 function parseActivityKind(value: unknown): ActivityKind | null {
