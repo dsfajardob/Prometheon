@@ -29,10 +29,8 @@ export type {
 } from './AgentsTab';
 
 export { ProjectSessionsTab } from './ProjectSessionsTab';
-export type { ProjectSessionsTabProps } from './ProjectSessionsTab';
 
 export { ProjectSettingsTab } from './ProjectSettingsTab';
-export type { ProjectSettingsTabProps } from './ProjectSettingsTab';
 
 export { ProjectWorkspaceView } from './ProjectWorkspaceView';
 export type { ProjectWorkspaceViewProps } from './ProjectWorkspaceView';

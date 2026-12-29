@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { validateEnvNames } from '@prometheon/contracts';
-import { Button, FieldErrorText, Icon, part, useI18n } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
+import { Button, FieldErrorText, Icon, part, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { INPUT_BASE_CLASS } from './shared';
 
 export interface EnvNamesFieldProps {

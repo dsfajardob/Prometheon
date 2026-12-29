@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import type { AgentId } from '@prometheon/contracts';
-import { FieldErrorText, IdenticonAvatar, Popover, PopoverContent, PopoverTrigger, part, useI18n } from '@prometheon/ui';
+import { FieldErrorText, IdenticonAvatar, Popover, PopoverContent, PopoverTrigger, part, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { AGENT_ICON_COLORS, AGENT_ICON_GLYPHS, getAgentIconColorMeta } from '../agentHelpers';
-import { joinClassNames } from '../classNames';
 
 export const MAX_AVATAR_UPLOAD_BYTES: number = 256 * 1024;
 const ALLOWED_MIMES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp']);

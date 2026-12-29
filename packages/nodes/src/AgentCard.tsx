@@ -32,6 +32,7 @@ import {
   part,
   useAgentAvatarUrls,
   useI18n,
+  joinClassNames,
 } from '@prometheon/ui';
 import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 import {
@@ -42,7 +43,6 @@ import {
   isAgentCliMissing,
   resolveProviderDisplayName,
 } from './agentHelpers';
-import { joinClassNames } from './classNames';
 import { ModelControl } from './ModelControl';
 import { PlanWindowsLine } from './PlanMeterRing';
 

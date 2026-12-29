@@ -6,9 +6,10 @@ import {
   parseDelimitedList,
 } from '@prometheon/contracts';
 import type { DataFieldDef, OutputKind } from '@prometheon/contracts';
-import { DataFieldsEditor, FieldErrorText, NativeSelect, TermHint, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { DataFieldsEditor, FieldErrorText, NativeSelect, TermHint, getLocale, part, translate, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { joinClassNames } from './classNames';
 import { dataFieldErrors } from './dataFieldWords';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
 

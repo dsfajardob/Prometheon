@@ -1,1 +1,1 @@
-export { GlossaryPage, filterGlossaryTerms, glossaryTermAnchorId } from './GlossaryPage';
+export { GlossaryPage } from './GlossaryPage';

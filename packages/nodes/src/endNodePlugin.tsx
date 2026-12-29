@@ -10,8 +10,9 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
-import { Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
-import { joinClassNames } from './classNames';
+import { Icon, getLocale, part, translate, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { resolveNodePartStatus } from './NodeCardShell';
 
 function EndNodeCard(props: NodeCardProps): ReactElement {

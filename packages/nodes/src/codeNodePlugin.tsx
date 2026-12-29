@@ -9,9 +9,10 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, formatDataFieldsMark, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, formatDataFieldsMark, getLocale, translate, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { getOutputKindBadgeStyle } from './agentHelpers';
-import { joinClassNames } from './classNames';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
 
 const CODE_ACCENT_CLASS: string = 'border-status-accent/40 bg-status-accent/12 text-status-accent';

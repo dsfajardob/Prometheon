@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react';
 import type { ComponentType, CSSProperties, ReactElement } from 'react';
 import { THEME_EDGE_STATE_ORDER, THEME_PART_KINDS } from '@prometheon/contracts';
 import type {
-  EdgeInteraction, EdgeKind, FlowEdge, FlowTalkLineDef, TalkDirection, ThemeEdgeKind, ThemeEdgeState,
+  EdgeInteraction, EdgeKind, FlowEdge, TalkDirection, ThemeEdgeKind, ThemeEdgeState,
 } from '@prometheon/contracts';
 import {
   BaseEdge, EdgeLabelRenderer, getBezierPath, getSimpleBezierPath, getSmoothStepPath, getStraightPath, useStore,
@@ -221,24 +221,6 @@ export function resolveFlowEdgePresentation(
     talkIndicator,
     strokeColor,
     strokeDasharray,
-  };
-}
-
-export function resolveTalkLinePresentation(
-  talkLine: FlowTalkLineDef,
-  skin: GraphSkin = BASE_GRAPH_SKIN,
-): FlowEdgePresentation {
-  const talkDirection: TalkDirection = talkLine.direction ?? 'one_way';
-  return {
-    isConditional: false,
-    conditionLabel: null,
-    isDefault: false,
-    isFanOut: false,
-    isTalkLine: true,
-    talkDirection,
-    talkIndicator: talkDirection === 'two_way' ? '↔' : '→',
-    strokeColor: skin.edges.drawn.color.talk,
-    strokeDasharray: skin.edges.drawn.dash.talk,
   };
 }
 

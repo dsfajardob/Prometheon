@@ -27,12 +27,12 @@ import {
   part,
   translate,
   useI18n,
+  joinClassNames,
 } from '@prometheon/ui';
 import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
 import { DEFAULT_PORT_SHAPE, resolveNodePartStatus } from './NodeCardShell';
 import { resolveNodeStatusShape } from './nodeCard/nodeCardParts';
-import { joinClassNames } from './classNames';
 import { loopEndConditionText } from './loopEndConditionText';
 import {
   extractQuotaUiProps,

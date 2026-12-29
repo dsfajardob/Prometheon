@@ -5,8 +5,9 @@ import type {
   ThemePartStatus,
   ThemePartVariant,
 } from '@prometheon/contracts';
-import { Icon, part, useI18n, useThemeSlot } from '@prometheon/ui';
-import { joinClassNames } from './classNames';
+import { Icon, part, useI18n, useThemeSlot,
+  joinClassNames,
+} from '@prometheon/ui';
 
 export type TurnGroupTone = 'slate' | 'violet';
 

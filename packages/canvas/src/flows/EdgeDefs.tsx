@@ -4,7 +4,7 @@
  * cost while panning), outer casing stroke, sketch pressure over-stroke, and plain hit path.
  */
 import { memo } from 'react';
-import type { ComponentType, ReactElement, ReactNode } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import { hashEdgeSeed, resolveDrawnArrowPath, round2 } from './edgePaths';
 import type { GraphEdgeCasing, GraphEdgeGlow, GraphLineCap } from './graphSkin';
 
@@ -24,7 +24,6 @@ export interface EdgeArrowMarkerDefProps {
   readonly id: string; readonly edgeId: string; readonly shape: 'block' | 'drawn';
   readonly color: string; readonly size: number;
 }
-export interface EdgeDefsProps { readonly children: ReactNode }
 export interface EdgeGlowLayerProps {
   readonly path: string; readonly width: number; readonly glow: GraphEdgeGlow;
   readonly cap: GraphLineCap; readonly reduced: boolean;
@@ -56,11 +55,6 @@ export const EdgeArrowMarkerDef: ComponentType<EdgeArrowMarkerDefProps> = memo(f
     </defs>
   );
 });
-
-/** Lightweight wrapper for grouping custom edge marker `<defs>`. */
-export function EdgeDefs(props: EdgeDefsProps): ReactElement {
-  return <defs data-testid="graph-edge-defs">{props.children}</defs>;
-}
 
 /** Two concentric translucent underlay strokes producing a glow without SVG `<filter>` overhead. */
 export const EdgeGlowLayer: ComponentType<EdgeGlowLayerProps> = memo(function EdgeGlowLayerInner(

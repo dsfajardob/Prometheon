@@ -13,8 +13,7 @@ import {
   ErrorBanner, FieldErrorText, SectionHeading, getLocale, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { assetFacts } from './AssetDetailPanel';
-import { formatAssetInProject, formatAssetMeasures, formatAssetSource, formatByteSize, formatDateTimeStamp } from './sessionFormatters';
+import { assetFacts, formatAssetInProject, formatAssetMeasures, formatAssetSource, formatByteSize, formatDateTimeStamp } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 

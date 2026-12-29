@@ -1,6 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { Badge, Icon, part, useI18n } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
+import { Badge, Icon, part, useI18n, joinClassNames } from '@prometheon/ui';
 import type { AgentFormValues, AgentNamedItem } from './shared';
 
 export interface SkillsAndToolsSectionProps {

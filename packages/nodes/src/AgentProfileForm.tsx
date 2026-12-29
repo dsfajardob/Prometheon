@@ -29,7 +29,9 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, FieldErrorText, Icon, NativeSelect, part, useAttachmentHost, useI18n } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, FieldErrorText, Icon, NativeSelect, part, useAttachmentHost, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { formatOverrideLayerLabel } from './ModelControl';
 import {
   findHarnessOverview,
@@ -39,7 +41,6 @@ import {
   matchSupportedEffort,
 } from './agentHelpers';
 import { resolveAgentControlAvailability } from './agentCapabilityRules';
-import { joinClassNames } from './classNames';
 import {
   COMMAND_PREVIEW_DEBOUNCE_MS,
   INITIAL_COMMAND_PREVIEW_STATE,

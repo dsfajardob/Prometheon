@@ -7,9 +7,10 @@ import {
   outsideAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, OutputPathName, OutputPathNames } from '@prometheon/contracts';
-import { Button, FieldErrorText, part, useI18n } from '@prometheon/ui';
+import { Button, FieldErrorText, part, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { outputPathSentence } from './assetRuleText';
-import { joinClassNames } from './classNames';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
 
 export interface OutputPathFieldProps {

@@ -12,7 +12,9 @@ import type {
   InvocationPreview,
   ProjectId,
 } from '@prometheon/contracts';
-import { Button, Icon, part, useI18n } from '@prometheon/ui';
+import { Button, Icon, part, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import {
   buildPreviewAgentConfigJson,
   findHarnessOverview,
@@ -20,7 +22,6 @@ import {
   getHarnessClassNameForProvider,
   isRunnableHarnessCommand,
 } from '../agentHelpers';
-import { joinClassNames } from '../classNames';
 import {
   DEFAULT_TIMEOUT_SECS,
   buildRuntimePayload,

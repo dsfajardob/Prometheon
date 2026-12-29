@@ -1,11 +1,10 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { AgentId, AgentKind } from '@prometheon/contracts';
-import { FieldErrorText, part, useI18n } from '@prometheon/ui';
+import { FieldErrorText, part, useI18n, joinClassNames } from '@prometheon/ui';
 import {
   AGENT_CATEGORIES_META,
   getAgentCategoryMeta,
 } from '../agentHelpers';
-import { joinClassNames } from '../classNames';
 import { AvatarField } from './AvatarField';
 import { withAgentKind } from './helpers';
 import { INPUT_BASE_CLASS } from './shared';

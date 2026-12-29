@@ -1,11 +1,12 @@
 import { memo } from 'react';
 import type { ComponentType, MouseEvent, ReactElement, ReactNode } from 'react';
 import type { FlowNode, NodeCardProps, NodeId, OutputKind, PortSpec } from '@prometheon/contracts';
-import { Badge, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, part, translate, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
-import { joinClassNames } from './classNames';
 import type { ZoomDetailTier } from './NodeCardShell';
 import { subflowVersionLabel } from './subflowNodePlugin';
 

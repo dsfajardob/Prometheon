@@ -1,7 +1,6 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { FieldErrorText, NativeSelect, part, useI18n } from '@prometheon/ui';
+import { FieldErrorText, NativeSelect, part, useI18n, joinClassNames } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
 

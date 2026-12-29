@@ -29,10 +29,9 @@ import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
 import { resolveApiBaseUrl } from '../origin';
 import { AssetComparisonStrip } from './AssetComparisonStrip';
 import { AssetDetailModal } from './AssetDetailModal';
-import { assetFacts } from './AssetDetailPanel';
 import { CardDetailContext } from './CardDetailDrawer';
 import { useSessionTree } from './SessionTreeBreadcrumb';
-import { formatAssetKindLabel, formatAssetSource, formatAssetWay, formatByteSize } from './sessionFormatters';
+import { assetFacts, formatAssetKindLabel, formatAssetSource, formatAssetWay, formatByteSize } from './sessionFormatters';
 
 type AssetGroupMode = 'flow' | 'turn' | 'card' | 'way' | 'agent';
 

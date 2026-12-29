@@ -16,9 +16,9 @@ import {
   StatusIndicator,
   TokenChip,
   part,
+  joinClassNames,
 } from '@prometheon/ui';
 import type { BadgeTone, StatusShape, UiQuotaKind } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
 import {
   extractQuotaUiProps,
   formatBreakReason,
@@ -55,12 +55,7 @@ export interface NodeCardFrameProps {
   readonly middleSlot: ReactNode | undefined;
 }
 
-export interface StatusDotPresentation {
-  readonly dotClass: string;
-  readonly pulse: boolean;
-}
-
-export function getQuotaBorderOverride(
+function getQuotaBorderOverride(
   quotaKind: UiQuotaKind | undefined,
 ): string | null {
   if (quotaKind === undefined) {
@@ -181,26 +176,7 @@ export function resolveNodeStatusShape(
   return 'idle';
 }
 
-export function getStatusDotPresentation(
-  status: NodeRunStatus | undefined,
-  quotaKind: UiQuotaKind | undefined,
-): StatusDotPresentation {
-  if (status === 'Failed' || quotaKind === 'Exhausted') {
-    return { dotClass: 'bg-status-error', pulse: false };
-  }
-  if (status === 'RolledBack' || quotaKind === 'Warning') {
-    return { dotClass: 'bg-status-warning', pulse: false };
-  }
-  if (status === 'Running') {
-    return { dotClass: 'bg-status-running', pulse: true };
-  }
-  if (status === 'Succeeded') {
-    return { dotClass: 'bg-status-success', pulse: false };
-  }
-  return { dotClass: 'bg-status-idle', pulse: false };
-}
-
-export function formatCompactTokens(runtime: NodeRuntimeState | undefined): string | null {
+function formatCompactTokens(runtime: NodeRuntimeState | undefined): string | null {
   const totalTokens =
     runtime !== undefined
       ? runtime.tokenUsage.input_tokens + runtime.tokenUsage.output_tokens
@@ -249,18 +225,7 @@ export function resolveNodeCardDataProps(
   };
 }
 
-export {
-  NodeCardPorts,
-  PORT_HIT_BOX_STYLE,
-  computeFootInputLeftPercent,
-  computeFootOutputRightPercent,
-  computeFootPortOffsetPercent,
-  computePortTopPercent,
-  renderInputMicroHandle,
-  renderOutputMicroHandle,
-  resolvePortPlacement,
-} from './ports';
-export type { NodePortsPlace, PortPlacementSpec } from './ports';
+export { NodeCardPorts } from './ports';
 
 export function NodeCardHeaderContent(props: {
   readonly frame: NodeCardFrameProps;

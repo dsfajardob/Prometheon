@@ -10,10 +10,11 @@ import {
   effectiveAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, AssetWorkerConfig, FolderAssetRules, HarnessCapabilities, LibraryItemId } from '@prometheon/contracts';
-import { Button, FieldErrorText, FolderPickerModal, NativeSelect, part, useI18n } from '@prometheon/ui';
+import { Button, FieldErrorText, FolderPickerModal, NativeSelect, part, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import type { FolderPickerModalProps } from '@prometheon/ui';
 import { assetFolderProblemText, assetWayBlockerText } from './assetRuleText';
-import { joinClassNames } from './classNames';
 import { OutputPathField } from './OutputPathField';
 
 /** What the Assets section needs from the project the agent is opened in; the canvas passes it. */

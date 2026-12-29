@@ -2,12 +2,11 @@ import type { ChangeEvent, ReactElement } from 'react';
 import type {
   EffortId, FieldProvenance, HarnessId, HarnessOverview, OverrideLayer,
 } from '@prometheon/contracts';
-import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, getLocale, part, translate, useI18n, joinClassNames } from '@prometheon/ui';
 import {
   formatEffortLabel, getAvailableEffortsForProvider, getCatalogModelsForProvider,
   getSupportedEffortsForModel, matchSupportedEffort, parseEffortId, pickDefaultHarnessModel,
 } from './agentHelpers';
-import { joinClassNames } from './classNames';
 
 export interface ModelControlChange {
   readonly provider: HarnessId;

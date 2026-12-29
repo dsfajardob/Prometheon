@@ -4,9 +4,10 @@ import { createDefaultPortsForKind, previewSubflowInput } from '@prometheon/cont
 import type {
   DataFieldDef, FlowContextSnapshot, FlowGraph, FlowId, FlowNode, NodeCardProps, NodeId, NodeKind, NodePlugin, NodePosition, PortSchema,
 } from '@prometheon/contracts';
-import { Badge, Icon, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, translate, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { getOutputKindBadgeStyle } from './agentHelpers';
-import { joinClassNames } from './classNames';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
 
 const SUBFLOW_ACCENT_CLASS: string = 'border-primary/40 bg-primary/10 text-primary';

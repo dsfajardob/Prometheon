@@ -14,8 +14,7 @@ import type {
   ToolPermissions,
   Value,
 } from '@prometheon/contracts';
-import { Badge, Button, part, useI18n } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
+import { Badge, Button, part, useI18n, joinClassNames } from '@prometheon/ui';
 
 export type AgentScopeChoice = 'global' | 'project';
 

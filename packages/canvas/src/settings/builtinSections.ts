@@ -8,7 +8,7 @@ import type { MessageKey } from '@prometheon/ui';
 const L = (key: MessageKey): string => translate(getLocale(), key);
 
 /** The rows of Runtime and limits the search finds; each id names one panel of the section. */
-export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'general', get label() { return L('settings.entry.general'); }, keywords: ['restart', 'resume', 'paused', 'interrupted sessions'] },
   { id: 'kept-rounds', get label() { return L('settings.entry.kept-rounds'); }, keywords: ['rounds', 'kept', 'repeat', 'history', 'old rounds'] },
   { id: 'models', get label() { return L('settings.entry.models'); }, keywords: ['model list', 'catalog', 'labels', 'refresh'] },
@@ -27,14 +27,14 @@ export const runtimeLimitsSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Plans and prices the search finds. */
-export const PLANS_PRICES_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const PLANS_PRICES_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'plan-prices', get label() { return L('settings.entry.plan-prices'); }, keywords: ['plan', 'subscription', 'monthly', 'price', 'cost'] },
   { id: 'plan-worth', get label() { return L('settings.entry.plan-worth'); }, keywords: ['plan', 'worth', 'api-equivalent', 'month', 'value'] },
   { id: 'model-prices', get label() { return L('settings.entry.model-prices'); }, keywords: ['model', 'price', 'tokens', 'per million', 'rates', 'cost'] },
   { id: 'cost-limits', get label() { return L('settings.entry.cost-limits'); }, keywords: ['cost', 'limit', 'ceiling', 'billed', 'artifact', 'size', 'mb'] },
 ];
 
-export const plansPricesSectionPlugin: SettingsSectionPlugin = {
+const plansPricesSectionPlugin: SettingsSectionPlugin = {
   id: 'plans',
   get label() { return L('settings.section.plans'); },
   order: 65,
@@ -45,7 +45,7 @@ export const plansPricesSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Defaults the search finds; model and effort focus the Default CLI row they sit in. */
-export const DEFAULTS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const DEFAULTS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'default-cli', get label() { return L('settings.entry.default-cli'); }, keywords: ['cli', 'harness', 'orchestrator', 'builder', 'new agents', 'templates', 'installed'] },
   { id: 'default-model', get label() { return L('settings.entry.default-model'); }, keywords: ['model', 'cli'] },
   { id: 'default-effort', get label() { return L('settings.entry.default-effort'); }, keywords: ['effort', 'reasoning', 'thinking'] },
@@ -63,7 +63,7 @@ export const defaultsSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Orchestrator the search finds: who answers a session's plain chat messages. */
-export const ORCHESTRATOR_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const ORCHESTRATOR_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'orchestrator-agent', get label() { return L('settings.entry.orchestrator-agent'); }, keywords: ['orchestrator', 'coordinator', 'chat', 'answers', 'messages', 'commands'] },
   { id: 'orchestrator-cli', get label() { return L('settings.entry.orchestrator-cli'); }, keywords: ['orchestrator', 'coordinator', 'chat', 'harness'] },
   { id: 'orchestrator-model', get label() { return L('settings.entry.orchestrator-model'); }, keywords: ['orchestrator', 'coordinator', 'chat', 'model'] },
@@ -81,7 +81,7 @@ export const orchestratorSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Personal the search finds. */
-export const PERSONAL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const PERSONAL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'display-name', get label() { return L('settings.personal.displayName'); }, keywords: ['name', 'profile', 'author', 'you'] },
   { id: 'time-format', get label() { return L('settings.personal.timeFormat'); }, keywords: ['time', 'clock', '12-hour', '24-hour'] },
   { id: 'date-format', get label() { return L('settings.personal.dateFormat'); }, keywords: ['date', 'day', 'month', 'iso'] },
@@ -102,7 +102,7 @@ export const personalSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Appearance the search finds. */
-export const APPEARANCE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const APPEARANCE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'theme', get label() { return L('settings.entry.theme'); }, keywords: ['pack', 'look', 'skin', 'install'] },
   { id: 'mode', get label() { return L('settings.entry.mode'); }, keywords: ['dark', 'light', 'color', 'system'] },
   { id: 'effects', get label() { return L('settings.entry.effects'); }, keywords: ['blur', 'glow', 'backdrop', 'reduced', 'auto', 'full'] },
@@ -121,7 +121,7 @@ export const appearanceSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Notifications the search finds. */
-export const NOTIFICATIONS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const NOTIFICATIONS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'notifications-enabled', get label() { return L('settings.entry.notifications-enabled'); }, keywords: ['notify', 'alert', 'desktop', 'permission', 'browser'] },
   { id: 'notifications-kinds', get label() { return L('settings.entry.notifications-kinds'); }, keywords: ['needs you', 'session ended', 'quota', 'waiting'] },
   { id: 'notifications-sound', get label() { return L('settings.entry.notifications-sound'); }, keywords: ['sound', 'chime', 'audio', 'mute'] },
@@ -137,12 +137,12 @@ export const notificationsSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Projects the search finds. */
-export const PROJECTS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const PROJECTS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'workspace-root', get label() { return L('settings.entry.workspace-root'); }, keywords: ['workspace root', 'folder', 'new projects', 'picker'] },
   { id: 'known-projects', get label() { return L('settings.entry.known-projects'); }, keywords: ['projects', 'workspaces', 'overrides', 'folder not found'] },
 ];
 
-export const projectsSectionPlugin: SettingsSectionPlugin = {
+const projectsSectionPlugin: SettingsSectionPlugin = {
   id: 'projects',
   get label() { return L('settings.section.projects'); },
   order: 50,
@@ -176,7 +176,7 @@ export const pluginsSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Data and storage the search finds. */
-export const DATA_STORAGE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const DATA_STORAGE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'data-usage', get label() { return L('settings.entry.data-usage'); }, keywords: ['storage', 'disk', 'bytes', 'usage', 'blobs', 'worktrees', 'backups'] },
   { id: 'data-backup', get label() { return L('settings.entry.data-backup'); }, keywords: ['backup', 'restore', 'archive', 'snapshot', 'fallback'] },
   { id: 'data-daily-backup', get label() { return L('settings.entry.data-daily-backup'); }, keywords: ['daily', 'automatic', 'schedule', 'backup'] },
@@ -195,12 +195,12 @@ export const dataStorageSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of Keyboard the search finds. */
-export const KEYBOARD_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const KEYBOARD_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'single-keys', get label() { return L('settings.entry.single-keys'); }, keywords: ['keyboard', 'shortcut', 'keys', 'hotkey', 'single key'] },
   { id: 'shortcut-list', get label() { return L('settings.entry.shortcut-list'); }, keywords: ['keyboard', 'shortcut', 'keys', 'hotkey', 'list'] },
 ];
 
-export const keyboardSectionPlugin: SettingsSectionPlugin = {
+const keyboardSectionPlugin: SettingsSectionPlugin = {
   id: 'keyboard',
   get label() { return L('settings.section.keyboard'); },
   order: 80,
@@ -209,7 +209,7 @@ export const keyboardSectionPlugin: SettingsSectionPlugin = {
 };
 
 /** The rows of About the search finds. */
-export const ABOUT_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+const ABOUT_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'about-version', get label() { return L('settings.entry.about-version'); }, keywords: ['version', 'about', 'release'] },
   { id: 'about-address', get label() { return L('settings.entry.about-address'); }, keywords: ['address', 'url', 'port', 'daemon', 'server'] },
   { id: 'about-diagnostics', get label() { return L('settings.entry.about-diagnostics'); }, keywords: ['diagnostics', 'doctor', 'git', 'prerequisites', 'check'] },

@@ -17,13 +17,13 @@ function makeViewPlugin(
 }
 
 export const summarySessionViewPlugin: SessionViewPlugin = makeViewPlugin('summary', 'Summary', () => import('./SummaryView'));
-export const turnSessionViewPlugin: SessionViewPlugin = makeViewPlugin('turn', 'Turn', () => import('./TurnView'));
+const turnSessionViewPlugin: SessionViewPlugin = makeViewPlugin('turn', 'Turn', () => import('./TurnView'));
 export const boardSessionViewPlugin: SessionViewPlugin = makeViewPlugin('board', 'Board', () => import('./BoardView'), isKanbanBoardAvailable);
-export const planSessionViewPlugin: SessionViewPlugin = makeViewPlugin('plan', 'Plan', () => import('./PlanView'));
-export const graphSessionViewPlugin: SessionViewPlugin = makeViewPlugin('graph', 'Graph', () => import('./SessionGraphView'));
-export const usageSessionViewPlugin: SessionViewPlugin = makeViewPlugin('usage', 'Usage', () => import('./UsageView'));
-export const assetsSessionViewPlugin: SessionViewPlugin = makeViewPlugin('assets', 'Assets', () => import('./AssetsView'));
-export const timelineSessionViewPlugin: SessionViewPlugin = makeViewPlugin('timeline', 'Timeline', () => import('./TimelineView'));
+const planSessionViewPlugin: SessionViewPlugin = makeViewPlugin('plan', 'Plan', () => import('./PlanView'));
+const graphSessionViewPlugin: SessionViewPlugin = makeViewPlugin('graph', 'Graph', () => import('./SessionGraphView'));
+const usageSessionViewPlugin: SessionViewPlugin = makeViewPlugin('usage', 'Usage', () => import('./UsageView'));
+const assetsSessionViewPlugin: SessionViewPlugin = makeViewPlugin('assets', 'Assets', () => import('./AssetsView'));
+const timelineSessionViewPlugin: SessionViewPlugin = makeViewPlugin('timeline', 'Timeline', () => import('./TimelineView'));
 export const replaySessionViewPlugin: SessionViewPlugin = makeViewPlugin('replay', 'Replay', () => import('./ReplayView'));
 
 export const STARTER_SESSION_VIEW_PLUGINS: readonly SessionViewPlugin[] = [

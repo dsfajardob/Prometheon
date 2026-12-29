@@ -6,7 +6,7 @@ import { PROJECT_WORKSPACE_TABS, useNavigationStore, useProjectStore, useSession
 import type { AppPage } from '@prometheon/domain';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { MAIN_CONTENT_ID, THEME_STORAGE_KEY } from '@prometheon/ui';
-import { auditAccessibility, seriousFindings, tabOrder } from './accessibilityAudit';
+import { auditAccessibility, seriousFindings, tabOrder } from './__tests__/accessibilityAudit';
 import { FlowWorkbench } from './FlowWorkbench';
 import { SessionGraphView } from './session/SessionGraphView';
 

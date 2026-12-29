@@ -1,7 +1,6 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { ContextMode } from '@prometheon/contracts';
-import { FieldErrorText, part, useI18n } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
+import { FieldErrorText, part, useI18n, joinClassNames } from '@prometheon/ui';
 import { EnvNamesField } from './EnvNamesField';
 import type { AgentFormValues } from './shared';
 

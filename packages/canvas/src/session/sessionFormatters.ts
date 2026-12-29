@@ -1,6 +1,7 @@
 import type {
   AgentAttribution,
   AgentDecisionRecord,
+  AssetCatalogRecord,
   AssetInProject,
   AssetKind,
   AssetMeasures,
@@ -744,4 +745,15 @@ export function formatSummaryAgentUsage(a: SummaryAgentUsage): string {
   const runs = tr(a.runs === 1 ? 'summary.runs.one' : 'summary.runs.other', { count: a.runs });
   const cost = a.reported_cost_usd != null ? `, ${formatUsd(a.reported_cost_usd)}` : '';
   return tr('summary.agentUsage', { agent: a.agent_name, runs, tokens: formatTokensCompact(a.tokens), duration: formatDurationCompact(a.duration_ms), cost });
+}
+
+/** Kind, size, measures and, when there are earlier ones, the version: one line in `tabular-nums`. */
+export function assetFacts(record: AssetCatalogRecord): string {
+  const parts = [
+    formatAssetKindLabel(record.file.kind),
+    formatByteSize(record.file.size_bytes),
+    formatAssetMeasures(record.measures),
+    record.version > 1 ? tr('assetDetail.version', { n: record.version }) : null,
+  ];
+  return parts.filter((piece): piece is string => piece !== null).join(' · ');
 }

@@ -35,13 +35,13 @@ import {
   part,
   translate,
   useI18n,
+  joinClassNames,
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { AssetWayBadges } from './AgentCard';
 import { PlanMeterRing } from './PlanMeterRing';
 import { flowNodeHarnessId } from '@prometheon/contracts';
 import { getOutputKindBadgeStyle } from './agentHelpers';
-import { joinClassNames } from './classNames';
 import { ModelControl } from './ModelControl';
 import { NodeFallbackBadge } from './NodeFallbackBadge';
 import {

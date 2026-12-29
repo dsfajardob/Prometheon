@@ -10,7 +10,9 @@ import type {
   PlanQuotaWindow,
   ProjectId,
 } from '@prometheon/contracts';
-import { FieldErrorText, Icon, NativeSelect, part, useI18n } from '@prometheon/ui';
+import { FieldErrorText, Icon, NativeSelect, part, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   findHarnessOverview,
@@ -23,7 +25,6 @@ import {
   pickDefaultHarnessModel,
   resolveProviderDisplayName,
 } from '../agentHelpers';
-import { joinClassNames } from '../classNames';
 import { CUSTOM_MODEL_SENTINEL } from './helpers';
 import type { CommandPreviewState } from './helpers';
 import { INPUT_BASE_CLASS } from './shared';

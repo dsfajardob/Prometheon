@@ -17,12 +17,6 @@ import type {
 import { BUILTIN_THEME_RUNTIME, useTheme, useThemeRuntime, useThemeSlot } from '@prometheon/ui';
 import type { ResolvedTheme, ThemeRuntime } from '@prometheon/ui';
 
-export type GraphToken =
-  | 'edge-default' | 'edge-internal' | 'edge-active'
-  | 'status-accent' | 'status-warning' | 'status-success'
-  | 'border-strong' | 'foreground' | 'muted-foreground'
-  | 'popover' | 'card' | 'canvas' | 'canvas-dots' | 'xy-minimap-mask-background-color';
-
 export type GraphColor = `var(--${string})` | `color-mix(${string})` | 'transparent' | 'currentColor';
 export type GraphLineCap = 'butt' | 'round' | 'square';
 

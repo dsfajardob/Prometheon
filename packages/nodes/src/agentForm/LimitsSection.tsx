@@ -1,6 +1,5 @@
 import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
-import { FieldErrorText, part, useI18n } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
+import { FieldErrorText, part, useI18n, joinClassNames } from '@prometheon/ui';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
 

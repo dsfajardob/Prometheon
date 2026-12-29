@@ -7,12 +7,13 @@ import type {
   HarnessOverview,
   SlotReadiness,
 } from '@prometheon/contracts';
-import { Badge, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, getLocale, part, translate, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { AgentCard } from './AgentCard';
 import { getOutputKindBadgeStyle, isAgentCliMissing } from './agentHelpers';
-import { joinClassNames } from './classNames';
 
 export type BaseFlowSlotNodeData = {
   readonly stepBadge: string;

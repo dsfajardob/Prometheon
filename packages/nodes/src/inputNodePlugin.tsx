@@ -15,9 +15,10 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Icon, getLocale, part, translate, useI18n,
+  joinClassNames,
+} from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
-import { joinClassNames } from './classNames';
 import { parseContractJson } from './jsonValue';
 import { NodeCardShell } from './NodeCardShell';
 

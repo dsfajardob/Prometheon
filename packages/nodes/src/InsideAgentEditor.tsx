@@ -18,7 +18,7 @@ import type {
 } from '@prometheon/contracts';
 import { AgentProfileForm } from './AgentProfileForm';
 import type { AgentNamedItem } from './AgentProfileForm';
-import { joinClassNames } from './classNames';
+import { joinClassNames } from '@prometheon/ui';
 
 export interface InsideAgentEditorProps {
   readonly agent?: AgentProfile | null | undefined;

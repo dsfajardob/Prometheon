@@ -16,10 +16,10 @@ import {
   translate,
   useThemeRuntime,
   useThemeSlot,
+  joinClassNames,
 } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { useStore } from '@xyflow/react';
-import { joinClassNames } from './classNames';
 import { BannerCardFrame } from './nodeCard/BannerCardFrame';
 import { StandardCardFrame } from './nodeCard/StandardCardFrame';
 import type { NodeCardFrameProps } from './nodeCard/nodeCardParts';

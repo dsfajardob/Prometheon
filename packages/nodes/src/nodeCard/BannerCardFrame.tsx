@@ -1,6 +1,5 @@
 import type { ReactElement } from 'react';
-import { part } from '@prometheon/ui';
-import { joinClassNames } from '../classNames';
+import { part, joinClassNames } from '@prometheon/ui';
 import { extractQuotaUiProps } from '../telemetry';
 import {
   NodeCardBodyContent,
