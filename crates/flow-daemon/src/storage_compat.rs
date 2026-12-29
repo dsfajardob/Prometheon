@@ -67,6 +67,25 @@ pub fn make_file_private(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Best-effort Unix parent-directory fsync after an atomic rename so the directory entry survives
+/// power loss on filesystems that do not order metadata commits automatically.
+pub(crate) fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(dir) = std::fs::File::open(parent)
+        && let Err(err) = dir.sync_all()
+    {
+        tracing::debug!(
+            dir = %parent.display(),
+            error = %err,
+            "parent directory sync_all failed after atomic rename"
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
@@ -201,8 +220,12 @@ where
 /// replay their frames onto the restored file; if one cannot be removed, nothing is renamed and
 /// the error says so. Then a copy synced to disk in the same folder is renamed over the store.
 async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
-    let archive = crate::backup::read_verified_archive(backup)
-        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))?;
+    let backup_owned = backup.to_path_buf();
+    let archive =
+        tokio::task::spawn_blocking(move || crate::backup::read_verified_archive(&backup_owned))
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))?;
     let expected_name = path.file_name().and_then(|n| n.to_str());
     let db_bytes = expected_name
         .and_then(|name| archive.files.get(name))
@@ -254,7 +277,10 @@ async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
         })
         .await
         .map_err(std::io::Error::other)??;
-        tokio::fs::rename(&tmp, path).await
+        tokio::fs::rename(&tmp, path).await?;
+        let target = path.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || sync_parent_dir(&target)).await;
+        Ok(())
     }
     .await;
     if let Err(err) = copied {
@@ -308,7 +334,13 @@ async fn back_up(pool: &SqlitePool, path: &Path, from: u32) -> Result<PathBuf, D
     .await;
     let _ = tokio::fs::remove_file(&tmp_sqlite).await;
     let db_bytes = snap?;
-    crate::backup::write_single_db_archive(&backup, name, from, db_bytes)?;
+    let backup_write = backup.clone();
+    let db_name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::backup::write_single_db_archive(&backup_write, &db_name, from, db_bytes)
+    })
+    .await
+    .map_err(|err| DaemonError::Internal(format!("pre-migration backup task failed: {err}")))??;
     Ok(backup)
 }
 

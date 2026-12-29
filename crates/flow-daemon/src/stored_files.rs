@@ -336,15 +336,27 @@ where
     })
 }
 
-type SettingsPathLocks = std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
+type SettingsPathLocks =
+    std::sync::Mutex<HashMap<PathBuf, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
+fn settings_path_locks() -> &'static SettingsPathLocks {
+    static LOCKS: OnceLock<SettingsPathLocks> = OnceLock::new();
+    LOCKS.get_or_init(SettingsPathLocks::default)
+}
 
 /// One lock per settings file path for the whole daemon (PLUGON-02): every workspace store takes
 /// it as its settings file lock, so two stores opened on the same workspace still never
-/// interleave a change of its settings file, whichever writer makes it.
+/// interleave a change of its settings file, whichever writer makes it. Dead weak entries are
+/// pruned on lookup so temporary workspaces never leak memory.
 pub(crate) fn settings_path_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: OnceLock<SettingsPathLocks> = OnceLock::new();
-    let mut locks = crate::lock::lock_mutex(LOCKS.get_or_init(SettingsPathLocks::default));
-    Arc::clone(locks.entry(path.to_path_buf()).or_default())
+    let mut locks = crate::lock::lock_mutex(settings_path_locks());
+    locks.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = locks.get(path).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(path.to_path_buf(), Arc::downgrade(&lock));
+    lock
 }
 
 /// Changes the project settings file of `store` with `change` when no store write goes with it
@@ -410,5 +422,21 @@ mod tests {
             matches!(refused, Err(DaemonError::NewerStore(ref m)) if m.contains("agt_1") && m.contains('9'))
         );
         assert!(refuse_newer_file(&object(json!({ "schema_version": 1 })), "x", 1).is_ok());
+    }
+
+    #[test]
+    fn settings_path_lock_shares_live_mutex_and_prunes_dropped_entries() {
+        let p1 = PathBuf::from("/tmp/prometheon-test-lock-prune-1");
+        let p2 = PathBuf::from("/tmp/prometheon-test-lock-prune-2");
+        let a = settings_path_lock(&p1);
+        let b = settings_path_lock(&p1);
+        assert!(Arc::ptr_eq(&a, &b), "live callers share one mutex");
+        drop((a, b));
+        let live = settings_path_lock(&p2);
+        let locks = crate::lock::lock_mutex(settings_path_locks());
+        assert!(!locks.contains_key(&p1), "dropped path lock must be pruned");
+        assert!(locks.contains_key(&p2), "live path lock must remain");
+        drop(locks);
+        drop(live);
     }
 }

@@ -324,9 +324,23 @@ fn the_fake_hub_is_for_tests_only() -> TestResult {
     let routes = std::fs::read_to_string(src.join("platform_routes.rs"))?;
     let gated = "#[cfg(any(test, feature = \"test-support\"))]\nimpl Default for PlatformHub";
     assert!(routes.contains(gated));
-    let drivers = std::fs::read_to_string(src.join("session_driver.rs"))?;
+    let mut drivers_sources = Vec::new();
+    let drivers_dir = src.join("session_driver");
+    if drivers_dir.is_dir() {
+        for entry in std::fs::read_dir(&drivers_dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                drivers_sources.push(std::fs::read_to_string(path)?);
+            }
+        }
+    } else {
+        drivers_sources.push(std::fs::read_to_string(src.join("session_driver.rs"))?);
+    }
     let gated = "#[cfg(any(test, feature = \"test-support\"))]\nimpl Default for SessionDrivers";
-    assert!(drivers.contains(gated));
+    assert!(
+        drivers_sources.iter().any(|body| body.contains(gated)),
+        "SessionDrivers Default impl must be gated behind test/test-support"
+    );
     Ok(())
 }
 

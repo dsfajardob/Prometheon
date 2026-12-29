@@ -27,17 +27,39 @@ use crate::{
 /// daemon stopped without finishing them.
 pub const ORPHANED_RUN_REASON: &str = "the daemon stopped while this run was active";
 
+/// Maximum number of keys tracked in `warn_due` so repeated transient workspace errors never leak
+/// memory across long daemon uptime.
+const MAX_WARNED_KEYS: usize = 1_024;
+/// Maximum grace window `evict_key_locked` waits for external `Arc<WorkspaceStore>` holders to
+/// drop after `superseded` is cancelled before closing the pool (still serialized under `open_gate`).
+const EVICT_DRAIN_ATTEMPTS: usize = 50;
+const EVICT_DRAIN_STEP: std::time::Duration = std::time::Duration::from_millis(2);
+
+fn warned_keys() -> &'static std::sync::Mutex<HashMap<String, std::time::Instant>> {
+    static WARNED: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    WARNED.get_or_init(std::sync::Mutex::default)
+}
+
 /// Whether a failed read of `key` (a project or its folder) is due a warning: at most one a
 /// minute for each, so a read repeated by the "Needs you" watch does not repeat it.
 pub(crate) fn warn_due(key: &str) -> bool {
-    use std::{collections::HashMap, sync, time};
-    static WARNED: sync::OnceLock<sync::Mutex<HashMap<String, time::Instant>>> =
-        sync::OnceLock::new();
-    let mut warned = crate::lock::lock_mutex(WARNED.get_or_init(sync::Mutex::default));
-    let now = time::Instant::now();
-    let every = time::Duration::from_secs(60);
+    let mut warned = crate::lock::lock_mutex(warned_keys());
+    let now = std::time::Instant::now();
+    let every = std::time::Duration::from_secs(60);
     let due = (warned.get(key)).is_none_or(|at| now.duration_since(*at) >= every);
     if due {
+        if !warned.contains_key(key) && warned.len() >= MAX_WARNED_KEYS {
+            warned.retain(|_, at| now.duration_since(*at) < every);
+            if warned.len() >= MAX_WARNED_KEYS
+                && let Some(oldest) = warned
+                    .iter()
+                    .min_by_key(|(_, at)| *at)
+                    .map(|(k, _)| k.clone())
+            {
+                warned.remove(&oldest);
+            }
+        }
         warned.insert(key.to_owned(), now);
     }
     due
@@ -180,7 +202,7 @@ pub struct WorkspaceStore {
     db: WorkspaceDb,
     asset_store: Arc<PersistingAssetStore>,
     worktree_driver: Arc<dyn WorktreeDriver>,
-    dir_lock: Option<DirectoryLock>,
+    dir_lock: Option<Arc<DirectoryLock>>,
     /// Held across every read-modify-write of `.prometheon/settings.json`, and across the store
     /// write that goes with it, so no two changes of the project settings interleave. One lock per
     /// settings file path for the whole daemon, so two stores briefly open on the same workspace
@@ -241,8 +263,38 @@ impl WorkspaceStore {
         self.superseded.cancel();
         self.db.pool().close().await;
         if let Some(lock) = &self.dir_lock {
-            lock.release();
+            let lock = Arc::clone(lock);
+            let _ = tokio::task::spawn_blocking(move || lock.release()).await;
         }
+    }
+}
+
+/// Strategy for [`WorkspaceStores::with_exclusive_closed`] when a workspace is already open or locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExclusiveClosedMode {
+    /// Evicts any idle cached store (read-only or writable), blocks concurrent opens and
+    /// `read_uncached` for the canonical root, and refuses if runs are active.
+    EvictForMaintenance,
+    /// Skips cleanly (returns `Ok(None)`) when a writable store is already cached, runs are
+    /// active, or another process holds `.writer.lock`.
+    SkipIfOpenOrLocked,
+}
+
+/// Context passed to the callback of [`WorkspaceStores::with_exclusive_closed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExclusiveClosedContext {
+    /// `true` when acquiring `.writer.lock` replaced a stale `.writer.lock.owner` from a dead process.
+    pub took_over_stale_lock: bool,
+}
+
+struct MaintainingGuard {
+    maintaining: Arc<std::sync::RwLock<HashSet<PathBuf>>>,
+    root: PathBuf,
+}
+
+impl Drop for MaintainingGuard {
+    fn drop(&mut self) {
+        crate::lock::write_rwlock(&self.maintaining).remove(&self.root);
     }
 }
 
@@ -425,6 +477,9 @@ pub struct WorkspaceStores {
     repo_locks: SharedRepoLocks,
     data_dir: Option<PathBuf>,
     active_runs: Arc<std::sync::RwLock<HashMap<RunId, PathBuf>>>,
+    /// Canonical workspace roots currently undergoing exclusive closed maintenance (e.g. restore),
+    /// checked by `read_uncached` so uncached readers serialize behind `open_gate`.
+    maintaining: Arc<std::sync::RwLock<HashSet<PathBuf>>>,
     /// The one Git configuration of every identity read and commit of the daemon's Git drivers
     /// (`DaemonConfig::git_config_global`).
     identity_env: IdentityEnv,
@@ -439,6 +494,7 @@ impl WorkspaceStores {
             repo_locks: Arc::new(Mutex::new(HashMap::new())),
             data_dir: None,
             active_runs: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            maintaining: Arc::new(std::sync::RwLock::new(HashSet::new())),
             identity_env: IdentityEnv::Process,
         }
     }
@@ -504,15 +560,25 @@ impl WorkspaceStores {
     /// its `<workspace>/.prometheon/` directory lock without touching files on disk.
     /// Never evicts a store while a run for that workspace is active.
     pub async fn evict(&self, raw_root: &Path) {
-        self.evict_key(raw_root).await;
-        if let Ok(canonical) = tokio::fs::canonicalize(raw_root).await
+        let canonical = tokio::fs::canonicalize(raw_root).await.ok();
+        let gate = self.open_gate.lock().await;
+        self.evict_key_locked(&gate, raw_root).await;
+        if let Some(canonical) = canonical
             && canonical != raw_root
         {
-            self.evict_key(&canonical).await;
+            self.evict_key_locked(&gate, &canonical).await;
         }
     }
 
     async fn evict_key(&self, key: &Path) -> bool {
+        let gate = self.open_gate.lock().await;
+        self.evict_key_locked(&gate, key).await
+    }
+
+    /// Removes `key` from `self.stores` and closes its SQLite pool + directory lock while holding
+    /// `self.open_gate` (preserving strict lock order `open_gate -> stores`), so concurrent `open`
+    /// calls never observe a half-released `.writer.lock`.
+    async fn evict_key_locked(&self, _gate: &tokio::sync::MutexGuard<'_, ()>, key: &Path) -> bool {
         let removed = {
             let mut cache = self.stores.write().await;
             let canonical = cache
@@ -528,6 +594,15 @@ impl WorkspaceStores {
             cache.remove(key)
         };
         if let Some(store) = removed {
+            store.superseded.cancel();
+            // Give in-flight handlers/WS subscribers a brief window to release their Arc before
+            // closing the pool while still serialized under `open_gate`.
+            for _ in 0..EVICT_DRAIN_ATTEMPTS {
+                if Arc::strong_count(&store) == 1 {
+                    break;
+                }
+                tokio::time::sleep(EVICT_DRAIN_STEP).await;
+            }
             store.close().await;
             true
         } else {
@@ -536,26 +611,112 @@ impl WorkspaceStores {
     }
 
     /// Removes `closed` from the cache when it is still the store cached under `key`, and frees
-    /// its folder lock. Its pool is closed already, so nothing that works is taken away, also
-    /// from a run that still holds it.
+    /// its folder lock while holding `open_gate` (never releasing the lock under `stores.write`).
     async fn remove_closed(&self, key: &Path, closed: &Arc<WorkspaceStore>) {
+        let gate = self.open_gate.lock().await;
+        self.remove_closed_locked(&gate, key, closed).await;
+    }
+
+    async fn remove_closed_locked(
+        &self,
+        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        key: &Path,
+        closed: &Arc<WorkspaceStore>,
+    ) {
         let removed = {
             let mut cache = self.stores.write().await;
             match cache.get(key) {
-                Some(cached) if Arc::ptr_eq(cached, closed) => {
-                    // Freed before the cache is unlocked: a writer that then finds the cache
-                    // empty never meets this daemon's own lock (the pool is closed already).
-                    if let Some(lock) = &closed.dir_lock {
-                        lock.release();
-                    }
-                    cache.remove(key)
-                }
+                Some(cached) if Arc::ptr_eq(cached, closed) => cache.remove(key),
                 Some(_) | None => None,
             }
         };
         if let Some(store) = removed {
             store.close().await;
         }
+    }
+
+    /// Runs `work` with exclusive closed ownership of `paths`: serialized under `open_gate`, with
+    /// `.writer.lock` held for the duration of `work` and released inside `spawn_blocking` before
+    /// `open_gate` is dropped. Under [`ExclusiveClosedMode::EvictForMaintenance`], any idle cached
+    /// store is evicted and concurrent `open`/`open_readonly`/`read_uncached` calls block until
+    /// `work` completes.
+    pub(crate) async fn with_exclusive_closed<T, E, F, Fut>(
+        &self,
+        paths: &WorkspacePaths,
+        mode: ExclusiveClosedMode,
+        work: F,
+    ) -> Result<Option<T>, E>
+    where
+        E: From<DaemonError>,
+        F: FnOnce(ExclusiveClosedContext) -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let gate = self.open_gate.lock().await;
+        let canonical = &paths.workspace_root;
+        if self.has_active_runs(canonical) {
+            return match mode {
+                ExclusiveClosedMode::SkipIfOpenOrLocked => Ok(None),
+                ExclusiveClosedMode::EvictForMaintenance => Err(DaemonError::Conflict {
+                    message: format!(
+                        "Cannot maintain workspace '{}' while a run is active",
+                        canonical.display()
+                    ),
+                    current_version: 0,
+                }
+                .into()),
+            };
+        }
+        match mode {
+            ExclusiveClosedMode::SkipIfOpenOrLocked => {
+                let already_writable = self
+                    .stores
+                    .read()
+                    .await
+                    .get(canonical)
+                    .is_some_and(|s| s.is_writable());
+                if already_writable {
+                    return Ok(None);
+                }
+            }
+            ExclusiveClosedMode::EvictForMaintenance => {
+                self.evict_key_locked(&gate, canonical).await;
+            }
+        }
+        let _maintaining = if mode == ExclusiveClosedMode::EvictForMaintenance {
+            crate::lock::write_rwlock(&self.maintaining).insert(canonical.clone());
+            Some(MaintainingGuard {
+                maintaining: Arc::clone(&self.maintaining),
+                root: canonical.clone(),
+            })
+        } else {
+            None
+        };
+        let lock_dir = paths.root.clone();
+        let dir_lock = match tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
+            .await
+            .map_err(|err| {
+                DaemonError::Internal(format!("workspace directory lock task failed: {err}"))
+            })? {
+            Ok(lock) => lock,
+            Err(DirLockError::AlreadyLocked { .. })
+                if mode == ExclusiveClosedMode::SkipIfOpenOrLocked =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(DaemonError::Locked(err).into()),
+        };
+        let ctx = ExclusiveClosedContext {
+            took_over_stale_lock: dir_lock.took_over_stale(),
+        };
+        let outcome = work(ctx).await;
+        let _ = tokio::task::spawn_blocking(move || dir_lock.release()).await;
+        drop(_maintaining);
+        drop(gate);
+        outcome.map(Some)
+    }
+
+    fn is_maintaining(&self, canonical_root: &Path) -> bool {
+        crate::lock::read_rwlock(&self.maintaining).contains(canonical_root)
     }
 
     async fn validate_or_evict(&self, raw_root: &Path) -> Result<WorkspacePaths, DaemonError> {
@@ -644,6 +805,11 @@ impl WorkspaceStores {
         let workspace = validate_workspace_dir(raw_root, self.data_dir.as_deref())
             .await
             .ok()?;
+        if self.is_maintaining(&workspace.workspace_root) {
+            // Serialize behind exclusive closed maintenance (e.g. backup restore) so we never open
+            // `store.db` while its file or WAL sidecars are being swapped on disk.
+            let _gate = self.open_gate.lock().await;
+        }
         if !store_db_is_regular_file(&workspace).await {
             return None;
         }
@@ -769,7 +935,7 @@ impl WorkspaceStores {
             db,
             asset_store,
             worktree_driver,
-            dir_lock,
+            dir_lock: dir_lock.map(Arc::new),
             settings_file,
             superseded: CancellationToken::new(),
         })
@@ -792,7 +958,7 @@ impl WorkspaceStores {
         &self,
         workspace: &WorkspacePaths,
         for_write: bool,
-        under_gate: bool,
+        gate: Option<&tokio::sync::MutexGuard<'_, ()>>,
     ) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
         let Some(existing) = self
             .stores
@@ -806,8 +972,8 @@ impl WorkspaceStores {
         // A store whose pool was closed is never handed out again: it leaves the cache (freeing
         // its folder lock) and the caller opens a fresh one.
         if existing.db.pool().is_closed() {
-            if under_gate {
-                self.remove_closed(&workspace.workspace_root, &existing)
+            if let Some(gate) = gate {
+                self.remove_closed_locked(gate, &workspace.workspace_root, &existing)
                     .await;
             }
             return Ok(None);
@@ -819,8 +985,8 @@ impl WorkspaceStores {
                     workspace.workspace_root.display()
                 )));
             }
-            if under_gate {
-                self.evict_key(&workspace.workspace_root).await;
+            if let Some(gate) = gate {
+                self.evict_key_locked(gate, &workspace.workspace_root).await;
             }
             return Ok(None);
         }
@@ -838,11 +1004,14 @@ impl WorkspaceStores {
         &self,
         workspace: WorkspacePaths,
     ) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
-        if let Some(existing) = self.try_reuse_cached(&workspace, false, false).await? {
+        if let Some(existing) = self.try_reuse_cached(&workspace, false, None).await? {
             return Ok(Some(existing));
         }
-        let _guard = self.open_gate.lock().await;
-        if let Some(existing) = self.try_reuse_cached(&workspace, false, true).await? {
+        let guard = self.open_gate.lock().await;
+        if let Some(existing) = self
+            .try_reuse_cached(&workspace, false, Some(&guard))
+            .await?
+        {
             return Ok(Some(existing));
         }
         let db = match WorkspaceDb::connect_readonly(&workspace.store_db).await {
@@ -870,11 +1039,14 @@ impl WorkspaceStores {
         &self,
         workspace: WorkspacePaths,
     ) -> Result<Arc<WorkspaceStore>, DaemonError> {
-        if let Some(existing) = self.try_reuse_cached(&workspace, true, false).await? {
+        if let Some(existing) = self.try_reuse_cached(&workspace, true, None).await? {
             return Ok(existing);
         }
-        let _guard = self.open_gate.lock().await;
-        if let Some(existing) = self.try_reuse_cached(&workspace, true, true).await? {
+        let guard = self.open_gate.lock().await;
+        if let Some(existing) = self
+            .try_reuse_cached(&workspace, true, Some(&guard))
+            .await?
+        {
             return Ok(existing);
         }
         ensure_workspace_git_exclude(&workspace.workspace_root).await?;
@@ -887,7 +1059,7 @@ impl WorkspaceStores {
         let db = match WorkspaceDb::connect(&workspace.store_db).await {
             Ok(db) => db,
             Err(err) => {
-                dir_lock.release();
+                let _ = tokio::task::spawn_blocking(move || dir_lock.release()).await;
                 return Err(err);
             }
         };
@@ -1073,8 +1245,10 @@ impl WorkspaceStores {
         Err(not_found())
     }
 
-    /// Closes every cached workspace SQLite pool and releases every workspace directory lock.
+    /// Closes every cached workspace SQLite pool and releases every workspace directory lock,
+    /// serialized under `open_gate` so concurrent opens never race a half-released lock.
     pub async fn close_all(&self) {
+        let _gate = self.open_gate.lock().await;
         let drained: Vec<Arc<WorkspaceStore>> = {
             let mut cache = self.stores.write().await;
             std::mem::take(&mut *cache).into_values().collect()
@@ -1105,7 +1279,7 @@ async fn fail_interrupted_once(paths: &WorkspacePaths) -> Result<(), DaemonError
         }
         Err(err) => Err(err),
     };
-    lock.release();
+    let _ = tokio::task::spawn_blocking(move || lock.release()).await;
     swept
 }
 
@@ -1299,5 +1473,120 @@ mod tests {
         assert!(store.db().pool().is_closed());
         drop(acquire_dir_lock(&paths.root)?);
         Ok(())
+    }
+
+    /// RT-01: Concurrent `open` + `evict` cycles must never fail with self-contention `AlreadyLocked`
+    /// or hang when another task briefly holds a cloned `Arc<WorkspaceStore>`.
+    #[tokio::test]
+    async fn concurrent_open_and_evict_never_contends_on_own_directory_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws_dir = tokio::fs::canonicalize(tmp.path()).await?;
+        let stores = Arc::new(WorkspaceStores::new());
+        drop(stores.open(&ws_dir).await?);
+
+        let opener_stores = Arc::clone(&stores);
+        let opener_dir = ws_dir.clone();
+        let opener = tokio::spawn(async move {
+            for _ in 0..25 {
+                let store = opener_stores.open(&opener_dir).await?;
+                let _ = store.db().list_sessions(None).await;
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            Ok::<(), DaemonError>(())
+        });
+
+        let evictor_stores = Arc::clone(&stores);
+        let evictor_dir = ws_dir.clone();
+        let evictor = tokio::spawn(async move {
+            for _ in 0..25 {
+                evictor_stores.evict(&evictor_dir).await;
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        });
+
+        let (open_res, evict_res) =
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                tokio::join!(opener, evictor)
+            })
+            .await?;
+        open_res??;
+        evict_res?;
+        stores.close_all().await;
+        Ok(())
+    }
+
+    /// RT-02: `with_exclusive_closed` serializes behind `open_gate`, evicting idle stores and
+    /// blocking concurrent `open`/`lookup`/`read_uncached` until maintenance finishes.
+    #[tokio::test]
+    async fn with_exclusive_closed_serializes_concurrent_opens_and_uncached_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws_dir = tokio::fs::canonicalize(tmp.path()).await?;
+        let paths = WorkspacePaths::of(&ws_dir);
+        let stores = Arc::new(WorkspaceStores::new());
+        drop(stores.open(&ws_dir).await?);
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_task = Arc::clone(&entered);
+        let release_task = Arc::clone(&release);
+        let maint_stores = Arc::clone(&stores);
+        let maint_paths = paths.clone();
+        let maint = tokio::spawn(async move {
+            maint_stores
+                .with_exclusive_closed(
+                    &maint_paths,
+                    ExclusiveClosedMode::EvictForMaintenance,
+                    |_| async move {
+                        entered_task.notify_one();
+                        release_task.notified().await;
+                        Ok::<_, DaemonError>(())
+                    },
+                )
+                .await
+        });
+
+        entered.notified().await;
+        // Concurrent open and read_uncached must wait until maintenance finishes (never 409).
+        let open_stores = Arc::clone(&stores);
+        let open_dir = ws_dir.clone();
+        let open_fut = tokio::spawn(async move { open_stores.open(&open_dir).await });
+        let uncached_stores = Arc::clone(&stores);
+        let uncached_dir = ws_dir.clone();
+        let uncached_fut =
+            tokio::spawn(async move { uncached_stores.read_uncached(&uncached_dir).await });
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        assert!(
+            !open_fut.is_finished(),
+            "open must wait during exclusive maintenance"
+        );
+        assert!(
+            !uncached_fut.is_finished(),
+            "read_uncached must wait during exclusive maintenance"
+        );
+
+        release.notify_one();
+        assert_eq!(maint.await??, Some(()));
+        let opened = open_fut.await??;
+        assert!(opened.is_writable());
+        let uncached = uncached_fut.await?;
+        assert!(uncached.is_some());
+        drop((opened, uncached));
+        stores.close_all().await;
+        Ok(())
+    }
+
+    #[test]
+    fn warn_due_map_stays_bounded_at_max_warned_keys() {
+        for i in 0..(MAX_WARNED_KEYS + 128) {
+            let _ = warn_due(&format!("test-warn-bound-{i}"));
+        }
+        let len = crate::lock::lock_mutex(warned_keys()).len();
+        assert!(
+            len <= MAX_WARNED_KEYS,
+            "WARNED cache grew past cap: {len} > {MAX_WARNED_KEYS}"
+        );
     }
 }

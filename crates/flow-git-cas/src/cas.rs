@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
 
 const STREAM_BUFFER_BYTES: usize = 64 * 1024;
+const HASH_OFFLOAD_THRESHOLD_BYTES: usize = 256 * 1024;
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Pure validation helper ensuring a `Blake3Hash` is exactly 64 lowercase ASCII hex characters.
@@ -103,6 +104,78 @@ impl FsAssetStore {
         let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
         self.tmp_dir()
             .join(format!("stage-{pid}-{nanos}-{seq}.tmp"))
+    }
+
+    fn is_staging_file_name(name: &str) -> bool {
+        name.starts_with("stage-") && name.ends_with(".tmp")
+    }
+
+    /// Returns `true` when `assets/tmp/` holds at least one regular `stage-*.tmp` file older than
+    /// `grace_ms` at `now_utc_ms` (strictly read-only).
+    pub async fn has_stale_staging(&self, now_utc_ms: i64, grace_ms: i64) -> ContractResult<bool> {
+        let mut entries = match tokio::fs::read_dir(self.tmp_dir()).await {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(ContractError::Io(err)),
+        };
+        while let Some(entry) = entries.next_entry().await? {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !Self::is_staging_file_name(&name) {
+                continue;
+            }
+            let Ok(meta) = tokio::fs::symlink_metadata(entry.path()).await else {
+                continue;
+            };
+            if meta.file_type().is_file()
+                && let Ok(modified) = meta.modified()
+                && now_utc_ms.saturating_sub(utc_ms(modified)) >= grace_ms
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Removes orphaned `assets/tmp/stage-*.tmp` regular files whose modification time is at least
+    /// `grace_ms` older than `now_utc_ms`. Never follows symlinks or deletes fresh staging files.
+    pub async fn sweep_stale_staging(
+        &self,
+        now_utc_ms: i64,
+        grace_ms: i64,
+    ) -> ContractResult<usize> {
+        let mut entries = match tokio::fs::read_dir(self.tmp_dir()).await {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(ContractError::Io(err)),
+        };
+        let mut removed = 0_usize;
+        while let Some(entry) = entries.next_entry().await? {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !Self::is_staging_file_name(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if now_utc_ms.saturating_sub(utc_ms(modified)) >= grace_ms {
+                cleanup_file_force(&path).await;
+                if !tokio::fs::try_exists(&path).await.unwrap_or(true) {
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// Copies `source` into a staging file while hashing it and installs it as a blob; with a
@@ -358,7 +431,15 @@ impl AssetStore for FsAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
-        let hash = Blake3Hash::new(blake3::hash(bytes).to_hex().to_string());
+        let digest = if bytes.len() > HASH_OFFLOAD_THRESHOLD_BYTES {
+            let owned = bytes.to_vec();
+            tokio::task::spawn_blocking(move || blake3::hash(&owned))
+                .await
+                .map_err(|err| ContractError::Cas(format!("blake3 hash task failed: {err}")))?
+        } else {
+            blake3::hash(bytes)
+        };
+        let hash = Blake3Hash::new(digest.to_hex().to_string());
         let size_bytes = u64::try_from(bytes.len())
             .map_err(|e| ContractError::Cas(format!("size conversion overflow: {e}")))?;
         let final_path = sharded_blob_path(&self.blobs_dir(), &hash)?;
@@ -451,20 +532,88 @@ impl AssetStore for FsAssetStore {
             tokio::fs::create_dir_all(parent).await?;
         }
 
-        if let Ok(existing_meta) = tokio::fs::symlink_metadata(dest_path).await {
-            if !existing_meta.file_type().is_symlink() {
-                set_file_writable(dest_path).await?;
-            }
-            tokio::fs::remove_file(dest_path).await?;
-        }
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0_u128, |d| d.as_nanos());
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_dst = dest_path.with_file_name(format!(".materialize-{pid}-{nanos}-{seq}.tmp"));
 
         let src = blob;
         let dst = dest_path.to_path_buf();
-        tokio::task::spawn_blocking(move || reflink_copy::reflink_or_copy(&src, &dst))
-            .await
-            .map_err(|err| ContractError::Cas(format!("materialize join error: {err}")))??;
+        let tmp = tmp_dst.clone();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let result = (|| -> std::io::Result<()> {
+                let _ = reflink_copy::reflink_or_copy(&src, &tmp)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let mut perms = std::fs::metadata(&tmp)?.permissions();
+                    perms.set_readonly(false);
+                    std::fs::set_permissions(&tmp, perms)?;
+                }
+                let file = std::fs::OpenOptions::new().read(true).open(&tmp)?;
+                file.sync_all()?;
+                drop(file);
+                match std::fs::rename(&tmp, &dst) {
+                    Ok(()) => {}
+                    #[cfg(windows)]
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::AlreadyExists
+                                | std::io::ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        if let Ok(existing) = std::fs::symlink_metadata(&dst)
+                            && !existing.file_type().is_symlink()
+                        {
+                            let mut perms = existing.permissions();
+                            perms.set_readonly(false);
+                            let _ = std::fs::set_permissions(&dst, perms);
+                        }
+                        std::fs::remove_file(&dst)?;
+                        std::fs::rename(&tmp, &dst)?;
+                    }
+                    Err(err) => return Err(err),
+                }
+                #[cfg(unix)]
+                if let Some(parent) = dst.parent()
+                    && !parent.as_os_str().is_empty()
+                    && let Ok(dir) = std::fs::File::open(parent)
+                {
+                    let _ = dir.sync_all();
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                if let Ok(meta) = std::fs::symlink_metadata(&tmp)
+                    && !meta.file_type().is_symlink()
+                {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ =
+                            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let mut perms = meta.permissions();
+                        perms.set_readonly(false);
+                        let _ = std::fs::set_permissions(&tmp, perms);
+                    }
+                }
+                let _ = std::fs::remove_file(&tmp);
+            }
+            result
+        })
+        .await
+        .map_err(|err| ContractError::Cas(format!("materialize join error: {err}")))??;
 
-        set_file_writable(dest_path).await?;
         Ok(())
     }
 
@@ -655,6 +804,77 @@ mod tests {
             1,
             "the stopped copy left no staging file"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn materialize_replaces_existing_file_atomically_and_leaves_no_temp_files() -> TestResult
+    {
+        let dir = tempfile::TempDir::new()?;
+        let store = FsAssetStore::new(dir.path().join("assets"));
+        let node = NodeId::from("mat");
+        let payload = vec![0x5a_u8; HASH_OFFLOAD_THRESHOLD_BYTES + 4096];
+        let handle = store
+            .put_bytes(
+                &payload,
+                "large.bin",
+                AssetKind::Log,
+                "application/octet-stream",
+                &node,
+            )
+            .await?;
+        let out_dir = dir.path().join("out");
+        tokio::fs::create_dir_all(&out_dir).await?;
+        let dest = out_dir.join("target.bin");
+        tokio::fs::write(&dest, b"previous-contents").await?;
+
+        store.materialize(&handle.hash, &dest).await?;
+        assert_eq!(tokio::fs::read(&dest).await?, payload);
+        let leftovers: Vec<_> = std::fs::read_dir(&out_dir)?
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "leftover materialize temps: {leftovers:?}"
+        );
+
+        // Missing hash must leave existing destination untouched.
+        let missing = Blake3Hash::new("0".repeat(64));
+        assert!(store.materialize(&missing, &dest).await.is_err());
+        assert_eq!(tokio::fs::read(&dest).await?, payload);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sweep_stale_staging_removes_only_expired_staging_files() -> TestResult {
+        let dir = tempfile::TempDir::new()?;
+        let store = FsAssetStore::new(dir.path().join("assets"));
+        let tmp_dir = store.tmp_dir();
+        tokio::fs::create_dir_all(&tmp_dir).await?;
+
+        let stale = tmp_dir.join("stage-1-1-0.tmp");
+        let fresh = tmp_dir.join("stage-1-2-1.tmp");
+        let unrelated = tmp_dir.join("keep.txt");
+        tokio::fs::write(&stale, b"stale").await?;
+        tokio::fs::write(&fresh, b"fresh").await?;
+        tokio::fs::write(&unrelated, b"keep").await?;
+
+        let two_hours = std::time::Duration::from_hours(2);
+        let old_time = SystemTime::now()
+            .checked_sub(two_hours)
+            .unwrap_or(UNIX_EPOCH);
+        std::fs::File::open(&stale)?.set_modified(old_time)?;
+
+        let now = utc_ms(SystemTime::now());
+        let grace = 3_600_000_i64;
+        assert!(store.has_stale_staging(now, grace).await?);
+        let removed = store.sweep_stale_staging(now, grace).await?;
+        assert_eq!(removed, 1);
+        assert!(!stale.exists(), "expired staging file must be removed");
+        assert!(fresh.exists(), "fresh staging file must stay");
+        assert!(unrelated.exists(), "unrelated file must stay");
+        assert!(!store.has_stale_staging(now, grace).await?);
         Ok(())
     }
 }

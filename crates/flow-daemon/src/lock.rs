@@ -143,9 +143,17 @@ fn format_already_locked(dir: &Path, holder: Option<&LockOwner>) -> String {
 pub struct DirectoryLock {
     owner_path: PathBuf,
     lock_file: Mutex<Option<File>>,
+    took_over_stale: bool,
 }
 
 impl DirectoryLock {
+    /// Returns `true` when acquiring this lock replaced a stale [`LOCK_OWNER_FILE_NAME`] left
+    /// behind by a dead process.
+    #[must_use]
+    pub(crate) fn took_over_stale(&self) -> bool {
+        self.took_over_stale
+    }
+
     /// Idempotently removes [`LOCK_OWNER_FILE_NAME`] and releases the OS file lock.
     pub fn release(&self) {
         let mut guard = lock_mutex(&self.lock_file);
@@ -225,7 +233,8 @@ pub fn acquire_dir_lock(dir: &Path) -> Result<DirectoryLock, DirLockError> {
         }
     }
 
-    if owner_path.exists() {
+    let took_over_stale = owner_path.exists();
+    if took_over_stale {
         tracing::warn!(
             dir = %dir.display(),
             previous_owner = ?read_owner_file(&owner_path),
@@ -244,7 +253,7 @@ pub fn acquire_dir_lock(dir: &Path) -> Result<DirectoryLock, DirLockError> {
         path: owner_path.clone(),
         source: io::Error::new(io::ErrorKind::InvalidData, err),
     })?;
-    fs::write(&owner_path, bytes).map_err(|source| DirLockError::Io {
+    write_owner_atomic(&owner_path, &bytes).map_err(|source| DirLockError::Io {
         path: owner_path.clone(),
         source,
     })?;
@@ -252,7 +261,39 @@ pub fn acquire_dir_lock(dir: &Path) -> Result<DirectoryLock, DirLockError> {
     Ok(DirectoryLock {
         owner_path,
         lock_file: Mutex::new(Some(lock_file)),
+        took_over_stale,
     })
+}
+
+fn write_owner_atomic(owner_path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp_name = owner_path.as_os_str().to_owned();
+    tmp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let tmp = PathBuf::from(tmp_name);
+    let written = (|| -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, owner_path)?;
+        crate::storage_compat::make_file_private(owner_path)?;
+        crate::storage_compat::sync_parent_dir(owner_path);
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn current_process_name() -> String {
@@ -552,11 +593,75 @@ pub fn acquire_state_db_lock(
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    crate::storage_compat::sync_parent_dir(&owner_path);
     Ok(StateDbLock {
         data_dir: dir,
         guard: DirectoryLock {
             owner_path,
             lock_file: Mutex::new(Some(lock_file)),
+            took_over_stale: false,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use super::*;
+
+    #[test]
+    fn acquire_dir_lock_writes_owner_atomically_and_never_exposes_partial_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let dir = tmp.path().to_path_buf();
+        let owner_path = dir.join(LOCK_OWNER_FILE_NAME);
+        let done = Arc::new(AtomicBool::new(false));
+        let done_reader = Arc::clone(&done);
+        let owner_reader = owner_path.clone();
+
+        let reader = std::thread::spawn(move || -> Result<(), String> {
+            while !done_reader.load(Ordering::Acquire) {
+                match fs::read_to_string(&owner_reader) {
+                    Ok(raw) => {
+                        serde_json::from_str::<LockOwner>(&raw).map_err(|err| {
+                            format!("observed truncated/invalid owner JSON '{raw}': {err}")
+                        })?;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(format!("unexpected read error: {err}")),
+                }
+            }
+            Ok(())
+        });
+
+        for _ in 0..80 {
+            let lock = acquire_dir_lock(&dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&owner_path)?.permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "owner file must be private");
+            }
+            lock.release();
+        }
+        done.store(true, Ordering::Release);
+        reader
+            .join()
+            .map_err(|_| "reader thread panicked")?
+            .map_err(io::Error::other)?;
+        // No stale temp files left behind.
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "leftover tmp files: {leftover_tmps:?}"
+        );
+        Ok(())
+    }
 }

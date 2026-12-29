@@ -490,8 +490,9 @@ pub(super) async fn delete_session(
 }
 
 /// Purges the deleted (or live) top session `session_id` with every session inside it for
-/// good: their finished runs are kept as day totals first, their stored diffs go. Their
-/// branches stay. `false` when there is no such session.
+/// good: their finished runs are kept as day totals first, their stored diffs and per-run disk
+/// folders (logs/scratch/art/media/docs) go. Their branches stay. `false` when there is no such
+/// session.
 pub(crate) async fn purge_session(
     state: &AppState,
     store: &WorkspaceStore,
@@ -500,14 +501,49 @@ pub(crate) async fn purge_session(
     let tree = store.db().session_tree_with_deleted(session_id).await?;
     let now = state.triggers.clock().now_utc_ms();
     let offset = crate::triggers_service::utc_offset_minutes(state, now).await;
-    if !store.db().delete_session(session_id, offset).await? {
+    let Some(purged_runs) = store
+        .db()
+        .delete_session_with_runs(session_id, offset)
+        .await?
+    else {
         return Ok(false);
-    }
+    };
     for one in &tree {
         remove_session_card_worktrees(store, &state.run_manager, one).await;
         crate::change_sets_routes::remove_session_changes(store.paths(), &one.id).await;
     }
+    let active_runs = state.run_manager.active_run_ids().await;
+    remove_purged_run_artifacts(store.paths(), &purged_runs, &active_runs).await;
     Ok(true)
+}
+
+async fn remove_purged_run_artifacts(
+    paths: &flow_contracts::WorkspacePaths,
+    purged_runs: &[flow_contracts::RunId],
+    active_runs: &BTreeSet<flow_contracts::RunId>,
+) {
+    for run_id in purged_runs {
+        if active_runs.contains(run_id) {
+            continue;
+        }
+        crate::session_storage::remove_run_docs(paths, run_id).await;
+        crate::run_art::remove_run_art(paths, run_id).await;
+        crate::run_media::remove_run_media(paths, run_id).await;
+        if let Some(run_dir) = paths.run_dir(run_id)
+            && let Ok(meta) = tokio::fs::symlink_metadata(&run_dir).await
+            && meta.is_dir()
+            && !meta.file_type().is_symlink()
+            && let Err(err) = tokio::fs::remove_dir_all(&run_dir).await
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                run_id = %run_id,
+                dir = %run_dir.display(),
+                error = %err,
+                "failed to remove purged session run directory"
+            );
+        }
+    }
 }
 
 /// Cuts what runs of `session` before it is deleted: one that has not ended is cancelled (its
@@ -1463,6 +1499,47 @@ mod tests {
             );
             assert_eq!(got, marks, "{case}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remove_purged_run_artifacts_deletes_purged_logs_and_protects_active_and_other_runs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let paths = flow_contracts::WorkspacePaths::of(tmp.path());
+        let purged = flow_contracts::RunId::new("run_purged");
+        let active = flow_contracts::RunId::new("run_active");
+        let other = flow_contracts::RunId::new("run_other");
+
+        for rid in [&purged, &active, &other] {
+            let logs = paths.run_logs_dir(rid).ok_or("logs dir")?;
+            tokio::fs::create_dir_all(&logs).await?;
+            tokio::fs::write(logs.join("out.log"), b"log-line").await?;
+        }
+
+        let active_set = BTreeSet::from([active.clone()]);
+        remove_purged_run_artifacts(&paths, &[purged.clone(), active.clone()], &active_set).await;
+
+        assert!(
+            !paths.run_dir(&purged).ok_or("run dir")?.exists(),
+            "purged session run directory and logs must be deleted"
+        );
+        assert!(
+            paths
+                .run_logs_dir(&active)
+                .ok_or("logs dir")?
+                .join("out.log")
+                .is_file(),
+            "active run directory must remain untouched"
+        );
+        assert!(
+            paths
+                .run_logs_dir(&other)
+                .ok_or("logs dir")?
+                .join("out.log")
+                .is_file(),
+            "other session run directory must remain untouched"
+        );
         Ok(())
     }
 }

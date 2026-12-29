@@ -351,6 +351,9 @@ async fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> std::io::Resu
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(err);
     }
+    let target = path.to_path_buf();
+    let _ =
+        tokio::task::spawn_blocking(move || crate::storage_compat::sync_parent_dir(&target)).await;
     Ok(())
 }
 

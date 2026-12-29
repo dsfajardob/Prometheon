@@ -3,8 +3,8 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, Weak},
-    time::Duration,
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::{Duration, SystemTime},
 };
 
 use async_trait::async_trait;
@@ -18,7 +18,6 @@ use flow_engine::{classify_tracked_process, describe_process};
 use flow_git_cas::{GitWorktreeDriver, list_expired_leases};
 use flow_harnesses::{inspect_process_identity, is_process_alive, terminate_process_group};
 use tokio::{
-    sync::Mutex,
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
@@ -28,14 +27,25 @@ use crate::{
     db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
     error::DaemonError,
     inside_db::LeftRunningProcess,
-    lock::{DirLockError, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock},
+    lock::{LOCK_OWNER_FILE_NAME, LockOwner},
     run_manager::RunManager,
-    workspace_stores::{ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceStores},
+    workspace_stores::{
+        ExclusiveClosedMode, ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceStores,
+    },
 };
 
 pub const ORPHAN_REAP_INTERVAL: Duration = Duration::from_secs(60);
 pub const ORPHAN_TERMINATE_GRACE_MS: u64 = 1_500;
 pub const SYSTEM_CLEANUP_SESSION_ID: &str = "__system__";
+/// Newly written `.writer.lock.owner` files younger than this are treated as in-flight/live even
+/// if empty or partially visible, preventing false stale-lock classifications.
+const OWNER_FILE_FRESH_GRACE: Duration = Duration::from_secs(1);
+/// Grace window before sweeping an unreferenced `runs/<run_id>/` directory whose run row is absent
+/// from SQLite so a brand-new run folder created before its DB insert is never removed.
+const ORPHAN_RUN_DIR_GRACE: Duration = Duration::from_secs(60);
+/// Defensive upper bound on the in-memory `process_id -> workspace_root` hint map in case callers
+/// drop process futures without calling `remove`.
+const MAX_TRACKED_PROCESS_CACHE: usize = 4_096;
 
 /// Formats a human-readable activity line matching `TimelineView.tsx` for a reaped process.
 #[must_use]
@@ -69,7 +79,12 @@ impl ProcessRegistrySink for WorkspaceDb {
     }
 }
 
-type ProcessDbCache = HashMap<String, (WorkspaceDb, Option<SessionId>)>;
+/// Maps tracked `process_id` to `(canonical_workspace_root, optional_session_id)`.
+///
+/// Storing only the workspace root path (never a strong `WorkspaceDb` / `SqlitePool`) ensures that
+/// even if a caller drops a process future before calling `remove`, no `SqlitePool` or
+/// `Arc<WorkspaceEventStore>` is ever leaked.
+type ProcessDbCache = HashMap<String, (PathBuf, Option<SessionId>)>;
 
 /// Routes every [`flow_harnesses::HeadlessHarnessAdapter`] launch/exit event into its owning
 /// workspace's `<workspace>/.prometheon/store.db` `processes` table (HC8).
@@ -103,9 +118,24 @@ impl WorkspaceProcessRegistry {
         db.find_session_for_run(rid).await.ok().flatten()
     }
 
-    async fn resolve_db(&self, record: &mut TrackedProcessRecord) -> Option<WorkspaceDb> {
-        if let Some((cached_db, cached_sid)) =
-            self.process_dbs.lock().await.get(&record.id).cloned()
+    async fn open_writable_db_for_root(&self, root: &Path) -> Option<WorkspaceDb> {
+        self.workspaces
+            .open_stores_snapshot()
+            .await
+            .into_iter()
+            .find(|s| s.is_writable() && s.paths().workspace_root == root)
+            .map(|s| s.db().clone())
+    }
+
+    async fn resolve_db(
+        &self,
+        record: &mut TrackedProcessRecord,
+    ) -> Option<(Option<PathBuf>, WorkspaceDb)> {
+        let cached = crate::lock::lock_mutex(&self.process_dbs)
+            .get(&record.id)
+            .cloned();
+        if let Some((cached_root, cached_sid)) = cached
+            && let Some(cached_db) = self.open_writable_db_for_root(&cached_root).await
         {
             if record.session_id.is_none() {
                 record.session_id = cached_sid;
@@ -115,8 +145,15 @@ impl WorkspaceProcessRegistry {
             {
                 record.session_id = self.lookup_session_id(&cached_db, rid).await;
             }
-            return Some(cached_db);
+            return Some((Some(cached_root), cached_db));
         }
+        let writable: Vec<_> = self
+            .workspaces
+            .open_stores_snapshot()
+            .await
+            .into_iter()
+            .filter(|s| s.is_writable())
+            .collect();
         if let (Some(rm), Some(rid)) = (
             self.run_manager.get().and_then(Weak::upgrade),
             record.run_id.as_ref(),
@@ -128,16 +165,13 @@ impl WorkspaceProcessRegistry {
             if record.session_id.is_none() {
                 record.session_id = db.find_session_for_run(rid).await.ok().flatten();
             }
-            return Some(db);
+            let root = writable
+                .iter()
+                .find(|s| Arc::ptr_eq(s.db().event_store(), db.event_store()))
+                .map(|s| s.paths().workspace_root.clone());
+            return Some((root, db));
         }
-        let writable: Vec<_> = self
-            .workspaces
-            .open_stores_snapshot()
-            .await
-            .into_iter()
-            .filter(|s| s.is_writable())
-            .collect();
-        let mut found = None;
+        let mut found: Option<(PathBuf, WorkspaceDb)> = None;
         if let Some(raw_wd) = record.working_dir.as_deref() {
             let wd = Path::new(raw_wd);
             let canon = tokio::fs::canonicalize(wd).await.ok();
@@ -149,7 +183,7 @@ impl WorkspaceProcessRegistry {
                 })
                 .max_by_key(|s| s.paths().workspace_root.components().count());
             if let Some(store) = hit {
-                found = Some(store.db().clone());
+                found = Some((store.paths().workspace_root.clone(), store.db().clone()));
             }
         }
         if found.is_none()
@@ -157,18 +191,18 @@ impl WorkspaceProcessRegistry {
         {
             for store in writable {
                 if store.db().run_exists(rid).await.unwrap_or(false) {
-                    found = Some(store.db().clone());
+                    found = Some((store.paths().workspace_root.clone(), store.db().clone()));
                     break;
                 }
             }
         }
-        let db = found?;
+        let (root, db) = found?;
         if record.session_id.is_none()
             && let Some(rid) = record.run_id.as_ref()
         {
             record.session_id = db.find_session_for_run(rid).await.ok().flatten();
         }
-        Some(db)
+        Some((Some(root), db))
     }
 }
 
@@ -182,17 +216,23 @@ impl ProcessRegistrySink for WorkspaceProcessRegistry {
         {
             record.run_id = None;
         }
-        let Some(db) = self.resolve_db(&mut record).await else {
+        let Some((root_opt, db)) = self.resolve_db(&mut record).await else {
             return Ok(());
         };
-        {
-            let mut cache = self.process_dbs.lock().await;
+        if let Some(root) = root_opt {
+            let mut cache = crate::lock::lock_mutex(&self.process_dbs);
+            if !cache.contains_key(&record.id) && cache.len() >= MAX_TRACKED_PROCESS_CACHE {
+                // Evict stale entries deterministically if callers dropped futures without `remove`.
+                if let Some(drop_key) = cache.keys().next().cloned() {
+                    cache.remove(&drop_key);
+                }
+            }
             let cached_sid = record.session_id.clone().or_else(|| {
                 cache
                     .get(&record.id)
                     .and_then(|(_, existing_sid)| existing_sid.clone())
             });
-            cache.insert(record.id.clone(), (db.clone(), cached_sid));
+            cache.insert(record.id.clone(), (root, cached_sid));
         }
         db.upsert_tracked_process(&record)
             .await
@@ -200,12 +240,18 @@ impl ProcessRegistrySink for WorkspaceProcessRegistry {
     }
 
     async fn remove(&self, process_id: &str) -> ContractResult<()> {
-        if let Some((db, _)) = self.process_dbs.lock().await.remove(process_id) {
-            return db
-                .delete_tracked_process(process_id)
-                .await
-                .map(|_| ())
-                .map_err(|e| ContractError::Database(e.to_string()));
+        let cached_root = crate::lock::lock_mutex(&self.process_dbs)
+            .remove(process_id)
+            .map(|(root, _)| root);
+        if let Some(root) = cached_root {
+            if let Some(db) = self.open_writable_db_for_root(&root).await {
+                return db
+                    .delete_tracked_process(process_id)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| ContractError::Database(e.to_string()));
+            }
+            return Ok(());
         }
         for store in self.workspaces.open_stores_snapshot().await {
             if store.is_writable()
@@ -386,7 +432,7 @@ async fn workspace_needs_sweep(
     db: &WorkspaceDb,
     active_source: ActiveRunsSource<'_>,
 ) -> bool {
-    if has_dead_lock_owner(&paths.root)
+    if has_dead_lock_owner(&paths.root).await
         || db
             .list_open_tracked_processes()
             .await
@@ -421,13 +467,46 @@ async fn workspace_needs_sweep(
         || !collect_sweepable_run_subdirs(paths, db, active_source, &HashSet::new(), "media")
             .await
             .is_empty()
+        || !collect_orphaned_deleted_run_dirs(
+            paths,
+            db,
+            active_source,
+            &HashSet::new(),
+            ORPHAN_RUN_DIR_GRACE,
+        )
+        .await
+        .is_empty()
 }
 
-fn has_dead_lock_owner(lock_dir: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(lock_dir.join(LOCK_OWNER_FILE_NAME)) else {
+async fn has_dead_lock_owner(lock_dir: &Path) -> bool {
+    let owner_path = lock_dir.join(LOCK_OWNER_FILE_NAME);
+    tokio::task::spawn_blocking(move || has_dead_lock_owner_sync(&owner_path))
+        .await
+        .unwrap_or(false)
+}
+
+fn has_dead_lock_owner_sync(owner_path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(owner_path) else {
         return false;
     };
-    serde_json::from_str::<LockOwner>(&raw).map_or(true, |owner| !is_process_alive(owner.pid))
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(owner_path) else {
+        return false;
+    };
+    if let Ok(owner) = serde_json::from_str::<LockOwner>(&raw) {
+        !is_process_alive(owner.pid)
+    } else {
+        // An empty or newly created owner file (<1s old) is treated as live/in-flight rather
+        // than dead so concurrent lock acquisition never triggers false stale-lock recovery.
+        let is_fresh = meta
+            .modified()
+            .ok()
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .is_some_and(|age| age < OWNER_FILE_FRESH_GRACE);
+        !is_fresh
+    }
 }
 
 async fn sweep_closed_workspace(
@@ -437,39 +516,41 @@ async fn sweep_closed_workspace(
     active_source: ActiveRunsSource<'_>,
     grace_ms: u64,
 ) -> Result<OrphanSweepReport, DaemonError> {
-    let dead_lock = has_dead_lock_owner(&paths.root);
-    let lock_dir = paths.root.clone();
-    let dir_lock = match tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
-        .await
-        .map_err(|e| DaemonError::Internal(format!("workspace lock task failed: {e}")))?
-    {
-        Ok(lock) => lock,
-        Err(DirLockError::AlreadyLocked { .. }) => return Ok(OrphanSweepReport::default()),
-        Err(e) => return Err(e.into()),
+    let Some(report) = workspaces
+        .with_exclusive_closed(
+            paths,
+            ExclusiveClosedMode::SkipIfOpenOrLocked,
+            |ctx| async move {
+                let db = WorkspaceDb::connect(&paths.store_db).await?;
+                let assets: Arc<dyn AssetStore> =
+                    Arc::new(PersistingAssetStore::new(&paths.assets, db.clone()));
+                let driver = GitWorktreeDriver::with_repo_locks(
+                    db.pool().clone(),
+                    assets,
+                    workspaces.repo_locks(),
+                )
+                .with_identity_env(workspaces.identity_env().clone());
+                let swept = sweep_workspace_db_with_source(
+                    paths,
+                    &db,
+                    &driver,
+                    pid,
+                    active_source,
+                    grace_ms,
+                )
+                .await;
+                db.pool().close().await;
+                let mut report = swept?;
+                if ctx.took_over_stale_lock {
+                    report.cleaned_dead_locks += 1;
+                }
+                Ok::<OrphanSweepReport, DaemonError>(report)
+            },
+        )
+        .await?
+    else {
+        return Ok(OrphanSweepReport::default());
     };
-    let outcome = match WorkspaceDb::connect(&paths.store_db).await {
-        Ok(db) => {
-            let assets: Arc<dyn AssetStore> =
-                Arc::new(PersistingAssetStore::new(&paths.assets, db.clone()));
-            let driver = GitWorktreeDriver::with_repo_locks(
-                db.pool().clone(),
-                assets,
-                workspaces.repo_locks(),
-            )
-            .with_identity_env(workspaces.identity_env().clone());
-            let swept =
-                sweep_workspace_db_with_source(paths, &db, &driver, pid, active_source, grace_ms)
-                    .await;
-            db.pool().close().await;
-            swept
-        }
-        Err(e) => Err(e),
-    };
-    dir_lock.release();
-    let mut report = outcome?;
-    if dead_lock {
-        report.cleaned_dead_locks += 1;
-    }
     Ok(report)
 }
 
@@ -668,6 +749,32 @@ async fn sweep_workspace_db_with_source(
             continue;
         }
         crate::run_media::remove_run_media(paths, &run_id).await;
+    }
+    for (run_dir, run_id) in collect_orphaned_deleted_run_dirs(
+        paths,
+        db,
+        active_source,
+        &protected_runs,
+        ORPHAN_RUN_DIR_GRACE,
+    )
+    .await
+    {
+        if active_source.read().await.contains(&run_id)
+            || protected_runs.contains(&run_id)
+            || !matches!(db.get_run_status(&run_id).await, Ok(None))
+        {
+            continue;
+        }
+        if let Err(err) = tokio::fs::remove_dir_all(&run_dir).await
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                run_id = %run_id,
+                dir = %run_dir.display(),
+                error = %err,
+                "failed to remove orphaned deleted-run directory"
+            );
+        }
     }
     Ok(report)
 }
@@ -955,11 +1062,88 @@ async fn collect_sweepable_run_subdirs(
     out
 }
 
+async fn is_dir_older_than_grace(dir: &Path, grace: Duration) -> bool {
+    let now = SystemTime::now();
+    let Ok(meta) = tokio::fs::symlink_metadata(dir).await else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    if now.duration_since(modified).is_ok_and(|age| age < grace) {
+        return false;
+    }
+    // Also check direct children (e.g. `logs/`, `scratch/`) so a run actively writing inside a
+    // pre-created folder is never mistaken for stale.
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if let Ok(child_meta) = tokio::fs::symlink_metadata(entry.path()).await
+            && let Ok(child_mod) = child_meta.modified()
+            && now.duration_since(child_mod).is_ok_and(|age| age < grace)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Collects `<workspace>/.prometheon/runs/<run_id>` directories whose run row no longer exists in
+/// SQLite (e.g. after session purge or crash before DB insert) and whose modification time is
+/// older than `grace`.
+async fn collect_orphaned_deleted_run_dirs(
+    paths: &WorkspacePaths,
+    db: &WorkspaceDb,
+    active_source: ActiveRunsSource<'_>,
+    protected_runs: &HashSet<RunId>,
+    grace: Duration,
+) -> Vec<(PathBuf, RunId)> {
+    let is_real_dir = |m: std::fs::Metadata| m.is_dir() && !m.file_type().is_symlink();
+    if !tokio::fs::symlink_metadata(&paths.runs)
+        .await
+        .is_ok_and(is_real_dir)
+    {
+        return Vec::new();
+    }
+    let Ok(mut entries) = tokio::fs::read_dir(&paths.runs).await else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let p = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !tokio::fs::symlink_metadata(&p).await.is_ok_and(is_real_dir) {
+            continue;
+        }
+        candidates.push((p, RunId::new(name)));
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let active = active_source.read().await;
+    let mut out = Vec::new();
+    for (run_dir, run_id) in candidates {
+        if active.contains(&run_id) || protected_runs.contains(&run_id) {
+            continue;
+        }
+        if !matches!(db.get_run_status(&run_id).await, Ok(None)) {
+            continue;
+        }
+        if is_dir_older_than_grace(&run_dir, grace).await {
+            out.push((run_dir, run_id));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use flow_contracts::{OsProcessIdentity, ProcessEndedBy, ProcessKind, RunProcessRecord};
 
-    use super::is_process_left_running;
+    use super::*;
 
     fn row(
         token: Option<&str>,
@@ -1090,5 +1274,178 @@ mod tests {
             !is_process_left_running(&not_left, Some(&same), 0),
             "not left running"
         );
+    }
+
+    #[test]
+    fn has_dead_lock_owner_treats_fresh_empty_owner_file_as_live()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let owner_path = tmp.path().join(LOCK_OWNER_FILE_NAME);
+        std::fs::write(&owner_path, "")?;
+        assert!(
+            !has_dead_lock_owner_sync(&owner_path),
+            "newly created empty owner file must not be treated as dead"
+        );
+
+        let old = SystemTime::now()
+            .checked_sub(Duration::from_secs(10))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        std::fs::File::open(&owner_path)?.set_modified(old)?;
+        assert!(
+            has_dead_lock_owner_sync(&owner_path),
+            "stale corrupt owner file older than grace must be classified dead"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn process_registry_does_not_retain_workspace_db_or_pool_when_remove_never_runs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws = tokio::fs::canonicalize(tmp.path()).await?;
+        let stores = Arc::new(WorkspaceStores::new());
+        let registry = WorkspaceProcessRegistry::new(Arc::clone(&stores));
+        let store = stores.open(&ws).await?;
+        let weak_events = Arc::downgrade(store.db().event_store());
+
+        let rec = TrackedProcessRecord {
+            id: "proc_leak_test".to_owned(),
+            daemon_pid: std::process::id(),
+            executable: "sleep".to_owned(),
+            state: TrackedProcessState::Running,
+            pid: Some(std::process::id()),
+            pgid: None,
+            os_identity: None,
+            working_dir: Some(ws.to_string_lossy().into_owned()),
+            run_id: None,
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            agent_id: None,
+            harness_id: None,
+            invocation_id: None,
+            registered_at_utc_ms: now_utc_ms(),
+            spawned_at_utc_ms: Some(now_utc_ms()),
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        };
+        registry.upsert(rec).await?;
+        // Simulate a dropped future: `remove` is never called, then the workspace store is evicted.
+        drop(store);
+        stores.evict(&ws).await;
+        assert!(
+            weak_events.upgrade().is_none(),
+            "WorkspaceProcessRegistry must not hold a strong Arc<WorkspaceEventStore>/SqlitePool"
+        );
+        // Removing after eviction is a clean no-op.
+        registry.remove("proc_leak_test").await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sweep_closed_workspace_serializes_with_concurrent_open_without_409()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws = tokio::fs::canonicalize(tmp.path()).await?;
+        let paths = WorkspacePaths::of(&ws);
+        let stores = Arc::new(WorkspaceStores::new());
+        drop(stores.open(&ws).await?);
+        stores.evict(&ws).await;
+
+        let active = BTreeSet::new();
+        let stores_a = Arc::clone(&stores);
+        let paths_a = paths.clone();
+        let sweep_task = tokio::spawn(async move {
+            for _ in 0..10 {
+                let _ = sweep_closed_workspace(
+                    &paths_a,
+                    &stores_a,
+                    std::process::id(),
+                    ActiveRunsSource::Fixed(&active),
+                    100,
+                )
+                .await?;
+            }
+            Ok::<(), DaemonError>(())
+        });
+
+        let stores_b = Arc::clone(&stores);
+        let ws_b = ws.clone();
+        let open_task = tokio::spawn(async move {
+            for _ in 0..10 {
+                let store = stores_b.open(&ws_b).await?;
+                let _ = store.db().list_sessions(None).await;
+                drop(store);
+                stores_b.release_unused(&ws_b).await;
+            }
+            Ok::<(), DaemonError>(())
+        });
+
+        let (r1, r2) = tokio::join!(sweep_task, open_task);
+        r1??;
+        r2??;
+        stores.close_all().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn orphan_reaper_sweeps_expired_deleted_run_dirs_while_respecting_grace_and_live_runs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws = tokio::fs::canonicalize(tmp.path()).await?;
+        let paths = WorkspacePaths::of(&ws);
+        let stores = WorkspaceStores::new();
+        let store = stores.open(&ws).await?;
+
+        let old_deleted = RunId::new("run_deleted_old");
+        let fresh_deleted = RunId::new("run_deleted_fresh");
+        let existing_db = RunId::new("run_in_db");
+        sqlx::query(
+            "INSERT INTO runs (id, flow_id, flow_snapshot_json, status, started_at_ms) \
+             VALUES ('run_in_db', 'f', '{}', 'Succeeded', 1)",
+        )
+        .execute(store.db().pool())
+        .await?;
+
+        for rid in [&old_deleted, &fresh_deleted, &existing_db] {
+            let logs = paths.run_logs_dir(rid).ok_or("logs")?;
+            tokio::fs::create_dir_all(&logs).await?;
+            tokio::fs::write(logs.join("run.log"), b"hi").await?;
+        }
+        let old_time = SystemTime::now()
+            .checked_sub(Duration::from_hours(1))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let old_dir = paths.run_dir(&old_deleted).ok_or("old dir")?;
+        let old_logs = paths.run_logs_dir(&old_deleted).ok_or("old logs")?;
+        std::fs::File::open(&old_logs)?.set_modified(old_time)?;
+        std::fs::File::open(&old_dir)?.set_modified(old_time)?;
+
+        let active = BTreeSet::new();
+        let _ = sweep_workspace_db(
+            &paths,
+            store.db(),
+            store.worktree_driver().as_ref(),
+            std::process::id(),
+            &active,
+            100,
+        )
+        .await?;
+
+        assert!(
+            !old_dir.exists(),
+            "orphaned deleted-run directory past grace must be swept"
+        );
+        assert!(
+            paths.run_dir(&fresh_deleted).ok_or("fresh")?.exists(),
+            "fresh directory inside grace must be preserved"
+        );
+        assert!(
+            paths.run_dir(&existing_db).ok_or("existing")?.exists(),
+            "run present in SQLite must be preserved"
+        );
+        drop(store);
+        stores.close_all().await;
+        Ok(())
     }
 }

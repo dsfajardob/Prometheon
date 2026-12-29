@@ -21,22 +21,28 @@ use std::{
 use async_trait::async_trait;
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{
-    AppSettings, ContractError, ContractResult, EventStore, FieldValidationError, NewEvent, RunId,
-    SessionId,
+    ContractError, ContractResult, EventStore, FieldValidationError, NewEvent, RunId, SessionId,
     session_runtime::{ConcurrencySettings, SessionEvent},
     traits::{ExecutionPermit, ExecutionPermitPool, ExecutionPermitRequest},
 };
 use flow_engine::{ConcurrencyQueueState, EnqueueOutcome, QueueTicket};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+};
 
 use crate::{
     error::Spec002ApiError,
     routes::AppState,
-    settings::{patch_settings_locked, settings_file_path},
+    settings::{patch_settings_locked, read_user_settings},
 };
 
-type Outbox = mpsc::UnboundedSender<(Arc<dyn EventStore>, NewEvent)>;
+/// Bounded capacity for background queue-event persistence so a slow SQLite store cannot cause
+/// unbounded heap growth.
+const OUTBOX_CAPACITY: usize = 512;
+
+type Outbox = mpsc::Sender<(Arc<dyn EventStore>, NewEvent)>;
 
 /// Where a run's queue events are stored: its session's workspace event log.
 struct Reporter {
@@ -132,8 +138,15 @@ fn report(outbox: &Outbox, runs: &BTreeMap<RunId, Reporter>, run_id: &RunId, eve
         return;
     };
     let new = NewEvent::session(reporter.session_id.clone(), Some(run_id.clone()), event);
-    // The writer task ends only with the pool itself.
-    let _ = outbox.send((Arc::clone(&reporter.events), new));
+    match outbox.try_send((Arc::clone(&reporter.events), new)) {
+        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            tracing::warn!(
+                run_id = %run_id,
+                "concurrency queue event outbox full; dropping queue update"
+            );
+        }
+    }
 }
 
 /// A place in line or a place to run; dropping it leaves the line or gives the place back.
@@ -165,6 +178,14 @@ pub struct GlobalConcurrencyPool {
     shared: Arc<Shared>,
     /// The live global cap, for the branch cap of every run.
     global_cap: watch::Sender<usize>,
+    /// Background task persisting queue events; aborted when the pool drops so no detached task leaks.
+    outbox_task: JoinHandle<()>,
+}
+
+impl Drop for GlobalConcurrencyPool {
+    fn drop(&mut self) {
+        self.outbox_task.abort();
+    }
 }
 
 fn global_cap_of(settings: &ConcurrencySettings) -> usize {
@@ -175,8 +196,8 @@ impl GlobalConcurrencyPool {
     /// Starts the pool and the task that stores its queue events (inside a Tokio runtime).
     #[must_use]
     pub fn new(settings: ConcurrencySettings) -> Self {
-        let (outbox, mut rx) = mpsc::unbounded_channel::<(Arc<dyn EventStore>, NewEvent)>();
-        tokio::spawn(async move {
+        let (outbox, mut rx) = mpsc::channel::<(Arc<dyn EventStore>, NewEvent)>(OUTBOX_CAPACITY);
+        let outbox_task = tokio::spawn(async move {
             while let Some((events, event)) = rx.recv().await {
                 if let Err(err) = events.append(event).await {
                     tracing::warn!(error = %err, "queue event not stored");
@@ -196,6 +217,7 @@ impl GlobalConcurrencyPool {
                 outbox,
             }),
             global_cap,
+            outbox_task,
         }
     }
 
@@ -273,11 +295,11 @@ impl ExecutionPermitPool for GlobalConcurrencyPool {
     }
 }
 
-/// The caps in `settings.json`, or the defaults when it has none.
+/// The caps in `settings.json`, or the defaults when it has none (forward-compatible key-by-key
+/// read so an unrecognized value in an unrelated setting never drops concurrency caps).
 pub async fn load_concurrency_settings(data_dir: &Path) -> ConcurrencySettings {
-    let raw = tokio::fs::read_to_string(settings_file_path(data_dir)).await;
-    raw.ok()
-        .and_then(|text| serde_json::from_str::<AppSettings>(&text).ok())
+    read_user_settings(data_dir)
+        .await
         .map_or_default(|settings| settings.concurrency_or_default())
 }
 
@@ -289,8 +311,11 @@ pub fn concurrency_router() -> Router<AppState> {
     )
 }
 
-async fn get_concurrency(State(state): State<AppState>) -> Json<ConcurrencySettings> {
-    Json(load_concurrency_settings(&state.data_dir).await)
+async fn get_concurrency(
+    State(state): State<AppState>,
+) -> Result<Json<ConcurrencySettings>, Spec002ApiError> {
+    let settings = read_user_settings(&state.data_dir).await?;
+    Ok(Json(settings.concurrency_or_default()))
 }
 
 fn invalid(field: &str, code: &str, message: String) -> Spec002ApiError {
@@ -303,7 +328,8 @@ fn invalid(field: &str, code: &str, message: String) -> Spec002ApiError {
 }
 
 /// Changes only the caps the body names (a `null` resets one), saves them in `settings.json`
-/// and applies them to the live pool, through the one settings write path.
+/// and applies them to the live pool, through the one settings write path. Refuses corrupt
+/// `settings.json` instead of resetting sibling caps to defaults.
 async fn patch_concurrency(
     State(state): State<AppState>,
     Json(raw): Json<Value>,
@@ -313,7 +339,9 @@ async fn patch_concurrency(
         return Err(invalid("concurrency", "invalid_settings", message));
     };
     let _writing = state.settings_writes.lock().await;
-    let current = load_concurrency_settings(&state.data_dir).await;
+    let current = read_user_settings(&state.data_dir)
+        .await?
+        .concurrency_or_default();
     let Ok(Value::Object(mut merged)) = serde_json::to_value(&current) else {
         return Err(Spec002ApiError::internal(
             "Failed to read the concurrency caps",
@@ -335,4 +363,49 @@ async fn patch_concurrency(
     let body = json!({ "concurrency": &next });
     let _saved = patch_settings_locked(&state, body).await?;
     Ok(Json(next))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use super::*;
+    use crate::settings::settings_file_path;
+
+    #[tokio::test]
+    async fn dropping_pool_aborts_background_outbox_task() {
+        let pool = GlobalConcurrencyPool::new(ConcurrencySettings::default());
+        let shared = Arc::clone(&pool.shared);
+        drop(pool);
+        tokio::task::yield_now().await;
+        // Once the background receiver is aborted, the bounded channel closes immediately.
+        assert!(shared.outbox.is_closed());
+    }
+
+    #[tokio::test]
+    async fn load_concurrency_settings_preserves_caps_with_unrelated_future_enum_key()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let raw = json!({
+            "after_restart": "future_mode_from_newer_version",
+            "concurrency": {
+                "global_max_workers": 7,
+                "local_model_max_workers": 2
+            }
+        });
+        std::fs::write(settings_file_path(tmp.path()), raw.to_string())?;
+
+        let loaded = load_concurrency_settings(tmp.path()).await;
+        assert_eq!(loaded.global_max_workers, NonZeroU32::new(7).ok_or("nz")?);
+        assert_eq!(
+            loaded.local_model_max_workers,
+            NonZeroU32::new(2).ok_or("nz")?
+        );
+
+        // Corrupt settings.json must fail read_user_settings (used by patch_concurrency) rather
+        // than silently resetting concurrency caps to defaults.
+        std::fs::write(settings_file_path(tmp.path()), "{not valid json")?;
+        assert!(read_user_settings(tmp.path()).await.is_err());
+        Ok(())
+    }
 }

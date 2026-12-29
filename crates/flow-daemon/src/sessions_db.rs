@@ -1456,6 +1456,20 @@ impl WorkspaceDb {
         id: &SessionId,
         offset_minutes: i32,
     ) -> Result<bool, DaemonError> {
+        Ok(self
+            .delete_session_with_runs(id, offset_minutes)
+            .await?
+            .is_some())
+    }
+
+    /// Same as [`Self::delete_session`], also returning the `RunId`s belonging to the purged
+    /// session tree so callers can remove `<workspace>/.prometheon/runs/<run_id>` directories on
+    /// disk after the transaction commits.
+    pub(crate) async fn delete_session_with_runs(
+        &self,
+        id: &SessionId,
+        offset_minutes: i32,
+    ) -> Result<Option<Vec<RunId>>, DaemonError> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         // The tree's sessions (`s`), their runs (`r`) and agent runs (`i`), read before
         // anything goes.
@@ -1587,6 +1601,13 @@ impl WorkspaceDb {
         ] {
             statements.push(format!("DELETE FROM {table} WHERE session_id IN {S}"));
         }
+        let purged_runs: Vec<RunId> =
+            sqlx::query_scalar::<_, String>("SELECT id FROM temp.purge_ids WHERE kind = 'r'")
+                .fetch_all(&mut *tx)
+                .await?
+                .into_iter()
+                .map(RunId::new)
+                .collect();
         statements.push("DELETE FROM sessions WHERE top_session_id = ?1".to_owned());
         statements.push("DELETE FROM temp.purge_ids".to_owned());
         for statement in statements {
@@ -1603,7 +1624,7 @@ impl WorkspaceDb {
             .await?;
         tx.commit().await?;
         self.remove_handover_folders(id, &handed).await;
-        Ok(result.rows_affected() > 0)
+        Ok((result.rows_affected() > 0).then_some(purged_runs))
     }
 
     /// The viewed marks of a card's files in one linked folder: path to the patch hash seen.
@@ -2728,6 +2749,33 @@ mod tests {
                 .await?;
         assert_eq!(sf_after, 0);
         assert_eq!(db.get_session(&sid, None).await?, None);
+
+        // `delete_session_with_runs` returns only the purged session tree's RunIds.
+        let mut s_del = session.clone();
+        s_del.id = SessionId::new("ses_purge_runs");
+        let mut s_keep = session.clone();
+        s_keep.id = SessionId::new("ses_keep_runs");
+        db.create_session(&s_del).await?;
+        db.create_session(&s_keep).await?;
+        sqlx::query(
+            "INSERT INTO runs (id, flow_id, flow_snapshot_json, status, started_at_ms) \
+             VALUES ('run_of_del', 'f', '{}', 'Succeeded', 1), ('run_of_keep', 'f', '{}', 'Succeeded', 1)",
+        )
+        .execute(db.pool())
+        .await?;
+        sqlx::query(
+            "INSERT INTO events (ts_utc_ms, session_id, run_id, kind, payload_json) \
+             VALUES (1, 'ses_purge_runs', 'run_of_del', 'run.run_started', '{}'), \
+                    (1, 'ses_keep_runs', 'run_of_keep', 'run.run_started', '{}')",
+        )
+        .execute(db.pool())
+        .await?;
+        let purged_runs = db
+            .delete_session_with_runs(&s_del.id, 0)
+            .await?
+            .ok_or("expected purged runs")?;
+        assert_eq!(purged_runs, vec![RunId::new("run_of_del")]);
+        assert!(db.delete_session_with_runs(&s_del.id, 0).await?.is_none());
 
         Ok(())
     }

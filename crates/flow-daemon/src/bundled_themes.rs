@@ -144,30 +144,59 @@ fn removed_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join(THEME_PACKS_DIR).join(REMOVED_BUNDLED_FILE)
 }
 
-/// Reads the set of bundled theme ids removed by the user (strictly read-only).
-#[must_use]
-pub(crate) fn read_removed_bundled(data_dir: &Path) -> BTreeSet<String> {
+/// Strictly reads `{data_dir}/themes/.removed-bundled.json`. Returns an empty set only when the
+/// file does not exist; returns an error on symlink, non-regular file, oversized file, I/O error,
+/// or corrupt JSON so writers never silently overwrite damaged user data.
+fn try_read_removed_bundled(data_dir: &Path) -> io::Result<BTreeSet<String>> {
     let path = removed_file_path(data_dir);
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return BTreeSet::new();
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(err) => return Err(err),
     };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > REMOVED_BUNDLED_MAX_BYTES {
-        return BTreeSet::new();
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a regular non-symlink file", path.display()),
+        ));
     }
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return BTreeSet::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) else {
-        tracing::warn!(
-            file = %path.display(),
-            "could not parse removed bundled themes list; treating as empty"
-        );
-        return BTreeSet::new();
-    };
-    parsed
+    if meta.len() > REMOVED_BUNDLED_MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} exceeds maximum size ({REMOVED_BUNDLED_MAX_BYTES} bytes)",
+                path.display()
+            ),
+        ));
+    }
+    let raw = fs::read_to_string(&path)?;
+    let parsed: Vec<String> = serde_json::from_str(&raw).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not valid JSON: {err}", path.display()),
+        )
+    })?;
+    Ok(parsed
         .into_iter()
         .filter(|id| is_safe_theme_id(id))
-        .collect()
+        .collect())
+}
+
+/// Reads the set of bundled theme ids removed by the user (strictly read-only). On boot, a
+/// corrupt file logs a warning and is treated as empty without touching disk.
+#[must_use]
+pub(crate) fn read_removed_bundled(data_dir: &Path) -> BTreeSet<String> {
+    match try_read_removed_bundled(data_dir) {
+        Ok(removed) => removed,
+        Err(err) => {
+            tracing::warn!(
+                file = %removed_file_path(data_dir).display(),
+                error = %err,
+                "could not read removed bundled themes list; treating as empty for read-only lookup"
+            );
+            BTreeSet::new()
+        }
+    }
 }
 
 fn write_removed_bundled(data_dir: &Path, removed: &BTreeSet<String>) -> io::Result<()> {
@@ -188,6 +217,7 @@ fn write_removed_bundled(data_dir: &Path, removed: &BTreeSet<String>) -> io::Res
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, &path)?;
+        crate::storage_compat::sync_parent_dir(&path);
         Ok(())
     })();
     if written.is_err() {
@@ -197,21 +227,36 @@ fn write_removed_bundled(data_dir: &Path, removed: &BTreeSet<String>) -> io::Res
 }
 
 /// Records `id` in `{data_dir}/themes/.removed-bundled.json` when it was installed as a bundled
-/// pack or is listed in `definitions/bundled-themes.json`. Call while holding `store.writing()`.
-pub(crate) fn mark_bundled_removed_if_bundled(data_dir: &Path, id: &str, was_origin_bundled: bool) {
+/// pack or is listed in `definitions/bundled-themes.json`. Refuses to overwrite a corrupt or
+/// unreadable existing `.removed-bundled.json` file. Call while holding `store.writing()`.
+pub(crate) fn record_bundled_removed_if_bundled(
+    data_dir: &Path,
+    id: &str,
+    was_origin_bundled: bool,
+) -> io::Result<()> {
     if !is_safe_theme_id(id) {
-        return;
+        return Ok(());
     }
     let configured = parse_bundled_theme_ids(&load_bundled_themes_json_from(None));
     if !was_origin_bundled && !configured.iter().any(|b| b == id) {
-        return;
+        return Ok(());
     }
-    let mut removed = read_removed_bundled(data_dir);
+    let mut removed = try_read_removed_bundled(data_dir)?;
     if !removed.insert(id.to_owned()) {
-        return;
+        return Ok(());
     }
-    if let Err(err) = write_removed_bundled(data_dir, &removed) {
-        tracing::warn!(error = %err, id = %id, "could not record removed bundled theme");
+    write_removed_bundled(data_dir, &removed)
+}
+
+/// Best-effort wrapper around [`record_bundled_removed_if_bundled`] for callers that cannot
+/// surface a write error; still refuses to overwrite corrupt `.removed-bundled.json`.
+pub(crate) fn mark_bundled_removed_if_bundled(data_dir: &Path, id: &str, was_origin_bundled: bool) {
+    if let Err(err) = record_bundled_removed_if_bundled(data_dir, id, was_origin_bundled) {
+        tracing::warn!(
+            error = %err,
+            id = %id,
+            "refused or failed to update removed bundled themes file; existing file left untouched"
+        );
     }
 }
 
@@ -414,6 +459,28 @@ mod tests {
         // Ensure `PackStore::ids()` never lists `.removed-bundled.json`.
         let store = PackStore::new(tmp.path(), THEME_PACKS_DIR);
         assert!(store.ids().is_empty());
+    }
+
+    #[test]
+    fn corrupt_removed_bundled_file_is_never_silently_overwritten() {
+        let Ok(tmp) = tempfile::TempDir::new() else {
+            return;
+        };
+        let path = removed_file_path(tmp.path());
+        if let Some(parent) = path.parent() {
+            assert!(fs::create_dir_all(parent).is_ok());
+        }
+        let corrupt = b"{corrupt json user data";
+        assert!(fs::write(&path, corrupt).is_ok());
+
+        let err = record_bundled_removed_if_bundled(tmp.path(), "kiln", true);
+        assert!(err.is_err(), "corrupt file must refuse update with error");
+        mark_bundled_removed_if_bundled(tmp.path(), "kiln", true);
+        assert_eq!(
+            fs::read(&path).ok().as_deref(),
+            Some(corrupt.as_slice()),
+            "corrupt .removed-bundled.json must remain byte-identical on disk"
+        );
     }
 
     #[test]

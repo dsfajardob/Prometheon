@@ -34,11 +34,10 @@ use crate::{
         restore_workspace_backup, scan_workspace_storage_usage,
     },
     error::{DaemonError, Spec002ApiError},
-    lock::acquire_dir_lock,
     retention_gc::sweep_known_workspaces,
     routes::AppState,
     settings::{read_daily_backup_schedule, update_daily_backup_schedule},
-    workspace_stores::{is_blank_or_relative_path, validate_workspace_dir},
+    workspace_stores::{ExclusiveClosedMode, is_blank_or_relative_path, validate_workspace_dir},
 };
 
 /// Polling cadence for checking whether the opt-in 24-hour workspace backup is due.
@@ -276,18 +275,33 @@ async fn restore_backup(
         req.workspace_root.as_deref(),
     )
     .await?;
-    let _ = preview_workspace_restore(&paths, &req.archive_path).await?;
-    ensure_no_active_runs(&state).await?;
 
-    state.workspaces.evict(&paths.workspace_root).await;
-    let lock_dir = paths.root.clone();
-    let dir_lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
+    let restored = state
+        .workspaces
+        .with_exclusive_closed(
+            &paths,
+            ExclusiveClosedMode::EvictForMaintenance,
+            |_| async {
+                ensure_no_active_runs(&state).await?;
+                Ok::<_, Spec002ApiError>(
+                    restore_workspace_backup(&paths, &req.archive_path).await?,
+                )
+            },
+        )
         .await
-        .map_err(|err| DaemonError::Internal(format!("workspace lock task failed: {err}")))?
-        .map_err(DaemonError::Locked)?;
-    let restored = restore_workspace_backup(&paths, &req.archive_path).await;
-    dir_lock.release();
-    let restored = restored?;
+        .map_err(|err| {
+            if err.0.status == StatusCode::CONFLICT.as_u16()
+                && state.workspaces.has_active_runs(&paths.workspace_root)
+            {
+                Spec002ApiError::active_runs_conflict(
+                    "Cannot restore a backup while runs are actively executing; wait for them to finish or stop them first.",
+                )
+            } else {
+                err
+            }
+        })?
+        .ok_or_else(|| Spec002ApiError::internal("workspace restore did not execute"))?;
+
     Ok(Json(RestoreBackupResponse {
         preview: restored.preview,
         fallback_backup_path: restored.fallback_backup_path,

@@ -92,48 +92,56 @@ fn is_workspace_open_handle_sidecar(rel: &Path) -> bool {
         )
     )
 }
-/// Scans every router module in `crates/flow-daemon/src/` so adding a GET route cannot escape this test.
+/// Scans every router module recursively under `crates/flow-daemon/src/` so adding a GET route
+/// in any nested route module cannot escape this test.
 fn discover_source_get_routes() -> TestResult<BTreeSet<String>> {
     let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut routes = BTreeSet::new();
-    for entry in std::fs::read_dir(&src_dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
-        let body = std::fs::read_to_string(&path)?;
-        let mut cursor = body.as_str();
-        while let Some(idx) = cursor.find(".route(") {
-            cursor = &cursor[idx + 7..];
-            let mut depth = 1usize;
-            let Some(end) = cursor.char_indices().find_map(|(i, c)| {
-                match c {
-                    '(' => depth += 1,
-                    ')' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(i);
+    let mut stack = vec![src_dir];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let body = std::fs::read_to_string(&path)?;
+            let mut cursor = body.as_str();
+            while let Some(idx) = cursor.find(".route(") {
+                cursor = &cursor[idx + 7..];
+                let mut depth = 1usize;
+                let Some(end) = cursor.char_indices().find_map(|(i, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(i);
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                }
-                None
-            }) else {
-                break;
-            };
-            let snippet = &cursor[..end];
-            if let Some(q1) = snippet.find('"')
-                && let Some(q2) = snippet[q1 + 1..].find('"')
-            {
-                let route_path = &snippet[q1 + 1..q1 + 1 + q2];
-                let after_path = &snippet[q1 + 2 + q2..];
-                if after_path.contains("get(") {
-                    let full = if route_path.starts_with("/ws/") {
-                        route_path.to_owned()
-                    } else {
-                        format!("/api{route_path}")
-                    };
-                    routes.insert(full);
+                    None
+                }) else {
+                    break;
+                };
+                let snippet = &cursor[..end];
+                if let Some(q1) = snippet.find('"')
+                    && let Some(q2) = snippet[q1 + 1..].find('"')
+                {
+                    let route_path = &snippet[q1 + 1..q1 + 1 + q2];
+                    let after_path = &snippet[q1 + 2 + q2..];
+                    if after_path.contains("get(") {
+                        let full = if route_path.starts_with("/ws/") {
+                            route_path.to_owned()
+                        } else {
+                            format!("/api{route_path}")
+                        };
+                        routes.insert(full);
+                    }
                 }
             }
         }
