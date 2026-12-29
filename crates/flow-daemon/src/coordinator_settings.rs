@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET`/`PATCH /api/settings/orchestrator` (ORCHESTRATOR-04): the app's coordinator settings,
 //! stored whole under the settings file's `coordinator` key, and who would answer with them.
 
@@ -64,7 +57,7 @@ fn answer(facts: &Facts, settings: CoordinatorSettings) -> CoordinatorSettingsRe
     CoordinatorSettingsResponse {
         resolved: found.map(|r| facts.attribution(r)),
         resolved_effort: effort.filter(|e| !e.as_str().is_empty()),
-        commands: found.map(served_commands).unwrap_or_default(),
+        commands: found.map_or_default(served_commands),
         unavailable: resolved.err(),
         settings,
     }

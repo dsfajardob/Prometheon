@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
@@ -60,49 +53,29 @@ pub struct WorkspaceProjectRecord {
     pub updated_at_utc_ms: i64,
 }
 
-/// Pure serialization of [`FolderAccessMode`] to its canonical SQLite text representation.
-#[must_use]
-pub const fn folder_access_mode_to_str(mode: FolderAccessMode) -> &'static str {
-    match mode {
-        FolderAccessMode::ReadWrite => "ReadWrite",
-        FolderAccessMode::ReadOnly => "ReadOnly",
+crate::db::sql_enum_codec!(
+    pub FolderAccessMode : folder_access_mode_to_str / folder_access_mode_from_str -> ProjectsDbError,
+    err(other) => ProjectsDbError::Database(sqlx::Error::Protocol(format!(
+        "unrecognized FolderAccessMode in database: '{other}'"
+    ))),
+    {
+        ReadWrite => "ReadWrite",
+        ReadOnly => "ReadOnly",
     }
-}
+);
 
-/// Pure parser from SQLite text representation to [`FolderAccessMode`].
-pub fn folder_access_mode_from_str(raw: &str) -> Result<FolderAccessMode, ProjectsDbError> {
-    match raw {
-        "ReadWrite" => Ok(FolderAccessMode::ReadWrite),
-        "ReadOnly" => Ok(FolderAccessMode::ReadOnly),
-        other => Err(ProjectsDbError::Database(sqlx::Error::Protocol(format!(
-            "unrecognized FolderAccessMode in database: '{other}'"
-        )))),
+crate::db::sql_enum_codec!(
+    pub ProjectSpecStatus : project_spec_status_to_str / project_spec_status_from_str -> ProjectsDbError,
+    err(other) => ProjectsDbError::Database(sqlx::Error::Protocol(format!(
+        "unrecognized ProjectSpecStatus in database: '{other}'"
+    ))),
+    {
+        Draft => "Draft",
+        InProgress => "InProgress",
+        Done => "Done",
+        Archived => "Archived",
     }
-}
-
-/// Pure serialization of [`ProjectSpecStatus`] to its canonical SQLite text representation.
-#[must_use]
-pub const fn project_spec_status_to_str(status: ProjectSpecStatus) -> &'static str {
-    match status {
-        ProjectSpecStatus::Draft => "Draft",
-        ProjectSpecStatus::InProgress => "InProgress",
-        ProjectSpecStatus::Done => "Done",
-        ProjectSpecStatus::Archived => "Archived",
-    }
-}
-
-/// Pure parser from SQLite text representation to [`ProjectSpecStatus`].
-pub fn project_spec_status_from_str(raw: &str) -> Result<ProjectSpecStatus, ProjectsDbError> {
-    match raw {
-        "Draft" => Ok(ProjectSpecStatus::Draft),
-        "InProgress" => Ok(ProjectSpecStatus::InProgress),
-        "Done" => Ok(ProjectSpecStatus::Done),
-        "Archived" => Ok(ProjectSpecStatus::Archived),
-        other => Err(ProjectsDbError::Database(sqlx::Error::Protocol(format!(
-            "unrecognized ProjectSpecStatus in database: '{other}'"
-        )))),
-    }
-}
+);
 
 fn i64_to_u32_checked(value: i64, column: &str) -> Result<u32, ProjectsDbError> {
     u32::try_from(value).map_err(|_| {
@@ -1405,7 +1378,7 @@ impl WorkspaceDb {
         version: Option<u32>,
     ) -> Result<Vec<SpecDocument>, ProjectsDbError> {
         let detail = self.get_project_spec_detail(spec_id, project_id).await?;
-        let versions = detail.map(|d| d.versions).unwrap_or_default();
+        let versions = detail.map_or_default(|d| d.versions);
         let found = match version {
             Some(v) => versions.into_iter().find(|found| found.version == v),
             None => versions.into_iter().last(),

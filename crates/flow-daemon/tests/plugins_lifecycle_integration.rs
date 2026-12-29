@@ -518,7 +518,7 @@ async fn an_installed_plugin_named_in_enabled_plugins_is_not_injected_by_the_leg
     assert_eq!(status, StatusCode::CREATED, "{agent}");
     let agent_id: AgentId = serde_json::from_value(agent["id"].clone())?;
     let launch = RunLaunch::Graph {
-        flow: one_agent_flow(agent_id),
+        flow: Box::new(one_agent_flow(agent_id)),
         workspace_root: Some(ws),
         session: None,
     };

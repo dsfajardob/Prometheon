@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Inline review comments on a step's change in one round (CHANGES-04D), beside a card's
 //! (`card_comments_routes`, whose checks, bounds and bodies they share): list, create a Draft on
 //! a commit one of that step's change sets of that round ends at, edit its body or move it

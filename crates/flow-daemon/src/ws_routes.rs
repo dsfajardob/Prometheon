@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET /ws/sessions/{id}`, `GET /ws/global`, and `GET /ws/invocations/{id}`: read-only
 //! WebSocket replay and live event streams with `1013` lag cutoff and invocation follow filtering.
 

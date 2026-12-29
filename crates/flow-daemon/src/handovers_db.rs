@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! What each child session handed the flow step that started it (`handovers`, HANDOVER-03), in
 //! the workspace store (HC8). One row per child session, written once with the parent's
 //! `session.handover_made` event in one transaction and announced after the commit; only the

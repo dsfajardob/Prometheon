@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Workspace-scoped SQLite persistence (`<workspace>/.prometheon/store.db`) for Builder chats,
 //! messages, and draft snapshots (HC8: zero chat/runtime tables in `state.db`).
 //!
@@ -43,27 +36,11 @@ pub struct AppendBuilderMessageParams {
     pub token_usage: Option<TokenUsage>,
 }
 
-/// Pure serialization of [`BuilderMessageRole`] to its canonical SQLite text representation.
-#[must_use]
-pub const fn builder_message_role_to_str(role: BuilderMessageRole) -> &'static str {
-    match role {
-        BuilderMessageRole::User => "user",
-        BuilderMessageRole::Assistant => "assistant",
-        BuilderMessageRole::System => "system",
-    }
-}
-
-/// Pure parser from SQLite text representation to [`BuilderMessageRole`].
-pub fn builder_message_role_from_str(raw: &str) -> Result<BuilderMessageRole, DaemonError> {
-    match raw {
-        "user" => Ok(BuilderMessageRole::User),
-        "assistant" => Ok(BuilderMessageRole::Assistant),
-        "system" => Ok(BuilderMessageRole::System),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized BuilderMessageRole in database: '{other}'"
-        ))),
-    }
-}
+crate::db::sql_enum_codec!(pub BuilderMessageRole : builder_message_role_to_str / builder_message_role_from_str, {
+    User => "user",
+    Assistant => "assistant",
+    System => "system",
+});
 
 fn row_to_chat(row: &SqliteRow) -> Result<BuilderChat, DaemonError> {
     let archived_raw: i64 = row.try_get("archived")?;

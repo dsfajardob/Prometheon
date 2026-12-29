@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! "Start it again" on a flow step (NESTED-04C): the next attempt of the step's session inside,
 //! and a retry of the parent's failed work that waits for it. The tree a session is in
 //! (NESTED-05), read only.

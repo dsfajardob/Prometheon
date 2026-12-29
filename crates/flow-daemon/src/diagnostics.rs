@@ -246,8 +246,7 @@ pub(crate) fn gather_extensions(
                 plugins_routes::listed_in(&cfg, workspace_roots, false, record.plugin_id.as_str());
             let fallback = entry
                 .as_ref()
-                .map(|e| requested_host_grants(&e.manifest))
-                .unwrap_or_default();
+                .map_or_default(|e| requested_host_grants(&e.manifest));
             (entry, fallback)
         })
         .collect();

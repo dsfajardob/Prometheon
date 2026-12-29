@@ -276,7 +276,10 @@ async fn get_search(
             let mut target: SearchTarget = serde_json::from_str(&target_json).unwrap_or_default();
             target.project_id = Some(entry.id.clone());
             // A deleted session is found by nothing; an archived one is found with its mark.
-            let sid = target.session_id.as_ref().map(|s| s.as_str());
+            let sid = target
+                .session_id
+                .as_ref()
+                .map(flow_contracts::SessionId::as_str);
             let (archived_at_utc_ms, deleted) = sid.and_then(|s| marks.get(s)).copied().unzip();
             if deleted.flatten().is_some() {
                 continue;

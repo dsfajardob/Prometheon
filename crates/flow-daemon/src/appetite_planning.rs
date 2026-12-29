@@ -42,7 +42,7 @@ pub(crate) struct Estimator<'a> {
 
 fn steps_of(session: &Session) -> &[FlowTurnDef] {
     let snap = session.launch_snapshot.as_ref();
-    snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default()
+    snap.map_or_default(|s| s.flow.turns.as_slice())
 }
 
 /// The appetite policy of the flow `session` was launched with, else the default one.
@@ -253,40 +253,35 @@ pub(crate) async fn size_in_documents(
         return None;
     }
     // Two distinct files are enough to know there is not one.
-    let matched: Result<Vec<String>, String> = match &changed {
-        Some(changed) => {
-            let fits =
-                |p: &&String| (globs.iter()).any(|g| Pattern::new(g).is_ok_and(|g| g.matches(p)));
-            Ok(changed.iter().filter(fits).take(2).cloned().collect())
-        }
-        None => {
-            let root = root.to_path_buf();
-            let found = tokio::task::spawn_blocking(move || {
-                // A glob that fails is skipped; the others still count. Only a file changed
-                // since the step started counts.
-                let mut found = BTreeSet::new();
-                for glob in &globs {
-                    if found.len() >= FOLDER_GLOB_FILES {
-                        break;
-                    }
-                    match collect_output_globs(&root, std::slice::from_ref(glob), FOLDER_GLOB_FILES)
-                    {
-                        Ok(paths) => found.extend(paths),
-                        Err(why) => {
-                            tracing::warn!(glob, error = %why, "an output glob was skipped")
-                        }
+    let matched: Result<Vec<String>, String> = if let Some(changed) = &changed {
+        let fits =
+            |p: &&String| (globs.iter()).any(|g| Pattern::new(g).is_ok_and(|g| g.matches(p)));
+        Ok(changed.iter().filter(fits).take(2).cloned().collect())
+    } else {
+        let root = root.to_path_buf();
+        let found = tokio::task::spawn_blocking(move || {
+            // A glob that fails is skipped; the others still count. Only a file changed
+            // since the step started counts.
+            let mut found = BTreeSet::new();
+            for glob in &globs {
+                if found.len() >= FOLDER_GLOB_FILES {
+                    break;
+                }
+                match collect_output_globs(&root, std::slice::from_ref(glob), FOLDER_GLOB_FILES) {
+                    Ok(paths) => found.extend(paths),
+                    Err(why) => {
+                        tracing::warn!(glob, error = %why, "an output glob was skipped")
                     }
                 }
-                let fresh = |p: &&PathBuf| started.is_none_or(|t| changed_since(p, t));
-                let relative =
-                    (found.iter().filter(fresh)).filter_map(|p| p.strip_prefix(&root).ok());
-                relative
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .take(2)
-                    .collect()
-            });
-            found.await.map_err(|e| e.to_string())
-        }
+            }
+            let fresh = |p: &&PathBuf| started.is_none_or(|t| changed_since(p, t));
+            let relative = (found.iter().filter(fresh)).filter_map(|p| p.strip_prefix(&root).ok());
+            relative
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .take(2)
+                .collect()
+        });
+        found.await.map_err(|e| e.to_string())
     };
     let only = match matched {
         Ok(m) if m.len() == 1 => m.into_iter().next(),

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The agent tool service: answers the tool calls a running CLI makes on `POST /mcp`.
 //!
 //! A run proves who it is with a [`RunTicket`] issued here. Tickets live only in this process's
@@ -20,7 +13,7 @@ use std::{
     fmt::Write as _,
     num::NonZeroU32,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -315,7 +308,7 @@ pub struct PluginOffers(Mutex<HashMap<PluginOfferKey, Offered>>);
 
 impl PluginOffers {
     fn lock(&self) -> MutexGuard<'_, HashMap<PluginOfferKey, Offered>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.0)
     }
 
     /// Offers a node's invocations of `kind` its effective plugins, with the definition layers
@@ -507,13 +500,13 @@ struct SeqEntry {
 }
 
 fn retain_seq(seqs: &Mutex<HashMap<String, SeqEntry>>, inv_id: &str) {
-    let mut m = seqs.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut m = crate::lock::lock_mutex(seqs);
     let e = m.entry(inv_id.to_owned()).or_default();
     e.active_refs = e.active_refs.saturating_add(1);
 }
 
 fn release_seq(seqs: &Mutex<HashMap<String, SeqEntry>>, inv_id: &str) {
-    let mut m = seqs.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut m = crate::lock::lock_mutex(seqs);
     if let Some(e) = m.get_mut(inv_id) {
         e.active_refs = e.active_refs.saturating_sub(1);
         if e.active_refs == 0 {
@@ -543,7 +536,7 @@ fn digest(raw: &str) -> blake3::Hash {
 
 impl AgentToolService {
     fn lock(&self) -> MutexGuard<'_, HashMap<blake3::Hash, TicketEntry>> {
-        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.tickets)
     }
 
     /// Issues a fresh ticket (244 bits from the OS CSPRNG) for `ctx`, valid for `ttl`.
@@ -952,10 +945,7 @@ impl AgentToolService {
         .unwrap_or(0);
         let db_max = u32::try_from(db_max).unwrap_or(0);
         let seq = {
-            let mut m = self
-                .call_seqs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut m = crate::lock::lock_mutex(&self.call_seqs);
             let e = m.entry(c.invocation_id.clone()).or_default();
             e.active_refs = e.active_refs.saturating_add(1);
             e.last_seq = e.last_seq.max(db_max).saturating_add(1);
@@ -1785,31 +1775,35 @@ fn tool_blob_ref(
     })
 }
 
+/// Payload describing a single tool call to persist via [`WorkspaceDb::insert_tool_call`].
+pub struct ToolCallLogEntry<'a> {
+    pub tool: AgentToolName,
+    pub args_json: &'a str,
+    pub result_text: &'a str,
+    pub is_error: bool,
+    pub started_at_utc_ms: i64,
+    pub duration_ms: u64,
+}
+
 impl WorkspaceDb {
     /// Logs one tool call as the next `seq` of its invocation. A result above 64 KB keeps a
     /// UTF-8-safe prefix in the row and its full bytes in the CAS at `assets_dir`.
-    #[allow(clippy::too_many_arguments)]
     pub async fn insert_tool_call(
         &self,
         assets_dir: &Path,
         ctx: &ToolContext,
-        tool: AgentToolName,
-        args_json: &str,
-        result_text: &str,
-        is_error: bool,
-        started_at_utc_ms: i64,
-        duration_ms: u64,
+        record: ToolCallLogEntry<'_>,
     ) -> Result<(), DaemonError> {
-        let tool = tool_to_str(tool);
+        let tool = tool_to_str(record.tool);
         let row = ToolCallRow {
             call_id: None,
             seq: None,
             tool: &tool,
-            args_json,
-            result_text,
-            is_error,
-            started_at_utc_ms,
-            duration_ms,
+            args_json: record.args_json,
+            result_text: record.result_text,
+            is_error: record.is_error,
+            started_at_utc_ms: record.started_at_utc_ms,
+            duration_ms: record.duration_ms,
             consult_invocation_id: None,
         };
         self.insert_tool_call_row(assets_dir, ctx, row).await
@@ -1849,12 +1843,11 @@ impl WorkspaceDb {
         )
         .await?;
         let owned_id;
-        let id = match call_id {
-            Some(existing) => existing,
-            None => {
-                owned_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
-                owned_id.as_str()
-            }
+        let id = if let Some(existing) = call_id {
+            existing
+        } else {
+            owned_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
+            owned_id.as_str()
         };
         sqlx::query(
             "INSERT INTO tool_calls (id, invocation_id, seq, tool, args_json, result_preview,
@@ -2206,13 +2199,7 @@ mod tests {
 
         let rows = store.db().list_tool_calls("inv_shared").await?;
         assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![1, 2]);
-        assert!(
-            service
-                .call_seqs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        );
+        assert!(crate::lock::lock_mutex(&service.call_seqs).is_empty());
         Ok(())
     }
 

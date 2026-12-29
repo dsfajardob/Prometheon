@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Boot-time installation of bundled theme packs (EPC-025, PACK-05; D-108).
 //!
 //! - Only packs listed in `definitions/bundled-themes.json` (`"bundled"`) and present in the
@@ -24,7 +17,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{LazyLock, Mutex},
 };
 
 use flow_contracts::{
@@ -75,9 +68,7 @@ fn is_blank_path(path: &Path) -> bool {
 /// `GET /api/diagnostics`).
 pub(crate) fn record_refused_bundled(data_dir: &Path, refused: Vec<DiagnosticRefusedThemePack>) {
     let key = canonical_key(data_dir);
-    let mut guard = REFUSED_BUNDLED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut guard = crate::lock::lock_mutex(&REFUSED_BUNDLED);
     if refused.is_empty() {
         guard.remove(&key);
     } else {
@@ -88,19 +79,14 @@ pub(crate) fn record_refused_bundled(data_dir: &Path, refused: Vec<DiagnosticRef
 /// Clears boot-time refused bundled theme entries recorded for `data_dir`.
 pub(crate) fn clear_refused_bundled(data_dir: &Path) {
     let key = canonical_key(data_dir);
-    REFUSED_BUNDLED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&key);
+    crate::lock::lock_mutex(&REFUSED_BUNDLED).remove(&key);
 }
 
 /// Strictly read-only lookup of bundled packs refused at boot for `data_dir`.
 #[must_use]
 pub(crate) fn refused_bundled_for(data_dir: &Path) -> Vec<DiagnosticRefusedThemePack> {
     let key = canonical_key(data_dir);
-    REFUSED_BUNDLED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    crate::lock::lock_mutex(&REFUSED_BUNDLED)
         .get(&key)
         .cloned()
         .unwrap_or_default()

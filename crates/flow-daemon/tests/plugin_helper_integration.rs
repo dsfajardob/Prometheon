@@ -168,7 +168,7 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
     let finish = async |flow: FlowGraph, root: &Path| -> TestResult<RunId> {
         let workspace_root = Some(root.to_path_buf());
         let launch = RunLaunch::Graph {
-            flow,
+            flow: Box::new(flow),
             workspace_root,
             session: None,
         };

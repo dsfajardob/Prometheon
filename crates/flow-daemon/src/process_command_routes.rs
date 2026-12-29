@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `POST /api/invocations/{id}/processes/command`: the full command line of ONE kept process of
 //! a run, read from the system at the moment it is asked for (INSIDE-05C), masked here, answered
 //! and forgotten. It is a POST because a read reaches into another process; no GET reads one.
@@ -27,11 +20,7 @@
 //! ...) is hidden whole, and on a cut line the last word of the last argument is hidden (a key
 //! cut at the bound has lost its shape).
 
-use std::{
-    collections::BTreeSet,
-    sync::{Mutex, PoisonError},
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::Mutex, time::Duration};
 
 use axum::{
     Json, Router,
@@ -173,7 +162,7 @@ impl ReadSlot {
             ReadKey::Invocation(invocation.to_owned()),
             ReadKey::Process(pid),
         ];
-        let mut reads = READS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut reads = crate::lock::lock_mutex(&READS);
         if keys.iter().any(|key| reads.contains(key)) {
             return None;
         }
@@ -184,7 +173,7 @@ impl ReadSlot {
 
 impl Drop for ReadSlot {
     fn drop(&mut self) {
-        let mut reads = READS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut reads = crate::lock::lock_mutex(&READS);
         self.0.iter().for_each(|key| {
             reads.remove(key);
         });

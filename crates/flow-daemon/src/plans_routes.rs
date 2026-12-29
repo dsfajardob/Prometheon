@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! What the user pays and may spend (EPC-013 FTR-PRICING): plan prices (app settings, written
 //! through the settings path), a model's price in the user's harness file, and the billed cost
 //! limit a person sets for one session (its workspace store).

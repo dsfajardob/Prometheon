@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The installed data packs of one kind (D-091) and the reads of a pack's source. It knows no
 //! kind: the caller names the kind's folder in the app's data folder (`languages`, next
 //! `themes`), checks the pack's id and decides which files a pack holds.
@@ -34,7 +27,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard},
 };
 
 use flow_contracts::{PACK_INSTALL_RECORD_FILE, PackInstallRecord};
@@ -311,6 +304,14 @@ impl Folder {
     }
 }
 
+/// Size and count caps enforced while walking a pack folder tree.
+#[derive(Clone, Copy)]
+struct WalkLimits {
+    max_entries: usize,
+    max_file_bytes: usize,
+    max_total_bytes: usize,
+}
+
 impl Folder {
     /// The folder `name` inside this one.
     fn child(&self, name: &str) -> Result<Self, ReadProblem> {
@@ -338,6 +339,7 @@ impl Folder {
     ///
     /// # Errors
     /// The [`ReadProblem`]; a path with unsafe segments is unreadable.
+    #[cfg(test)]
     pub fn read_rel(&self, rel: &str, max: usize) -> Result<Vec<u8>, ReadProblem> {
         let parts = tree_components(rel).ok_or_else(|| unreadable("it is not a safe path"))?;
         let (file, dirs) = parts
@@ -387,28 +389,21 @@ impl Folder {
     ) -> Result<Vec<FolderEntry>, ReadProblem> {
         let mut out = Vec::new();
         let mut total_bytes: usize = 0;
-        self.walk_into(
-            "",
-            0,
+        let limits = WalkLimits {
             max_entries,
             max_file_bytes,
             max_total_bytes,
-            skip_root,
-            &mut total_bytes,
-            &mut out,
-        )?;
+        };
+        self.walk_into("", 0, limits, skip_root, &mut total_bytes, &mut out)?;
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn walk_into(
         &self,
         prefix: &str,
         depth: usize,
-        max_entries: usize,
-        max_file_bytes: usize,
-        max_total_bytes: usize,
+        limits: WalkLimits,
         skip_root: &dyn Fn(&str, bool) -> bool,
         total_bytes: &mut usize,
         out: &mut Vec<FolderEntry>,
@@ -426,7 +421,7 @@ impl Folder {
             };
             match kind {
                 EntryKind::Link => {
-                    if out.len() >= max_entries {
+                    if out.len() >= limits.max_entries {
                         return Err(unreadable("the folder holds too many files"));
                     }
                     out.push(FolderEntry {
@@ -440,19 +435,12 @@ impl Folder {
                         continue;
                     }
                     match self.open_child(&name) {
-                        Ok(child) => child.walk_into(
-                            &rel,
-                            depth + 1,
-                            max_entries,
-                            max_file_bytes,
-                            max_total_bytes,
-                            skip_root,
-                            total_bytes,
-                            out,
-                        )?,
+                        Ok(child) => {
+                            child.walk_into(&rel, depth + 1, limits, skip_root, total_bytes, out)?
+                        }
                         Err(ReadProblem::Link) => {
                             // Swapped for a link between list and open: record as a link.
-                            if out.len() >= max_entries {
+                            if out.len() >= limits.max_entries {
                                 return Err(unreadable("the folder holds too many files"));
                             }
                             out.push(FolderEntry {
@@ -468,17 +456,17 @@ impl Folder {
                     if depth == 0 && skip_root(&name, false) {
                         continue;
                     }
-                    if out.len() >= max_entries {
+                    if out.len() >= limits.max_entries {
                         return Err(unreadable("the folder holds too many files"));
                     }
-                    let remaining = max_total_bytes.saturating_sub(*total_bytes);
-                    let cap = max_file_bytes.min(remaining);
+                    let remaining = limits.max_total_bytes.saturating_sub(*total_bytes);
+                    let cap = limits.max_file_bytes.min(remaining);
                     match self.open_file(&name) {
                         Ok(file) => {
                             let bytes = match read_opened(file, cap) {
                                 Ok(bytes) => bytes,
                                 Err(ReadProblem::TooLarge { bytes }) => {
-                                    let reported = if cap < max_file_bytes {
+                                    let reported = if cap < limits.max_file_bytes {
                                         bytes.saturating_add(
                                             u64::try_from(*total_bytes).unwrap_or(u64::MAX),
                                         )
@@ -687,7 +675,7 @@ impl PackStore {
     /// never arrived (else deleted). Hold the lock across a look at what is installed and the
     /// write that depends on it. The daemon also takes it once at start.
     pub fn writing(&self) -> MutexGuard<'static, ()> {
-        let guard = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = crate::lock::lock_mutex(&WRITES);
         if let Err(err) = self.recover() {
             let root = self.root.display();
             tracing::warn!(error = %err, %root, "an unfinished pack write was not put back");

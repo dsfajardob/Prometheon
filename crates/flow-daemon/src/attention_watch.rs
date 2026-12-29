@@ -12,7 +12,7 @@
 
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -87,7 +87,7 @@ impl AttentionWatch {
     }
 
     fn pace(&self) -> MutexGuard<'_, AttentionTiming> {
-        (self.pace.lock()).unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.pace)
     }
 
     /// Something that may change the lists happened (it is committed already).

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `POST /api/assets?project_id=<id>[&name=<file name>]`: a picture the person pastes or picks
 //! (a screenshot, an agent's picture), stored in that project's workspace CAS (hard
 //! constraint 8). Only PNG, JPEG and WebP are taken, known by their first bytes and never by a

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The run environment at the daemon (FTR-ENVIRONMENT): the catalog in effect and the start
 //! warnings, both read once at start, and the project policy, start preview and health routes;
 //! and which variables each process the daemon starts for a run or a check inherits
@@ -279,7 +272,7 @@ pub(crate) fn all_billing_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>) ->
 /// every declared one when its file has no list (an empty list is one: it reads none).
 fn cli_names(facts: &BTreeMap<HarnessId, HarnessEnvFacts>, id: &HarnessId) -> [Vec<String>; 2] {
     let own = facts.get(id);
-    let login = own.map(|f| f.login_env_names.clone()).unwrap_or_default();
+    let login = own.map_or_default(|f| f.login_env_names.clone());
     match own {
         Some(f) if !f.billing_undeclared => [login, billing_names(f)],
         Some(_) | None => [login, all_billing_names(facts)],

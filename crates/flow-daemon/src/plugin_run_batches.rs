@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A plugin's run batches (D-093, `docs/PLUGINS.md` §7.4, §7.5): asked for in an action, shown
 //! with the host's preflight, confirmed by the user against the hash of the figures shown, then
 //! run one after the other as ordinary trial runs of the project, each marked with its plugin,

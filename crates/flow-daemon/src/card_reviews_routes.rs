@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A card's review history (REVIEW-03): every decision at a gate that names the card, read from
 //! `session_gate_decisions`, with the round its gate opened in and, after an approval, the commit
 //! of the card's merge as the event log has it. Never stored; read-only: the store is opened for

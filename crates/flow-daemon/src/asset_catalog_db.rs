@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The catalog of collected files in the workspace store (`asset_catalog`, HC8). Rows are only
 //! added: [`WorkspaceDb::keep_collected_assets`] is the one write, and nothing here changes or
 //! removes a row (deleting a session removes its rows, in `sessions_db`). A path's versions form

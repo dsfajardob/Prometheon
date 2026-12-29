@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Ephemeral CLI orchestrator runner for Builder turns (HC2, HC8).
 
 use std::{collections::*, path::PathBuf, sync::Arc};

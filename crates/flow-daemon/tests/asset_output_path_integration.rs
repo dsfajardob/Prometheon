@@ -184,9 +184,9 @@ async fn run(
     session: Option<SessionRunContext>,
 ) -> TestResult<(String, Value)> {
     let launch = RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root: Some(ws.to_path_buf()),
-        session,
+        session: session.map(Box::new),
     };
     let started = d.state().run_manager.start_run(launch).await;
     let run = started.map_err(|e| format!("{e:?}"))?.run_id.to_string();
@@ -317,7 +317,7 @@ async fn a_run_works_out_each_workers_output_path_and_makes_its_folder_safely() 
     file["asset_worker"]["output_path"] = json!("art/{nope}");
     send(&d, Method::POST, "/api/agents/import", file).await?;
     let launch = RunLaunch::Graph {
-        flow: flow(&[("odd_node", &odd, None)]),
+        flow: Box::new(flow(&[("odd_node", &odd, None)])),
         workspace_root: Some(ws.clone()),
         session: None,
     };

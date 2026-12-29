@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Workspace-scoped process registry sink and startup / periodic orphan reaper (EPC-018).
 
 use std::{
@@ -230,7 +223,7 @@ impl ProcessRegistrySink for WorkspaceProcessRegistry {
 }
 
 /// Summary counts returned by one orphan-reaper sweep pass.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OrphanSweepReport {
     pub terminated_orphans: usize,
     pub retired_exited: usize,

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The asset tools an asset worker's run calls, answered for the tool service. `list_templates`
 //! and `fill_template` make a file from a template; `make_picture` opens a try at a picture the
 //! agent's own CLI makes; `save_asset` takes the files the agent made; `ask_for_picture` asks
@@ -351,8 +344,7 @@ async fn handed_in(ctx: &ToolContext, rel: &str, folder: Option<&str>) -> Result
     }
     let bytes = read_plain(&at, rel).await?;
     let extension = (Path::new(rel.trim()).extension())
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|e| e.to_string_lossy().to_ascii_lowercase());
     Ok(HandedIn {
         rel: rel.to_owned(),
         probed: probe_file_type(&bytes),
@@ -936,17 +928,16 @@ async fn save(
     };
     let written = atomic_write_bytes(&target, &taken.bytes).await;
     written.map_err(|err| format!("Could not write the file: {err}"))?;
-    let id = match open {
-        Some(id) => id,
-        None => {
-            let source = if way == AssetWay::Tool {
-                AssetSource::Tool
-            } else {
-                AssetSource::Code
-            };
-            let new = new_try(ctx, worker, name, source);
-            store.db().open_asset_try(new).await.map_err(fail)?.id
-        }
+    let id = if let Some(id) = open {
+        id
+    } else {
+        let source = if way == AssetWay::Tool {
+            AssetSource::Tool
+        } else {
+            AssetSource::Code
+        };
+        let new = new_try(ctx, worker, name, source);
+        store.db().open_asset_try(new).await.map_err(fail)?.id
     };
     let asset = candidates.get(index).cloned();
     let asset = asset.ok_or_else(|| AssetRefusal::NoSuchCandidate { count }.to_string())?;

@@ -504,83 +504,106 @@ fn roll_back(at: &Path, old: &Path) {
 /// Running over `data_dir`, not a local archive, nothing runnable in it, a `ui/` beside the binary
 /// that is not the installed one, or a swap failed (rolled back).
 pub async fn update(archive: &Path, data_dir: &Path) -> Result<String, String> {
-    if !archive.is_file() {
-        return Err(format!(
-            "'{}' is not a file on this computer: `update` takes a downloaded release archive and never downloads one.",
-            archive.display()
-        ));
-    }
-    refuse_in_use(data_dir, "changed")?;
-    let (exe, dir) = installed_binary()?;
-    let name = exe.file_name().ok_or("Cannot find this binary's name.")?;
-    let refuse = |why: String| format!("'{}' {why}; nothing was changed.", archive.display());
-    let staging = Staging(dir.join(STAGING_DIR));
-    let _ = std::fs::remove_dir_all(&staging.0);
-    std::fs::create_dir(&staging.0).map_err(io("Cannot unpack next to the binary"))?;
-    unpack(archive, &staging.0)?;
-
-    let new_exe = staging.0.join(name);
-    if !std::fs::symlink_metadata(&new_exe).is_ok_and(|meta| meta.is_file()) {
-        return Err(refuse(format!("holds no `{}`", name.to_string_lossy())));
-    }
-    make_executable(&new_exe).map_err(io("Cannot make the new binary executable"))?;
-    let Some(version) = version_of(&new_exe).await else {
-        return Err(refuse(format!(
-            "holds a `{}` that does not run on this computer as Prometheon",
-            name.to_string_lossy()
-        )));
-    };
-    let new_ui = staging.0.join(UI_DIR_NAME);
-    let new_ui = (!is_link(&new_ui) && new_ui.join("index.html").is_file()).then_some(new_ui);
-    let ui = dir.join(UI_DIR_NAME);
-    if new_ui.is_some() && exists(&ui) && !is_installed_ui(&ui) {
-        return Err(refuse(format!(
-            "has a UI, but '{}' is not the one Prometheon installed",
-            ui.display()
-        )));
-    }
-
-    // Only leftovers this command can prove are its own are replaced.
-    let (old_exe, old_ui) = (exe.with_extension("old"), dir.join("ui.old"));
-    let foreign_old = exists(&old_exe) && recorded_old(&exe, &dir).is_none();
-    let foreign_ui = new_ui.is_some() && exists(&old_ui) && !is_installed_ui(&old_ui);
-    if let Some(foreign) = [(foreign_old, &old_exe), (foreign_ui, &old_ui)]
-        .into_iter()
-        .find_map(|(foreign, path)| foreign.then_some(path))
-    {
-        return Err(refuse(format!(
-            "would replace '{}', which no update of Prometheon kept: move it away first",
-            foreign.display()
-        )));
-    }
-    swap_in(&new_exe, &exe, &old_exe).map_err(io(
-        "Cannot put the new binary in place; nothing was changed",
-    ))?;
-    if let Some(new_ui) = new_ui {
-        let placed = std::fs::write(new_ui.join(UI_MANIFEST_FILE), MANIFEST_TEXT)
-            .and_then(|()| swap_in(&new_ui, &ui, &old_ui));
-        if let Err(err) = placed {
-            roll_back(&exe, &old_exe);
+    let archive_owned = archive.to_path_buf();
+    let data_dir_owned = data_dir.to_path_buf();
+    let (exe, dir, staging, new_exe, name_display) = tokio::task::spawn_blocking(move || {
+        if !archive_owned.is_file() {
             return Err(format!(
-                "Cannot put the new UI in place ({err}); the previous version is back."
+                "'{}' is not a file on this computer: `update` takes a downloaded release archive and never downloads one.",
+                archive_owned.display()
             ));
         }
-    }
-    // The record is made anew, never written through a link planted in its place.
-    if let Some(name) = old_exe.file_name() {
-        let record = dir.join(OLD_RECORD_FILE);
-        let _ = remove_entry(&record);
-        let _ = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&record)
-            .and_then(|mut file| file.write_all(name.as_encoded_bytes()));
-    }
-    Ok(format!(
-        "Updated to {version} from '{}'. Restart Prometheon to use it; the previous version is kept as '{}'.",
-        archive.display(),
-        old_exe.display()
-    ))
+        refuse_in_use(&data_dir_owned, "changed")?;
+        let (exe, dir) = installed_binary()?;
+        let name = exe
+            .file_name()
+            .ok_or_else(|| "Cannot find this binary's name.".to_owned())?
+            .to_os_string();
+        let name_display = name.to_string_lossy().into_owned();
+        let refuse =
+            |why: String| format!("'{}' {why}; nothing was changed.", archive_owned.display());
+        let staging = Staging(dir.join(STAGING_DIR));
+        let _ = std::fs::remove_dir_all(&staging.0);
+        std::fs::create_dir(&staging.0).map_err(io("Cannot unpack next to the binary"))?;
+        unpack(&archive_owned, &staging.0)?;
+
+        let new_exe = staging.0.join(&name);
+        if !std::fs::symlink_metadata(&new_exe).is_ok_and(|meta| meta.is_file()) {
+            return Err(refuse(format!("holds no `{name_display}`")));
+        }
+        make_executable(&new_exe).map_err(io("Cannot make the new binary executable"))?;
+        Ok((exe, dir, staging, new_exe, name_display))
+    })
+    .await
+    .map_err(|err| format!("Update preparation task failed: {err}"))??;
+
+    let Some(version) = version_of(&new_exe).await else {
+        let _ = tokio::task::spawn_blocking(move || drop(staging)).await;
+        return Err(format!(
+            "'{}' holds a `{name_display}` that does not run on this computer as Prometheon; nothing was changed.",
+            archive.display()
+        ));
+    };
+
+    let archive_owned = archive.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let _staging = staging;
+        let refuse =
+            |why: String| format!("'{}' {why}; nothing was changed.", archive_owned.display());
+        let new_ui = _staging.0.join(UI_DIR_NAME);
+        let new_ui = (!is_link(&new_ui) && new_ui.join("index.html").is_file()).then_some(new_ui);
+        let ui = dir.join(UI_DIR_NAME);
+        if new_ui.is_some() && exists(&ui) && !is_installed_ui(&ui) {
+            return Err(refuse(format!(
+                "has a UI, but '{}' is not the one Prometheon installed",
+                ui.display()
+            )));
+        }
+
+        // Only leftovers this command can prove are its own are replaced.
+        let (old_exe, old_ui) = (exe.with_extension("old"), dir.join("ui.old"));
+        let foreign_old = exists(&old_exe) && recorded_old(&exe, &dir).is_none();
+        let foreign_ui = new_ui.is_some() && exists(&old_ui) && !is_installed_ui(&old_ui);
+        if let Some(foreign) = [(foreign_old, &old_exe), (foreign_ui, &old_ui)]
+            .into_iter()
+            .find_map(|(foreign, path)| foreign.then_some(path))
+        {
+            return Err(refuse(format!(
+                "would replace '{}', which no update of Prometheon kept: move it away first",
+                foreign.display()
+            )));
+        }
+        swap_in(&new_exe, &exe, &old_exe).map_err(io(
+            "Cannot put the new binary in place; nothing was changed",
+        ))?;
+        if let Some(new_ui) = new_ui {
+            let placed = std::fs::write(new_ui.join(UI_MANIFEST_FILE), MANIFEST_TEXT)
+                .and_then(|()| swap_in(&new_ui, &ui, &old_ui));
+            if let Err(err) = placed {
+                roll_back(&exe, &old_exe);
+                return Err(format!(
+                    "Cannot put the new UI in place ({err}); the previous version is back."
+                ));
+            }
+        }
+        // The record is made anew, never written through a link planted in its place.
+        if let Some(name) = old_exe.file_name() {
+            let record = dir.join(OLD_RECORD_FILE);
+            let _ = remove_entry(&record);
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&record)
+                .and_then(|mut file| file.write_all(name.as_encoded_bytes()));
+        }
+        Ok(format!(
+            "Updated to {version} from '{}'. Restart Prometheon to use it; the previous version is kept as '{}'.",
+            archive_owned.display(),
+            old_exe.display()
+        ))
+    })
+    .await
+    .map_err(|err| format!("Update swap task failed: {err}"))?
 }
 
 #[cfg(test)]

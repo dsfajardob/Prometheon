@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The daemon's executor of agent nodes. It keeps the engine's work around a node (worktree,
 //! fan-in merge, inputs, checkpoint, captured files) and hands the CLI run itself to the
 //! [`InvocationRunner`], so every node run has its budgets and its record in the workspace store.
@@ -184,7 +177,7 @@ fn plan_one_node(
     let resolved = resolve_agent(profile, layers);
     let backend = registry.get(&resolved.harness_id);
     if let Some(backend) = &backend {
-        snapshot.harness_class = backend.class_name().to_owned();
+        backend.class_name().clone_into(&mut snapshot.harness_class);
     }
     let sub_agents = layers.iter().rev().find_map(|(_, ov)| ov.sub_agents);
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
@@ -960,16 +953,33 @@ pub fn apply_session_context_with_peers(
     talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
     pinned: &BTreeMap<NodeId, PinnedContext>,
 ) -> BridgeSession {
-    apply_session_context_with_answers(
+    let empty_answers = BTreeMap::new();
+    apply_session_context_with_media(
         flow,
         planned,
         answer_only_peers,
-        ctx,
-        project,
-        talk,
-        pinned,
-        &BTreeMap::new(),
+        &SessionPromptContext {
+            session: ctx,
+            project,
+            talk,
+            pinned,
+            answered_questions: &empty_answers,
+            rework_media: None,
+            has_session_assets: false,
+        },
     )
+}
+
+/// Bundled session, project, consultation, pinned-context, Q&A, and rework-media inputs for
+/// [`apply_session_context_with_media`].
+pub struct SessionPromptContext<'a> {
+    pub session: &'a SessionRunContext,
+    pub project: &'a Project,
+    pub talk: &'a BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    pub pinned: &'a BTreeMap<NodeId, PinnedContext>,
+    pub answered_questions: &'a BTreeMap<NodeId, Vec<UserQuestion>>,
+    pub rework_media: Option<&'a ReworkMediaContext>,
+    pub has_session_assets: bool,
 }
 
 /// Open review comments and kept session assets used to enrich rework briefs with
@@ -991,6 +1001,8 @@ pub fn enhance_feedback_with_media(
     rework: &ReworkMediaContext,
     asset_generation: bool,
 ) -> String {
+    use std::fmt::Write as _;
+
     let plain = flow_engine::review_comments::open_comments_brief(&rework.comments);
     let media_ctx = flow_engine::media_review::MediaBriefContext::from_records(
         &rework.assets,
@@ -1015,57 +1027,33 @@ pub fn enhance_feedback_with_media(
             .filter(|s| !s.is_empty())
             && !out.contains(src)
         {
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "\n\nSource file: {src} (edit the source file and re-export {}).",
                 record.relative_path
-            ));
+            );
         }
     }
     out
 }
 
-/// [`apply_session_context_with_peers`] with each node's previously answered questions for this
-/// card or turn scope appended as a fenced untrusted `RuntimeFooter` part.
-#[allow(clippy::too_many_arguments)]
-pub fn apply_session_context_with_answers(
-    flow: &mut FlowGraph,
-    planned: &mut BTreeMap<NodeId, PlannedNode>,
-    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
-    ctx: &SessionRunContext,
-    project: &Project,
-    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
-    pinned: &BTreeMap<NodeId, PinnedContext>,
-    answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
-) -> BridgeSession {
-    apply_session_context_with_media(
-        flow,
-        planned,
-        answer_only_peers,
-        ctx,
-        project,
-        talk,
-        pinned,
-        answered_questions,
-        None,
-        false,
-    )
-}
-
-/// [`apply_session_context_with_answers`] plus media rework context (`source_path` /
-/// media-anchored comment enrichment) and session catalog asset brief slot wiring.
-#[allow(clippy::too_many_arguments)]
+/// Applies session context, answered questions, media rework enrichment (`source_path` /
+/// media-anchored comment enrichment), and session catalog asset brief slot wiring.
 pub fn apply_session_context_with_media(
     flow: &mut FlowGraph,
     planned: &mut BTreeMap<NodeId, PlannedNode>,
     answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
-    ctx: &SessionRunContext,
-    project: &Project,
-    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
-    pinned: &BTreeMap<NodeId, PinnedContext>,
-    answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
-    rework_media: Option<&ReworkMediaContext>,
-    has_session_assets: bool,
+    input: &SessionPromptContext<'_>,
 ) -> BridgeSession {
+    let SessionPromptContext {
+        session: ctx,
+        project,
+        talk,
+        pinned,
+        answered_questions,
+        rework_media,
+        has_session_assets,
+    } = *input;
     let has_prompt_in = prompt_in_targets(flow);
     let names = agent_names(planned, answer_only_peers);
     let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
@@ -1357,79 +1345,78 @@ impl InvocationBridge {
     }
 }
 
-#[async_trait]
-impl HarnessAdapter for InvocationBridge {
-    async fn execute(
+impl InvocationBridge {
+    fn ensure_harness_matches(
         &self,
-        req: HarnessRequest,
-        log_tx: mpsc::Sender<RawLogChunk>,
-        cancel: CancellationToken,
-    ) -> ContractResult<HarnessOutcome> {
-        let Some(node) = self.nodes.get(&req.node_id) else {
-            let msg = format!("node '{}' has no agent to invoke", req.node_id);
-            return Err(ContractError::InvalidInput(msg));
-        };
-        // The environment is chosen for the agent's CLI: a step set to start another CLI fails.
-        if req.harness_id.as_ref() != Some(&node.snapshot.provider) {
-            let name = |id: &HarnessId| {
-                self.runner
-                    .harnesses
-                    .get(id)
-                    .map_or_else(|| id.to_string(), |b| b.display_name().to_owned())
-            };
-            let step = req
-                .harness_id
-                .as_ref()
-                .map_or_else(|| "no CLI".to_owned(), name);
-            let msg = format!(
-                "This step would start {step}, but its agent runs {}; it was not started.",
-                name(&node.snapshot.provider)
-            );
-            return Err(ContractError::Harness(msg));
+        req: &HarnessRequest,
+        node: &PlannedNode,
+    ) -> ContractResult<()> {
+        if req.harness_id.as_ref() == Some(&node.snapshot.provider) {
+            return Ok(());
         }
-        // A plugin server starts only while the plugin is still allowed here: otherwise this
-        // launch goes without it (its config written again without it) and the run says why.
-        let mut req = req;
-        let mut mcp_servers = node.mcp_servers.clone();
+        let name = |id: &HarnessId| {
+            self.runner
+                .harnesses
+                .get(id)
+                .map_or_else(|| id.to_string(), |b| b.display_name().to_owned())
+        };
+        let step = req
+            .harness_id
+            .as_ref()
+            .map_or_else(|| "no CLI".to_owned(), name);
+        let msg = format!(
+            "This step would start {step}, but its agent runs {}; it was not started.",
+            name(&node.snapshot.provider)
+        );
+        Err(ContractError::Harness(msg))
+    }
+
+    async fn enforce_plugin_server_allowance(
+        &self,
+        req: &mut HarnessRequest,
+        mcp_servers: &mut Vec<McpServerSpec>,
+        log_tx: &mpsc::Sender<RawLogChunk>,
+    ) -> ContractResult<()> {
         let wired = self.plugin_servers.get(&req.node_id);
         let refusal = match wired {
             Some(wired) => self
-                .plugin_server_refusal(&req, wired)
+                .plugin_server_refusal(req, wired)
                 .await
                 .zip(Some(wired)),
             None => None,
         };
-        if let Some((why, wired)) = refusal {
-            let (cmd, id) = (&mut req.command_line, wired.plugin_id.as_str());
-            if !flow_harnesses::drop_mcp_server(cmd, &wired.servers, id) {
-                let msg = format!(
-                    "Plugin {id} is not allowed here any more ({why}), and its server cannot be taken out of this CLI's command."
-                );
-                return Err(ContractError::Harness(msg));
-            }
-            mcp_servers.retain(|server| server.name != id);
-            let env = &mut cmd.env;
-            for key in flow_engine::library_inject::PLUGIN_ENV_KEYS {
-                if env.set.remove(key).is_some() {
-                    env.remove.push(key.to_owned());
-                }
-            }
-            let note = format!("Plugin {id}'s server was not started for this step: {why}.\n");
-            let chunk = RawLogChunk {
-                node_id: req.node_id.clone(),
-                stream: LogStream::System,
-                bytes: note.into_bytes(),
-                timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or_default(),
-            };
-            let _ = log_tx.send(chunk).await;
+        let Some((why, wired)) = refusal else {
+            return Ok(());
+        };
+        let (cmd, id) = (&mut req.command_line, wired.plugin_id.as_str());
+        if !flow_harnesses::drop_mcp_server(cmd, &wired.servers, id) {
+            let msg = format!(
+                "Plugin {id} is not allowed here any more ({why}), and its server cannot be taken out of this CLI's command."
+            );
+            return Err(ContractError::Harness(msg));
         }
-        let (mut snapshot, mut prompt) = (node.snapshot.clone(), node.prompt.clone());
-        if let Some(planned) = &node.template {
-            record_sent_template(&mut prompt, planned, &req);
+        mcp_servers.retain(|server| server.name != id);
+        let env = &mut cmd.env;
+        for key in flow_engine::library_inject::PLUGIN_ENV_KEYS {
+            if env.set.remove(key).is_some() {
+                env.remove.push(key.to_owned());
+            }
         }
-        let card = (self.session.as_ref()).and_then(|s| s.card_names.as_ref());
-        let told = (&mut prompt, &mut req.command_line);
-        place_output_path(&mut snapshot, told, &req.workdir, card, req.iteration).await?;
+        let note = format!("Plugin {id}'s server was not started for this step: {why}.\n");
+        let chunk = RawLogChunk {
+            node_id: req.node_id.clone(),
+            stream: LogStream::System,
+            bytes: note.into_bytes(),
+            timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or_default(),
+        };
+        let _ = log_tx.send(chunk).await;
+        Ok(())
+    }
+
+    async fn collect_prior_assets(
+        &self,
+        req: &HarnessRequest,
+    ) -> ContractResult<Vec<AssetCatalogRecord>> {
         let feeders = (self.session.as_ref()).and_then(|s| s.fed_by.get(&req.node_id));
         let mut made_before = Vec::new();
         for feeder in feeders.into_iter().flatten() {
@@ -1461,8 +1448,20 @@ impl HarnessAdapter for InvocationBridge {
                 }
             }
         }
+        Ok(made_before)
+    }
+
+    async fn prepare_invocation_runtime(
+        &self,
+        req: &mut HarnessRequest,
+        node: &PlannedNode,
+        snapshot: &AgentConfigFile,
+        prompt: &mut ComposedPromptBundle,
+        mcp_servers: Vec<McpServerSpec>,
+        log_tx: &mpsc::Sender<RawLogChunk>,
+    ) -> ContractResult<(AgentInvocation, Option<Vec<PathBuf>>)> {
+        let mut made_before = self.collect_prior_assets(req).await?;
         let mut read_only_list = self.read_only.clone();
-        let mut brief_records = made_before.clone();
         let node_vision = self.supports_vision.get(&req.node_id).copied().flatten();
         if node_vision != Some(false) && !made_before.is_empty() {
             let materialized = crate::run_media::materialize_run_media(
@@ -1480,7 +1479,7 @@ impl HarnessAdapter for InvocationBridge {
                         read_only_list.push(dir);
                     }
                 }
-                for rec in &mut brief_records {
+                for rec in &mut made_before {
                     if let Some(media_path) = media.paths_by_asset.get(&rec.id) {
                         rec.relative_path = format!(
                             "{} (read-only copy: {})",
@@ -1491,12 +1490,14 @@ impl HarnessAdapter for InvocationBridge {
                 }
             }
         }
-        let told = (&mut prompt, &mut req.command_line);
-        put_assets_before(told, assets_brief_part(&brief_records));
-        let snapshot = &snapshot;
+        put_assets_before(
+            (prompt, &mut req.command_line),
+            assets_brief_part(&made_before),
+        );
+
         let mut invocation = AgentInvocation {
             read_only_dirs: None,
-            model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
+            model: (!snapshot.model.is_empty()).then(|| snapshot.model.clone()),
             effort: snapshot.effort.clone(),
             system_prompt: snapshot.system_prompt.clone(),
             prompt: String::new(),
@@ -1537,8 +1538,9 @@ impl HarnessAdapter for InvocationBridge {
             let _ = log_tx.send(system_line(line)).await;
         } else if wants {
             let (paths, assets) = (self.store.paths(), self.store.asset_store().as_ref());
-            let told = (&mut prompt, &mut req.command_line);
-            let handed = hand_cas_pictures(paths, assets, &req.run_id, told).await;
+            let handed =
+                hand_cas_pictures(paths, assets, &req.run_id, (prompt, &mut req.command_line))
+                    .await;
             for dir in handed.map_err(ContractError::Other)? {
                 if !read_only_list.contains(&dir) {
                     read_only_list.push(dir);
@@ -1572,13 +1574,191 @@ impl HarnessAdapter for InvocationBridge {
         crate::recovery::continue_cut_work(&self.store, &req.inputs, &req.workdir, &mut invocation)
             .await
             .map_err(ContractError::Other)?;
-        let session = self.session.as_ref();
         // The pictures the person handed in for this node are in its folder before its CLI starts.
-        if let Some(pictures) = session.and_then(|s| s.handed_in.get(&req.node_id)) {
+        if let Some(pictures) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.handed_in.get(&req.node_id))
+        {
             let put =
                 crate::asset_tools::put_handed_in_pictures(&self.store, &req.workdir, pictures);
             put.await.map_err(ContractError::Other)?;
         }
+        Ok((invocation, read_only_dirs))
+    }
+
+    async fn save_worktree_snapshots(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        workdir: &Path,
+        ref_suffix: &str,
+        fail_on_error: bool,
+    ) -> ContractResult<()> {
+        let paths = self.store.paths();
+        let runs = paths.worktrees.join("runs");
+        let hidden = format!("refs/flows/{run_id}/{node_id}/{ref_suffix}");
+        // Each other folder under its own ref (`<node>@<folder id>`).
+        let folders = (self.folders.iter()).filter_map(|f| {
+            let tree = paths.run_folder_worktree(run_id, node_id, &f.slug)?;
+            let node = folder_worktree_node(node_id, &f.id);
+            Some((tree, format!("refs/flows/{run_id}/{node}/{ref_suffix}")))
+        });
+        let driver = self.store.worktree_driver().as_ref();
+        for (tree, hidden) in std::iter::once((workdir.to_path_buf(), hidden)).chain(folders) {
+            let saved = flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await;
+            if let Err(err) = saved {
+                if fail_on_error {
+                    return Err(err);
+                }
+                tracing::warn!(
+                    %run_id,
+                    %node_id,
+                    error = %err,
+                    "pre-ask worktree snapshot not saved"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn finalize_execution_outcome(
+        &self,
+        node: &PlannedNode,
+        snapshot: &AgentConfigFile,
+        (run_id, node_id, workdir, iteration): (&RunId, &NodeId, &Path, u32),
+        result: session_runtime::InvocationResult,
+        mut outcome: Option<HarnessOutcome>,
+    ) -> ContractResult<HarnessOutcome> {
+        // An output handed in through `submit_output` is the node's answer, so the step's
+        // output check reads it exactly as an answer the CLI printed.
+        if result.error_class.is_none()
+            && node.grants.tools.contains(&AgentToolName::SubmitOutput)
+            && let Some(outcome) = outcome.as_mut()
+        {
+            let handed = self
+                .store
+                .db()
+                .invocation_output(&result.invocation_id)
+                .await
+                .map_err(|e| {
+                    ContractError::Other(format!("The output it handed in could not be read: {e}"))
+                })?;
+            if let Some(answer) = handed.and_then(|p| handed_in_answer(&p.output)) {
+                outcome.stdout_text = answer;
+            }
+        }
+        match (result.error_class, outcome) {
+            (Some(Class::Cancelled), _) => {
+                if crate::invocation_runner::invocation_asked(
+                    self.store.db(),
+                    &result.invocation_id,
+                )
+                .await
+                {
+                    let used = result
+                        .usage
+                        .iter()
+                        .fold(TokenUsage::default(), |acc, u| acc.saturating_add(&u.usage));
+                    if let Some(sink) = &self.event_sink {
+                        sink.record_cancelled_node_tokens(run_id, node_id, iteration, used)
+                            .await;
+                    }
+                    if self.submit_commits {
+                        let suffix = format!("ask_{iteration}");
+                        let _ = self
+                            .save_worktree_snapshots(run_id, node_id, workdir, &suffix, false)
+                            .await;
+                    }
+                }
+                Err(ContractError::Cancelled)
+            }
+            // Its CLI is held for its quota: nothing ran, and the engine takes the quota break
+            // (and its rollback) as for a quota signal from the CLI itself.
+            (Some(Class::RateLimit), None) => Ok(HarnessOutcome {
+                exit_code: 1,
+                token_usage: TokenUsage::default(),
+                quota_status: QuotaStatus::Exhausted {
+                    provider: snapshot.provider.to_string(),
+                    reset_unix_ms: None,
+                },
+                stdout_json: None,
+                stdout_text: result.error_message.unwrap_or_default(),
+                captured_files: Vec::new(),
+            }),
+            // An asset worker whose files failed their check twice fails the node.
+            (Some(Class::Timeout | Class::InvalidOutput), _) | (_, None) => {
+                Err(ContractError::Harness(
+                    result
+                        .error_message
+                        .unwrap_or_else(|| "The CLI did not run.".to_owned()),
+                ))
+            }
+            // A code agent that cannot run a shell has its work committed on submit, through the
+            // worktree driver's checkpoint, in its run worktree and in each other folder's.
+            (None, Some(outcome))
+                if self.submit_commits
+                    && outcome.exit_code == 0
+                    && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
+                    && !snapshot.tools.shell
+                    && snapshot.output_contract.kind() == OutputKind::Code =>
+            {
+                let suffix = format!("submit_{iteration}");
+                self.save_worktree_snapshots(run_id, node_id, workdir, &suffix, true)
+                    .await?;
+                Ok(outcome)
+            }
+            // A non-zero exit or a quota signal is the engine's to judge, as before.
+            (_, Some(outcome)) => Ok(outcome),
+        }
+    }
+}
+
+#[async_trait]
+impl HarnessAdapter for InvocationBridge {
+    async fn execute(
+        &self,
+        mut req: HarnessRequest,
+        log_tx: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        let Some(node) = self.nodes.get(&req.node_id) else {
+            let msg = format!("node '{}' has no agent to invoke", req.node_id);
+            return Err(ContractError::InvalidInput(msg));
+        };
+        // The environment is chosen for the agent's CLI: a step set to start another CLI fails.
+        self.ensure_harness_matches(&req, node)?;
+        // A plugin server starts only while the plugin is still allowed here: otherwise this
+        // launch goes without it (its config written again without it) and the run says why.
+        let mut mcp_servers = node.mcp_servers.clone();
+        self.enforce_plugin_server_allowance(&mut req, &mut mcp_servers, &log_tx)
+            .await?;
+
+        let (mut snapshot, mut prompt) = (node.snapshot.clone(), node.prompt.clone());
+        if let Some(planned) = &node.template {
+            record_sent_template(&mut prompt, planned, &req);
+        }
+        let card = (self.session.as_ref()).and_then(|s| s.card_names.as_ref());
+        place_output_path(
+            &mut snapshot,
+            (&mut prompt, &mut req.command_line),
+            &req.workdir,
+            card,
+            req.iteration,
+        )
+        .await?;
+
+        let (invocation, read_only_dirs) = self
+            .prepare_invocation_runtime(
+                &mut req,
+                node,
+                &snapshot,
+                &mut prompt,
+                mcp_servers,
+                &log_tx,
+            )
+            .await?;
+
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
             .filter_map(|l| {
@@ -1600,12 +1780,13 @@ impl HarnessAdapter for InvocationBridge {
                 max_consults: snapshot.budgets.max_consults,
                 peers,
                 working_dir: req.workdir.clone(),
-                read_only_dirs: read_only_dirs.clone(),
+                read_only_dirs,
                 runner: self.runner.clone(),
                 cancel: cancel.clone(),
             };
             (self.runner.tools.consultations).register(&invocation_id, scope)
         });
+        let session = self.session.as_ref();
         let plan = InvocationPlan {
             invocation_id,
             kind: InvocationKind::Work,
@@ -1653,121 +1834,15 @@ impl HarnessAdapter for InvocationBridge {
             coordinator: None,
         };
         let result = runner.run(&self.store, request).await;
-        let mut outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
-        // An output handed in through `submit_output` is the node's answer, so the step's
-        // output check reads it exactly as an answer the CLI printed.
-        if result.error_class.is_none()
-            && node.grants.tools.contains(&AgentToolName::SubmitOutput)
-            && let Some(outcome) = outcome.as_mut()
-        {
-            let handed = self
-                .store
-                .db()
-                .invocation_output(&result.invocation_id)
-                .await;
-            let handed = handed.map_err(|e| {
-                ContractError::Other(format!("The output it handed in could not be read: {e}"))
-            })?;
-            if let Some(answer) = handed.and_then(|p| handed_in_answer(&p.output)) {
-                outcome.stdout_text = answer;
-            }
-        }
-        match (result.error_class, outcome) {
-            (Some(Class::Cancelled), _) => {
-                if crate::invocation_runner::invocation_asked(
-                    self.store.db(),
-                    &result.invocation_id,
-                )
-                .await
-                {
-                    let used = result
-                        .usage
-                        .iter()
-                        .fold(TokenUsage::default(), |acc, u| acc.saturating_add(&u.usage));
-                    if let Some(sink) = &self.event_sink {
-                        sink.record_cancelled_node_tokens(&run_id, &node_id, iteration, used)
-                            .await;
-                    }
-                    if self.submit_commits {
-                        let paths = self.store.paths();
-                        let runs = paths.worktrees.join("runs");
-                        let hidden = format!("refs/flows/{run_id}/{node_id}/ask_{iteration}");
-                        // Each other folder under its own ref (`<node>@<folder id>`).
-                        let folders = (self.folders.iter()).filter_map(|f| {
-                            let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
-                            let node = folder_worktree_node(&node_id, &f.id);
-                            Some((tree, format!("refs/flows/{run_id}/{node}/ask_{iteration}")))
-                        });
-                        let driver = self.store.worktree_driver().as_ref();
-                        for (tree, hidden) in
-                            std::iter::once((workdir.clone(), hidden)).chain(folders)
-                        {
-                            let saved =
-                                flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await;
-                            if let Err(err) = saved {
-                                tracing::warn!(
-                                    %run_id,
-                                    %node_id,
-                                    error = %err,
-                                    "pre-ask worktree snapshot not saved"
-                                );
-                            }
-                        }
-                    }
-                }
-                Err(ContractError::Cancelled)
-            }
-            // Its CLI is held for its quota: nothing ran, and the engine takes the quota break
-            // (and its rollback) as for a quota signal from the CLI itself.
-            (Some(Class::RateLimit), None) => Ok(HarnessOutcome {
-                exit_code: 1,
-                token_usage: TokenUsage::default(),
-                quota_status: QuotaStatus::Exhausted {
-                    provider: snapshot.provider.to_string(),
-                    reset_unix_ms: None,
-                },
-                stdout_json: None,
-                stdout_text: result.error_message.unwrap_or_default(),
-                captured_files: Vec::new(),
-            }),
-            // An asset worker whose files failed their check twice fails the node.
-            (Some(Class::Timeout | Class::InvalidOutput), _) | (_, None) => {
-                Err(ContractError::Harness(
-                    result
-                        .error_message
-                        .unwrap_or_else(|| "The CLI did not run.".to_owned()),
-                ))
-            }
-            // A code agent that cannot run a shell has its work committed on submit, through the
-            // worktree driver's checkpoint, in its run worktree and in each other folder's.
-            (None, Some(outcome))
-                if self.submit_commits
-                    && outcome.exit_code == 0
-                    && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
-                    && !snapshot.tools.shell
-                    && snapshot.output_contract.kind() == OutputKind::Code =>
-            {
-                let paths = self.store.paths();
-                let runs = paths.worktrees.join("runs");
-                let hidden = format!("refs/flows/{run_id}/{node_id}/submit_{iteration}");
-                // Each other folder under its own ref (`<node>@<folder id>`), as when it asks.
-                let folders = (self.folders.iter()).filter_map(|f| {
-                    let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
-                    let node = folder_worktree_node(&node_id, &f.id);
-                    Some((
-                        tree,
-                        format!("refs/flows/{run_id}/{node}/submit_{iteration}"),
-                    ))
-                });
-                let driver = self.store.worktree_driver().as_ref();
-                for (tree, hidden) in std::iter::once((workdir.clone(), hidden)).chain(folders) {
-                    flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await?;
-                }
-                Ok(outcome)
-            }
-            // A non-zero exit or a quota signal is the engine's to judge, as before.
-            (_, Some(outcome)) => Ok(outcome),
-        }
+        let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
+        self.finalize_execution_outcome(
+            node,
+            &snapshot,
+            (&run_id, &node_id, &workdir, iteration),
+            result,
+            outcome,
+        )
+        .await
     }
 }
 

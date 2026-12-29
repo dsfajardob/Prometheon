@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     num::NonZeroU32,
@@ -43,8 +36,8 @@ use serde::Deserialize;
 
 use crate::{
     agent_configs::{
-        agent_profile_from_config_file, persist_global_agent_config_file_first,
-        preconfigured_flow_template_configs_from,
+        PersistAgentOptions, agent_profile_from_config_file,
+        persist_global_agent_config_file_first, preconfigured_flow_template_configs_from,
     },
     db::DaemonDb,
     definitions::{
@@ -86,25 +79,24 @@ pub fn validate_safe_flow_id(flow_id: &FlowId) -> std::io::Result<&str> {
 }
 
 fn safe_stem_or_sanitized(flow_id: &FlowId) -> String {
-    match validate_safe_flow_id(flow_id) {
-        Ok(valid) => valid.to_owned(),
-        Err(_) => {
-            let sanitized: String = flow_id
-                .as_str()
-                .chars()
-                .map(|ch| {
-                    if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                        ch
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            if sanitized.is_empty() {
-                "invalid_flow".to_owned()
-            } else {
-                sanitized
-            }
+    if let Ok(valid) = validate_safe_flow_id(flow_id) {
+        valid.to_owned()
+    } else {
+        let sanitized: String = flow_id
+            .as_str()
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if sanitized.is_empty() {
+            "invalid_flow".to_owned()
+        } else {
+            sanitized
         }
     }
 }
@@ -833,13 +825,12 @@ pub(crate) fn builder_flow_config_for_save(
     written_version: Option<NonZeroU32>,
     stored_file: Option<&str>,
 ) -> Result<FlowConfigFile, DaemonError> {
-    let settings = match written {
-        Some(written) => written,
-        None => {
-            let kept = stored_flow_settings(stored_file).unwrap_or_default();
-            set_graph_default_yolo(graph, Some(&kept));
-            kept
-        }
+    let settings = if let Some(written) = written {
+        written
+    } else {
+        let kept = stored_flow_settings(stored_file).unwrap_or_default();
+        set_graph_default_yolo(graph, Some(&kept));
+        kept
     };
     let source = FlowFileSource {
         settings: Some(settings),
@@ -997,9 +988,9 @@ fn sanitize_flow_document(
     flow_id: FlowId,
     is_template: bool,
     file_path: String,
-    config: FlowConfigFile,
+    config: &FlowConfigFile,
 ) -> Result<FlowConfigFileDocument, DaemonError> {
-    let (sanitized, warnings) = prepare_flow_export(&config);
+    let (sanitized, warnings) = prepare_flow_export(config);
     let raw_json = format!("{}\n", serde_json::to_string_pretty(&sanitized)?);
     Ok(FlowConfigFileDocument {
         flow_id,
@@ -1037,7 +1028,7 @@ pub async fn load_flow_config_document(
         graph.id.clone(),
         false,
         format!("{FLOWS_SUBDIR}/{safe_id}.json"),
-        config,
+        &config,
     )
 }
 
@@ -1169,11 +1160,11 @@ pub async fn ensure_flow_templates_seeded_from(
 
         match seeded.get(id_str).cloned() {
             None => {
-                let recorded_hash = if !path.exists() {
+                let recorded_hash = if path.exists() {
+                    None
+                } else {
                     atomic_write_file(&path, &body).await?;
                     Some(shipped_hash)
-                } else {
-                    None
                 };
                 seeded.insert(id_str.to_owned(), recorded_hash);
                 marker_dirty = true;
@@ -1753,7 +1744,7 @@ pub async fn load_flow_template_config_document(
             config.definition_version,
         )
     });
-    let doc = sanitize_flow_document(template_id.clone(), true, file_path, config)?;
+    let doc = sanitize_flow_document(template_id.clone(), true, file_path, &config)?;
     Ok(FlowConfigFileDocument {
         source_plugin_id,
         update_available_version: update_available_version.flatten(),
@@ -2170,9 +2161,9 @@ async fn export_flow_template(
 /// lightweight `{ name, description? }` stub (generating `flw_<12 hex>` when `id` is omitted or
 /// blank and building a default 1-step `Start -> End` graph when `nodes` is omitted).
 pub(crate) fn parse_create_flow_payload(
-    raw_value: serde_json::Value,
+    raw_value: &serde_json::Value,
 ) -> Result<FlowGraph, DaemonError> {
-    ensure_no_secret(&raw_value)?;
+    ensure_no_secret(raw_value)?;
     let obj = raw_value
         .as_object()
         .ok_or_else(|| DaemonError::BadRequest("flow payload must be a JSON object".to_owned()))?;
@@ -2194,7 +2185,7 @@ pub(crate) fn parse_create_flow_payload(
     let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
 
     if obj.contains_key("nodes") {
-        let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
+        let raw_errors = detect_raw_command_nodes_in_json(raw_value);
         if !raw_errors.is_empty() {
             return Err(DaemonError::Validation(raw_errors));
         }
@@ -2584,10 +2575,7 @@ async fn instantiate_flow_template(
             &state.data_dir,
             &profile,
             &planned.config,
-            false,
-            None,
-            None,
-            None,
+            PersistAgentOptions::default(),
         )
         .await?;
         created_profiles.push(saved);

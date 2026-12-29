@@ -84,17 +84,16 @@ pub(crate) async fn read_card_git(
                 continue;
             };
             let key = (r.repo.clone(), branch, head, base_heads.clone());
-            let commits = match cache.get(&key) {
-                Some(commits) => *commits,
-                None => {
-                    let counted = delivery.commits_not_in(&r.repo, (&key.1, &key.2), &base_heads);
-                    let commits = counted.await.map_err(|e| format!("{}: {e}", card.code))?;
-                    if cache.len() >= COUNTS_KEPT {
-                        cache.clear();
-                    }
-                    cache.insert(key, commits);
-                    commits
+            let commits = if let Some(commits) = cache.get(&key) {
+                *commits
+            } else {
+                let counted = delivery.commits_not_in(&r.repo, (&key.1, &key.2), &base_heads);
+                let commits = counted.await.map_err(|e| format!("{}: {e}", card.code))?;
+                if cache.len() >= COUNTS_KEPT {
+                    cache.clear();
                 }
+                cache.insert(key, commits);
+                commits
             };
             let sum = found.entry(&card.id).or_default();
             *sum = sum.saturating_add(commits);

@@ -194,7 +194,7 @@ async fn run_to_end(
     flow: FlowGraph,
 ) -> TestResult<RunDetailsResponse> {
     let launch = RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root: Some(ws.to_path_buf()),
         session: None,
     };

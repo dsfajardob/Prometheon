@@ -14,7 +14,7 @@ use std::{
     collections::BTreeMap,
     num::NonZeroU32,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -65,7 +65,7 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.inner)
     }
 
     fn now_ms(&self) -> u64 {
@@ -278,8 +278,7 @@ pub async fn load_concurrency_settings(data_dir: &Path) -> ConcurrencySettings {
     let raw = tokio::fs::read_to_string(settings_file_path(data_dir)).await;
     raw.ok()
         .and_then(|text| serde_json::from_str::<AppSettings>(&text).ok())
-        .map(|settings| settings.concurrency_or_default())
-        .unwrap_or_default()
+        .map_or_default(|settings| settings.concurrency_or_default())
 }
 
 /// `GET` and `PATCH /settings/concurrency` (nested under `/api`).

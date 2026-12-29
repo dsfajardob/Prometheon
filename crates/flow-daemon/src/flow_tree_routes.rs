@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The flow tree over HTTP (TREE-01C): which flows and templates run which
 //! (`GET /api/flows/use-counts`, read from the definition files and the index only), archiving a
 //! flow that others may run, and a flow exported with every flow it runs and imported again as
@@ -66,7 +59,7 @@ pub(crate) async fn flow_used_by(
 ) -> Result<Vec<FlowConsumerRef>, DaemonError> {
     let flows = list_valid_flow_configs(&state.db, &state.data_dir).await?;
     let entry = (compute_flow_use_counts(&flows).into_iter()).find(|e| &e.flow_id == flow_id);
-    Ok(entry.map(|e| e.used_by).unwrap_or_default())
+    Ok(entry.map_or_default(|e| e.used_by))
 }
 
 /// Archives the created flow `id`, or brings it back, in its file first and then in the index.

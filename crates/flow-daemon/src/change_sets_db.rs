@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Change sets in the workspace store (`<workspace>/.prometheon/store.db`, migration
 //! `epc006_change_sets.sql`): one append-only row per move of a session branch by a step without
 //! a card, its [`ChangeSetRecord`] kept masked as JSON (HC2, HC8). A row and its

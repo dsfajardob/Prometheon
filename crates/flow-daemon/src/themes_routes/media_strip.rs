@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Bounded RFC 4648 base64 decoding and container-level picture metadata / trailing-byte
 //! stripping (PNG, JPEG, WebP, AVIF) for installable theme packs (PACK-01).
 

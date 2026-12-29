@@ -669,14 +669,14 @@ impl CodeExecutor {
         }
         if writes_code {
             let mut snap = self.worktree_driver.checkpoint(wt, &hidden_ref).await?;
-            snap.repo_root = req.workspace.workspace_root.clone();
+            snap.repo_root.clone_from(&req.workspace.workspace_root);
             return Ok((snap, Some(hidden_ref)));
         }
         base.repo_root = req.workspace.workspace_root.clone();
         if base.commit_sha.trim().is_empty() {
-            base.commit_sha = String::from_utf8_lossy(&git(wt, ["rev-parse", "HEAD"]).await?)
+            String::from_utf8_lossy(&git(wt, ["rev-parse", "HEAD"]).await?)
                 .trim()
-                .to_owned();
+                .clone_into(&mut base.commit_sha);
         }
         Ok((base, None))
     }

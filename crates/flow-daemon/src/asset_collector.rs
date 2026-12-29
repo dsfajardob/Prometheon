@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The files an asset worker leaves under its output path. After each attempt [`look`] reads
 //! what each one is from its first bytes and lets the pure rules of
 //! `flow_engine::asset_collection` judge them (the attempt's check). Once that check passed,

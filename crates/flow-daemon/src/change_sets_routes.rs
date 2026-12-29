@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Reading a session's change sets (CHANGES-04B): the rows a session's steps left, a page at a
 //! time, oldest first, each with the delivery that brought it; and one change set's stored diff,
 //! the masked `CardDiffResponse` its recorder wrote. Both GETs read the workspace store opened

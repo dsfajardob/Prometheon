@@ -570,7 +570,7 @@ async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_r
     };
     let workspace_root = Some(ws.clone());
     let launch = RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root,
         session: None,
     };

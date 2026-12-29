@@ -105,7 +105,12 @@ pub(crate) async fn insert_record(
         .bind(plan.agent_id.as_str())
         .bind(snapshot.provider.as_str())
         .bind(model.as_deref())
-        .bind(snapshot.effort.as_ref().map(|e| e.as_str()))
+        .bind(
+            snapshot
+                .effort
+                .as_ref()
+                .map(flow_contracts::EffortId::as_str),
+        )
         .bind(plan.session_id.as_ref().map(|s| s.0.as_str()))
         .bind(plan.turn_id.as_ref().map(|t| t.0.as_str()))
         .bind(plan.card_id.as_ref().map(|c| c.0.as_str()))

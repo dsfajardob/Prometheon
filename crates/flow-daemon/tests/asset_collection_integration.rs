@@ -277,9 +277,9 @@ async fn run(d: &RunningDaemon, launch: RunLaunch) -> TestResult<(RunId, Value)>
 fn graph(ws: &Path, flow: FlowGraph, session: Option<SessionRunContext>) -> RunLaunch {
     let workspace_root = Some(ws.to_path_buf());
     RunLaunch::Graph {
-        flow,
+        flow: Box::new(flow),
         workspace_root,
-        session,
+        session: session.map(Box::new),
     }
 }
 

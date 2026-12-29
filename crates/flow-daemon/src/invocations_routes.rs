@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET /api/invocations/{id}` and `GET /api/runs/{id}/invocations`: the invocation records of
 //! every known workspace store, read-only. `GET /api/sessions/{id}/invocations/running`: the
 //! invocations of a session that run now, from the daemon's memory.
@@ -587,8 +580,7 @@ async fn read_invocation_detail(
     detail.prompt_parts = if stored_parts.is_empty() {
         base.prompt
             .as_ref()
-            .map(ComposedPromptBundle::to_prompt_part_records)
-            .unwrap_or_default()
+            .map_or_default(ComposedPromptBundle::to_prompt_part_records)
     } else {
         stored_parts
     };

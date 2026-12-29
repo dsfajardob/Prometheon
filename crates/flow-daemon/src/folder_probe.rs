@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 use std::{
     collections::{BTreeSet, HashSet, VecDeque},
     fs::Metadata,
@@ -425,7 +418,7 @@ async fn probe_existing_folder_with(folder: &mut LinkedFolder, live: bool, in_wo
     let Some(meta) = tokio::fs::metadata(&folder.path)
         .await
         .ok()
-        .filter(|m| m.is_dir())
+        .filter(Metadata::is_dir)
     else {
         (
             folder.is_writable_on_disk,
@@ -511,7 +504,10 @@ pub fn probe_folder_preflight_facts_readonly(folder: &LinkedFolder) -> FolderPre
         target_branch: folder.default_target_branch.clone(),
         ..Default::default()
     };
-    let Some(meta) = std::fs::metadata(&folder.path).ok().filter(|m| m.is_dir()) else {
+    let Some(meta) = std::fs::metadata(&folder.path)
+        .ok()
+        .filter(Metadata::is_dir)
+    else {
         return facts;
     };
     facts.directory_exists = true;

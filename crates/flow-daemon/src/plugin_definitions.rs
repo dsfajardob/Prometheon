@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Agents, flows and session templates a plugin contributes (`contributes.agents`, `flows`,
 //! `session_templates`): a read-only layer of the definitions between the shipped files and the
 //! user's (a user file wins by id), present while the plugin is installed, approved for its files

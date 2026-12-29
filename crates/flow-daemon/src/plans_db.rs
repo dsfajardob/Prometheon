@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The plan windows a workspace's runs read (FTR-METER), in its store: the latest reading of
 //! each window, every change for 60 days, and the limits its CLIs reported hitting. Only what a
 //! CLI printed is kept: nothing here starts a process or asks a CLI anything.

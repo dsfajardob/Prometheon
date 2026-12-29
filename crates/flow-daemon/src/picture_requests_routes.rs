@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The person sees a picture request and hands a file in (ASSET-04B): the session's requests,
 //! one request with the pictures of its watched folder, the bytes of one of them, an upload and
 //! a pick. The GETs only read: no lock, no process, no change. A handed-in file goes into the

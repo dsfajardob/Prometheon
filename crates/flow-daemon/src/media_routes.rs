@@ -65,7 +65,7 @@ pub fn media_router() -> Router<AppState> {
 
 fn check_no_secret(field: &str, text: &str) -> Result<(), Spec002ApiError> {
     ensure_no_secret(&text).map_err(|mut err| {
-        err.field = field.to_owned();
+        field.clone_into(&mut err.field);
         Spec002ApiError::from(err)
     })
 }
@@ -173,8 +173,8 @@ async fn select_candidate(
             )
         })?;
 
-    let folder_id = match asset.folder_id.clone() {
-        Some(fid) => fid,
+    let folder_id = match asset.folder_id.as_deref() {
+        Some(fid) => fid.to_owned(),
         None => default_comment_folder_id(&store, &session, &card).await?,
     };
     let commit_sha = card
@@ -393,15 +393,15 @@ async fn asset_folder_path(
             .cards
             .iter()
             .find(|c| &c.id == cid)
-            .and_then(|c| c.folder_id.clone())
+            .and_then(|c| c.folder_id.as_deref())
     });
-    if let Some(fid) = asset.folder_id.clone().or(card_folder) {
+    if let Some(fid) = asset.folder_id.as_deref().or(card_folder) {
         let path = store
             .db()
-            .get_linked_folder(&fid)
+            .get_linked_folder(fid)
             .await?
             .map_or_else(|| store.paths().workspace_root.clone(), |f| f.path);
-        return Ok((Some(fid), path));
+        return Ok((Some(fid.to_owned()), path));
     }
     let folders = store.db().list_linked_folders().await?;
     Ok(folders
@@ -457,8 +457,8 @@ async fn resolve_git_refs(
         let card_head = commits.and_then(|c| c.merged_head_sha.clone()).or_else(|| {
             card_branch_name(&session.id, &card.code).and_then(|b| branch_head_readonly(repo, &b))
         });
-        let base_sha = if let Some(b) = commits.and_then(|c| c.merged_base_sha.clone()) {
-            Some((b, false))
+        let base_sha = if let Some(b) = commits.and_then(|c| c.merged_base_sha.as_deref()) {
+            Some((b.to_owned(), false))
         } else if let (Some(sh), Some(ch)) = (session_head.as_deref(), card_head.as_deref()) {
             merge_base_commit(repo, sh, ch)
                 .await
@@ -466,9 +466,9 @@ async fn resolve_git_refs(
                 .map(|s| (s, false))
         } else {
             session_head
-                .clone()
-                .or_else(|| target_head.clone())
-                .map(|s| (s, false))
+                .as_deref()
+                .or(target_head.as_deref())
+                .map(|s| (s.to_owned(), false))
         };
         return GitDiffRefs {
             card_head,
@@ -478,8 +478,8 @@ async fn resolve_git_refs(
         };
     }
 
-    let base_sha = match target_head.clone().or_else(|| session_head.clone()) {
-        Some(s) => Some((s, false)),
+    let base_sha = match target_head.as_deref().or(session_head.as_deref()) {
+        Some(s) => Some((s.to_owned(), false)),
         None => detect_git_branch_in_dir(repo)
             .await
             .and_then(|b| branch_head_readonly(repo, &b))

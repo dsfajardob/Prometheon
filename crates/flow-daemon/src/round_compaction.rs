@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Old rounds keep one line (ROUND-03D). When a round of a session that repeats starts, each
 //! round that ended more than `kept_rounds` rounds before it (the app setting,
 //! [`DEFAULT_KEPT_ROUNDS`] when it is missing) and still holds its details is reduced to its row
