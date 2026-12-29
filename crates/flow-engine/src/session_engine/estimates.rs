@@ -77,7 +77,7 @@ fn union(spans: &[Span]) -> Vec<Span> {
     for span in sorted {
         match merged.last_mut() {
             Some(last) if span.start_ms <= last.end_ms => {
-                last.end_ms = last.end_ms.max(span.end_ms)
+                last.end_ms = last.end_ms.max(span.end_ms);
             }
             Some(_) | None => merged.push(span),
         }

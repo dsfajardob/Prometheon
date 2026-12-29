@@ -188,15 +188,20 @@ pub fn available_routes(
         Some(out)
     };
     let mut out = everywhere(None).unwrap_or_default();
-    let any: BTreeSet<(Option<StepId>, NodeId)> = (out.iter())
-        .map(|r| (r.step_id.clone(), r.node_id.clone()))
+    let any: BTreeSet<(Option<&StepId>, &NodeId)> = out
+        .iter()
+        .map(|r| (r.step_id.as_ref(), &r.node_id))
         .collect();
+    let mut tagged = Vec::new();
     for tag in &tags {
-        out.extend(
-            (everywhere(Some(tag)).into_iter().flatten())
-                .filter(|r| !any.contains(&(r.step_id.clone(), r.node_id.clone()))),
+        tagged.extend(
+            everywhere(Some(tag))
+                .into_iter()
+                .flatten()
+                .filter(|r| !any.contains(&(r.step_id.as_ref(), &r.node_id))),
         );
     }
+    out.extend(tagged);
     out
 }
 
@@ -266,12 +271,12 @@ pub fn draft_owner<'a>(
 /// Whether two owner names name the same agent: equal once case and all spacing are ignored.
 #[must_use]
 pub fn same_owner(a: &str, b: &str) -> bool {
-    let key = |s: &str| {
-        (s.chars().filter(|c| !c.is_whitespace()))
+    fn key(s: &str) -> impl Iterator<Item = char> + '_ {
+        s.chars()
+            .filter(|c| !c.is_whitespace())
             .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    key(a) == key(b)
+    }
+    key(a).eq(key(b))
 }
 
 /// What would give a card that [`draft_owner`] finds no route for an owner among `routes`:
@@ -443,35 +448,37 @@ pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -
     };
     let (tag, folder) = (card.owner_tag.as_deref(), card.folder_id.as_deref());
     let mut passed = BTreeSet::new();
-    let mut cut = BTreeSet::new();
+    let mut cut: BTreeSet<&str> = BTreeSet::new();
     for (router, _) in entry_routers(graph, &agents) {
         let taken = card_ports(router, tag, folder);
         cut.extend(
             (graph.edges.iter())
                 .filter(|e| e.source_node == router.id && handoff(e))
                 .filter(|e| !taken.contains(&e.source_port))
-                .map(|e| e.id.clone()),
+                .map(|e| e.id.as_str()),
         );
         passed.insert(router.id.clone());
     }
-    let skipped: Vec<FlowEdge> = (graph.edges.iter())
+    let skipped: Vec<&FlowEdge> = (graph.edges.iter())
         .filter(|e| handoff(e) && !off.contains(&e.target_node))
-        .filter(|e| off.contains(&e.source_node) || cut.contains(&e.id))
-        .cloned()
+        .filter(|e| off.contains(&e.source_node) || cut.contains(e.id.as_str()))
         .collect();
     // The conditions on the edges into each passed router, kept for the exact edges replacing
     // them (`{in}~{out}`, as [`bypass_disabled_nodes`] names them) over the routes kept.
-    let mut into_passed: BTreeMap<String, (Option<String>, Option<bool>)> = BTreeMap::new();
+    let mut into_passed: BTreeMap<String, (Option<&str>, Option<bool>)> = BTreeMap::new();
     for inn in (graph.edges.iter()).filter(|e| passed.contains(&e.target_node) && handoff(e)) {
-        let outs = (graph.edges.iter())
-            .filter(|o| o.source_node == inn.target_node && handoff(o) && !cut.contains(&o.id));
+        let outs = (graph.edges.iter()).filter(|o| {
+            o.source_node == inn.target_node && handoff(o) && !cut.contains(o.id.as_str())
+        });
         for o in outs {
-            let flags = (inn.when.clone(), inn.is_default);
-            into_passed.insert(format!("{}~{}", inn.id, o.id), flags);
+            into_passed.insert(
+                format!("{}~{}", inn.id, o.id),
+                (inn.when.as_deref(), inn.is_default),
+            );
         }
     }
     let mut out = reduce_graph(graph, &off);
-    out.edges.retain(|e| !cut.contains(&e.id));
+    out.edges.retain(|e| !cut.contains(e.id.as_str()));
     for edge in (out.edges.iter_mut()).filter(|e| passed.contains(&e.source_node)) {
         // The route was already chosen for this card.
         (edge.when, edge.is_default) = (None, None);
@@ -484,7 +491,7 @@ pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -
     };
     let mut skips: Vec<PortDataType> = Vec::new();
     for edge in skipped {
-        let ty = port_type(&edge);
+        let ty = port_type(edge);
         let skip = NodeId::from(format!("card_skip__{}__{ty:?}", step_id.as_str()));
         if !skips.contains(&ty) {
             skips.push(ty);
@@ -509,15 +516,20 @@ pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -
             id: format!("{}~skip", edge.id),
             source_node: skip,
             source_port: PortId::from(ports::INPUT_OUT),
+            target_node: edge.target_node.clone(),
+            target_port: edge.target_port.clone(),
+            kind: edge.kind,
+            interaction: edge.interaction,
             when: None,
             is_default: None,
-            ..edge
+            fan_out: edge.fan_out,
+            handoff_mode: edge.handoff_mode,
         });
     }
     let mut run = bypass_disabled_nodes(&out, &passed);
     for edge in &mut run.edges {
         if let Some((when, is_default)) = into_passed.get(&edge.id) {
-            (edge.when, edge.is_default) = (when.clone(), *is_default);
+            (edge.when, edge.is_default) = (when.map(str::to_owned), *is_default);
         }
     }
     run

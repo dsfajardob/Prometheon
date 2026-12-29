@@ -194,11 +194,9 @@ pub fn follow_ups(verdict: &FlowValue) -> Vec<FollowUp> {
         FlowValue::Json(Value::Object(map)) => map
             .get("follow_ups")
             .and_then(Value::as_array)
-            .map(|entries| parse_follow_up_entries(entries))
-            .unwrap_or_default(),
+            .map_or_default(|entries| parse_follow_up_entries(entries)),
         FlowValue::Text(text) => text_follow_up_object(text)
-            .map(|(_, entries)| parse_follow_up_entries(&entries))
-            .unwrap_or_default(),
+            .map_or_default(|(_, entries)| parse_follow_up_entries(&entries)),
         FlowValue::Json(
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_),
         )
@@ -221,8 +219,7 @@ fn parse_follow_up_entries(entries: &[Value]) -> Vec<FollowUp> {
             let brief = obj
                 .get("brief")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
+                .map_or("", str::trim);
             let folder_id = obj
                 .get("folder_id")
                 .and_then(Value::as_str)
@@ -436,9 +433,8 @@ fn prose_before_follow_ups(text: &str) -> &str {
     let prose = text.get(..start).unwrap_or(text).trim();
     match prose.rsplit_once('\n') {
         Some((before, last)) if last.trim_start().starts_with("```") => before.trim(),
-        Some(_) => prose,
         None if prose.starts_with("```") => "",
-        None => prose,
+        Some(_) | None => prose,
     }
 }
 

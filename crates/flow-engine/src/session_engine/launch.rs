@@ -20,7 +20,7 @@ use crate::{
     flow_validation::{
         REVIEWER_MODEL_LACKS_VISION_CODE, ValidationContext, validate_flow_diagnostics,
     },
-    local_models::{LOCAL_MODEL_PREFIX, find_agents_blocked_by_local_server},
+    local_models::{LOCAL_MODEL_PREFIX, find_agent_refs_blocked_by_local_server},
 };
 
 /// The session's title: the given one, else the first nonblank line of the brief. The
@@ -102,9 +102,9 @@ pub fn effective_disabled_nodes(
             .iter()
             .flatten()
             .filter(move |o| o.changes.enabled == Some(on))
-            .map(|o| o.node_id.clone())
+            .map(|o| &o.node_id)
     };
-    let turned_on: BTreeSet<NodeId> = session_switch(true).collect();
+    let turned_on: BTreeSet<&NodeId> = session_switch(true).collect();
     for node in graph.nodes.iter_mut().filter(|n| turned_on.contains(&n.id)) {
         if let Some(meta) = node.ui_meta.as_mut() {
             meta.enabled = None;
@@ -128,7 +128,7 @@ pub fn effective_disabled_nodes(
         .map(|n| n.id.clone())
         .chain(elsewhere)
         .chain(req.disabled_node_ids.iter().flatten().cloned())
-        .chain(session_switch(false))
+        .chain(session_switch(false).cloned())
         .filter(|n| node_ids.contains(n) && !turned_on.contains(n))
         .collect()
 }
@@ -177,7 +177,7 @@ pub fn build_turns_from_flow(
         flow.turns
             .iter()
             .find(|s| &s.id == id)
-            .map(|s| s.title.clone())
+            .map(|s| s.title.as_str())
     };
 
     steps
@@ -360,12 +360,14 @@ pub(super) fn check(
 pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightReport {
     use FolderPreflightStatus::{Fail, Warn};
     let in_skipped = |s: Option<&StepId>| s.is_some_and(|s| f.skipped_step_ids.contains(s));
-    let step_of = |n: &flow_contracts::FlowNode| n.ui_meta.as_ref().and_then(|m| m.turn_id.clone());
+    fn step_of(n: &flow_contracts::FlowNode) -> Option<&StepId> {
+        n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
+    }
     let skipped_nodes: BTreeSet<&NodeId> = f
         .graph
         .nodes
         .iter()
-        .filter(|n| in_skipped(step_of(n).as_ref()))
+        .filter(|n| in_skipped(step_of(n)))
         .map(|n| &n.id)
         .collect();
     let mut checks = Vec::new();
@@ -416,7 +418,8 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
             .nodes
             .iter()
             .find(|n| n.id == effect.node_id)
-            .and_then(step_of);
+            .and_then(step_of)
+            .cloned();
         let remediation = Some("Turn the node back on if this step needs it.");
         checks.push(check(
             "node_turned_off",
@@ -454,8 +457,8 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
             | NodeKind::SubFlow { .. } => None,
         })
         .collect();
-    let profiles: Vec<AgentProfile> = active.iter().map(|(_, p, _)| (*p).clone()).collect();
-    let blocked = find_agents_blocked_by_local_server(&profiles, f.local_server);
+    let blocked =
+        find_agent_refs_blocked_by_local_server(active.iter().map(|(_, p, _)| *p), f.local_server);
     let mut not_local: Vec<String> = Vec::new();
 
     for (node, profile, node_override) in active {
@@ -507,7 +510,7 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
                     Warn,
                     summary,
                     Some(node.id.clone()),
-                    step.clone(),
+                    step.cloned(),
                     Some("Wait for the limit to reset or pick another CLI."),
                 ));
             }
@@ -518,7 +521,7 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
                     Warn,
                     summary,
                     Some(node.id.clone()),
-                    step.clone(),
+                    step.cloned(),
                     Some("Turn off YOLO or shell access if that is not wanted."),
                 ));
             }
@@ -530,7 +533,7 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
                 Warn,
                 summary,
                 Some(node.id.clone()),
-                step,
+                step.cloned(),
                 Some("Start the local model server or change the model."),
             ));
         }
@@ -579,8 +582,10 @@ pub fn evaluate_start_preflight(
     given: &BTreeMap<String, String>,
 ) -> SessionPreflightReport {
     let mut report = evaluate_session_preflight(f);
-    let turned_off =
-        |id: &str| (auto_off.iter()).any(|a| id == format!("node_turned_off:{}", a.node_id));
+    let turned_off = |id: &str| {
+        id.strip_prefix("node_turned_off:")
+            .is_some_and(|node_id| auto_off.iter().any(|a| a.node_id.as_str() == node_id))
+    };
     (report.checks).retain(|c| c.status == FolderPreflightStatus::Fail || !turned_off(&c.id));
     report.checks.extend(evaluate_given_reachability(
         f.graph,

@@ -141,18 +141,18 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         if unit.round != state.round {
             continue;
         }
-        let key = UnitKey {
+        let make_key = || UnitKey {
             turn_id: turn_id.clone(),
             card_id: card_id.clone(),
             attempt: unit.attempt,
         };
         match &unit.phase {
             UnitPhase::AwaitingCheck => out.push(EngineCommand::CheckOutput {
-                key,
+                key: make_key(),
                 check_attempt: NonZeroU32::MIN.saturating_add(unit.checks),
             }),
             UnitPhase::Repairing { message } => out.push(EngineCommand::RepairOutput {
-                key,
+                key: make_key(),
                 message: message.clone(),
             }),
             UnitPhase::Running
@@ -483,31 +483,35 @@ fn dispatch(
     let retried = |c: &CardId| {
         (state.current_unit(&turn.turn_id, Some(c))).is_some_and(|u| u.phase == UnitPhase::Retry)
     };
-    let candidates: Vec<Option<CardId>> = if turn.per_card() {
+    let cap_usize = usize::try_from(cap).unwrap_or(usize::MAX);
+    if active >= cap_usize {
+        return;
+    }
+    let candidates: Vec<Option<&CardId>> = if turn.per_card() {
         state
             .open_cards()
             .filter(|c| c.column != BoardColumn::Blocked || retried(&c.id))
             .filter(|c| c.depends_on_codes.iter().all(|code| state.code_done(code)))
             .filter(|c| previous.is_none_or(|p| goes_on(state, p, &c.id)))
-            .map(|c| Some(c.id.clone()))
+            .map(|c| Some(&c.id))
             .collect()
     } else {
         vec![None]
     };
     for card_id in candidates {
-        let slot = (turn.turn_id.clone(), card_id.clone());
+        let slot = (turn.turn_id.clone(), card_id.cloned());
         let unit = state.units.get(&slot);
         if unit.is_some_and(|u| u.round == state.round && u.phase != UnitPhase::Retry) {
             continue;
         }
-        if active >= usize::try_from(cap).unwrap_or(usize::MAX) {
+        if active >= cap_usize {
             break;
         }
         active = active.saturating_add(1);
         out.push(EngineCommand::StartTurn {
             key: UnitKey {
-                turn_id: turn.turn_id.clone(),
-                card_id,
+                turn_id: slot.0,
+                card_id: slot.1,
                 attempt: unit.map_or(NonZeroU32::MIN, |u| u.attempt.saturating_add(1)),
             },
             step_id: turn.step.id.clone(),
@@ -530,6 +534,24 @@ fn goes_on(state: &SessionState, previous: &PlannedTurn, card_id: &CardId) -> bo
 /// gates that wait. With two such steps, a send back at the later gate runs the card's unit of
 /// the earlier step again but does not ask the earlier gate again in that round: its approval
 /// of this round stands.
+fn push_card_gate(
+    state: &SessionState,
+    turn: &PlannedTurn,
+    card_id: &CardId,
+    out: &mut Vec<EngineCommand>,
+    holds: &mut Vec<EngineCommand>,
+) {
+    match card_gate_step(state, &turn.turn_id, card_id) {
+        GateStep::Open(kind) => out.push(EngineCommand::OpenGate {
+            turn_id: turn.turn_id.clone(),
+            kind,
+            card_id: Some(card_id.clone()),
+        }),
+        GateStep::Waiting(gate_id) => holds.push(hold(Some(turn), HoldReason::Gate(gate_id))),
+        GateStep::Passed => {}
+    }
+}
+
 fn card_gates(
     state: &SessionState,
     turn: &PlannedTurn,
@@ -546,31 +568,13 @@ fn card_gates(
             && card.kind == CardKind::Integration
             && card.column != BoardColumn::Done
         {
-            match card_gate_step(state, &turn.turn_id, &card.id) {
-                GateStep::Open(kind) => out.push(EngineCommand::OpenGate {
-                    turn_id: turn.turn_id.clone(),
-                    kind,
-                    card_id: Some(card.id.clone()),
-                }),
-                GateStep::Waiting(gate_id) => {
-                    holds.push(hold(Some(turn), HoldReason::Gate(gate_id)));
-                }
-                GateStep::Passed => {}
-            }
+            push_card_gate(state, turn, &card.id, out, &mut holds);
         }
         return holds;
     }
     let left = state.open_cards().filter(|_| turn.gates_cards());
     for card in left.filter(|c| state.succeeded(&turn.turn_id, Some(&c.id))) {
-        match card_gate_step(state, &turn.turn_id, &card.id) {
-            GateStep::Open(kind) => out.push(EngineCommand::OpenGate {
-                turn_id: turn.turn_id.clone(),
-                kind,
-                card_id: Some(card.id.clone()),
-            }),
-            GateStep::Waiting(gate_id) => holds.push(hold(Some(turn), HoldReason::Gate(gate_id))),
-            GateStep::Passed => {}
-        }
+        push_card_gate(state, turn, &card.id, out, &mut holds);
     }
     holds
 }

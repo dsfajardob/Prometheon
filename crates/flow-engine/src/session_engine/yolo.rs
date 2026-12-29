@@ -259,7 +259,7 @@ fn deadlock(
                     (u.round == state.round && u.phase == UnitPhase::Failed)
                         .then(|| card.clone())
                         .flatten()
-                }))
+                }));
             }
             HoldReason::BlockedCards(codes) => blocked.extend(
                 state

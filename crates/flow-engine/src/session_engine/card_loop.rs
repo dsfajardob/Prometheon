@@ -155,8 +155,10 @@ pub const fn start_move(
         BoardColumn::InProgress if verdict_step => Some(CardMoveReason::Checking),
         BoardColumn::ToTest if !verdict_step => Some(CardMoveReason::Started),
         BoardColumn::HumanReview if sent_back => Some(CardMoveReason::SentBack),
-        BoardColumn::InProgress | BoardColumn::ToTest | BoardColumn::HumanReview => None,
-        BoardColumn::Done => None,
+        BoardColumn::InProgress
+        | BoardColumn::ToTest
+        | BoardColumn::HumanReview
+        | BoardColumn::Done => None,
     }
 }
 

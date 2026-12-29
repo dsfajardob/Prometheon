@@ -329,7 +329,7 @@ fn read_check(
     checked_at_utc_ms: i64,
 ) -> SpecCheckAttempt {
     let (passed, mut findings) = match read_verdict(verdict) {
-        Ok(passed) => (passed, verdict.map(parse_findings).unwrap_or_default()),
+        Ok(passed) => (passed, verdict.map_or_default(parse_findings)),
         Err(finding) => (false, vec![finding]),
     };
     if !passed && findings.is_empty() {

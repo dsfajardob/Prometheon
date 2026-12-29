@@ -116,17 +116,18 @@ pub(super) fn apply_gate_decision(
         .map_err(ApplyError::Gate)?;
     entry.gate.version = entry.gate.version.saturating_add(1);
     entry.decision = Some(decision.clone());
-    let (turn_id, card_id) = (entry.gate.turn_id.clone(), entry.gate.card_id.clone());
-    let every_step = every_step(&entry.gate);
     match decision {
         GateDecision::Approve => {}
         GateDecision::SendBack { .. } => {
+            let turn_id = entry.gate.turn_id.as_ref();
+            let card_id = entry.gate.card_id.as_ref();
+            let every_step = every_step(&entry.gate);
             let round = state.round;
             // A gate on one card sends back only that card's unit; a card's own review gate
             // sends back its unit of every per-card step (their turns open again).
             let units = state.units.iter_mut().filter(|((t, c), u)| {
-                (every_step || Some(t) == turn_id.as_ref())
-                    && card_id.as_ref().is_none_or(|id| Some(id) == c.as_ref())
+                (every_step || Some(t) == turn_id)
+                    && card_id.is_none_or(|id| Some(id) == c.as_ref())
                     && u.round == round
                     && u.phase == UnitPhase::Succeeded
             });
