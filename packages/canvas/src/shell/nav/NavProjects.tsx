@@ -145,26 +145,75 @@ export function useOpenProject(
  * Each project's triggers, read once, when its row is first expanded (or was left expanded).
  * By default through the session store's client.
  */
+const MAX_CACHED_PROJECT_TRIGGERS = 32;
+const EMPTY_PROJECT_TRIGGERS: Readonly<Record<string, readonly TriggerConfig[]>> = {};
+
 export function useProjectTriggers(
   triggersClient: Pick<Spec003ApiClient, 'listProjectTriggers'> | undefined,
 ): Readonly<Record<string, readonly TriggerConfig[]>> {
   const sessionClient = useSessionStore((state) => state.client);
   const expandedProjectIds = useNavigationStore((state) => state.expandedProjectIds);
   const resolvedTriggersClient = triggersClient ?? sessionClient;
-  const [projectTriggers, setProjectTriggers] = useState<Readonly<Record<string, readonly TriggerConfig[]>>>({});
-  const requestedTriggers = useRef<Set<string>>(new Set());
+  const loadTriggers = resolvedTriggersClient?.listProjectTriggers;
+  const [triggersState, setTriggersState] = useState<{
+    readonly loader: Spec003ApiClient['listProjectTriggers'] | undefined;
+    readonly entries: Readonly<Record<string, readonly TriggerConfig[]>>;
+  }>(() => ({ loader: loadTriggers, entries: EMPTY_PROJECT_TRIGGERS }));
+  const mountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return (): void => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const requestedState = useRef<{
+    loader: Spec003ApiClient['listProjectTriggers'] | undefined;
+    ids: Set<string>;
+  }>({ loader: loadTriggers, ids: new Set() });
   useEffect((): void => {
-    const client = resolvedTriggersClient;
-    if (client?.listProjectTriggers === undefined) return;
+    if (requestedState.current.loader !== loadTriggers) {
+      requestedState.current = { loader: loadTriggers, ids: new Set() };
+    }
+    if (loadTriggers === undefined) return;
     for (const projectId of expandedProjectIds) {
-      if (requestedTriggers.current.has(projectId)) continue;
-      requestedTriggers.current.add(projectId);
-      client.listProjectTriggers(projectId).then((triggers): void => {
-        setProjectTriggers((prev) => ({ ...prev, [projectId]: triggers }));
+      if (requestedState.current.ids.has(projectId)) continue;
+      requestedState.current.ids.add(projectId);
+      loadTriggers(projectId).then((triggers): void => {
+        if (
+          !mountedRef.current ||
+          requestedState.current.loader !== loadTriggers ||
+          !requestedState.current.ids.has(projectId)
+        ) {
+          return;
+        }
+        const activeExpanded = new Set<string>(useNavigationStore.getState().expandedProjectIds);
+        const evicted = new Set<string>();
+        if (requestedState.current.ids.size > MAX_CACHED_PROJECT_TRIGGERS) {
+          for (const id of requestedState.current.ids) {
+            if (requestedState.current.ids.size <= MAX_CACHED_PROJECT_TRIGGERS) break;
+            if (id === projectId || activeExpanded.has(id)) continue;
+            requestedState.current.ids.delete(id);
+            evicted.add(id);
+          }
+        }
+        setTriggersState((prev) => {
+          const base = prev.loader === loadTriggers ? prev.entries : EMPTY_PROJECT_TRIGGERS;
+          if (evicted.size === 0) {
+            return { loader: loadTriggers, entries: { ...base, [projectId]: triggers } };
+          }
+          const pruned: Record<string, readonly TriggerConfig[]> = {};
+          for (const [id, list] of Object.entries(base)) {
+            if (!evicted.has(id)) pruned[id] = list;
+          }
+          pruned[projectId] = triggers;
+          return { loader: loadTriggers, entries: pruned };
+        });
       }, (): void => undefined);
     }
-  }, [expandedProjectIds, resolvedTriggersClient]);
-  return projectTriggers;
+  }, [expandedProjectIds, loadTriggers]);
+  return triggersState.loader === loadTriggers
+    ? triggersState.entries
+    : EMPTY_PROJECT_TRIGGERS;
 }
 
 export interface NavProjectsProps extends NavSectionProps {

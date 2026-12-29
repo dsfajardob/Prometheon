@@ -107,6 +107,37 @@ export interface ChatDraft {
 /** The drafts of the sessions, held above the drawer by whoever opens it. */
 export type ChatDrafts = Map<SessionId, ChatDraft>;
 
+/** Maximum number of idle session drafts retained across session switches. */
+export const MAX_CHAT_DRAFTS: number = 16;
+
+/**
+ * Stores or deletes a session's chat draft while keeping the cache bounded (LRU eviction of
+ * idle drafts without pending sends; empty idle drafts are removed immediately).
+ */
+export function saveChatDraft(
+  drafts: ChatDrafts,
+  sessionId: SessionId,
+  draft: ChatDraft,
+  maxEntries: number = MAX_CHAT_DRAFTS,
+): void {
+  const hasPending = draft.pending !== undefined && draft.pending.length > 0;
+  if (draft.text.length === 0 && draft.files.length === 0 && !hasPending) {
+    drafts.delete(sessionId);
+    return;
+  }
+  drafts.delete(sessionId);
+  drafts.set(sessionId, draft);
+  if (drafts.size <= maxEntries) {
+    return;
+  }
+  for (const [id, entry] of drafts) {
+    if (drafts.size <= maxEntries) break;
+    if (id === sessionId) continue;
+    if (entry.pending !== undefined && entry.pending.length > 0) continue;
+    drafts.delete(id);
+  }
+}
+
 /** Characters as the daemon counts them: Unicode scalar values (`chars().count()`). */
 function charCount(text: string): number {
   return Array.from(text).length;
@@ -409,7 +440,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       // Text on its way is no draft; the sends still out go with the draft to the next drawer.
       const pending = own.current === null ? older.current : [...older.current, own.current];
       const saved = own.current === null ? kept.current : { text: '', files: [] };
-      drafts?.set(sessionId, pending.length === 0 ? saved : { ...saved, pending });
+      if (drafts !== undefined) {
+        saveChatDraft(drafts, sessionId, pending.length === 0 ? saved : { ...saved, pending });
+      }
     };
   }, [drafts, sessionId]);
 

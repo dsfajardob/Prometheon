@@ -218,6 +218,10 @@ export interface FlowCanvasProps {
 
 const GRAPH_CONTROLS_PART_ATTRS = part('graph-controls');
 const MINIMAP_PART_ATTRS = part('minimap');
+const EMPTY_MEASURED_NODE_SIZES: ReadonlyMap<
+  string,
+  { readonly width: number; readonly height: number }
+> = new Map();
 
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const {
@@ -1115,11 +1119,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   }, [multiSelectedNodeIds, onSelectedNodeIdsChange, selectedNodeId]);
 
   // The canvas is fully controlled from the flow store, so React Flow's measured node
-  // sizes are fed back here. Without them the nodes never carry `measured` and the
-  // MiniMap (which reads dimensions from the node objects it is given) draws nothing.
-  const [measuredNodeSizes, setMeasuredNodeSizes] = useState<
-    ReadonlyMap<string, { readonly width: number; readonly height: number }>
-  >(() => new Map());
+  // sizes are fed back here. Scoped by flowId so switching flows drops stale entries.
+  const [measuredNodeSizesState, setMeasuredNodeSizesState] = useState<{
+    readonly flowId: FlowNode['id'];
+    readonly sizes: ReadonlyMap<string, { readonly width: number; readonly height: number }>;
+  }>(() => ({ flowId: '', sizes: EMPTY_MEASURED_NODE_SIZES }));
+  const measuredNodeSizes =
+    measuredNodeSizesState.flowId === flowId
+      ? measuredNodeSizesState.sizes
+      : EMPTY_MEASURED_NODE_SIZES;
 
   const expandedLayer = useExpandedCanvasLayer(expandedPipeline, registry, zoomTier, onOpenSubflow);
   const rfNodes = useMemo<PrometheonFlowNode[]>(
@@ -1151,22 +1159,34 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         readonly selected: boolean;
       }> | null = null;
 
-      const hasDimensionChange = changes.some(
+      const hasSizeOrRemoveChange = changes.some(
         (change) =>
-          change.type === 'dimensions' && change.dimensions !== undefined,
+          (change.type === 'dimensions' && change.dimensions !== undefined) ||
+          change.type === 'remove',
       );
-      if (hasDimensionChange) {
-        setMeasuredNodeSizes((prev) => {
+      if (hasSizeOrRemoveChange) {
+        setMeasuredNodeSizesState((prevState) => {
+          const base =
+            prevState.flowId === flowId
+              ? prevState.sizes
+              : EMPTY_MEASURED_NODE_SIZES;
           let next: Map<
             string,
             { readonly width: number; readonly height: number }
           > | null = null;
           for (const change of changes) {
+            if (change.type === 'remove') {
+              if ((next ?? base).has(change.id)) {
+                next ??= new Map(base);
+                next.delete(change.id);
+              }
+              continue;
+            }
             if (change.type !== 'dimensions' || change.dimensions === undefined) {
               continue;
             }
             const { width, height } = change.dimensions;
-            const known = (next ?? prev).get(change.id);
+            const known = (next ?? base).get(change.id);
             if (
               known !== undefined &&
               known.width === width &&
@@ -1174,12 +1194,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             ) {
               continue;
             }
-            if (next === null) {
-              next = new Map(prev);
-            }
+            next ??= new Map(base);
             next.set(change.id, { width, height });
           }
-          return next ?? prev;
+          if (next === null) {
+            return prevState.flowId === flowId
+              ? prevState
+              : { flowId, sizes: EMPTY_MEASURED_NODE_SIZES };
+          }
+          return { flowId, sizes: next };
         });
       }
 

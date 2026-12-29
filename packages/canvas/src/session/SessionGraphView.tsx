@@ -1430,12 +1430,22 @@ const makeTalkEdge = (src: TurnId, dst: TurnId, active: boolean, skin: GraphSkin
 
 export interface NodeSize { readonly width: number; readonly height: number }
 
+const EMPTY_NODE_POSITIONS: ReadonlyMap<string, NodePosition> = new Map();
+const EMPTY_NODE_SIZES: ReadonlyMap<string, NodeSize> = new Map();
+
 /** The measured sizes after `changes`, by node id; `prev` itself when none changed. */
 export function keepMeasuredSizes(prev: ReadonlyMap<string, NodeSize>, changes: readonly NodeChange<SessionGraphFlowNode>[]): ReadonlyMap<string, NodeSize> {
   let next: Map<string, NodeSize> | null = null;
   for (const change of changes) {
+    if (change.type === 'remove') {
+      if ((next ?? prev).has(change.id)) {
+        next ??= new Map(prev);
+        next.delete(change.id);
+      }
+      continue;
+    }
     if (change.type !== 'dimensions' || change.dimensions === undefined) continue;
-    const { width, height } = change.dimensions, old = prev.get(change.id);
+    const { width, height } = change.dimensions, old = (next ?? prev).get(change.id);
     if (old !== undefined && old.width === width && old.height === height) continue;
     next ??= new Map(prev);
     next.set(change.id, { width, height });
@@ -2132,6 +2142,7 @@ export function buildSessionGraphTopology(params: {
 }
 
 function SessionGraphCanvasInner(props: {
+  readonly sessionId: SessionId;
   readonly topology: GraphTopology;
   readonly turns: readonly SessionTurn[];
   readonly followActive: boolean;
@@ -2144,6 +2155,7 @@ function SessionGraphCanvasInner(props: {
   readonly onEdgeClick?: ((edgeId: string) => void) | undefined;
 }): ReactElement {
   const {
+    sessionId,
     topology,
     turns,
     followActive,
@@ -2160,10 +2172,23 @@ function SessionGraphCanvasInner(props: {
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
 
   const [zoomPercent, setZoomPercent] = useState<number>(100);
-  const [customPositions, setCustomPositions] = useState<
-    ReadonlyMap<string, NodePosition>
-  >(() => new Map());
-  const [measuredSizes, setMeasuredSizes] = useState<ReadonlyMap<string, NodeSize>>(() => new Map());
+  const [customPositionsState, setCustomPositionsState] = useState<{
+    readonly sessionId: SessionId;
+    readonly map: ReadonlyMap<string, NodePosition>;
+  }>(() => ({ sessionId, map: EMPTY_NODE_POSITIONS }));
+  const [measuredSizesState, setMeasuredSizesState] = useState<{
+    readonly sessionId: SessionId;
+    readonly map: ReadonlyMap<string, NodeSize>;
+  }>(() => ({ sessionId, map: EMPTY_NODE_SIZES }));
+
+  const customPositions =
+    customPositionsState.sessionId === sessionId
+      ? customPositionsState.map
+      : EMPTY_NODE_POSITIONS;
+  const measuredSizes =
+    measuredSizesState.sessionId === sessionId
+      ? measuredSizesState.map
+      : EMPTY_NODE_SIZES;
 
   const nodes = useMemo<SessionGraphFlowNode[]>(
     () => withKeptLayout(topology.nodes, customPositions, measuredSizes),
@@ -2173,24 +2198,48 @@ function SessionGraphCanvasInner(props: {
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<SessionGraphFlowNode>[]) => {
-      setMeasuredSizes((prev) => keepMeasuredSizes(prev, changes));
-      setCustomPositions((prev) => {
+      setMeasuredSizesState((prevState) => {
+        const base =
+          prevState.sessionId === sessionId ? prevState.map : EMPTY_NODE_SIZES;
+        const updated = keepMeasuredSizes(base, changes);
+        if (updated === base) {
+          return prevState.sessionId === sessionId
+            ? prevState
+            : { sessionId, map: EMPTY_NODE_SIZES };
+        }
+        return { sessionId, map: updated };
+      });
+      setCustomPositionsState((prevState) => {
+        const base =
+          prevState.sessionId === sessionId
+            ? prevState.map
+            : EMPTY_NODE_POSITIONS;
         let next: Map<string, NodePosition> | null = null;
         for (const change of changes) {
-          if (change.type === 'position' && change.position !== undefined) {
-            if (next === null) {
-              next = new Map(prev);
+          if (change.type === 'remove') {
+            if ((next ?? base).has(change.id)) {
+              next ??= new Map(base);
+              next.delete(change.id);
             }
+            continue;
+          }
+          if (change.type === 'position' && change.position !== undefined) {
+            next ??= new Map(base);
             next.set(change.id, {
               x: change.position.x,
               y: change.position.y,
             });
           }
         }
-        return next ?? prev;
+        if (next === null) {
+          return prevState.sessionId === sessionId
+            ? prevState
+            : { sessionId, map: EMPTY_NODE_POSITIONS };
+        }
+        return { sessionId, map: next };
       });
     },
-    [],
+    [sessionId],
   );
 
   const handleViewportMove = useCallback(
@@ -2272,7 +2321,7 @@ function SessionGraphCanvasInner(props: {
   }, [focusTarget, turns, reactFlow]);
 
   const handleResetLayout = useCallback(() => {
-    setCustomPositions(new Map());
+    setCustomPositionsState({ sessionId, map: EMPTY_NODE_POSITIONS });
     if (typeof reactFlow.fitView === 'function') {
       void reactFlow.fitView({
         padding: GRAPH_FIT_PADDING,
@@ -2281,7 +2330,7 @@ function SessionGraphCanvasInner(props: {
         duration: motionDuration(240),
       });
     }
-  }, [reactFlow]);
+  }, [reactFlow, sessionId]);
 
   const { t } = useI18n();
   const activeConsultEdgeIds = topology.edges.filter((e) => e.id.startsWith('talk-') && e.animated === true).map((e) => e.id).join(',');
@@ -3068,6 +3117,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       {viewMode === 'graph' ? (
         <ReactFlowProvider>
           <SessionGraphCanvasInner
+            sessionId={session.id}
             topology={shownTopology}
             onEdgeClick={handleEdgeClick}
             turns={session.turns}
