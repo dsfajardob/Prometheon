@@ -24,8 +24,9 @@ const BASE = 'http://127.0.0.1:4310';
 
 class FakeSocket implements EventWebSocketLike {
   readyState = 0;
+  readonly url: string;
   private readonly listeners = new Map<string, ((event: unknown) => void)[]>();
-  constructor(readonly url: string) {}
+  constructor(url: string) { this.url = url; }
   send(): void {}
   close(): void { this.readyState = 3; }
   addEventListener(type: string, listener: (event: unknown) => void): void {

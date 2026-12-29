@@ -1349,8 +1349,9 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
   it('14) gives the session store its event stream client, so a frame on the session socket reaches a live line, and takes it back on unmount (LIVE-06)', async () => {
     class Socket implements EventWebSocketLike {
       readyState = 0;
+      readonly url: string;
       private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
-      constructor(readonly url: string) {}
+      constructor(url: string) { this.url = url; }
       send(): void {}
       close(): void { this.readyState = 3; }
       addEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }

@@ -145,9 +145,11 @@ describe('pluginHostApiClient', () => {
       static readonly OPEN = 1;
       static readonly CLOSED = 3;
       readyState = FakeSocket.OPEN;
+      readonly url: string;
       readonly close = vi.fn(() => { this.readyState = FakeSocket.CLOSED; });
-      constructor(readonly url: string) {
+      constructor(url: string) {
         super();
+        this.url = url;
         instances.push(this);
       }
     }

@@ -16,6 +16,7 @@
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
     "noPropertyAccessFromIndexSignature": true,
+    "erasableSyntaxOnly": true,
     "noUncheckedSideEffectImports": true,
     "verbatimModuleSyntax": true,
     "composite": true,

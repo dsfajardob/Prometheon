@@ -132,8 +132,9 @@ describe('declared plugin views (1440x900)', () => {
     vi.useFakeTimers();
     const made: FakeWorker[] = [];
     class FakeWorker extends EventTarget {
+      readonly hangs: boolean;
       readonly terminate = vi.fn();
-      constructor(readonly hangs: boolean) { super(); made.push(this); }
+      constructor(hangs: boolean) { super(); this.hangs = hangs; made.push(this); }
       postMessage(ask: { readonly id: number; readonly pattern: string; readonly flags: string; readonly value: string }): void {
         if (this.hangs) return;
         const matched = new RegExp(`^(?:${ask.pattern})$`, ask.flags).test(ask.value);

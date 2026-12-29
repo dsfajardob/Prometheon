@@ -1417,9 +1417,10 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
 
   class FakeSocket implements EventWebSocketLike {
     readyState = 0;
+    readonly url: string;
     readonly sent: string[] = [];
     private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
-    constructor(readonly url: string) {}
+    constructor(url: string) { this.url = url; }
     send(data: string): void { this.sent.push(data); }
     close(): void { this.readyState = 3; }
     addEventListener(type: string, listener: (event: unknown) => void): void { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }

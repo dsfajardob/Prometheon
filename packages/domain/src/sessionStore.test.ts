@@ -752,8 +752,11 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
 class FakeSocket implements BuilderWebSocketLike {
   readyState = 0;
   closed = false;
+  readonly url: string;
   private readonly listeners = new Map<string, ((event: unknown) => void)[]>();
-  constructor(readonly url: string) {}
+  constructor(url: string) {
+    this.url = url;
+  }
   addEventListener(type: string, listener: (event: unknown) => void): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }

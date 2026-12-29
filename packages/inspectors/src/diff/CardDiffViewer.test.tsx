@@ -10,7 +10,11 @@ const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)
 class FakeObserver {
   static last: FakeObserver | null = null;
   readonly targets = new Set<Element>();
-  constructor(private readonly callback: (entries: { target: Element; isIntersecting: boolean }[]) => void) { FakeObserver.last = this; }
+  private readonly callback: (entries: { target: Element; isIntersecting: boolean }[]) => void;
+  constructor(callback: (entries: { target: Element; isIntersecting: boolean }[]) => void) {
+    this.callback = callback;
+    FakeObserver.last = this;
+  }
   observe(el: Element): void { this.targets.add(el); }
   unobserve(el: Element): void { this.targets.delete(el); }
   disconnect(): void { this.targets.clear(); }
