@@ -1,13 +1,8 @@
-import type { ReactElement, ReactNode } from 'react';
+import type { ReactElement } from 'react';
 import type {
-  NodeId,
   NodeRunStatus,
   NodeRuntimeState,
-  PortSpec,
-  ThemePartKind,
   ThemePartVariant,
-  ThemeSlotValues,
-  ThemeStatusName,
 } from '@prometheon/contracts';
 import {
   Badge,
@@ -18,42 +13,15 @@ import {
   part,
   joinClassNames,
 } from '@prometheon/ui';
-import type { BadgeTone, StatusShape, UiQuotaKind } from '@prometheon/ui';
+import type { StatusShape, UiQuotaKind } from '@prometheon/ui';
 import {
   extractQuotaUiProps,
   formatBreakReason,
   getBreakReasonTone,
 } from '../telemetry';
-import type { ZoomDetailTier } from '../NodeCardShell';
+import type { NodeCardFrameProps, ZoomDetailTier } from './types';
 
-export interface NodeCardFrameProps {
-  readonly nodeId: NodeId;
-  readonly title: string;
-  readonly kindLabel: string;
-  readonly kindBadgeTone: BadgeTone;
-  readonly accentClass: string;
-  readonly icon: ReactNode;
-  readonly selected: boolean;
-  readonly isDisabled: boolean;
-  readonly dragging: boolean;
-  readonly partKind: ThemePartKind<'node-card'> | undefined;
-  readonly partStatus: ThemeStatusName;
-  readonly portShape: ThemePartVariant<'port'>;
-  readonly portsPlace?: ThemeSlotValues['node.ports'] | undefined;
-  readonly runtime: NodeRuntimeState | undefined;
-  readonly inputs: readonly PortSpec[];
-  readonly outputs: readonly PortSpec[];
-  readonly maxIterations: number | undefined;
-  readonly children: ReactNode;
-  readonly testId: string | undefined;
-  readonly widthClass: string | undefined;
-  readonly minHeightClass: string | undefined;
-  readonly trimmedAgentId: string;
-  readonly headerRight: ReactNode | undefined;
-  readonly footerSlot: ReactNode | undefined;
-  readonly zoomTier: ZoomDetailTier;
-  readonly middleSlot: ReactNode | undefined;
-}
+export type { NodeCardFrameProps } from './types';
 
 function getQuotaBorderOverride(
   quotaKind: UiQuotaKind | undefined,

@@ -9,7 +9,7 @@ import {
   resolveNodeCardBoxClasses,
   resolveNodeCardDataProps,
 } from './nodeCardParts';
-import type { NodeCardFrameProps } from './nodeCardParts';
+import type { NodeCardFrameProps } from './types';
 
 export function StandardCardFrame(props: NodeCardFrameProps): ReactElement {
   const quotaUi =

@@ -11,10 +11,10 @@ import type {
   ThemeNumberSlotName, ThemePackId, ThemePackMode, ThemeSlotName, ThemeSlotValues, Value,
 } from '@prometheon/contracts';
 import { cn } from '../classNames';
-import { setThemeForcedMode, useTheme } from '../theme';
-import type { ResolvedTheme } from '../theme';
+import { setThemeForcedMode, useTheme } from '../themeModeStore';
+import type { ResolvedTheme } from '../themeModeStore';
 import { BUILTIN_THEME_RUNTIME } from './builtinRuntime.generated';
-import { ResetProtectedLevel, slotFollowsTheme, useProtectedLevel } from './Protected';
+import { ResetProtectedLevel, slotFollowsTheme, useProtectedLevel } from './protectedContext';
 
 /** The `<style>` id in `<head>` holding the active theme pack's compiled stylesheet. */
 export const ACTIVE_THEME_STYLE_ID: string = 'prometheon-theme-pack-style';

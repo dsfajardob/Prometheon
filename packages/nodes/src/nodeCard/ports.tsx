@@ -4,13 +4,12 @@ import type {
   NodeId,
   PortSpec,
   ThemePartVariant,
-  ThemeSlotValues,
 } from '@prometheon/contracts';
 import { part } from '@prometheon/ui';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
-import type { NodeCardFrameProps } from './nodeCardParts';
+import type { NodeCardFrameProps, NodePortsPlace } from './types';
 
-export type NodePortsPlace = ThemeSlotValues['node.ports'];
+export type { NodePortsPlace } from './types';
 
 export interface PortPlacementSpec {
   readonly place: NodePortsPlace;

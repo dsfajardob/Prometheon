@@ -1,13 +1,9 @@
-import type { ReactElement, ReactNode } from 'react';
+import type { ReactElement } from 'react';
 import type {
   FlowNode,
-  NodeId,
   NodeRunStatus,
-  NodeRuntimeState,
-  PortSpec,
   ThemePartKind,
   ThemePartVariant,
-  ThemeSlotValues,
   ThemeStatusName,
 } from '@prometheon/contracts';
 import {
@@ -18,13 +14,16 @@ import {
   useThemeSlot,
   joinClassNames,
 } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
 import { useStore } from '@xyflow/react';
 import { BannerCardFrame } from './nodeCard/BannerCardFrame';
 import { StandardCardFrame } from './nodeCard/StandardCardFrame';
-import type { NodeCardFrameProps } from './nodeCard/nodeCardParts';
+import type {
+  NodeCardFrameProps,
+  NodeCardShellProps,
+  ZoomDetailTier,
+} from './nodeCard/types';
 
-export type ZoomDetailTier = 'far' | 'middle' | 'near';
+export type { NodeCardShellProps, ZoomDetailTier } from './nodeCard/types';
 
 export function resolveZoomDetailTier(zoom: number): ZoomDetailTier {
   if (!Number.isFinite(zoom)) return 'near';
@@ -149,36 +148,6 @@ export function resolveRuntimePortShape(rawPorts: unknown): ThemePartVariant<'po
 export const DEFAULT_PORT_SHAPE: ThemePartVariant<'port'> = resolveRuntimePortShape(
   BUILTIN_THEME_RUNTIME.graph?.['ports'],
 );
-
-export interface NodeCardShellProps {
-  readonly nodeId: NodeId;
-  readonly title: string;
-  readonly kindLabel: string;
-  readonly kindBadgeTone: BadgeTone;
-  readonly accentClass: string;
-  readonly icon: ReactNode;
-  readonly selected: boolean;
-  readonly runtime: NodeRuntimeState | undefined;
-  readonly inputs: readonly PortSpec[];
-  readonly outputs: readonly PortSpec[];
-  readonly maxIterations?: number;
-  readonly children: ReactNode;
-  readonly testId?: string;
-  readonly widthClass?: string | undefined;
-  readonly minHeightClass?: string | undefined;
-  readonly agentId?: string | null | undefined;
-  readonly headerRight?: ReactNode | undefined;
-  readonly footerSlot?: ReactNode | undefined;
-  readonly node?: FlowNode | undefined;
-  readonly disabled?: boolean | undefined;
-  readonly zoomTier?: ZoomDetailTier | undefined;
-  readonly middleSlot?: ReactNode | undefined;
-  readonly cardVariant?: ThemePartVariant<'node-card'> | undefined;
-  readonly nodeKind?: ThemePartKind<'node-card'> | undefined;
-  readonly portShape?: ThemePartVariant<'port'> | undefined;
-  readonly portsPlace?: ThemeSlotValues['node.ports'] | undefined;
-  readonly dragging?: boolean | undefined;
-}
 
 // From this share of a limit the ring warns, and from the second it reads as reached.
 const LIMIT_RING_WARNING_RATIO = 0.8;

@@ -10,7 +10,7 @@ import {
   resolveNodeCardBoxClasses,
   resolveNodeCardDataProps,
 } from './nodeCardParts';
-import type { NodeCardFrameProps } from './nodeCardParts';
+import type { NodeCardFrameProps } from './types';
 
 /**
  * Alternative `node.card: banner` frame (D-105, spec §3.4).

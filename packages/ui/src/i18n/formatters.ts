@@ -1,5 +1,5 @@
 import type { DateStyle, HourCycle } from '@prometheon/contracts';
-import { formatRelativeTime } from '../RelativeTime';
+import { getLocale } from './store';
 import type { Locale } from './types';
 
 /** The Personal time and date format; `system` or unset follows the language's own. */
@@ -9,6 +9,31 @@ export interface DateTimeOptions {
 }
 
 const INTL_HOUR_CYCLE = { h24: 'h23', h12: 'h12' } as const;
+
+const RELATIVE_TIME_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
+  ['year', 365 * 24 * 3_600_000],
+  ['month', 30 * 24 * 3_600_000],
+  ['week', 7 * 24 * 3_600_000],
+  ['day', 24 * 3_600_000],
+  ['hour', 3_600_000],
+  ['minute', 60_000],
+];
+
+/** "5 minutes ago", "in 2 days", "now": the largest whole unit of the gap, in the app's language unless `locale` says. */
+export function formatRelativeTime(
+  utcMs: number,
+  nowUtcMs: number,
+  locale?: string,
+): string {
+  const format = new Intl.RelativeTimeFormat(locale ?? getLocale(), { numeric: 'auto' });
+  const gap = utcMs - nowUtcMs;
+  for (const [unit, size] of RELATIVE_TIME_UNITS) {
+    if (Math.abs(gap) >= size) {
+      return format.format(Math.trunc(gap / size), unit);
+    }
+  }
+  return format.format(0, 'second');
+}
 
 /** A date in local time, with the month named in `locale` and the parts in the Personal order. */
 export function formatDate(utcMs: number, locale: Locale, options: DateTimeOptions = {}): string {

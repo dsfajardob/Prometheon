@@ -138,7 +138,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon, LucideProps } from 'lucide-react';
 import type { ThemeIconContext, ThemeIconName, Value } from '@prometheon/contracts';
-import { useProtectedLevel } from './Protected';
+import { useProtectedLevel } from './protectedContext';
 import { useThemeRuntime } from './runtime';
 
 /**

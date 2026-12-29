@@ -1,9 +1,13 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cn } from './classNames';
-import { formatDateTime, getLocale, useI18n } from './i18n';
-import type { DateTimeOptions, Locale } from './i18n';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ShadcnOverlays';
+import { formatDateTime, formatRelativeTime } from './i18n/formatters';
+import type { DateTimeOptions } from './i18n/formatters';
+import { useI18n } from './i18n/store';
+import type { Locale } from './i18n/types';
+import { Tooltip, TooltipContent, TooltipTrigger } from './overlays/Tooltip';
+
+export { formatRelativeTime } from './i18n/formatters';
 
 export interface RelativeTimeProps {
   /** The moment shown, in UTC milliseconds. */
@@ -16,31 +20,6 @@ export interface RelativeTimeProps {
   readonly dateTime?: DateTimeOptions | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
-}
-
-const UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
-  ['year', 365 * 24 * 3_600_000],
-  ['month', 30 * 24 * 3_600_000],
-  ['week', 7 * 24 * 3_600_000],
-  ['day', 24 * 3_600_000],
-  ['hour', 3_600_000],
-  ['minute', 60_000],
-];
-
-/** "5 minutes ago", "in 2 days", "now": the largest whole unit of the gap, in the app's language unless `locale` says. */
-export function formatRelativeTime(
-  utcMs: number,
-  nowUtcMs: number,
-  locale?: string,
-): string {
-  const format = new Intl.RelativeTimeFormat(locale ?? getLocale(), { numeric: 'auto' });
-  const gap = utcMs - nowUtcMs;
-  for (const [unit, size] of UNITS) {
-    if (Math.abs(gap) >= size) {
-      return format.format(Math.trunc(gap / size), unit);
-    }
-  }
-  return format.format(0, 'second');
 }
 
 /**

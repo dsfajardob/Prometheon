@@ -282,6 +282,9 @@ describe('i18n translation, plural pairs, placeholders, and missing-key fallback
     expect(formatDurationShort(2_400, 'en')).toBe('2.4s');
     expect(formatDurationShort(2_400, 'de')).toBe('2,4s');
     expect(formatDurationShort(63_000, 'en')).toBe('1m 3s');
+    expect(formatDurationShort(119_499, 'en')).toBe('1m 59s');
+    expect(formatDurationShort(119_500, 'en')).toBe('2m 0s');
+    expect(formatDurationShort(119_999, 'en')).toBe('2m 0s');
     expect(formatDurationShort(120_000, 'en')).toBe('2m 0s');
   });
 

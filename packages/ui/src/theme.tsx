@@ -2,184 +2,36 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 import { useI18n } from './i18n';
+import {
+  getThemeForcedMode,
+  refreshSystemTheme,
+  subscribeTheme,
+  syncThemeFromStorage,
+  useTheme,
+} from './themeModeStore';
+import type { ThemePreference } from './themeModeStore';
 import { Icon } from './theming/Icon';
 import { part } from './theming/part';
 
-export type ThemePreference = 'light' | 'dark' | 'system';
-export type ResolvedTheme = 'light' | 'dark';
-
-export const THEME_STORAGE_KEY: string = 'prometheon.theme.v1';
-
-export interface ThemeSnapshot {
-  readonly preference: ThemePreference;
-  readonly resolvedTheme: ResolvedTheme;
-}
-
-type ThemeListener = () => void;
-
-const listeners = new Set<ThemeListener>();
-
-function isValidThemePreference(value: string | null): value is ThemePreference {
-  return value === 'light' || value === 'dark' || value === 'system';
-}
-
-export function getStoredThemePreference(): ThemePreference {
-  try {
-    if (typeof globalThis.localStorage !== 'object' || globalThis.localStorage === null) {
-      return 'light';
-    }
-    const raw = globalThis.localStorage.getItem(THEME_STORAGE_KEY);
-    return isValidThemePreference(raw) ? raw : 'light';
-  } catch {
-    return 'light';
-  }
-}
-
-export function detectSystemTheme(): ResolvedTheme {
-  try {
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches
-    ) {
-      return 'dark';
-    }
-    return 'light';
-  } catch {
-    return 'light';
-  }
-}
-
-export function resolveThemePreference(
-  preference: ThemePreference,
-): ResolvedTheme {
-  if (preference === 'system') {
-    return detectSystemTheme();
-  }
-  return preference;
-}
-
-let forcedMode: ResolvedTheme | null = null;
-
-function effectiveResolvedTheme(preference: ThemePreference): ResolvedTheme {
-  return forcedMode ?? resolveThemePreference(preference);
-}
-
-export function applyThemeToDocument(preference: ThemePreference): ResolvedTheme {
-  const resolved = effectiveResolvedTheme(preference);
-  if (typeof document !== 'undefined') {
-    const root = document.documentElement;
-    root.classList.toggle('dark', resolved === 'dark');
-    root.dataset['theme'] = resolved;
-    root.dataset['themePreference'] = preference;
-    root.style.colorScheme = resolved;
-  }
-  return resolved;
-}
-
-let currentPreference: ThemePreference = getStoredThemePreference();
-let currentSnapshot: ThemeSnapshot = {
-  preference: currentPreference,
-  resolvedTheme: effectiveResolvedTheme(currentPreference),
-};
-
-function emitThemeChange(): void {
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-/** The color mode forced by an active one-mode theme pack, or `null` when both modes are available. */
-export function getThemeForcedMode(): ResolvedTheme | null {
-  return forcedMode;
-}
-
-/**
- * Applies or clears a one-mode theme pack's mode override. While set, the document and `useTheme()`
- * resolve to `mode` without modifying the saved preference in storage; clearing it restores the
- * saved preference's resolved mode.
- */
-export function setThemeForcedMode(mode: ResolvedTheme | null): ResolvedTheme {
-  const previous = forcedMode;
-  forcedMode = mode;
-  const resolvedTheme = applyThemeToDocument(currentPreference);
-  if (previous !== mode || currentSnapshot.resolvedTheme !== resolvedTheme) {
-    currentSnapshot = {
-      preference: currentPreference,
-      resolvedTheme,
-    };
-    emitThemeChange();
-  }
-  return resolvedTheme;
-}
-
-export function setThemePreference(next: ThemePreference): ResolvedTheme {
-  currentPreference = next;
-  try {
-    if (typeof globalThis.localStorage === 'object' && globalThis.localStorage !== null) {
-      globalThis.localStorage.setItem(THEME_STORAGE_KEY, next);
-    }
-  } catch {
-    // Ignore storage write errors in restricted environments.
-  }
-  const resolvedTheme = applyThemeToDocument(next);
-  currentSnapshot = {
-    preference: next,
-    resolvedTheme,
-  };
-  emitThemeChange();
-  return resolvedTheme;
-}
-
-export function syncThemeFromStorage(): ThemeSnapshot {
-  const stored = getStoredThemePreference();
-  currentPreference = stored;
-  const resolvedTheme = applyThemeToDocument(stored);
-  if (
-    currentSnapshot.preference !== stored ||
-    currentSnapshot.resolvedTheme !== resolvedTheme
-  ) {
-    currentSnapshot = {
-      preference: stored,
-      resolvedTheme,
-    };
-    emitThemeChange();
-  }
-  return currentSnapshot;
-}
-
-/** Calls `listener` after every theme change, wherever it was made; returns the unsubscribe. */
-export function subscribeTheme(listener: ThemeListener): () => void {
-  listeners.add(listener);
-  return (): void => {
-    listeners.delete(listener);
-  };
-}
-
-function getThemeSnapshot(): ThemeSnapshot {
-  return currentSnapshot;
-}
-
-export interface UseThemeResult {
-  readonly preference: ThemePreference;
-  readonly resolvedTheme: ResolvedTheme;
-  readonly setPreference: (next: ThemePreference) => void;
-}
-
-export function useTheme(): UseThemeResult {
-  const snapshot = useSyncExternalStore(
-    subscribeTheme,
-    getThemeSnapshot,
-    getThemeSnapshot,
-  );
-  return {
-    preference: snapshot.preference,
-    resolvedTheme: snapshot.resolvedTheme,
-    setPreference(next: ThemePreference): void {
-      setThemePreference(next);
-    },
-  };
-}
+export {
+  THEME_STORAGE_KEY,
+  applyThemeToDocument,
+  detectSystemTheme,
+  getStoredThemePreference,
+  getThemeForcedMode,
+  resolveThemePreference,
+  setThemeForcedMode,
+  setThemePreference,
+  subscribeTheme,
+  syncThemeFromStorage,
+  useTheme,
+} from './themeModeStore';
+export type {
+  ResolvedTheme,
+  ThemePreference,
+  ThemeSnapshot,
+  UseThemeResult,
+} from './themeModeStore';
 
 export interface ThemeProviderProps {
   readonly children: ReactNode;
@@ -195,14 +47,7 @@ export function ThemeProvider(props: ThemeProviderProps): ReactElement {
     ) {
       const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
       function handleSystemChange(): void {
-        if (currentPreference === 'system') {
-          const resolvedTheme = applyThemeToDocument('system');
-          currentSnapshot = {
-            preference: 'system',
-            resolvedTheme,
-          };
-          emitThemeChange();
-        }
+        refreshSystemTheme();
       }
 
       mediaQuery.addEventListener('change', handleSystemChange);
