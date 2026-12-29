@@ -309,6 +309,8 @@ export interface FlowGraphStoreState {
   readonly selectedNodeId: NodeId | null;
   readonly validationErrors: readonly ValidationError[];
   readonly validationDiagnostics: readonly ValidationDiagnostic[];
+  /** O(1) count of `'error'`-severity entries in `validationDiagnostics`, kept strictly in sync on every store update. */
+  readonly validationErrorCount: number;
   readonly validationWarnings: readonly ValidationDiagnostic[];
   /** The latest local check as findings: what each diagnostic says as data, for the screen's language. */
   readonly validationFindings?: readonly ValidationFinding[];
@@ -833,10 +835,91 @@ function stripNodeFromLoopMembers(node: FlowNode, memberId: NodeId): FlowNode {
 }
 
 const initialFlow: FlowGraph = createBlankTurnAwareFlow();
+
+function countValidationErrors(
+  diagnostics: readonly ValidationDiagnostic[],
+): number {
+  let count = 0;
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.severity === 'error') {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+type FlowGraphSetStateArgs =
+  | readonly [
+      partial:
+        | FlowGraphStoreState
+        | Partial<FlowGraphStoreState>
+        | ((
+            state: FlowGraphStoreState,
+          ) => FlowGraphStoreState | Partial<FlowGraphStoreState>),
+      replace?: false | undefined,
+    ]
+  | readonly [
+      state:
+        | FlowGraphStoreState
+        | ((state: FlowGraphStoreState) => FlowGraphStoreState),
+      replace: true,
+    ];
+
+function withValidationErrorCountPatch(
+  state: FlowGraphStoreState,
+  nextPatch: FlowGraphStoreState | Partial<FlowGraphStoreState>,
+): FlowGraphStoreState | Partial<FlowGraphStoreState> {
+  if (Object.is(nextPatch, state)) {
+    return state;
+  }
+  if (
+    typeof nextPatch === 'object' &&
+    nextPatch !== null &&
+    'validationDiagnostics' in nextPatch &&
+    nextPatch.validationDiagnostics !== undefined
+  ) {
+    const nextCount = countValidationErrors(nextPatch.validationDiagnostics);
+    if (
+      nextCount !== state.validationErrorCount ||
+      ('validationErrorCount' in nextPatch &&
+        nextPatch.validationErrorCount !== nextCount)
+    ) {
+      return { ...nextPatch, validationErrorCount: nextCount };
+    }
+  }
+  return nextPatch;
+}
+
+function withValidationErrorCountFull(
+  nextState: FlowGraphStoreState,
+): FlowGraphStoreState {
+  const nextCount = countValidationErrors(nextState.validationDiagnostics);
+  return nextState.validationErrorCount === nextCount
+    ? nextState
+    : { ...nextState, validationErrorCount: nextCount };
+}
+
 /** The store's validation fields from one local check. */
-function diagnosticsPatch(found: ValidateFlowFindings): Pick<FlowGraphStoreState, 'validationDiagnostics' | 'validationWarnings' | 'validationFindings'> {
+function diagnosticsPatch(
+  found: ValidateFlowFindings,
+): Pick<
+  FlowGraphStoreState,
+  | 'validationDiagnostics'
+  | 'validationErrorCount'
+  | 'validationWarnings'
+  | 'validationFindings'
+> {
   const warnings = found.warnings.map((f) => f.diagnostic);
-  return { validationDiagnostics: [...found.errors.map((f) => f.diagnostic), ...warnings], validationWarnings: warnings, validationFindings: [...found.errors, ...found.warnings] };
+  const validationDiagnostics = [
+    ...found.errors.map((f) => f.diagnostic),
+    ...warnings,
+  ];
+  return {
+    validationDiagnostics,
+    validationErrorCount: countValidationErrors(validationDiagnostics),
+    validationWarnings: warnings,
+    validationFindings: [...found.errors, ...found.warnings],
+  };
 }
 const initialDiagnostics = diagnosticsPatch(validateFlowFindings(initialFlow));
 
@@ -852,8 +935,41 @@ function updateFlowRevisionMap(current: Readonly<Record<FlowId, number>>, flowId
 }
 
 export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
-  create<FlowGraphStoreState>((rawSet, get) => {
+  create<FlowGraphStoreState>((zustandSet, get, api) => {
     let draftValidationSeq = 0;
+    function rawSet(
+      partial:
+        | FlowGraphStoreState
+        | Partial<FlowGraphStoreState>
+        | ((
+            state: FlowGraphStoreState,
+          ) => FlowGraphStoreState | Partial<FlowGraphStoreState>),
+      replace?: false,
+    ): void;
+    function rawSet(
+      state:
+        | FlowGraphStoreState
+        | ((state: FlowGraphStoreState) => FlowGraphStoreState),
+      replace: true,
+    ): void;
+    function rawSet(...args: FlowGraphSetStateArgs): void {
+      if (args[1] === true) {
+        const [nextOrFn] = args;
+        zustandSet((state) => {
+          const next =
+            typeof nextOrFn === 'function' ? nextOrFn(state) : nextOrFn;
+          return withValidationErrorCountFull(next);
+        }, true);
+        return;
+      }
+      const [partial] = args;
+      zustandSet((state) => {
+        const nextPatch =
+          typeof partial === 'function' ? partial(state) : partial;
+        return withValidationErrorCountPatch(state, nextPatch);
+      });
+    }
+    api.setState = rawSet;
     const set = (
       partial: FlowGraphStoreState | Partial<FlowGraphStoreState> | ((state: FlowGraphStoreState) => FlowGraphStoreState | Partial<FlowGraphStoreState>),
     ): void => {

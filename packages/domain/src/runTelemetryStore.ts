@@ -42,6 +42,10 @@ interface RunTelemetryData {
   readonly lastSeq: number;
   readonly totalTokens: TokenUsage;
   readonly nodesById: Readonly<Record<string, NodeRuntimeState>>;
+  /** Sorted IDs of nodes in `'Running'` status joined by `'\0'`; updated only on running transitions. */
+  readonly runningNodeIdsKey: string;
+  /** Count of nodes in `'Running'` status; updated only on running transitions. */
+  readonly runningNodeCount: number;
   readonly logsByNodeId: Readonly<Record<string, readonly LogLineEntry[]>>;
   readonly rolledBackRefByNodeId: Readonly<Record<string, string>>;
   readonly wsState: WebSocketConnectionState;
@@ -54,6 +58,10 @@ export interface RunTelemetryStoreState {
   readonly lastSeq: number;
   readonly totalTokens: TokenUsage;
   readonly nodesById: Readonly<Record<string, NodeRuntimeState>>;
+  /** Sorted IDs of nodes in `'Running'` status joined by `'\0'`; updated only on running transitions. */
+  readonly runningNodeIdsKey: string;
+  /** Count of nodes in `'Running'` status; updated only on running transitions. */
+  readonly runningNodeCount: number;
   readonly logsByNodeId: Readonly<Record<string, readonly LogLineEntry[]>>;
   readonly rolledBackRefByNodeId: Readonly<Record<string, string>>;
   readonly wsState: WebSocketConnectionState;
@@ -127,10 +135,86 @@ function createInitialData(): RunTelemetryData {
     lastSeq: 0,
     totalTokens: { ...ZERO_TOKENS },
     nodesById: {},
+    runningNodeIdsKey: '',
+    runningNodeCount: 0,
     logsByNodeId: {},
     rolledBackRefByNodeId: {},
     wsState: 'disconnected',
   };
+}
+
+function computeRunningNodes(
+  nodesById: Readonly<Record<string, NodeRuntimeState>>,
+): Pick<RunTelemetryData, 'runningNodeIdsKey' | 'runningNodeCount'> {
+  const runningIds: string[] = [];
+  for (const [nodeId, runtime] of Object.entries(nodesById)) {
+    if (runtime.status === 'Running') {
+      runningIds.push(nodeId);
+    }
+  }
+  if (runningIds.length === 0) {
+    return { runningNodeIdsKey: '', runningNodeCount: 0 };
+  }
+  runningIds.sort();
+  return {
+    runningNodeIdsKey: runningIds.join('\0'),
+    runningNodeCount: runningIds.length,
+  };
+}
+
+type RunTelemetrySetStateArgs =
+  | readonly [
+      partial:
+        | RunTelemetryStoreState
+        | Partial<RunTelemetryStoreState>
+        | ((
+            state: RunTelemetryStoreState,
+          ) => RunTelemetryStoreState | Partial<RunTelemetryStoreState>),
+      replace?: false | undefined,
+    ]
+  | readonly [
+      state:
+        | RunTelemetryStoreState
+        | ((state: RunTelemetryStoreState) => RunTelemetryStoreState),
+      replace: true,
+    ];
+
+function withRunningNodesPatch(
+  state: RunTelemetryStoreState,
+  nextPatch: RunTelemetryStoreState | Partial<RunTelemetryStoreState>,
+): RunTelemetryStoreState | Partial<RunTelemetryStoreState> {
+  if (Object.is(nextPatch, state)) {
+    return state;
+  }
+  if (
+    typeof nextPatch === 'object' &&
+    nextPatch !== null &&
+    'nodesById' in nextPatch &&
+    nextPatch.nodesById !== undefined
+  ) {
+    const nextRunning = computeRunningNodes(nextPatch.nodesById);
+    if (
+      nextRunning.runningNodeIdsKey !== state.runningNodeIdsKey ||
+      nextRunning.runningNodeCount !== state.runningNodeCount ||
+      ('runningNodeIdsKey' in nextPatch &&
+        nextPatch.runningNodeIdsKey !== nextRunning.runningNodeIdsKey) ||
+      ('runningNodeCount' in nextPatch &&
+        nextPatch.runningNodeCount !== nextRunning.runningNodeCount)
+    ) {
+      return { ...nextPatch, ...nextRunning };
+    }
+  }
+  return nextPatch;
+}
+
+function withRunningNodesFull(
+  nextState: RunTelemetryStoreState,
+): RunTelemetryStoreState {
+  const nextRunning = computeRunningNodes(nextState.nodesById);
+  return nextState.runningNodeIdsKey === nextRunning.runningNodeIdsKey &&
+    nextState.runningNodeCount === nextRunning.runningNodeCount
+    ? nextState
+    : { ...nextState, ...nextRunning };
 }
 
 function createDefaultNodeRuntime(nodeId: NodeId): NodeRuntimeState {
@@ -216,6 +300,8 @@ function computeRunEventPatch(
     const prev =
       state.nodesById[payload.node_id] ??
       createDefaultNodeRuntime(payload.node_id);
+    const wasRunning = state.nodesById[payload.node_id]?.status === 'Running';
+    const isRunning = payload.status === 'Running';
     const nextNode: NodeRuntimeState = {
       ...prev,
       status: payload.status,
@@ -229,12 +315,14 @@ function computeRunEventPatch(
           ? { invocationId: null }
           : {}),
     };
+    const nextNodesById: Readonly<Record<string, NodeRuntimeState>> = {
+      ...state.nodesById,
+      [payload.node_id]: nextNode,
+    };
     return {
       activeRunId: state.activeRunId ?? payload.run_id,
-      nodesById: {
-        ...state.nodesById,
-        [payload.node_id]: nextNode,
-      },
+      nodesById: nextNodesById,
+      ...(wasRunning !== isRunning ? computeRunningNodes(nextNodesById) : {}),
     };
   }
 
@@ -369,12 +457,16 @@ function computeRunEventPatch(
       },
       MAX_LOG_LINES_PER_NODE,
     );
+    const wasRunning = prev.status === 'Running';
+    const isRunning = nextNode.status === 'Running';
+    const nextNodesById: Readonly<Record<string, NodeRuntimeState>> = {
+      ...state.nodesById,
+      [payload.node_id]: nextNode,
+    };
     return {
       activeRunId: state.activeRunId ?? payload.run_id,
-      nodesById: {
-        ...state.nodesById,
-        [payload.node_id]: nextNode,
-      },
+      nodesById: nextNodesById,
+      ...(wasRunning !== isRunning ? computeRunningNodes(nextNodesById) : {}),
       rolledBackRefByNodeId: nextRolledBackRefByNodeId,
       logsByNodeId: {
         ...state.logsByNodeId,
@@ -433,103 +525,142 @@ function computeRunEventPatch(
 
 export const useRunTelemetryStore: UseBoundStore<
   StoreApi<RunTelemetryStoreState>
-> = create<RunTelemetryStoreState>((set) => ({
-  ...createInitialData(),
-  limitHolds: [],
-  liveByInvocationId: {},
-  liveOverflow: 0,
-  liveRunningBySession: {},
-  liveTextByInvocationId: {},
-  liveInsideByInvocationId: {},
-  insideByInvocationId: {},
-  liveUnreachableBySession: {},
-  watchLiveSession,
-  watchLiveInvocation: watchLive,
-  watchInvocationInside: watchInside,
-
-  setLimitHolds(holds: readonly LimitHoldSummary[]): void {
-    set({ limitHolds: holds });
-  },
-
-  beginRun(runId: RunId): void {
-    set({
-      activeRunId: runId,
-      runStatus: 'Queued',
-      runError: null,
-      lastSeq: 0,
-      totalTokens: { ...ZERO_TOKENS },
-      nodesById: {},
-      logsByNodeId: {},
-      rolledBackRefByNodeId: {},
-    });
-  },
-
-  setWsState(wsState: WebSocketConnectionState): void {
-    set({ wsState });
-  },
-
-  applyRunEvent(event: RunEvent, seq?: number): void {
+> = create<RunTelemetryStoreState>((set, _get, api) => {
+  function setState(
+    partial:
+      | RunTelemetryStoreState
+      | Partial<RunTelemetryStoreState>
+      | ((
+          state: RunTelemetryStoreState,
+        ) => RunTelemetryStoreState | Partial<RunTelemetryStoreState>),
+    replace?: false,
+  ): void;
+  function setState(
+    state:
+      | RunTelemetryStoreState
+      | ((state: RunTelemetryStoreState) => RunTelemetryStoreState),
+    replace: true,
+  ): void;
+  function setState(...args: RunTelemetrySetStateArgs): void {
+    if (args[1] === true) {
+      const [nextOrFn] = args;
+      set((state) => {
+        const next =
+          typeof nextOrFn === 'function' ? nextOrFn(state) : nextOrFn;
+        return withRunningNodesFull(next);
+      }, true);
+      return;
+    }
+    const [partial] = args;
     set((state) => {
-      if (
-        seq !== undefined &&
-        Number.isInteger(seq) &&
-        seq > 0 &&
-        seq <= state.lastSeq
-      ) {
-        return state;
-      }
-      const patch = computeRunEventPatch(state, event);
-      if (patch === null) {
-        return state;
-      }
-      if (seq !== undefined && Number.isInteger(seq) && seq > state.lastSeq) {
-        return { ...patch, lastSeq: seq };
-      }
-      return patch;
+      const nextPatch =
+        typeof partial === 'function' ? partial(state) : partial;
+      return withRunningNodesPatch(state, nextPatch);
     });
-  },
+  }
+  api.setState = setState;
 
-  hydrateRunDetails(details: RunDetailsResponse): void {
-    set((state) => {
-      const nextNodesById: Record<string, NodeRuntimeState> = {};
-      for (const snapshot of details.nodes) {
-        nextNodesById[snapshot.node_id] = {
-          nodeId: snapshot.node_id,
-          status: snapshot.status,
-          iteration: snapshot.iteration,
-          tokenUsage: {
-            input_tokens: snapshot.token_usage.input_tokens,
-            output_tokens: snapshot.token_usage.output_tokens,
+  return {
+    ...createInitialData(),
+    limitHolds: [],
+    liveByInvocationId: {},
+    liveOverflow: 0,
+    liveRunningBySession: {},
+    liveTextByInvocationId: {},
+    liveInsideByInvocationId: {},
+    insideByInvocationId: {},
+    liveUnreachableBySession: {},
+    watchLiveSession,
+    watchLiveInvocation: watchLive,
+    watchInvocationInside: watchInside,
+
+    setLimitHolds(holds: readonly LimitHoldSummary[]): void {
+      set({ limitHolds: holds });
+    },
+
+    beginRun(runId: RunId): void {
+      set({
+        activeRunId: runId,
+        runStatus: 'Queued',
+        runError: null,
+        lastSeq: 0,
+        totalTokens: { ...ZERO_TOKENS },
+        nodesById: {},
+        runningNodeIdsKey: '',
+        runningNodeCount: 0,
+        logsByNodeId: {},
+        rolledBackRefByNodeId: {},
+      });
+    },
+
+    setWsState(wsState: WebSocketConnectionState): void {
+      set({ wsState });
+    },
+
+    applyRunEvent(event: RunEvent, seq?: number): void {
+      set((state) => {
+        if (
+          seq !== undefined &&
+          Number.isInteger(seq) &&
+          seq > 0 &&
+          seq <= state.lastSeq
+        ) {
+          return state;
+        }
+        const patch = computeRunEventPatch(state, event);
+        if (patch === null) {
+          return state;
+        }
+        if (seq !== undefined && Number.isInteger(seq) && seq > state.lastSeq) {
+          return { ...patch, lastSeq: seq };
+        }
+        return patch;
+      });
+    },
+
+    hydrateRunDetails(details: RunDetailsResponse): void {
+      set((state) => {
+        const nextNodesById: Record<string, NodeRuntimeState> = {};
+        for (const snapshot of details.nodes) {
+          nextNodesById[snapshot.node_id] = {
+            nodeId: snapshot.node_id,
+            status: snapshot.status,
+            iteration: snapshot.iteration,
+            tokenUsage: {
+              input_tokens: snapshot.token_usage.input_tokens,
+              output_tokens: snapshot.token_usage.output_tokens,
+            },
+            quotaStatus: snapshot.quota_status,
+            breakReason: snapshot.break_reason ?? null,
+            outputs: { ...snapshot.outputs },
+            logAsset: snapshot.log_asset ?? null,
+            error: snapshot.error ?? null,
+          };
+        }
+
+        const sameRun = state.activeRunId === details.summary.run_id;
+        return {
+          activeRunId: details.summary.run_id,
+          runStatus: details.summary.status,
+          runError: sameRun ? state.runError : null,
+          lastSeq: sameRun ? state.lastSeq : 0,
+          totalTokens: {
+            input_tokens: details.summary.total_tokens.input_tokens,
+            output_tokens: details.summary.total_tokens.output_tokens,
           },
-          quotaStatus: snapshot.quota_status,
-          breakReason: snapshot.break_reason ?? null,
-          outputs: { ...snapshot.outputs },
-          logAsset: snapshot.log_asset ?? null,
-          error: snapshot.error ?? null,
+          nodesById: nextNodesById,
+          ...computeRunningNodes(nextNodesById),
+          logsByNodeId: sameRun ? state.logsByNodeId : {},
+          rolledBackRefByNodeId: sameRun ? state.rolledBackRefByNodeId : {},
         };
-      }
+      });
+    },
 
-      const sameRun = state.activeRunId === details.summary.run_id;
-      return {
-        activeRunId: details.summary.run_id,
-        runStatus: details.summary.status,
-        runError: sameRun ? state.runError : null,
-        lastSeq: sameRun ? state.lastSeq : 0,
-        totalTokens: {
-          input_tokens: details.summary.total_tokens.input_tokens,
-          output_tokens: details.summary.total_tokens.output_tokens,
-        },
-        nodesById: nextNodesById,
-        logsByNodeId: sameRun ? state.logsByNodeId : {},
-        rolledBackRefByNodeId: sameRun ? state.rolledBackRefByNodeId : {},
-      };
-    });
-  },
-
-  reset(): void {
-    set(createInitialData());
-  },
-}));
+    reset(): void {
+      set(createInitialData());
+    },
+  };
+});
 
 // Live activity: views watch sessions (which invocations run) and invocations (their pictures);
 // at most MAX_LIVE_FOLLOWS invocations are followed. One listener per session on its shared socket.
@@ -974,12 +1105,50 @@ export function selectNodeRollbackRef(
     state.rolledBackRefByNodeId[nodeId];
 }
 
+const activeRunSummaryByState = new WeakMap<
+  RunTelemetryStoreState,
+  ActiveRunSummary
+>();
+let lastActiveRunSummary: ActiveRunSummary | null = null;
+
+function isSameActiveRunSummary(
+  summary: ActiveRunSummary,
+  state: RunTelemetryStoreState,
+): boolean {
+  return (
+    summary.runId === state.activeRunId &&
+    summary.status === state.runStatus &&
+    summary.totalTokens.input_tokens === state.totalTokens.input_tokens &&
+    summary.totalTokens.output_tokens === state.totalTokens.output_tokens
+  );
+}
+
 export function selectActiveRunSummary(
   state: RunTelemetryStoreState,
 ): ActiveRunSummary {
-  return {
+  const cachedForState = activeRunSummaryByState.get(state);
+  if (
+    cachedForState !== undefined &&
+    isSameActiveRunSummary(cachedForState, state)
+  ) {
+    return cachedForState;
+  }
+  if (
+    lastActiveRunSummary !== null &&
+    isSameActiveRunSummary(lastActiveRunSummary, state)
+  ) {
+    activeRunSummaryByState.set(state, lastActiveRunSummary);
+    return lastActiveRunSummary;
+  }
+  const next: ActiveRunSummary = Object.freeze({
     runId: state.activeRunId,
     status: state.runStatus,
-    totalTokens: state.totalTokens,
-  };
+    totalTokens: Object.freeze({
+      input_tokens: state.totalTokens.input_tokens,
+      output_tokens: state.totalTokens.output_tokens,
+    }),
+  });
+  lastActiveRunSummary = next;
+  activeRunSummaryByState.set(state, next);
+  return next;
 }

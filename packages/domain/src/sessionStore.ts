@@ -64,6 +64,8 @@ import type { YoloFlip, YoloSwitchKind } from './sessionYolo';
 
 interface SessionStoreData {
   readonly sessions: readonly Session[];
+  /** `'\n'`-joined IDs of sessions with `status === 'Running'` (in list order); updated only when session list or running status changes. */
+  readonly runningSessionsKey: string;
   readonly loading: boolean;
   readonly errorMessage: string | null;
   readonly client: Spec003ApiClient | null;
@@ -640,9 +642,108 @@ function applySessionControlLocally(session: Session, action: SessionControlActi
 /** Sessions with a YOLO change on its way to the daemon. */
 const yoloSending = new Set<SessionId>();
 
+function computeRunningSessionsKey(sessions: readonly Session[]): string {
+  const runningIds: string[] = [];
+  for (const session of sessions) {
+    if (session.status === 'Running') {
+      runningIds.push(session.id);
+    }
+  }
+  return runningIds.length === 0 ? '' : runningIds.join('\n');
+}
+
+function nextRunningSessionsKey(
+  prevSessions: readonly Session[],
+  prevKey: string,
+  nextSessions: readonly Session[],
+): string {
+  if (prevSessions === nextSessions) {
+    return prevKey;
+  }
+  if (prevSessions.length === nextSessions.length) {
+    let runningUnchanged = true;
+    for (let i = 0; i < nextSessions.length; i += 1) {
+      const prev = prevSessions[i];
+      const next = nextSessions[i];
+      if (prev === next) {
+        continue;
+      }
+      if (
+        prev === undefined ||
+        next === undefined ||
+        prev.id !== next.id ||
+        (prev.status === 'Running') !== (next.status === 'Running')
+      ) {
+        runningUnchanged = false;
+        break;
+      }
+    }
+    if (runningUnchanged) {
+      return prevKey;
+    }
+  }
+  return computeRunningSessionsKey(nextSessions);
+}
+
+type SessionSetStateArgs =
+  | readonly [
+      partial:
+        | SessionStoreState
+        | Partial<SessionStoreState>
+        | ((
+            state: SessionStoreState,
+          ) => SessionStoreState | Partial<SessionStoreState>),
+      replace?: false | undefined,
+    ]
+  | readonly [
+      state:
+        | SessionStoreState
+        | ((state: SessionStoreState) => SessionStoreState),
+      replace: true,
+    ];
+
+function withRunningSessionsKeyPatch(
+  state: SessionStoreState,
+  nextPatch: SessionStoreState | Partial<SessionStoreState>,
+): SessionStoreState | Partial<SessionStoreState> {
+  if (Object.is(nextPatch, state)) {
+    return state;
+  }
+  if (
+    typeof nextPatch === 'object' &&
+    nextPatch !== null &&
+    'sessions' in nextPatch &&
+    nextPatch.sessions !== undefined
+  ) {
+    const nextKey = nextRunningSessionsKey(
+      state.sessions,
+      state.runningSessionsKey,
+      nextPatch.sessions,
+    );
+    if (
+      nextKey !== state.runningSessionsKey ||
+      ('runningSessionsKey' in nextPatch &&
+        nextPatch.runningSessionsKey !== nextKey)
+    ) {
+      return { ...nextPatch, runningSessionsKey: nextKey };
+    }
+  }
+  return nextPatch;
+}
+
+function withRunningSessionsKeyFull(
+  nextState: SessionStoreState,
+): SessionStoreState {
+  const nextKey = computeRunningSessionsKey(nextState.sessions);
+  return nextState.runningSessionsKey === nextKey
+    ? nextState
+    : { ...nextState, runningSessionsKey: nextKey };
+}
+
 function createInitialData(): SessionStoreData {
   return {
     sessions: [],
+    runningSessionsKey: '',
     loading: false,
     errorMessage: null,
     client: null,
@@ -881,7 +982,42 @@ function applyLocalTurnUpdate(
 }
 
 export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
-  create<SessionStoreState>((set, get) => ({
+  create<SessionStoreState>((zustandSet, get, api) => {
+    function set(
+      partial:
+        | SessionStoreState
+        | Partial<SessionStoreState>
+        | ((
+            state: SessionStoreState,
+          ) => SessionStoreState | Partial<SessionStoreState>),
+      replace?: false,
+    ): void;
+    function set(
+      state:
+        | SessionStoreState
+        | ((state: SessionStoreState) => SessionStoreState),
+      replace: true,
+    ): void;
+    function set(...args: SessionSetStateArgs): void {
+      if (args[1] === true) {
+        const [nextOrFn] = args;
+        zustandSet((state) => {
+          const next =
+            typeof nextOrFn === 'function' ? nextOrFn(state) : nextOrFn;
+          return withRunningSessionsKeyFull(next);
+        }, true);
+        return;
+      }
+      const [partial] = args;
+      zustandSet((state) => {
+        const nextPatch =
+          typeof partial === 'function' ? partial(state) : partial;
+        return withRunningSessionsKeyPatch(state, nextPatch);
+      });
+    }
+    api.setState = set;
+
+    return {
     ...createInitialData(),
 
     setClient(client: Spec003ApiClient | null): void {
@@ -2427,4 +2563,5 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       planReads.clear();
       set(createInitialData());
     },
-  }));
+    };
+  });
