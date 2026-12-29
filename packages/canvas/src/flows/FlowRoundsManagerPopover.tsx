@@ -1,8 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
 import { useFlowGraphStore } from '@prometheon/domain';
-import { Icon, part, useI18n } from '@prometheon/ui';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Icon,
+  part,
+  useI18n,
+} from '@prometheon/ui';
 
 export interface FlowRoundsManagerPopoverProps {
   readonly isOpen: boolean;
@@ -41,23 +51,6 @@ export function FlowRoundsManagerPopover(
     Readonly<Record<string, string>>
   >({});
 
-  useEffect(() => {
-    if (!isOpen) {
-      return undefined;
-    }
-    function handleKeyDown(event: globalThis.KeyboardEvent): void {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown, true);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [isOpen, onClose]);
-
   const sortedTurns = useMemo<readonly FlowTurnDef[]>(() => {
     const turns = flowUiMeta?.turns ?? [];
     return [...turns].sort(
@@ -77,30 +70,29 @@ export function FlowRoundsManagerPopover(
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('flowRounds.define')}
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-scrim p-4 pt-16 backdrop-blur-xs"
+    <Dialog
+      open={isOpen}
+      onOpenChange={(nextOpen): void => {
+        if (!nextOpen) {
+          onClose();
+        }
+      }}
     >
-      <div
-        {...part('dialog', { state: 'open' })}
-        data-testid="flow-rounds-manager-popover"
-        onClick={(event): void => {
-          event.stopPropagation();
-        }}
-        className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
+      <DialogContent
+        testId="flow-rounds-manager-popover"
+        ariaLabel={t('flowRounds.define')}
+        showCloseButton={false}
+        className="max-h-[80vh] max-w-2xl"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
+        <DialogHeader className="flex-row items-start justify-between gap-3 py-3.5 pr-5">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold tracking-tight text-popover-foreground">
+            <DialogTitle className="text-popover-foreground">
               {t('flowRepeat.rounds')}
-            </h2>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            </DialogTitle>
+            <DialogDescription className="mt-0.5">
               {t('flowRounds.intro')}
-            </p>
+            </DialogDescription>
           </div>
           <button
             {...part('button', { variant: 'ghost', size: 'icon-sm' })}
@@ -111,10 +103,10 @@ export function FlowRoundsManagerPopover(
           >
             <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
-        </div>
+        </DialogHeader>
 
         {/* Rounds list */}
-        <div className="flex-1 overflow-y-auto px-5 py-1">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-1">
           {sortedRounds.length === 0 ? (
             <p className="py-4 text-mid text-muted-foreground">
               {t('flowRounds.empty')}
@@ -308,7 +300,7 @@ export function FlowRoundsManagerPopover(
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
+        <DialogFooter className="justify-between">
           <button
             {...part('button', { variant: 'secondary', size: 'sm' })}
             type="button"
@@ -330,8 +322,8 @@ export function FlowRoundsManagerPopover(
           >
             {t('flowRounds.done')}
           </button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

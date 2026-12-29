@@ -1,6 +1,16 @@
-import { Fragment, useEffect } from 'react';
+import { Fragment } from 'react';
 import type { ReactElement } from 'react';
-import { Button, Icon, part, useI18n } from '@prometheon/ui';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  Icon,
+  useI18n,
+} from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 export type FlowConfirmAction = 'duplicate' | 'delete' | 'install_update';
@@ -52,23 +62,6 @@ export function FlowConfirmModal(
   } = props;
   const { t } = useI18n();
 
-  useEffect(() => {
-    if (!isOpen) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [isOpen, onCancel]);
-
   if (!isOpen) {
     return null;
   }
@@ -82,47 +75,51 @@ export function FlowConfirmModal(
       : `flows/${targetId}.json`;
 
   return (
-    <div
-      data-testid="flow-confirm-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="flow-confirm-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
+    <AlertDialog
+      open={isOpen}
+      onOpenChange={(nextOpen): void => {
+        if (!nextOpen && !isPending) {
+          onCancel();
+        }
+      }}
     >
-      <div {...part('dialog', { state: 'open' })} className="w-full max-w-md rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
-        <div className="flex items-start justify-between gap-3">
+      <AlertDialogContent
+        testId="flow-confirm-modal"
+        className="max-w-md"
+      >
+        <AlertDialogHeader className="flex-row items-start justify-between gap-3 pr-5">
           <div className="min-w-0 space-y-0.5">
-            <h2
-              id="flow-confirm-modal-title"
-              className="text-sm font-semibold tracking-tight text-popover-foreground"
-            >
+            <AlertDialogTitle className="text-popover-foreground">
               {heading}
-            </h2>
-            <p className="truncate text-xs text-muted-foreground">
+            </AlertDialogTitle>
+            <AlertDialogDescription className="truncate">
               {targetName}
-            </p>
+            </AlertDialogDescription>
           </div>
 
-          <button
-            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
-            type="button"
-            aria-label={t('flows.confirm.close')}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            ariaLabel={t('flows.confirm.close')}
+            disabled={isPending}
             onClick={onCancel}
-            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="shrink-0"
           >
             <Icon name="x" className="h-4 w-4" aria-hidden="true" />
-          </button>
+          </Button>
+        </AlertDialogHeader>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <p className="text-mid leading-relaxed text-muted-foreground">
+            {isInstall
+              ? t('flows.confirm.installBody', { version: String(installVersion ?? ''), name: targetName })
+              : t(isDelete ? (targetKind === 'template' ? 'flows.confirm.deleteTemplateBody' : 'flows.confirm.deleteFlowBody') : 'flows.confirm.duplicateBody')
+                .split('{path}')
+                .map((segment, i) => (i === 0 ? segment : <Fragment key={segment}><span className="font-mono text-xs text-foreground">{configFilePath}</span>{segment}</Fragment>))}
+          </p>
         </div>
 
-        <p className="mt-4 text-mid leading-relaxed text-muted-foreground">
-          {isInstall
-            ? t('flows.confirm.installBody', { version: String(installVersion ?? ''), name: targetName })
-            : t(isDelete ? (targetKind === 'template' ? 'flows.confirm.deleteTemplateBody' : 'flows.confirm.deleteFlowBody') : 'flows.confirm.duplicateBody')
-              .split('{path}')
-              .map((segment, i) => (i === 0 ? segment : <Fragment key={segment}><span className="font-mono text-xs text-foreground">{configFilePath}</span>{segment}</Fragment>))}
-        </p>
-
-        <div className="mt-5 flex items-center justify-end gap-2">
+        <AlertDialogFooter>
           <Button
             variant="secondary"
             size="md"
@@ -147,8 +144,8 @@ export function FlowConfirmModal(
                   : isDelete ? 'flows.delete' : 'flows.duplicate')}
             </span>
           </Button>
-        </div>
-      </div>
-    </div>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
@@ -12,7 +12,21 @@ import type {
   TurnOutputRequirement,
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
-import { Button, FIELD_CLASS, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  FIELD_CLASS,
+  Icon,
+  getLocale,
+  part,
+  translate,
+  useI18n,
+} from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useSessionStore } from '@prometheon/domain';
 
@@ -105,19 +119,6 @@ function PersonalizedTurnDialogBody(
   const [customAgentName, setCustomAgentName] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !submitting) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [onClose, submitting]);
-
   const toggleAgentName = (name: string): void => {
     setSelectedAgents((prev) =>
       prev.includes(name)
@@ -198,33 +199,27 @@ function PersonalizedTurnDialogBody(
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
-      onClick={(event): void => {
-        if (event.target === event.currentTarget && !submitting) {
+    <Dialog
+      open
+      onOpenChange={(nextOpen): void => {
+        if (!nextOpen && !submitting) {
           onClose();
         }
       }}
     >
-      <div
-        {...part('dialog', { state: 'open' })}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="personalized-turn-dialog-title"
-        data-testid="personalized-turn-dialog"
-        className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
+      <DialogContent
+        testId="personalized-turn-dialog"
+        showCloseButton={false}
+        className="max-h-[90vh] max-w-xl"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
+        <DialogHeader className="flex-row items-start justify-between gap-4 pr-5">
           <div>
-            <h2
-              id="personalized-turn-dialog-title"
-              className="text-sm font-semibold tracking-tight text-popover-foreground"
-            >
+            <DialogTitle className="text-popover-foreground">
               {tr(isEditing ? 'turnDialog.editTitle' : 'turnDialog.addTitle')}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
+            </DialogTitle>
+            <DialogDescription className="mt-0.5">
               {tr('turnDialog.subtitle')}
-            </p>
+            </DialogDescription>
           </div>
           <Button
             variant="ghost"
@@ -235,7 +230,7 @@ function PersonalizedTurnDialogBody(
           >
             <Icon name="x" className="size-4" />
           </Button>
-        </div>
+        </DialogHeader>
 
         <form
           onSubmit={(event) => {
@@ -243,9 +238,9 @@ function PersonalizedTurnDialogBody(
           }}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-          <div className="grid grid-cols-3 gap-3">
-            <label className="col-span-2 block">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="block sm:col-span-2">
               <span className={LABEL_CLASS}>{tr('cardEdit.title')}</span>
               <input
                 {...part('field')}
@@ -276,7 +271,7 @@ function PersonalizedTurnDialogBody(
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
               <span className={LABEL_CLASS}>
                 {tr('turnDialog.requires')}
@@ -315,7 +310,7 @@ function PersonalizedTurnDialogBody(
             <span className={LABEL_CLASS}>
               {tr('turnDialog.outputExpectation')}
             </span>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               {ALL_TURN_OUTPUT_REQUIREMENTS.map((req) => {
                 const active = requirement === req;
                 return (
@@ -347,7 +342,7 @@ function PersonalizedTurnDialogBody(
           </div>
 
           {requirement !== 'None' ? (
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="block">
                 <span className={LABEL_CLASS}>
                   {tr('turnDialog.outputKind')}
@@ -373,7 +368,7 @@ function PersonalizedTurnDialogBody(
                   ))}
                 </select>
               </label>
-              <label className="col-span-2 block">
+              <label className="block sm:col-span-2">
                 <span className={LABEL_CLASS}>
                   {tr('turnDialog.outputDesc')}
                 </span>
@@ -473,7 +468,7 @@ function PersonalizedTurnDialogBody(
           ) : null}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+          <DialogFooter>
             <Button variant="ghost" onClick={onClose} disabled={submitting}>
               {tr('ui.common.cancel')}
             </Button>
@@ -485,10 +480,10 @@ function PersonalizedTurnDialogBody(
             >
               {tr(isEditing ? 'turnDialog.save' : 'turnDialog.add')}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

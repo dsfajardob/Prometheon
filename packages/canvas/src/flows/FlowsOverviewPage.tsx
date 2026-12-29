@@ -432,7 +432,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
       data-testid="flows-overview-page"
       className="relative flex min-h-0 flex-1 overflow-hidden text-foreground"
     >
-      <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto">
+      <div className="prometheon-sidebar-scroll min-h-0 min-w-0 flex-1 overflow-y-auto">
       <PageContainer width="wide">
         <PageHeader
           title={t('flows.title')}

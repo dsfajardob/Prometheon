@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { Icon, cn, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import {
@@ -52,9 +53,14 @@ export function computeFloatingPaletteFitPadding(
   };
 }
 
+/** Width threshold below which floating palettes (`kiln`) auto-collapse so the graph stays usable. */
+export const FLOATING_PALETTE_AUTO_COLLAPSE_WIDTH_PX = 900;
+
 export interface FlowPaletteHostProps extends FlowGraphPaletteSidebarProps {
   readonly collapsed: boolean;
   readonly onToggleCollapse: () => void;
+  /** Fires when floating palettes auto-collapse/expand due to narrow container width. */
+  readonly onEffectiveCollapsedChange?: ((effectiveCollapsed: boolean) => void) | undefined;
 }
 
 /**
@@ -205,10 +211,23 @@ function FlowPaletteDrawer(props: FlowPaletteHostProps): ReactElement {
   );
 }
 
+function isNarrowFloatingContainer(parent: HTMLElement | null): boolean {
+  const width = parent?.clientWidth ?? 0;
+  if (width > 0) {
+    return width < FLOATING_PALETTE_AUTO_COLLAPSE_WIDTH_PX;
+  }
+  return (
+    typeof window !== 'undefined' &&
+    window.innerWidth > 0 &&
+    window.innerWidth < FLOATING_PALETTE_AUTO_COLLAPSE_WIDTH_PX
+  );
+}
+
 function FlowPaletteFloating(props: FlowPaletteHostProps): ReactElement {
   const {
     collapsed,
     onToggleCollapse,
+    onEffectiveCollapsedChange,
     onAddNodeKind,
     onAddAgent,
     flowClient,
@@ -218,18 +237,85 @@ function FlowPaletteFloating(props: FlowPaletteHostProps): ReactElement {
   const { t } = useI18n();
   const paletteSide = useThemeSlot('palette.side');
   const state = useFlowPaletteState(props);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const [narrowState, setNarrowState] = useState<{
+    readonly isNarrow: boolean;
+    readonly userExpandedWhileNarrow: boolean;
+  }>(() => ({
+    isNarrow:
+      typeof window !== 'undefined' &&
+      window.innerWidth > 0 &&
+      window.innerWidth < FLOATING_PALETTE_AUTO_COLLAPSE_WIDTH_PX,
+    userExpandedWhileNarrow: false,
+  }));
 
-  if (collapsed) {
+  useEffect(() => {
+    const parent = anchorRef.current?.parentElement ?? null;
+    const applyWidth = (width: number): void => {
+      const nextNarrow =
+        width > 0
+          ? width < FLOATING_PALETTE_AUTO_COLLAPSE_WIDTH_PX
+          : isNarrowFloatingContainer(parent);
+      setNarrowState((prev) =>
+        prev.isNarrow === nextNarrow
+          ? prev
+          : { isNarrow: nextNarrow, userExpandedWhileNarrow: false },
+      );
+    };
+    applyWidth(parent?.clientWidth ?? 0);
+    if (parent !== null && typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        applyWidth(entry?.contentRect.width ?? parent.clientWidth);
+      });
+      observer.observe(parent);
+      return (): void => {
+        observer.disconnect();
+      };
+    }
+    const onResize = (): void => {
+      applyWidth(parent?.clientWidth ?? 0);
+    };
+    window.addEventListener('resize', onResize);
+    return (): void => {
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
+  const effectiveCollapsed = narrowState.isNarrow
+    ? !narrowState.userExpandedWhileNarrow
+    : collapsed;
+
+  useEffect(() => {
+    onEffectiveCollapsedChange?.(effectiveCollapsed);
+  }, [effectiveCollapsed, onEffectiveCollapsedChange]);
+
+  const handleToggleCollapse = (): void => {
+    if (narrowState.isNarrow) {
+      setNarrowState((prev) => ({
+        ...prev,
+        userExpandedWhileNarrow: !prev.userExpandedWhileNarrow,
+      }));
+      return;
+    }
+    onToggleCollapse();
+  };
+
+  if (effectiveCollapsed) {
     return (
       <button
+        ref={(el): void => {
+          anchorRef.current = el;
+        }}
         {...part('button', { variant: 'secondary', size: 'sm' })}
         type="button"
         data-testid="flow-toggle-palette-sidebar"
         data-palette-model="floating"
+        data-palette-auto-collapsed={narrowState.isNarrow ? 'true' : undefined}
         aria-label={t('flowGraph.paletteExpand')}
         aria-expanded={false}
         title={t('flowGraph.paletteShow')}
-        onClick={onToggleCollapse}
+        onClick={handleToggleCollapse}
         className={cn(
           'absolute top-14 z-30 inline-flex h-8 cursor-pointer items-center gap-1 border border-border bg-popover/90 px-2 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
           paletteSide === 'right'
@@ -249,6 +335,9 @@ function FlowPaletteFloating(props: FlowPaletteHostProps): ReactElement {
 
   return (
     <div
+      ref={(el): void => {
+        anchorRef.current = el;
+      }}
       data-testid="flow-graph-palette-sidebar"
       data-palette-model="floating"
       data-side={paletteSide}
@@ -276,7 +365,7 @@ function FlowPaletteFloating(props: FlowPaletteHostProps): ReactElement {
             aria-label={t('flowGraph.paletteCollapse')}
             aria-expanded={true}
             title={t('flowGraph.paletteHide')}
-            onClick={onToggleCollapse}
+            onClick={handleToggleCollapse}
             className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <Icon name="x" className="h-3 w-3" aria-hidden="true" />

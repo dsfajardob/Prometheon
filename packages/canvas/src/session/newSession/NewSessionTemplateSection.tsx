@@ -107,7 +107,7 @@ export function NewSessionTemplateSection(props: NewSessionTemplateSectionProps)
             const matched = templates.find((doc) => doc.template_id === nextId);
             if (matched !== undefined) onSelectTemplate(matched);
           }}
-          className={`${FIELD_CLASS} min-w-[240px] flex-1`}
+          className={`${FIELD_CLASS} min-w-0 flex-1 sm:min-w-[240px]`}
         >
           {templates.map((doc) => (
             <option key={doc.template_id} value={doc.template_id}>

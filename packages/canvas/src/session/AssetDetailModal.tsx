@@ -148,7 +148,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
           <DialogDescription className="truncate font-mono">{active.relative_path}</DialogDescription>
         </DialogHeader>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4 text-xs text-foreground">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4 text-xs text-foreground">
           <AssetMediaViewer
             key={active.id} handle={active.file} contentUrl={contentUrl} relativePath={active.relative_path}
             sourcePath={active.source_path} measures={active.measures} previewFile={active.preview_file}

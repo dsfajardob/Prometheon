@@ -905,14 +905,15 @@ export function FlowUpperTimelineHeader(
         data-testid="flow-upper-timeline"
         className="relative z-30 flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-3 pb-2"
       >
-        <div
-          ref={scrollerRef}
-          onScroll={(): void => {
-            dismissStepPreview();
-            syncScrollEdges();
-          }}
-          className="prometheon-sidebar-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5"
-        >
+        <div className="relative min-w-0 flex-1">
+          <div
+            ref={scrollerRef}
+            onScroll={(): void => {
+              dismissStepPreview();
+              syncScrollEdges();
+            }}
+            className="prometheon-sidebar-scroll flex min-w-0 items-center gap-2 overflow-x-auto py-0.5"
+          >
           <h2 className="sr-only">{t('flowGraph.timeline.dag')}</h2>
 
           <button
@@ -1189,20 +1190,17 @@ export function FlowUpperTimelineHeader(
           <span
             aria-hidden="true"
             data-testid="timeline-fade-left"
-            className="pointer-events-none absolute inset-y-0 left-3 w-10 bg-linear-to-r from-background to-transparent"
+            className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-linear-to-r from-background to-transparent"
           />
         ) : null}
         {scrollEdges.canScrollRight ? (
           <span
             aria-hidden="true"
             data-testid="timeline-fade-right"
-            className={
-              sortedRounds.length > 0
-                ? 'pointer-events-none absolute inset-y-0 right-[8.5rem] w-10 bg-linear-to-l from-background to-transparent'
-                : 'pointer-events-none absolute inset-y-0 right-3 w-10 bg-linear-to-l from-background to-transparent'
-            }
+            className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-l from-background to-transparent"
           />
         ) : null}
+        </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
           {onToggleValidationPanel !== undefined ? (

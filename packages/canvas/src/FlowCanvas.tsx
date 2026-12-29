@@ -215,6 +215,9 @@ export interface FlowCanvasProps {
   readonly onOpenSubflow?: OpenSubflow | undefined;
 }
 
+const GRAPH_CONTROLS_PART_ATTRS = part('graph-controls');
+const MINIMAP_PART_ATTRS = part('minimap');
+
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const {
     registry: rawRegistry,
@@ -434,6 +437,26 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       clearConnectCompatibilityDom();
     };
   }, [clearConnectCompatibilityDom]);
+
+  // Attach theme contract `data-part` attributes onto ReactFlow's Controls and MiniMap panels
+  // because `@xyflow/react` does not forward arbitrary `data-*` props to its inner `<Panel>` DOM.
+  useLayoutEffect(() => {
+    const container = canvasContainerRef.current;
+    if (container === null) {
+      return;
+    }
+    const applyPart = (
+      selector: string,
+      attrs: { readonly 'data-part': string },
+    ): void => {
+      const element = container.querySelector(selector);
+      if (element !== null) {
+        element.setAttribute('data-part', attrs['data-part']);
+      }
+    };
+    applyPart('.react-flow__controls', GRAPH_CONTROLS_PART_ATTRS);
+    applyPart('.react-flow__minimap', MINIMAP_PART_ATTRS);
+  }, []);
 
   const deleteSingleWorkingNode = useCallback(
     (nodeId: NodeId, instanceTurnId?: string | null): void => {
@@ -2373,6 +2396,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         <MiniMap
           pannable
           zoomable
+          className="@max-3xl/canvas:hidden"
           nodeStrokeWidth={graphSkin.minimap.nodeStrokeWidth}
           nodeColor={getMiniMapNodeColor}
           maskColor={graphSkin.minimap.maskColor}

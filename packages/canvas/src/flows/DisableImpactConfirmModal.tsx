@@ -1,10 +1,24 @@
-import { useEffect } from 'react';
 import type { ReactElement } from 'react';
 import type {
   DisabledImpactSeverity,
   DisabledNodeEffect,
 } from '@prometheon/contracts';
-import { Badge, Button, Icon, formatNumber, getLocale, part, translate } from '@prometheon/ui';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  Icon,
+  formatNumber,
+  getLocale,
+  part,
+  translate,
+  useI18n,
+} from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
@@ -86,23 +100,7 @@ export function DisableImpactConfirmModal(
     onConfirm,
     onCancel,
   } = props;
-
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [open, onCancel]);
+  const { locale, t } = useI18n();
 
   if (!open) {
     return null;
@@ -114,15 +112,19 @@ export function DisableImpactConfirmModal(
   );
 
   return (
-    <div
-      data-testid="disable-impact-confirm-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="disable-impact-confirm-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
+    <AlertDialog
+      open={open}
+      onOpenChange={(nextOpen): void => {
+        if (!nextOpen) {
+          onCancel();
+        }
+      }}
     >
-      <div {...part('dialog', { state: 'open' })} className="w-full max-w-lg rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
-        <div className="flex items-start justify-between gap-3">
+      <AlertDialogContent
+        testId="disable-impact-confirm-modal"
+        className="max-w-lg"
+      >
+        <AlertDialogHeader className="flex-row items-start justify-between gap-3 pr-5">
           <div className="flex min-w-0 items-start gap-2.5">
             <Icon name="alert-triangle"
               className={
@@ -133,37 +135,34 @@ export function DisableImpactConfirmModal(
               aria-hidden="true"
             />
             <div className="min-w-0 space-y-0.5">
-              <h2
-                id="disable-impact-confirm-title"
-                className="text-sm font-semibold tracking-tight text-popover-foreground"
-              >
+              <AlertDialogTitle className="text-popover-foreground">
                 {copy.heading}
-              </h2>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              </AlertDialogTitle>
+              <AlertDialogDescription>
                 {copy.subtitle}
-              </p>
+              </AlertDialogDescription>
             </div>
           </div>
 
-          <button
-            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
-            type="button"
-            aria-label={say('disableImpact.close')}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            ariaLabel={t('disableImpact.close')}
             onClick={onCancel}
-            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="shrink-0"
           >
             <Icon name="x" className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
+          </Button>
+        </AlertDialogHeader>
 
-        <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto pr-1">
+        <div className="min-h-0 max-h-72 flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
           {loading && effects.length === 0 ? (
             <p {...part('well')} className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
-              {say('disableImpact.checking')}
+              {t('disableImpact.checking')}
             </p>
           ) : effects.length === 0 ? (
             <p {...part('well')} className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
-              {say('disableImpact.noDetails')}
+              {t('disableImpact.noDetails')}
             </p>
           ) : (
             effects.map((effect) => {
@@ -194,7 +193,7 @@ export function DisableImpactConfirmModal(
                   {effect.affected_downstream.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                       <span className="font-medium tabular-nums">
-                        {say('disableImpact.downstream', { n: formatNumber(effect.affected_downstream.length, getLocale()) })}
+                        {t('disableImpact.downstream', { n: formatNumber(effect.affected_downstream.length, locale) })}
                       </span>
                       {effect.affected_downstream.map((downstreamId) => (
                         <span
@@ -223,7 +222,7 @@ export function DisableImpactConfirmModal(
           )}
         </div>
 
-        <div className="mt-5 flex items-center justify-end gap-2">
+        <AlertDialogFooter>
           <Button
             variant="secondary"
             size="md"
@@ -240,10 +239,10 @@ export function DisableImpactConfirmModal(
             ariaBusy={loading}
             testId="disable-impact-confirm-button"
           >
-            <span>{loading ? 'Checking...' : copy.confirmLabel}</span>
+            <span>{loading ? t('flowGraph.validation.checking') : copy.confirmLabel}</span>
           </Button>
-        </div>
-      </div>
-    </div>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

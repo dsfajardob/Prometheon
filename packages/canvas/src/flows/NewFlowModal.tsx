@@ -1,9 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import type { FlowConfigFile, FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { FlowApiError, Spec002ApiError, instantiateTemplateWithFallback } from '@prometheon/domain';
 import type { HarnessConfigApiClient, InstantiateTemplateResponse } from '@prometheon/domain';
-import { Button, ErrorBanner, Icon, Input, part, useI18n } from '@prometheon/ui';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  ErrorBanner,
+  Icon,
+  Input,
+  part,
+  useI18n,
+} from '@prometheon/ui';
 import { FlowTemplateGallery } from './FlowTemplateGallery';
 import { FromFlowsWizardModal } from './FromFlowsWizardModal';
 
@@ -47,20 +59,6 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
     setErrors([]);
     onClose();
   }, [isBusy, onClose]);
-
-  useEffect(() => {
-    // The From flows dialog takes Escape back to here itself.
-    if (!isOpen || isFromFlowsOpen) return undefined;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        handleClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return (): void => { window.removeEventListener('keydown', onKeyDown, true); };
-  }, [isOpen, isFromFlowsOpen, handleClose]);
 
   if (!isOpen) return null;
 
@@ -114,12 +112,23 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
   };
 
   return (
-    <div data-testid="new-flow-modal" role="dialog" aria-modal="true" aria-labelledby="new-flow-modal-title" className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs">
-      <div {...part('dialog', { state: 'open' })} className="flex max-h-[85vh] w-full max-w-3xl flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
-        <div className="flex items-start justify-between gap-3">
+    <Dialog
+      open={isOpen}
+      onOpenChange={(nextOpen): void => {
+        if (!nextOpen) {
+          handleClose();
+        }
+      }}
+    >
+      <DialogContent
+        testId="new-flow-modal"
+        showCloseButton={false}
+        className="max-h-[85vh] max-w-3xl"
+      >
+        <DialogHeader className="flex-row items-start justify-between gap-3 border-b-0 pb-0 pr-5">
           <div className="min-w-0 space-y-0.5">
-            <h2 id="new-flow-modal-title" className="text-sm font-semibold tracking-tight text-popover-foreground">{t('flows.newModal.title')}</h2>
-            <p className="text-xs text-muted-foreground">{t('flows.newModal.description')}</p>
+            <DialogTitle className="text-popover-foreground">{t('flows.newModal.title')}</DialogTitle>
+            <DialogDescription>{t('flows.newModal.description')}</DialogDescription>
           </div>
           <button
             {...part('button', { variant: 'ghost', size: 'icon-sm', state: { disabled: isBusy } })}
@@ -131,8 +140,9 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
           >
             <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
-        </div>
+        </DialogHeader>
 
+        <div className="flex min-h-0 flex-1 flex-col gap-4 px-5 py-4">
         <div className="space-y-1.5">
           <label htmlFor="new-flow-name-input" className="block text-xs font-medium text-foreground">
             {t('flowGraph.toolbar.name')} <span className="text-muted-foreground">{t('flows.newModal.optional')}</span>
@@ -193,7 +203,8 @@ export function NewFlowModal(props: NewFlowModalProps): ReactElement | null {
             />
           </section>
         </div>
-      </div>
-    </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

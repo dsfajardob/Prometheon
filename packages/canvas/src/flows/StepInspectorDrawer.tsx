@@ -800,7 +800,7 @@ export function StepInspectorDrawer(
         </div>
       }
     >
-      <div className="prometheon-sidebar-scroll flex-1 space-y-7 overflow-y-auto p-4 text-xs">
+      <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-7 overflow-y-auto p-4 text-xs">
         {/* 1. Step Identity */}
         <section className="space-y-3">
           <div className="space-y-1">

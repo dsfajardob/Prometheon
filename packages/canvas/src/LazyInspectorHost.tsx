@@ -279,6 +279,7 @@ export function LazyInspectorHost(
   const [selectedInspectorId, setSelectedInspectorId] = useState<string | null>(
     null,
   );
+  const modeTabRefs = useRef<Partial<Record<InspectorHostMode, HTMLButtonElement | null>>>({});
 
   const isBoundaryAnchor = 'Start' in node.kind || 'End' in node.kind;
   const matchingInspectors = useMemo<readonly InspectorPlugin[]>(
@@ -437,6 +438,55 @@ export function LazyInspectorHost(
         ? 'replace'
         : 'inspect';
 
+  const availableModes: readonly InspectorHostMode[] = [
+    'inspect',
+    ...(ConfigEditor !== undefined ? (['config'] as const) : []),
+    ...(isReplaceableNode ? (['replace'] as const) : []),
+  ];
+
+  const activateMode = (nextMode: InspectorHostMode): void => {
+    if (nextMode === 'inspect') {
+      if (activeInspector !== undefined) {
+        preloadInspectorPlugin(activeInspector);
+      }
+      startTransition(() => {
+        setMode('inspect');
+      });
+      return;
+    }
+    setMode(nextMode);
+  };
+
+  const handleModeTabKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (availableModes.length <= 1) {
+      return;
+    }
+    const currentIndex = availableModes.indexOf(effectiveMode);
+    if (currentIndex < 0) {
+      return;
+    }
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % availableModes.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + availableModes.length) % availableModes.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = availableModes.length - 1;
+    }
+    if (nextIndex === null) {
+      return;
+    }
+    const nextMode = availableModes[nextIndex];
+    if (nextMode === undefined) {
+      return;
+    }
+    event.preventDefault();
+    activateMode(nextMode);
+    modeTabRefs.current[nextMode]?.focus();
+  };
+
   const resolvedNodeTitle =
     'Agent' in node.kind || 'Harness' in node.kind
       ? describeNodeAgent(node, resolvedRosterAgents).title
@@ -468,7 +518,7 @@ export function LazyInspectorHost(
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
       data-side={inspectorSide}
-      className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
+      className="flex h-full max-w-[min(calc(100vw-2rem),max(46vw,22rem))] shrink-0 flex-col bg-background text-foreground"
     >
       <div
         {...part('toolbar')}
@@ -488,13 +538,18 @@ export function LazyInspectorHost(
           role="tablist"
           {...part('tabs')}
           aria-label={t('lazyInspector.mode')}
+          onKeyDown={handleModeTabKeyDown}
           className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
+            ref={(el): void => {
+              modeTabRefs.current.inspect = el;
+            }}
             type="button"
             role="tab"
             {...part('tab', { state: { selected: effectiveMode === 'inspect' } })}
             aria-selected={effectiveMode === 'inspect'}
+            tabIndex={effectiveMode === 'inspect' ? 0 : -1}
             data-testid="inspector-host-tab-inspect"
             onPointerEnter={(): void => {
               if (activeInspector !== undefined) {
@@ -507,17 +562,12 @@ export function LazyInspectorHost(
               }
             }}
             onClick={(): void => {
-              if (activeInspector !== undefined) {
-                preloadInspectorPlugin(activeInspector);
-              }
-              startTransition(() => {
-                setMode('inspect');
-              });
+              activateMode('inspect');
             }}
             className={
               effectiveMode === 'inspect'
-                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
-                : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
+                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
             }
           >
             <Icon name="terminal" className="h-3 w-3" aria-hidden="true" />
@@ -526,18 +576,22 @@ export function LazyInspectorHost(
 
           {ConfigEditor !== undefined ? (
             <button
+              ref={(el): void => {
+                modeTabRefs.current.config = el;
+              }}
               type="button"
               role="tab"
               {...part('tab', { state: { selected: effectiveMode === 'config' } })}
               aria-selected={effectiveMode === 'config'}
+              tabIndex={effectiveMode === 'config' ? 0 : -1}
               data-testid="inspector-host-tab-config"
               onClick={(): void => {
-                setMode('config');
+                activateMode('config');
               }}
               className={
                 effectiveMode === 'config'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
-                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
               }
             >
               <Icon name="sliders-horizontal" className="h-3 w-3" aria-hidden="true" />
@@ -547,18 +601,22 @@ export function LazyInspectorHost(
 
           {isReplaceableNode ? (
             <button
+              ref={(el): void => {
+                modeTabRefs.current.replace = el;
+              }}
               type="button"
               role="tab"
               {...part('tab', { state: { selected: effectiveMode === 'replace' } })}
               aria-selected={effectiveMode === 'replace'}
+              tabIndex={effectiveMode === 'replace' ? 0 : -1}
               data-testid="inspector-host-tab-replace"
               onClick={(): void => {
-                setMode('replace');
+                activateMode('replace');
               }}
               className={
                 effectiveMode === 'replace'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors'
-                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-2xs font-medium text-foreground shadow-card transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
               }
             >
               <Icon name="arrow-left-right" className="h-3 w-3" aria-hidden="true" />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import {
   KNOWN_AGENT_OVERRIDE_KEYS,
@@ -28,7 +28,24 @@ import {
   usePluginsStore,
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient, ImportFlowResult } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  ErrorBanner,
+  Icon,
+  formatNumber,
+  part,
+  useI18n,
+} from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { validationErrorText } from './validationWords';
 
@@ -399,23 +416,6 @@ export function FlowImportModal(
     onClose();
   }, [isSubmitting, onClose, resetFormState]);
 
-  useEffect(() => {
-    if (!isOpen) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        handleClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [isOpen, handleClose]);
-
   if (!isOpen) {
     return null;
   }
@@ -548,25 +548,27 @@ export function FlowImportModal(
   );
 
   return (
-    <div
-      data-testid="flow-import-json-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="flow-import-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
+    <Dialog
+      open={isOpen}
+      onOpenChange={(nextOpen): void => {
+        if (!nextOpen) {
+          handleClose();
+        }
+      }}
     >
-      <div {...part('dialog', { state: 'open' })} className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
-        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
+      <DialogContent
+        testId="flow-import-json-modal"
+        showCloseButton={false}
+        className="max-w-2xl"
+      >
+        <DialogHeader className="flex-row items-start justify-between gap-3 py-3.5 pr-5">
           <div className="min-w-0">
-            <h2
-              id="flow-import-modal-title"
-              className="truncate text-sm font-semibold tracking-tight text-popover-foreground"
-            >
+            <DialogTitle className="truncate text-popover-foreground">
               {t(bundleReview !== null ? 'flows.import.reviewFlows' : inQuarantineMode ? 'flows.import.reviewPermissions' : 'flows.import.title')}
-            </h2>
-            <p className="truncate text-xs text-muted-foreground">
+            </DialogTitle>
+            <DialogDescription className="truncate">
               {t(inQuarantineMode ? 'flows.import.quarantineHint' : 'flows.import.description')}
-            </p>
+            </DialogDescription>
           </div>
 
           <button
@@ -580,7 +582,7 @@ export function FlowImportModal(
           >
             <Icon name="x" className="h-4 w-4" aria-hidden="true" />
           </button>
-        </div>
+        </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {renameNotice}
@@ -680,7 +682,7 @@ export function FlowImportModal(
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+        <DialogFooter>
           {importedRenamed ? (
             <Button variant="primary" size="md" onClick={handleClose} testId="flow-import-done"><span>{t('flows.import.done')}</span></Button>
           ) : inQuarantineMode ? (
@@ -715,8 +717,8 @@ export function FlowImportModal(
           </Button>
             </>
           )}
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

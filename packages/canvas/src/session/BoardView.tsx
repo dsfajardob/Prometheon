@@ -803,7 +803,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   return (
     <div
       data-testid="session-view-board"
-      className="space-y-4 px-4 pt-2 pb-6 text-foreground"
+      className="min-w-0 space-y-4 px-4 pt-2 pb-6 text-foreground"
     >
       <BoardScopeToggle nested={nested} />
       {/* Filter bar */}
@@ -971,7 +971,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {/* Lanes */}
-      <div className="grid grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
+      <div className="grid min-w-0 grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
         {ALL_BOARD_COLUMNS.map((column) => {
           const columnCards = cardsByColumn.get(column) ?? EMPTY_COLUMN_CARDS;
           // While a card is dragged only the Backlog shows itself as a target.

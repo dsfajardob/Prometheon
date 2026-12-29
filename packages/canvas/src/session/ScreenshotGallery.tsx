@@ -11,7 +11,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
   const shown = images.find((i) => i.artifact_id === open);
   return (
     <div className="space-y-2">
-      <ul className="grid grid-cols-3 gap-2">
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
         {images.map((image) => (
           <li key={image.artifact_id}>
             <button type="button" {...part('button', { variant: 'ghost', state: { pressed: open === image.artifact_id } })} data-testid={`${testIdPrefix}-${image.artifact_id}`} aria-pressed={open === image.artifact_id} onClick={() => { setOpen(open === image.artifact_id ? null : image.artifact_id); }} className="block w-full overflow-hidden rounded-md border border-border bg-muted text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

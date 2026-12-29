@@ -314,7 +314,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       </div>
 
       {stored !== null ? (
-        <section {...part('panel')} data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-2xs">
+        <section {...part('panel')} data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-1 gap-4 rounded-lg border border-border bg-card p-3 text-2xs md:grid-cols-3">
           <div>
             <SectionHeading title={tr('flowGraph.toolbar.nodes')} count={stored.nodes.size} className="mb-1" />
             <ul className="space-y-1">
@@ -346,7 +346,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             </ul>
           </div>
           {subAgentRuns.length > 0 ? (
-            <div data-testid="replay-sub-agents" className="col-span-3">
+            <div data-testid="replay-sub-agents" className="md:col-span-3">
               <SectionHeading title={tr('replay.subAgents')} count={litSubAgents.length} className="mb-1" />
               {subAgentRuns.map((run) => {
                 const failed = storedSubAgents.get(run.id)?.status === 'failed';
@@ -379,7 +379,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             </div>
           ) : null}
           {stored.roundLines.length > 0 ? (
-            <ol className="col-span-3 space-y-0.5 border-t border-border pt-2 text-muted-foreground">
+            <ol className="space-y-0.5 border-t border-border pt-2 text-muted-foreground md:col-span-3">
               {stored.roundLines.map((frame) => (
                 // One line per round, and every such line has no stored event of its own (seq 0).
                 <li key={frame.round} data-testid={`replay-round-line-${String(frame.round)}`} className="tabular-nums">
@@ -388,14 +388,14 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               ))}
             </ol>
           ) : null}
-          <p className="col-span-3 tabular-nums text-muted-foreground">{tr('replay.storedEvents', { n: stored.shown, total: frames?.length ?? 0 })}</p>
+          <p className="tabular-nums text-muted-foreground md:col-span-3">{tr('replay.storedEvents', { n: stored.shown, total: frames?.length ?? 0 })}</p>
         </section>
       ) : null}
 
       {/* Split panel */}
-      <div className="grid grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left: Visual Session Graph mini-map */}
-        <div {...part('graph-canvas')} className="relative col-span-8 min-h-[420px] overflow-hidden rounded-lg border border-border bg-canvas p-4">
+        <div {...part('graph-canvas')} className="relative min-h-[420px] overflow-hidden rounded-lg border border-border bg-canvas p-4 lg:col-span-8">
           <div {...part('hud')} className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-pop backdrop-blur-md">
             <button
               {...part('button', { variant: 'ghost', size: 'xs' })}
@@ -523,7 +523,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
         </div>
 
         {/* Right: Review runs + cards status feed */}
-        <div className="col-span-4 space-y-4">
+        <div className="space-y-4 lg:col-span-4">
           <div>
             <SectionHeading title={tr('replay.reviewRuns')} />
             <ul className="mt-1 space-y-1.5 text-xs">

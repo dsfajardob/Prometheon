@@ -58,7 +58,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
             data-testid={`new-session-turn-draft-${String(idx)}`}
             className="space-y-2 border-t border-border py-3 first:border-t-0 first:pt-1"
           >
-            <div className="grid grid-cols-12 items-center gap-2">
+            <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12">
               <input
                 {...part('field')}
                 type="text"
@@ -66,7 +66,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                 aria-label={tr('newSession.turnTitle')}
                 onChange={(e) => { onUpdateTurn(turn.key, { title: e.target.value }); }}
                 placeholder={tr('newSession.turnTitle')}
-                className={`${FIELD_CLASS} col-span-4 font-medium`}
+                className={`${FIELD_CLASS} font-medium sm:col-span-4`}
               />
               <select
                 {...part('field')}
@@ -76,7 +76,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                   const found = ALL_TURN_OUTPUT_REQUIREMENTS.find((r) => r === e.target.value);
                   if (found !== undefined) onUpdateTurn(turn.key, { requirement: found });
                 }}
-                className={`${FIELD_CLASS} col-span-3 px-2`}
+                className={`${FIELD_CLASS} px-2 sm:col-span-3`}
               >
                 {ALL_TURN_OUTPUT_REQUIREMENTS.map((req) => (
                   <option key={req} value={req}>
@@ -93,7 +93,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                     const found = ALL_OUTPUT_KINDS.find((k) => k === e.target.value);
                     if (found !== undefined) onUpdateTurn(turn.key, { expectedKind: found });
                   }}
-                  className={`${FIELD_CLASS} col-span-2 px-2`}
+                  className={`${FIELD_CLASS} px-2 sm:col-span-2`}
                 >
                   {ALL_OUTPUT_KINDS.map((kind) => (
                     <option key={kind} value={kind}>
@@ -102,11 +102,11 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                   ))}
                 </select>
               ) : (
-                <span className="col-span-2 text-2xs text-muted-foreground">
+                <span className="text-2xs text-muted-foreground sm:col-span-2">
                   {tr('newSession.noOutput')}
                 </span>
               )}
-              <label className="col-span-2 flex items-center gap-1.5 text-2xs text-muted-foreground">
+              <label className="flex items-center gap-1.5 text-2xs text-muted-foreground sm:col-span-2">
                 <input
                   {...part('checkbox', { state: { checked: turn.humanGate } })}
                   type="checkbox"
@@ -117,7 +117,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                 {/* Only the first row explains the word; the repeats below stay plain. */}
                 {idx === 0 ? <TermHint term="gate">{tr('newSession.humanGate')}</TermHint> : tr('newSession.humanGate')}
               </label>
-              <div className="col-span-1 flex justify-end">
+              <div className="flex justify-end sm:col-span-1">
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -130,7 +130,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
               </div>
             </div>
 
-            <div className="grid grid-cols-12 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
               <input
                 {...part('field')}
                 type="text"
@@ -138,7 +138,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                 aria-label={tr('turn.meta.requires')}
                 onChange={(e) => { onUpdateTurn(turn.key, { requires: e.target.value }); }}
                 placeholder={`${tr('turn.meta.requires')}...`}
-                className={`${FIELD_CLASS} col-span-4`}
+                className={`${FIELD_CLASS} sm:col-span-4`}
               />
               <input
                 {...part('field')}
@@ -147,7 +147,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                 aria-label={tr('newSession.outputNote')}
                 onChange={(e) => { onUpdateTurn(turn.key, { outputDescription: e.target.value }); }}
                 placeholder={`${tr('newSession.outputNote')}...`}
-                className={`${FIELD_CLASS} col-span-5`}
+                className={`${FIELD_CLASS} sm:col-span-5`}
               />
               <input
                 {...part('field')}
@@ -156,7 +156,7 @@ export function NewSessionTurnsSection(props: NewSessionTurnsSectionProps): Reac
                 aria-label={tr('newSession.loopLabel')}
                 onChange={(e) => { onUpdateTurn(turn.key, { loopLabel: e.target.value }); }}
                 placeholder={tr('newSession.loopLabelOptional')}
-                className={`${FIELD_CLASS} col-span-3`}
+                className={`${FIELD_CLASS} sm:col-span-3`}
               />
             </div>
 

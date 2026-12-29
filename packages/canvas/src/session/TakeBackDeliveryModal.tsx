@@ -19,7 +19,8 @@ export interface TakeBackDeliveryModalProps {
 }
 
 const short = (commit: string): string => commit.slice(0, 7);
-const when = (ms: number): string => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const when = (ms: number, locale: string): string =>
+  new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(ms);
 
 function blockedText(blocked: TakeBackBlocked): { readonly text: string; readonly files: readonly string[] } {
   switch (blocked.outcome) {
@@ -42,7 +43,7 @@ function blockedText(blocked: TakeBackBlocked): { readonly text: string; readonl
  */
 export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactElement {
   const { session, folders, documentsOfRecord, onClose, onTakenBack } = props;
-  useI18n();
+  const { locale } = useI18n();
   const client = useSessionStore((s) => s.takeBackClient);
   const [deliveries, setDeliveries] = useState<readonly DeliveryRecord[] | null>(null);
   const [chosen, setChosen] = useState<DeliveryRecord | null>(null);
@@ -104,7 +105,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
                     <span className="min-w-0 truncate">
                       <span className="font-medium text-foreground">{label(d)}</span>
                       <span className="text-muted-foreground">{` · ${d.target_branch} · `}</span>
-                      <span className="tabular-nums text-muted-foreground">{`${when(d.delivered_at_utc_ms)} · ${tr('plan.chainCards', { n: d.cards?.length ?? 0 })}`}</span>
+                      <span className="tabular-nums text-muted-foreground">{`${when(d.delivered_at_utc_ms, locale)} · ${tr('plan.chainCards', { n: d.cards?.length ?? 0 })}`}</span>
                     </span>
                     {d.taken_back != null ? (
                       <span className="shrink-0 text-muted-foreground">{tr('takeBack.takenBack')}</span>

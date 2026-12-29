@@ -840,7 +840,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             title={t('turn.recordOutput')}
             hint={t('newSession.outputRequirement', { requirement: t(`newSession.requirement.${turn.output_spec.requirement}`) })}
           />
-          <div className="grid grid-cols-12 gap-2">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
             <input
               type="text"
               {...part('field')}
@@ -851,7 +851,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 setOutputLabel(e.target.value);
               }}
               placeholder={t('turn.outputLabelPlaceholder')}
-              className={`${FIELD_CLASS} col-span-4`}
+              className={`${FIELD_CLASS} md:col-span-4`}
             />
             <select
               {...part('field')}
@@ -865,7 +865,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   setOutputKind(found);
                 }
               }}
-              className={`${FIELD_CLASS} col-span-2 px-2`}
+              className={`${FIELD_CLASS} px-2 md:col-span-2`}
             >
               {ALL_OUTPUT_KINDS.map((kind) => (
                 <option key={kind} value={kind}>
@@ -883,13 +883,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 setOutputSummary(e.target.value);
               }}
               placeholder={t('turn.outputSummaryPlaceholder')}
-              className={`${FIELD_CLASS} col-span-4`}
+              className={`${FIELD_CLASS} md:col-span-4`}
             />
             <Button
               type="submit"
               variant={hasStateAction ? 'secondary' : 'primary'}
               testId="turn-complete-with-output"
-              className="col-span-2"
+              className="md:col-span-2"
             >
               {t('turn.completeWithOutput')}
             </Button>

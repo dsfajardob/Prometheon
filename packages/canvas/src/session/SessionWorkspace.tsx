@@ -769,12 +769,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     <AttachmentHostContext value={pictureHost}>
     <div
       data-testid="session-workspace"
-      className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto text-foreground"
     >
       <SessionTreeBreadcrumb session={session} client={effectiveClient} />
       {/* Row 1: Session header */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3 pb-1">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-[min(100%,14rem)] flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <Button
             variant="ghost"
             size="sm"
@@ -824,11 +824,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-2xs text-status-error">{titleError}</span> : null}
             </form>
           ) : (
-            <div className="flex min-w-0 items-center gap-0.5">
+            <div className="flex min-w-[min(100%,8rem)] max-w-full items-center gap-0.5">
               <h1
                 data-testid="session-title"
                 title={session.title}
-                className="truncate text-sm font-semibold tracking-tight text-foreground"
+                className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground"
               >
                 {session.title}
               </h1>
@@ -887,7 +887,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 <button type="button" {...part('chip', { tone: 'neutral' })} data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Icon name="zap" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{t('session.startedBy', { name: session.trigger_attribution.trigger_name })}</span>
-                  <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                  <span className="tabular-nums">{new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(session.trigger_attribution.fired_at_utc_ms)}</span>
                 </button>
               </>
             ) : null}
@@ -911,7 +911,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <ReviewLater cards={session.cards} />
           <YoloSwitchesPopover
             testId="session-yolo-toggle"
@@ -1215,9 +1215,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </nav>
 
       {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1">
       <AnswerContext value={answerContext}>
-      <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
+      <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-h-0 min-w-0 flex-1 overflow-y-auto'}>
         {deferredActiveView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
             <Suspense fallback={<SessionViewFallback />}>

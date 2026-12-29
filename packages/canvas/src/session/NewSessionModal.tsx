@@ -53,6 +53,11 @@ import {
   Alert,
   AlertDescription,
   Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
   FIELD_CLASS,
   Icon,
   TermHint,
@@ -243,17 +248,6 @@ function NewSessionModalBody(
   const needsDisclaimer = disclaimerView !== null && disclaimerView.status.status !== 'accepted';
   useEffect((): void => { void useDisclaimerStore.getState().load(); }, []);
   const seededLaunchRef = useRef<string>('');
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !submitting && !impactOpen) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return (): void => { window.removeEventListener('keydown', handleKeyDown); };
-  }, [onClose, submitting, impactOpen]);
 
   useEffect(() => {
     const applyLoadedTemplates = (
@@ -678,70 +672,70 @@ function NewSessionModalBody(
   const footerHarnessIds = sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames));
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
-      onClick={(event): void => {
-        if (event.target === event.currentTarget && !submitting) onClose();
-      }}
-    >
-      <div
-        {...part('dialog', { state: 'open' })}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="new-session-modal-title"
-        data-testid="new-session-modal"
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
+    <>
+      <Dialog
+        open
+        onOpenChange={(nextOpen): void => {
+          if (!nextOpen && !submitting && !impactOpen) {
+            onClose();
+          }
+        }}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
-          <div>
-            <h2 id="new-session-modal-title" className="text-sm font-semibold tracking-tight text-popover-foreground">
-              {tr('newSession.title')}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">{tr('newSession.subtitle')}</p>
-          </div>
-          <Button variant="ghost" size="icon-sm" onClick={onClose} disabled={submitting} ariaLabel={tr('newSession.close')}>
-            <Icon name="x" className="size-4" />
-          </Button>
-        </div>
+        <DialogContent
+          testId="new-session-modal"
+          showCloseButton={false}
+          className="max-h-[90vh] max-w-3xl"
+        >
+          <DialogHeader className="flex-row items-start justify-between gap-4 pr-5">
+            <div>
+              <DialogTitle className="text-popover-foreground">
+                {tr('newSession.title')}
+              </DialogTitle>
+              <DialogDescription className="mt-0.5">{tr('newSession.subtitle')}</DialogDescription>
+            </div>
+            <Button variant="ghost" size="icon-sm" onClick={onClose} disabled={submitting} ariaLabel={tr('newSession.close')}>
+              <Icon name="x" className="size-4" />
+            </Button>
+          </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
-            <div className="space-y-3">
-              <div className="grid grid-cols-3 gap-3">
-                <label className="block">
-                  <span className={LABEL_CLASS}>{tr('newSession.project')}</span>
-                  <select
-                    {...part('field')}
-                    data-testid="new-session-project"
-                    value={projectId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setProjectId(nextId);
-                      setSelectedSpecId('');
-                      setSelectedSpecVersion(null);
-                      resetLaunch();
-                      const matched = projects.find((p) => p.id === nextId && p.available !== false);
-                      if (matched !== undefined && seededProjectIdRef.current !== matched.id) {
-                        seededProjectIdRef.current = matched.id;
-                        setCheckedFolderIds(defaultCheckedFolderIds(matched));
-                        setTargetBranchByFolderId(defaultBranchMap(matched));
-                      }
-                      if (!userToggledYoloRef.current && matched?.settings?.yolo_defaults !== undefined && matched.settings.yolo_defaults !== null) {
-                        setYoloEnabled(matched.settings.yolo_defaults);
-                      }
-                    }}
-                    className={`${FIELD_CLASS} mt-1 w-full`}
-                  >
-                    <option value="">{tr('newSession.chooseProject')}</option>
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id} disabled={p.available === false}>
-                        {p.available === false ? `${p.name} — ${tr('newSession.folderUnavailable')}` : p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5">
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="block">
+                    <span className={LABEL_CLASS}>{tr('newSession.project')}</span>
+                    <select
+                      {...part('field')}
+                      data-testid="new-session-project"
+                      value={projectId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setProjectId(nextId);
+                        setSelectedSpecId('');
+                        setSelectedSpecVersion(null);
+                        resetLaunch();
+                        const matched = projects.find((p) => p.id === nextId && p.available !== false);
+                        if (matched !== undefined && seededProjectIdRef.current !== matched.id) {
+                          seededProjectIdRef.current = matched.id;
+                          setCheckedFolderIds(defaultCheckedFolderIds(matched));
+                          setTargetBranchByFolderId(defaultBranchMap(matched));
+                        }
+                        if (!userToggledYoloRef.current && matched?.settings?.yolo_defaults !== undefined && matched.settings.yolo_defaults !== null) {
+                          setYoloEnabled(matched.settings.yolo_defaults);
+                        }
+                      }}
+                      className={`${FIELD_CLASS} mt-1 w-full`}
+                    >
+                      <option value="">{tr('newSession.chooseProject')}</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id} disabled={p.available === false}>
+                          {p.available === false ? `${p.name} — ${tr('newSession.folderUnavailable')}` : p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-                <label className="col-span-2 block">
+                  <label className="block sm:col-span-2">
                   <span className={LABEL_CLASS}>{tr('newSession.sessionTitle')}</span>
                   <input
                     {...part('field')}
@@ -948,8 +942,8 @@ function NewSessionModalBody(
 
           {needsDisclaimer ? <ExecutionDisclaimerPanel className="border-t border-border px-5 py-4" /> : null}
 
-          <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3">
+            <div className="flex flex-wrap items-center gap-3">
               <YoloSwitchesPopover
                 testId="new-session-yolo"
                 openUp
@@ -984,8 +978,9 @@ function NewSessionModalBody(
               </Button>
             </div>
           </div>
-        </form>
-      </div>
+          </form>
+        </DialogContent>
+      </Dialog>
       <DisableImpactConfirmModal
         open={impactOpen}
         mode="start_run"
@@ -998,7 +993,7 @@ function NewSessionModalBody(
         }}
         onCancel={() => setImpactOpen(false)}
       />
-    </div>
+    </>
   );
 }
 

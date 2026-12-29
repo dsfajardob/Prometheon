@@ -322,10 +322,11 @@ export function DedicatedFlowGraphView(
   >(null);
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
   const [isPaletteCollapsed, setIsPaletteCollapsed] = useState<boolean>(false);
+  const [isFloatingPaletteCollapsed, setIsFloatingPaletteCollapsed] = useState<boolean>(false);
   const rightCornerRightClass =
     rightCornerTopClass === 'top-14' &&
     paletteModel === 'floating' &&
-    !isPaletteCollapsed
+    !isFloatingPaletteCollapsed
       ? paletteSide === 'left'
         ? 'right-64'
         : 'right-56'
@@ -759,9 +760,9 @@ export function DedicatedFlowGraphView(
   const fitViewPadding = useMemo(
     () =>
       paletteModel === 'floating'
-        ? computeFloatingPaletteFitPadding(paletteSide, isPaletteCollapsed)
+        ? computeFloatingPaletteFitPadding(paletteSide, isFloatingPaletteCollapsed)
         : undefined,
-    [paletteModel, paletteSide, isPaletteCollapsed],
+    [paletteModel, paletteSide, isFloatingPaletteCollapsed],
   );
 
   const handleToolbarFitView = useCallback((): void => { setFitViewSignal((prev) => prev + 1); }, []);
@@ -1179,6 +1180,7 @@ export function DedicatedFlowGraphView(
                 onToggleCollapse={(): void => {
                   setIsPaletteCollapsed((prev) => !prev);
                 }}
+                onEffectiveCollapsedChange={setIsFloatingPaletteCollapsed}
               />
             ) : null}
 

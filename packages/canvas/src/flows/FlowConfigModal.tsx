@@ -9,7 +9,21 @@ import type {
   ExportSecretWarning,
   HarnessConfigApiClient,
 } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, Icon, formatNumber, part, useI18n } from '@prometheon/ui';
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  Icon,
+  formatNumber,
+  part,
+  useI18n,
+} from '@prometheon/ui';
 
 export interface FlowConfigModalProps {
   readonly isOpen: boolean;
@@ -161,23 +175,6 @@ export function FlowConfigModal(
     onClose();
   }, [onClose]);
 
-  useEffect(() => {
-    if (!isOpen) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        handleClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [isOpen, handleClose]);
-
   if (!isOpen) {
     return null;
   }
@@ -227,22 +224,24 @@ export function FlowConfigModal(
   };
 
   return (
-    <div
-      data-testid="flow-config-json-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="flow-config-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
+    <Dialog
+      open={isOpen}
+      onOpenChange={(nextOpen): void => {
+        if (!nextOpen) {
+          handleClose();
+        }
+      }}
     >
-      <div {...part('dialog', { state: 'open' })} className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
-        <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+      <DialogContent
+        testId="flow-config-json-modal"
+        showCloseButton={false}
+        className="max-h-[85vh] max-w-3xl"
+      >
+        <DialogHeader className="flex-row items-center justify-between gap-3 py-3.5 pr-5">
           <div className="min-w-0">
-            <h2
-              id="flow-config-modal-title"
-              className="truncate text-sm font-semibold tracking-tight text-popover-foreground"
-            >
+            <DialogTitle className="truncate text-popover-foreground">
               {t('flows.config.title')}
-            </h2>
+            </DialogTitle>
             {bundle !== null ? (
               <p data-testid="flow-config-bundle-note" title={bundle.error ?? undefined} className="truncate text-2xs tabular-nums text-muted-foreground">
                 {bundle.bundle !== null
@@ -304,7 +303,7 @@ export function FlowConfigModal(
               <Icon name="x" className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
-        </div>
+        </DialogHeader>
 
         {warnings.length > 0 ? (
           <div className="border-b border-border px-5 py-3">
@@ -375,7 +374,7 @@ export function FlowConfigModal(
             </p>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
