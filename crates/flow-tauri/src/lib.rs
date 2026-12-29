@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Thin Tauri v2 desktop shell for Prometheon (Phase C2).
 //!
@@ -6,6 +6,8 @@
 //! and Browser frontends remain 100% identical: it boots `flow-daemon` in-process on
 //! `127.0.0.1:0`, injects `window.__PROMETHEON_DAEMON_ORIGIN__` into the WebView before
 //! any script executes, and shuts down the daemon gracefully on exit.
+
+mod app_icon;
 
 use std::{
     fmt::Write as _,
@@ -751,6 +753,11 @@ pub fn run() {
             stop.await;
             handle.exit(0);
         });
+        app_icon::spawn_theme_icon_sync(
+            app.handle().clone(),
+            daemon.watch_theme_icon(),
+            theme_mode,
+        );
         app.manage(ManagedDaemon(Mutex::new(Some(daemon))));
         Ok(())
     });

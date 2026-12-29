@@ -9,10 +9,15 @@ tauri-build.workspace = true
 
 [dependencies]
 flow-daemon.workspace = true
-tauri.workspace = true
+tauri = { workspace = true, features = ["image-png"] }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "objc2-core-foundation"] }
 
 [lints]
 workspace = true
