@@ -11,6 +11,12 @@ import {
   announce, clearActiveThemePack, getLocale, isSafeThemeQuery, setEffectsLevel, translate,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams, ThemeAssetResolver } from '@prometheon/ui';
+import { isValidThemeFaviconPath, syncThemeFavicon } from './themeFavicon';
+
+/** Structural extension of `CompiledThemePack` carrying optional `app_icon_path`. */
+export type CompiledThemePackWithIcon = CompiledThemePack & {
+  readonly app_icon_path?: string | null;
+};
 
 /** First-paint copy of the active compiled theme pack (`index.html` reads it before React mounts). Never holds raw CSS. */
 export const THEME_PACK_STORAGE_KEY: string = 'prometheon.themepack.v1';
@@ -23,7 +29,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Strips `raw_css_path` so the first-paint copy never stores or loads raw CSS (§4.6, §6.7). */
-export function sanitizeThemePackCopy(pack: CompiledThemePack): CompiledThemePack {
+export function sanitizeThemePackCopy(pack: CompiledThemePackWithIcon): CompiledThemePackWithIcon {
   const { raw_css_path: _omitted, ...copy } = pack;
   return copy;
 }
@@ -89,7 +95,7 @@ function parseRuntime(raw: Record<string, unknown>): ThemePackRuntime {
 }
 
 /** Reads and validates the first-paint theme pack copy from `localStorage`, returning `null` if absent or invalid. */
-export function readThemePackCopy(): CompiledThemePack | null {
+export function readThemePackCopy(): CompiledThemePackWithIcon | null {
   let raw: unknown;
   try {
     const text = getLocalStorage()?.getItem(THEME_PACK_STORAGE_KEY);
@@ -114,6 +120,9 @@ export function readThemePackCopy(): CompiledThemePack | null {
   }
   const assets = parseAssets(raw['assets']);
   const preloadFonts = parsePreloadFonts(raw['preload_fonts']);
+  const rawIconPath = raw['app_icon_path'];
+  const appIconPath =
+    typeof rawIconPath === 'string' && isValidThemeFaviconPath(rawIconPath) ? rawIconPath : undefined;
   return {
     id,
     version,
@@ -122,12 +131,13 @@ export function readThemePackCopy(): CompiledThemePack | null {
     stylesheet,
     ...(assets.length > 0 ? { assets } : {}),
     ...(preloadFonts.length > 0 ? { preload_fonts: preloadFonts } : {}),
+    ...(appIconPath !== undefined ? { app_icon_path: appIconPath } : {}),
     runtime: parseRuntime(runtime),
   };
 }
 
 /** Persists or clears the first-paint theme pack copy, stripping any raw CSS path. */
-export function writeThemePackCopy(pack: CompiledThemePack | null): void {
+export function writeThemePackCopy(pack: CompiledThemePackWithIcon | null): void {
   try {
     const storage = getLocalStorage();
     if (storage === null) return;
@@ -164,11 +174,12 @@ export function targetThemePackId(
   return resolved;
 }
 
-/** Keeps `<link rel="preload" as="font" data-theme-preload>` in sync with the active pack's preload list. */
+/** Keeps `<link rel="preload" as="font" data-theme-preload>` and `<link rel="icon" data-theme-favicon>` in sync with the active pack. */
 export function syncFontPreloadLinks(
-  pack: CompiledThemePack | null,
+  pack: CompiledThemePackWithIcon | null,
   resolveAsset?: ThemeAssetResolver | null,
 ): void {
+  syncThemeFavicon(pack?.app_icon_path, pack?.id, resolveAsset);
   if (typeof document === 'undefined') return;
   for (const existing of document.head.querySelectorAll('link[data-theme-preload]')) {
     existing.remove();
@@ -224,6 +235,7 @@ export function enterSafeTheme(): void {
   clearActiveThemePack();
   setEffectsLevel('reduced');
   syncFontPreloadLinks(null);
+  syncThemeFavicon(null, null);
   useSafeThemeStore.getState().enter();
   announce(translate(getLocale(), 'themes.safe.announce'));
 }

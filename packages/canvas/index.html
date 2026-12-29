@@ -88,6 +88,8 @@
           if (existingStyle) existingStyle.remove();
           var preloads = document.head.querySelectorAll('link[data-theme-preload]');
           for (var pi = 0; pi < preloads.length; pi += 1) preloads[pi].remove();
+          var favicons = document.head.querySelectorAll('link[data-theme-favicon]');
+          for (var fvi = 0; fvi < favicons.length; fvi += 1) favicons[fvi].remove();
         };
         if (safeTheme) {
           try {
@@ -170,6 +172,25 @@
                   }
                 }
               }
+              var staleFavicons = document.head.querySelectorAll('link[data-theme-favicon]');
+              for (var sfi = 0; sfi < staleFavicons.length; sfi += 1) staleFavicons[sfi].remove();
+              if (typeof pack.app_icon_path === 'string' && packPathRe.test(pack.app_icon_path)) {
+                var favLink = document.createElement('link');
+                favLink.rel = 'icon';
+                var extMatch = /\.([A-Za-z0-9]+)$/.exec(pack.app_icon_path);
+                var ext = extMatch ? extMatch[1].toLowerCase() : '';
+                favLink.type =
+                  ext === 'webp' ? 'image/webp'
+                  : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+                  : ext === 'avif' ? 'image/avif'
+                  : ext === 'ico' ? 'image/x-icon'
+                  : 'image/png';
+                favLink.dataset.themeFavicon = pack.id;
+                favLink.href = origin ? origin + pack.app_icon_path : pack.app_icon_path;
+                document.head.appendChild(favLink);
+              }
+            } else {
+              removePackDom();
             }
           } catch (_err) {
             try {
