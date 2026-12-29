@@ -68,7 +68,7 @@ pub fn evaluate_loop_break(
     None
 }
 
-fn evaluate_data_predicate(
+pub(crate) fn evaluate_data_predicate(
     predicate: &DataPredicate,
     outputs: &BTreeMap<PortId, FlowValue>,
 ) -> bool {
