@@ -79,7 +79,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    let command = args.first().map(String::as_str).unwrap_or_default();
+    let command = args.first().map_or_default(String::as_str);
     if command == "mcp" {
         let stdin = std::io::stdin();
         return match run_stdio_bridge(&url, &ticket, stdin.lock(), std::io::stdout()) {
@@ -91,7 +91,7 @@ fn main() -> ExitCode {
         };
     }
     let plugin = command == "plugin";
-    let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
+    let arg = |i: usize| args.get(i).map_or_default(String::as_str);
     // The ids are checked before stdin is read, so a bad call never waits for input.
     if let Some(Err(usage)) = plugin.then(|| check_plugin_ids(arg(1), arg(2))) {
         eprintln!("{usage}");

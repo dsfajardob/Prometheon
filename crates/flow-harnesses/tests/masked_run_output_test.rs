@@ -191,7 +191,11 @@ fn assert_clean(label: &str, text: &str, secrets: &RuntimeSecrets, require_mark:
 }
 
 fn act(action: Value) -> String {
-    json!({ "fake_cli": action }).to_string()
+    Value::Object(serde_json::Map::from_iter([(
+        "fake_cli".to_owned(),
+        action,
+    )]))
+    .to_string()
 }
 
 fn make_request(

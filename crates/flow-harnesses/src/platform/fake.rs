@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! A [`PlatformServices`] double for tests: what it provides is set by the test, every request
 //! for keep-awake, a notification or an opener is recorded in memory, and its data folder is a
 //! made-up path. It starts no OS command. A process tree is still the real one (its own process

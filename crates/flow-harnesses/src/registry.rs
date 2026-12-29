@@ -194,7 +194,7 @@ impl DefaultHarnessRegistry {
                         if let Some((slot, _)) =
                             claimed_bins.iter_mut().find(|(_, owner)| *owner == id)
                         {
-                            *slot = candidate_bin.to_owned();
+                            candidate_bin.clone_into(slot);
                         }
                         let env_facts = def.env_facts();
                         let descriptor = HarnessDescriptor {

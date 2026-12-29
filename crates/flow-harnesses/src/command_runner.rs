@@ -241,12 +241,15 @@ pub async fn run_harness_command(
         });
     };
 
-    let Some(bin_path) = resolved_binary.filter(|path| path.is_file()) else {
-        return Err(RunHarnessCommandError::NotInstalled {
-            harness_id: descriptor.harness_id,
-            display_name: descriptor.display_name,
-            binary_name: descriptor.binary_name,
-        });
+    let bin_path = match resolved_binary {
+        Some(path) if tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file()) => path,
+        _ => {
+            return Err(RunHarnessCommandError::NotInstalled {
+                harness_id: descriptor.harness_id,
+                display_name: descriptor.display_name,
+                binary_name: descriptor.binary_name,
+            });
+        }
     };
 
     let mut cmd = Command::new(bin_path);

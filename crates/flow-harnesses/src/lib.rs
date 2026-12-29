@@ -15,7 +15,9 @@ pub mod parser;
 pub mod platform;
 #[forbid(unsafe_code)]
 pub mod plugin_tool_runner;
-mod process_watch; // `#![forbid(unsafe_code)]` at its top
+#[forbid(unsafe_code)]
+mod process_watch;
+#[forbid(unsafe_code)]
 pub mod provider_detect;
 #[forbid(unsafe_code)]
 pub mod registry;

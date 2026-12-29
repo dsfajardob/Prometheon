@@ -132,7 +132,7 @@ pub fn run_helper_command(
         );
     };
     let reply = object_args(args_json)
-        .and_then(|arguments| call_tool(&tool_wire_name(*tool), arguments, url, ticket));
+        .and_then(|arguments| call_tool(&tool_wire_name(*tool), &arguments, url, ticket));
     match reply {
         Ok((is_error, result)) => {
             let text = result
@@ -161,7 +161,7 @@ pub fn run_plugin_command(
     let call = |arguments| {
         let arguments = json!({ "plugin_id": plugin_id, "tool": tool, "arguments": arguments });
         let name = tool_wire_name(AgentToolName::PluginTool);
-        call_tool(&name, arguments, url, ticket)
+        call_tool(&name, &arguments, url, ticket)
     };
     // A tool that takes no arguments may be called without any.
     let args_json = if args_json.trim().is_empty() {
@@ -192,14 +192,14 @@ pub fn run_plugin_command(
 /// that is not a JSON object.
 #[must_use]
 pub fn run_host_command(call_json: &str, url: &str, ticket: &str) -> (i32, String) {
-    match serde_json::from_str::<Value>(call_json) {
-        Ok(Value::Object(_)) => {}
-        Ok(_) | Err(_) => {
-            let usage = format!(
-                "usage: echo '{{\"method\":\"runs.list\",\"params\":{{}}}}' | {HELPER_NAME} host"
-            );
-            return (2, usage);
-        }
+    if !matches!(
+        serde_json::from_str::<Value>(call_json),
+        Ok(Value::Object(_))
+    ) {
+        let usage = format!(
+            "usage: echo '{{\"method\":\"runs.list\",\"params\":{{}}}}' | {HELPER_NAME} host"
+        );
+        return (2, usage);
     }
     match post_mcp(url, ticket, call_json) {
         Ok((_, body)) => {
@@ -241,7 +241,7 @@ fn object_args(args_json: &str) -> Result<Value, (i32, String)> {
 /// Calls one tool on the endpoint: `(is_error, result)`, or the exit code and reason.
 fn call_tool(
     name: &str,
-    arguments: Value,
+    arguments: &Value,
     url: &str,
     ticket: &str,
 ) -> Result<(bool, Value), (i32, String)> {

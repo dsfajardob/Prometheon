@@ -511,21 +511,26 @@ impl StreamSummary {
         if self.unknown_event_count == 0 {
             return None;
         }
-        let breakdown = self
-            .unknown_event_kinds
-            .iter()
-            .map(|(kind, count)| format!("{kind}={count}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let samples = if self.unknown_event_samples.is_empty() {
-            String::new()
-        } else {
-            format!("; samples: {}", self.unknown_event_samples.join(" | "))
-        };
-        Some(format!(
-            "[harness] {} unknown stream event(s): {breakdown}{samples}",
+        let mut out = format!(
+            "[harness] {} unknown stream event(s): ",
             self.unknown_event_count
-        ))
+        );
+        for (idx, (kind, count)) in self.unknown_event_kinds.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            let _ = fmt::Write::write_fmt(&mut out, format_args!("{kind}={count}"));
+        }
+        if !self.unknown_event_samples.is_empty() {
+            out.push_str("; samples: ");
+            for (idx, sample) in self.unknown_event_samples.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(" | ");
+                }
+                out.push_str(sample);
+            }
+        }
+        Some(out)
     }
 }
 
@@ -770,6 +775,14 @@ pub fn collect_output_globs(
                 if std::fs::symlink_metadata(&full_dir)
                     .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
                 {
+                    let warn_unreadable = |err: &std::io::Error| {
+                        let err_text = err.to_string();
+                        tracing::warn!(
+                            pattern = %mask_secrets(pattern),
+                            error = %mask_secrets(&err_text),
+                            "skipping unreadable glob entry"
+                        );
+                    };
                     match std::fs::read_dir(&full_dir) {
                         Ok(iter) => {
                             for entry_res in iter {
@@ -779,34 +792,13 @@ pub fn collect_output_globs(
                                             entries.push((entry.file_name(), ft));
                                         }
                                         Ok(_) => {}
-                                        Err(err) => {
-                                            let err_text = err.to_string();
-                                            tracing::warn!(
-                                                pattern = %mask_secrets(pattern),
-                                                error = %mask_secrets(&err_text),
-                                                "skipping unreadable glob entry"
-                                            );
-                                        }
+                                        Err(err) => warn_unreadable(&err),
                                     },
-                                    Err(err) => {
-                                        let err_text = err.to_string();
-                                        tracing::warn!(
-                                            pattern = %mask_secrets(pattern),
-                                            error = %mask_secrets(&err_text),
-                                            "skipping unreadable glob entry"
-                                        );
-                                    }
+                                    Err(err) => warn_unreadable(&err),
                                 }
                             }
                         }
-                        Err(err) => {
-                            let err_text = err.to_string();
-                            tracing::warn!(
-                                pattern = %mask_secrets(pattern),
-                                error = %mask_secrets(&err_text),
-                                "skipping unreadable glob entry"
-                            );
-                        }
+                        Err(err) => warn_unreadable(&err),
                     }
                 }
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -917,7 +909,7 @@ fn count_and_replace_matching_string(value: &mut Value, target: &str, replacemen
         Value::Null | Value::Bool(_) | Value::Number(_) => 0,
         Value::String(text) => {
             if text == target {
-                *text = replacement.to_owned();
+                replacement.clone_into(text);
                 1
             } else {
                 0
@@ -986,10 +978,10 @@ impl PieceLineFilter {
                 let acc = &mut self.accs[*kind as usize];
                 let emitted = acc.stream.push(piece.as_bytes());
                 if !acc.stream.is_holding() {
-                    if !acc.stream.take_removed() {
-                        push_stream_bytes(out, &raw);
-                    } else {
+                    if acc.stream.take_removed() {
                         emit_rebuilt_or_mark(&raw, piece, &emitted, out);
+                    } else {
+                        push_stream_bytes(out, &raw);
                     }
                     return;
                 }
@@ -1664,32 +1656,226 @@ impl Drop for CutNoteGuard {
     }
 }
 
-#[async_trait]
-impl HarnessAdapter for HeadlessHarnessAdapter {
-    async fn execute(
-        &self,
-        req: HarnessRequest,
-        log_tx: mpsc::Sender<RawLogChunk>,
-        cancel: CancellationToken,
-    ) -> ContractResult<HarnessOutcome> {
-        if cancel.is_cancelled() {
-            return Err(ContractError::Cancelled);
-        }
-        let queued_at = now_utc_ms();
+struct StreamPipeline {
+    stdin_task: Option<JoinHandle<()>>,
+    tool_failure_rx: mpsc::Receiver<()>,
+    stdout_capture: Arc<std::sync::Mutex<StreamCaptureState>>,
+    stderr_capture: Arc<std::sync::Mutex<StreamCaptureState>>,
+    follow_stop: CancellationToken,
+    follower: Option<JoinHandle<Vec<HarnessStreamEvent>>>,
+    stdout_task: Option<JoinHandle<()>>,
+    stderr_task: Option<JoinHandle<()>>,
+    cut_guard: CutNoteGuard,
+}
 
-        let program = req.command_line.program;
-        let stdin_payload = req.command_line.stdin;
-        let harness = match req.harness_id.as_ref() {
-            Some(id) => self.registry.get(id),
-            None => find_harness_by_binary(self.registry.as_ref(), &program),
-        };
-        let stdin_cfg = if stdin_payload.is_some() {
+#[derive(Clone, Copy)]
+struct StreamPipelineArgs<'a> {
+    req: &'a HarnessRequest,
+    cmd: &'a Command,
+    harness: Option<&'a Arc<dyn CliHarnessBackend>>,
+    run_started: SystemTime,
+    shared_log_file: &'a Arc<Mutex<File>>,
+    log_tx: &'a mpsc::Sender<RawLogChunk>,
+}
+
+fn spawn_stream_pipeline(
+    child: &mut Child,
+    stdin_payload: Option<String>,
+    args: StreamPipelineArgs<'_>,
+) -> StreamPipeline {
+    let stdin_task = child
+        .stdin
+        .take()
+        .zip(stdin_payload)
+        .map(|(mut stdin_pipe, payload)| {
+            tokio::spawn(async move {
+                let _ = stdin_pipe.write_all(payload.as_bytes()).await;
+                let _ = stdin_pipe.shutdown().await;
+            })
+        });
+
+    // Readers signal here when the CLI reports that an MCP tool server did not attach.
+    // Armed only when this run attaches a tool server of its own.
+    let attaches_tool_server = args.req.tool_access.is_some()
+        || args
+            .req
+            .command_line
+            .scratch_files
+            .iter()
+            .any(|file| file.relative_path.ends_with("mcp.json"));
+    let (tool_failure_tx, tool_failure_rx) = mpsc::channel::<()>(1);
+    let new_capture = || {
+        Arc::new(std::sync::Mutex::new(StreamCaptureState {
+            tool_failure_tx: attaches_tool_server.then(|| tool_failure_tx.clone()),
+            ..StreamCaptureState::default()
+        }))
+    };
+    let (stdout_capture, stderr_capture) = (new_capture(), new_capture());
+
+    // A CLI whose stream has no counts before the end: its session record is followed,
+    // from the session id its stream gives.
+    let follow_stop = CancellationToken::new();
+    let follower = args
+        .harness
+        .filter(|backend| {
+            backend.live_usage_reporting() == TelemetryReportingState::NotReportedUntilEnd
+        })
+        .map(|backend| {
+            let (session_tx, session) = oneshot::channel();
+            lock_capture_state(&stdout_capture).session_tx = Some(session_tx);
+            let ticket_var = args
+                .req
+                .tool_access
+                .as_ref()
+                .map(|a| a.wiring.ticket_var.as_str());
+            RecordFollower {
+                backend: Arc::clone(backend),
+                env: ChildEnv::of(args.cmd.as_std(), ticket_var),
+                session,
+                run_started: args.run_started,
+                stop: follow_stop.clone(),
+                log_tx: args.log_tx.clone(),
+                node_id: args.req.node_id.clone(),
+            }
+            .spawn()
+        });
+
+    let stdout_task = child.stdout.take().map(|stdout| {
+        tokio::spawn(drain_stream(
+            stdout,
+            args.harness.map(Arc::clone),
+            args.req.node_id.clone(),
+            LogStream::Stdout,
+            args.log_tx.clone(),
+            Arc::clone(args.shared_log_file),
+            Arc::clone(&stdout_capture),
+        ))
+    });
+
+    let stderr_task = child.stderr.take().map(|stderr| {
+        tokio::spawn(drain_stream(
+            stderr,
+            args.harness.map(Arc::clone),
+            args.req.node_id.clone(),
+            LogStream::Stderr,
+            args.log_tx.clone(),
+            Arc::clone(args.shared_log_file),
+            Arc::clone(&stderr_capture),
+        ))
+    });
+
+    let cut_guard = CutNoteGuard {
+        captures: [Arc::clone(&stdout_capture), Arc::clone(&stderr_capture)],
+        tasks: [&stdout_task, &stderr_task]
+            .into_iter()
+            .flatten()
+            .map(JoinHandle::abort_handle)
+            .chain(follower.as_ref().map(JoinHandle::abort_handle))
+            .collect(),
+        log_tx: args.log_tx.clone(),
+        node_id: args.req.node_id.clone(),
+        armed: true,
+    };
+
+    StreamPipeline {
+        stdin_task,
+        tool_failure_rx,
+        stdout_capture,
+        stderr_capture,
+        follow_stop,
+        follower,
+        stdout_task,
+        stderr_task,
+        cut_guard,
+    }
+}
+
+async fn flush_remaining_captures(
+    captures: &[(LogStream, &Arc<std::sync::Mutex<StreamCaptureState>>)],
+    harness: Option<&dyn CliHarnessBackend>,
+    node_id: &NodeId,
+    shared_log_file: &Mutex<File>,
+    log_tx: &mpsc::Sender<RawLogChunk>,
+) {
+    for &(stream, capture) in captures {
+        let chunks = take_unfinished_chunks(capture, harness, stream);
+        if !chunks.is_empty() {
+            write_and_send_emitted_chunks(
+                node_id,
+                stream,
+                chunks,
+                shared_log_file,
+                log_tx,
+                Some(Duration::from_millis(100)),
+            )
+            .await;
+            let mut file = shared_log_file.lock().await;
+            let _ = file.flush().await;
+        }
+    }
+}
+
+async fn emit_pipe_cutoff_notice(
+    req: &HarnessRequest,
+    program: &str,
+    stdout_cut_off: bool,
+    stderr_cut_off: bool,
+    shared_log_file: &Mutex<File>,
+    log_tx: &mpsc::Sender<RawLogChunk>,
+) {
+    let Some(streams) = (match (stdout_cut_off, stderr_cut_off) {
+        (true, true) => Some("stdout and stderr"),
+        (true, false) => Some("stdout"),
+        (false, true) => Some("stderr"),
+        (false, false) => None,
+    }) else {
+        return;
+    };
+    let notice = format!(
+        "[harness] output drain cut off after {}ms ({streams}); trailing output or usage may be incomplete",
+        PIPE_DRAIN_TIMEOUT.as_millis()
+    );
+    tracing::warn!(
+        run_id = %req.run_id,
+        node_id = %req.node_id,
+        cli_bin = %mask_secrets(program),
+        stdout_cut_off,
+        stderr_cut_off,
+        "{notice}"
+    );
+    let chunk = system_chunk(&req.node_id, &notice);
+    {
+        let mut file = shared_log_file.lock().await;
+        let _ = file.write_all(&chunk.bytes).await;
+        let _ = file.flush().await;
+    }
+    let _ = tokio::time::timeout(Duration::from_millis(100), log_tx.send(chunk)).await;
+}
+
+struct OutcomeContext<'a> {
+    program: &'a str,
+    harness: Option<&'a dyn CliHarnessBackend>,
+    exit_status: Option<std::process::ExitStatus>,
+    shared_log_file: &'a Mutex<File>,
+    log_tx: &'a mpsc::Sender<RawLogChunk>,
+    cancel: &'a CancellationToken,
+}
+
+impl HeadlessHarnessAdapter {
+    fn build_harness_command(
+        &self,
+        req: &HarnessRequest,
+        program: &str,
+        has_stdin: bool,
+        harness: Option<&dyn CliHarnessBackend>,
+    ) -> ContractResult<(Command, Option<OsString>)> {
+        let stdin_cfg = if has_stdin {
             Stdio::piped()
         } else {
             Stdio::null()
         };
 
-        let mut cmd = Command::new(&program);
+        let mut cmd = Command::new(program);
         cmd.args(&req.command_line.args)
             .current_dir(&req.workdir)
             .stdin(stdin_cfg)
@@ -1707,7 +1893,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             .env("FLOW_NODE_ID", req.node_id.as_str())
             .env("FLOW_ITERATION", req.iteration.to_string());
 
-        if let Some(backend) = harness.as_deref() {
+        if let Some(backend) = harness {
             apply_env_changes(&mut cmd, &mut effective_path, &backend.clean_run_env())?;
         }
         apply_env_changes(&mut cmd, &mut effective_path, &req.command_line.env)?;
@@ -1730,21 +1916,262 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             cmd.env(&access.wiring.ticket_var, access.ticket.expose());
         }
 
+        self.platform.isolate(cmd.as_std_mut());
+        Ok((cmd, effective_path))
+    }
+
+    async fn register_launching_process(
+        &self,
+        req: &HarnessRequest,
+        program: &str,
+        harness: Option<&dyn CliHarnessBackend>,
+    ) -> ContractResult<Option<TrackedProcessRecord>> {
+        let Some(sink) = self.process_registry.as_ref() else {
+            return Ok(None);
+        };
+        let record = TrackedProcessRecord {
+            id: generate_prefixed_ulid("prc"),
+            daemon_pid: std::process::id(),
+            executable: extract_basename(program).unwrap_or_else(|| program.to_owned()),
+            state: TrackedProcessState::Launching,
+            pid: None,
+            pgid: None,
+            os_identity: None,
+            working_dir: Some(req.workdir.to_string_lossy().into_owned()),
+            run_id: Some(req.run_id.clone()),
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: Some(req.node_id.clone()),
+            agent_id: None,
+            harness_id: req
+                .harness_id
+                .clone()
+                .or_else(|| harness.map(CliHarnessBackend::harness_id)),
+            invocation_id: None,
+            registered_at_utc_ms: now_utc_ms(),
+            spawned_at_utc_ms: None,
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        };
+        sink.upsert(record.clone()).await?;
+        Ok(Some(record))
+    }
+
+    async fn mark_process_running(
+        &self,
+        tracked_record: Option<&mut TrackedProcessRecord>,
+        child: &mut Child,
+        guard: &mut ProcessTreeGuard,
+    ) -> ContractResult<()> {
+        let (Some(sink), Some(record)) = (self.process_registry.as_ref(), tracked_record) else {
+            return Ok(());
+        };
+        let child_pid = child.id();
+        let os_identity = child_pid.and_then(inspect_process_identity);
+        record.state = TrackedProcessState::Running;
+        record.pid = child_pid;
+        record.pgid = os_identity
+            .as_ref()
+            .and_then(|id| id.pgid)
+            .or(if cfg!(unix) { child_pid } else { None });
+        record.os_identity = os_identity;
+        record.spawned_at_utc_ms = Some(now_utc_ms());
+        if let Err(err) = sink.upsert(record.clone()).await {
+            terminate_process_tree(child, guard, self.grace_period_ms).await;
+            self.remove_tracked_row(Some(record)).await;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn emit_post_run_sub_agent_exports(
+        &self,
+        req: &HarnessRequest,
+        ctx: &OutcomeContext<'_>,
+        backend: &dyn CliHarnessBackend,
+        session_id: Option<&str>,
+        sub_agent_refs: &[String],
+    ) {
+        let export_ctx = ExportRunContext {
+            backend,
+            parent_program: ctx.program,
+            workdir: &req.workdir,
+            scratch_dir: &req.scratch_dir,
+            parent_env: &req.command_line.env,
+        };
+        let sub_agents = self
+            .collect_post_run_sub_agent_exports(&export_ctx, session_id, sub_agent_refs, ctx.cancel)
+            .await;
+        if !sub_agents.is_empty() {
+            let note = HarnessInsideNote {
+                sub_agents,
+                ..HarnessInsideNote::default()
+            };
+            if let Some(line) = note.to_log_line() {
+                let chunk = system_chunk(&req.node_id, &line);
+                let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, ctx.log_tx.send(chunk)).await;
+            }
+        }
+    }
+
+    async fn finalize_run_outcome(
+        &self,
+        req: &mut HarnessRequest,
+        mut summary: StreamSummary,
+        ctx: &OutcomeContext<'_>,
+    ) -> ContractResult<HarnessOutcome> {
+        // An error after a normal exit cannot carry the folded tokens either: as on a cut run,
+        // they ride on a last note when at least one usage report was folded.
+        let last_note = cut_note_line(Vec::new(), summary.any_usage.then_some(summary.token_usage));
+        let write_last_note = async || {
+            if let Some(line) = &last_note {
+                write_system_line(ctx.shared_log_file, ctx.log_tx, &req.node_id, line).await;
+            }
+        };
+        if let Some(reason) = summary.tool_server_failure.take() {
+            let reason = mask_secrets(&reason).into_owned();
+            let line = format!("[harness] tool_server_unreachable: {reason}");
+            write_system_line(ctx.shared_log_file, ctx.log_tx, &req.node_id, &line).await;
+            write_last_note().await;
+            return Err(HarnessError::ToolServerUnreachable(reason).into());
+        }
+        if let Some(report) = summary.unknown_events_report() {
+            let report = mask_secrets(&report);
+            tracing::warn!(
+                run_id = %req.run_id,
+                node_id = %req.node_id,
+                cli_bin = %mask_secrets(ctx.program),
+                unknown_event_count = summary.unknown_event_count,
+                "{report}"
+            );
+            write_system_line(ctx.shared_log_file, ctx.log_tx, &req.node_id, &report).await;
+        }
+
+        let exit_code = ctx
+            .exit_status
+            .and_then(|status| status.code())
+            .unwrap_or(-1);
+        if let Some(url) = req.command_line.env.set.get(LOCAL_MODEL_SERVER_URL_VAR)
+            && exit_code != 0
+            && !local_server_answers(url).await
+        {
+            let err = HarnessError::LocalServerUnreachable(mask_secrets(url).into_owned());
+            write_system_line(
+                ctx.shared_log_file,
+                ctx.log_tx,
+                &req.node_id,
+                &format!("[harness] {err}"),
+            )
+            .await;
+            write_last_note().await;
+            return Err(err.into());
+        }
+
+        let captured_files = if req.output_globs.is_empty() {
+            Vec::new()
+        } else {
+            let workdir = req.workdir.clone();
+            let output_globs = std::mem::take(&mut req.output_globs);
+            match tokio::task::spawn_blocking(move || {
+                collect_output_globs(&workdir, &output_globs, usize::MAX)
+            })
+            .await
+            {
+                Ok(Ok(files)) => files,
+                Ok(Err(err)) => {
+                    write_last_note().await;
+                    return Err(err);
+                }
+                Err(join_err) => {
+                    write_last_note().await;
+                    return Err(ContractError::Other(format!(
+                        "output glob collection task failed: {join_err}"
+                    )));
+                }
+            }
+        };
+
+        // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
+        let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
+            Some(message) if exit_code == 0 => {
+                let message = mask_secrets(&message).into_owned();
+                let line = format!("[harness] the CLI reported an error and exited 0: {message}");
+                write_system_line(ctx.shared_log_file, ctx.log_tx, &req.node_id, &line).await;
+                let text = if summary.text.trim().is_empty() {
+                    message
+                } else {
+                    format!("{}\n{message}", summary.text)
+                };
+                (1, None, text)
+            }
+            Some(_) | None => (exit_code, summary.result_json, summary.text),
+        };
+
+        if ctx.exit_status.is_some()
+            && !ctx.cancel.is_cancelled()
+            && !summary.sub_agent_refs.is_empty()
+            && let Some(backend) = ctx.harness
+        {
+            self.emit_post_run_sub_agent_exports(
+                req,
+                ctx,
+                backend,
+                summary.session_id.as_deref(),
+                &summary.sub_agent_refs,
+            )
+            .await;
+        }
+
+        Ok(HarnessOutcome {
+            exit_code,
+            token_usage: summary.token_usage,
+            quota_status: mask_quota_status(summary.quota_status),
+            stdout_json: stdout_json.map(masked_result_json),
+            stdout_text: masked_answer_text(&stdout_text),
+            captured_files,
+        })
+    }
+}
+
+#[async_trait]
+impl HarnessAdapter for HeadlessHarnessAdapter {
+    async fn execute(
+        &self,
+        mut req: HarnessRequest,
+        log_tx: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        if cancel.is_cancelled() {
+            return Err(ContractError::Cancelled);
+        }
+        let queued_at = now_utc_ms();
+
+        let program = std::mem::take(&mut req.command_line.program);
+        let stdin_payload = req.command_line.stdin.take();
+        let harness = match req.harness_id.as_ref() {
+            Some(id) => self.registry.get(id),
+            None => find_harness_by_binary(self.registry.as_ref(), &program),
+        };
+        let (mut cmd, effective_path) = self.build_harness_command(
+            &req,
+            &program,
+            stdin_payload.is_some(),
+            harness.as_deref(),
+        )?;
+
         stage_scratch_files(&req.scratch_dir, &req.command_line.scratch_files).await?;
         if let Some(parent) = req.log_file.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).await?;
         }
-
         let log_file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&req.log_file)
             .await?;
         let shared_log_file = Arc::new(Mutex::new(log_file));
-
-        self.platform.isolate(cmd.as_std_mut());
 
         let workdir_display = req.workdir.to_string_lossy();
         tracing::debug!(
@@ -1756,37 +2183,9 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             "spawning headless harness"
         );
 
-        let mut tracked_record = if let Some(sink) = self.process_registry.as_ref() {
-            let record = TrackedProcessRecord {
-                id: generate_prefixed_ulid("prc"),
-                daemon_pid: std::process::id(),
-                executable: extract_basename(&program).unwrap_or_else(|| program.clone()),
-                state: TrackedProcessState::Launching,
-                pid: None,
-                pgid: None,
-                os_identity: None,
-                working_dir: Some(req.workdir.to_string_lossy().into_owned()),
-                run_id: Some(req.run_id.clone()),
-                session_id: None,
-                turn_id: None,
-                card_id: None,
-                node_id: Some(req.node_id.clone()),
-                agent_id: None,
-                harness_id: req
-                    .harness_id
-                    .clone()
-                    .or_else(|| harness.as_ref().map(|b| b.harness_id())),
-                invocation_id: None,
-                registered_at_utc_ms: now_utc_ms(),
-                spawned_at_utc_ms: None,
-                finished_at_utc_ms: None,
-                resolution_note: None,
-            };
-            sink.upsert(record.clone()).await?;
-            Some(record)
-        } else {
-            None
-        };
+        let mut tracked_record = self
+            .register_launching_process(&req, &program, harness.as_deref())
+            .await?;
 
         // Before the spawn: a session record the CLI makes from its first moment is this run's.
         let run_started = SystemTime::now();
@@ -1815,123 +2214,28 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             }
         };
 
-        if let (Some(sink), Some(record)) =
-            (self.process_registry.as_ref(), tracked_record.as_mut())
-        {
-            let child_pid = child.id();
-            let os_identity = child_pid.and_then(inspect_process_identity);
-            record.state = TrackedProcessState::Running;
-            record.pid = child_pid;
-            record.pgid = os_identity
-                .as_ref()
-                .and_then(|id| id.pgid)
-                .or(if cfg!(unix) { child_pid } else { None });
-            record.os_identity = os_identity;
-            record.spawned_at_utc_ms = Some(now_utc_ms());
-            if let Err(err) = sink.upsert(record.clone()).await {
-                terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
-                self.remove_tracked_row(Some(record)).await;
-                return Err(err);
-            }
-        }
+        self.mark_process_running(tracked_record.as_mut(), &mut child, &mut guard)
+            .await?;
 
         // The run is marked running: its process watch starts, when the adapter has a policy.
         // Its looks share the guard on a blocking thread; the run still ends the group itself.
         let guard = Arc::new(guard);
-        let mut watch = (self.process_watch.clone())
-            .map(|policy| ProcessWatch::start(policy, &guard, &child, &log_tx, &req.node_id));
-
-        let stdin_task = child
-            .stdin
-            .take()
-            .zip(stdin_payload)
-            .map(|(mut stdin_pipe, payload)| {
-                tokio::spawn(async move {
-                    let _ = stdin_pipe.write_all(payload.as_bytes()).await;
-                    let _ = stdin_pipe.shutdown().await;
-                })
-            });
-
-        // Readers signal here when the CLI reports that an MCP tool server did not attach.
-        // Armed only when this run attaches a tool server of its own.
-        let attaches_tool_server = req.tool_access.is_some()
-            || req
-                .command_line
-                .scratch_files
-                .iter()
-                .any(|file| file.relative_path.ends_with("mcp.json"));
-        let (tool_failure_tx, mut tool_failure_rx) = mpsc::channel::<()>(1);
-        let new_capture = || {
-            Arc::new(std::sync::Mutex::new(StreamCaptureState {
-                tool_failure_tx: attaches_tool_server.then(|| tool_failure_tx.clone()),
-                ..StreamCaptureState::default()
-            }))
-        };
-        let (stdout_capture, stderr_capture) = (new_capture(), new_capture());
-
-        // A CLI whose stream has no counts before the end: its session record is followed,
-        // from the session id its stream gives.
-        let follow_stop = CancellationToken::new();
-        let follower = harness
-            .clone()
-            .filter(|backend| {
-                backend.live_usage_reporting() == TelemetryReportingState::NotReportedUntilEnd
-            })
-            .map(|backend| {
-                let (session_tx, session) = oneshot::channel();
-                lock_capture_state(&stdout_capture).session_tx = Some(session_tx);
-                let ticket_var = req
-                    .tool_access
-                    .as_ref()
-                    .map(|a| a.wiring.ticket_var.as_str());
-                RecordFollower {
-                    backend,
-                    env: ChildEnv::of(cmd.as_std(), ticket_var),
-                    session,
-                    run_started,
-                    stop: follow_stop.clone(),
-                    log_tx: log_tx.clone(),
-                    node_id: req.node_id.clone(),
-                }
-                .spawn()
-            });
-
-        let stdout_task = child.stdout.take().map(|stdout| {
-            tokio::spawn(drain_stream(
-                stdout,
-                harness.clone(),
-                req.node_id.clone(),
-                LogStream::Stdout,
-                log_tx.clone(),
-                Arc::clone(&shared_log_file),
-                Arc::clone(&stdout_capture),
-            ))
+        let mut watch = self.process_watch.as_ref().map(|policy| {
+            ProcessWatch::start(Arc::clone(policy), &guard, &child, &log_tx, &req.node_id)
         });
 
-        let stderr_task = child.stderr.take().map(|stderr| {
-            tokio::spawn(drain_stream(
-                stderr,
-                harness.clone(),
-                req.node_id.clone(),
-                LogStream::Stderr,
-                log_tx.clone(),
-                Arc::clone(&shared_log_file),
-                Arc::clone(&stderr_capture),
-            ))
-        });
-
-        let mut cut_guard = CutNoteGuard {
-            captures: [Arc::clone(&stdout_capture), Arc::clone(&stderr_capture)],
-            tasks: [&stdout_task, &stderr_task]
-                .into_iter()
-                .flatten()
-                .map(JoinHandle::abort_handle)
-                .chain(follower.as_ref().map(JoinHandle::abort_handle))
-                .collect(),
-            log_tx: log_tx.clone(),
-            node_id: req.node_id.clone(),
-            armed: true,
-        };
+        let mut pipeline = spawn_stream_pipeline(
+            &mut child,
+            stdin_payload,
+            StreamPipelineArgs {
+                req: &req,
+                cmd: &cmd,
+                harness: harness.as_ref(),
+                run_started,
+                shared_log_file: &shared_log_file,
+                log_tx: &log_tx,
+            },
+        );
 
         // `None` means the run was stopped early because a tool server did not attach. The
         // process watch steps last, so the run's end and its cancellation always come first.
@@ -1939,7 +2243,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break Err(ContractError::Cancelled),
-                Some(()) = tool_failure_rx.recv() => break Ok(None),
+                Some(()) = pipeline.tool_failure_rx.recv() => break Ok(None),
                 wait_res = child.wait() => break wait_res.map(Some).map_err(ContractError::from),
                 () = ProcessWatch::step(watch.as_mut()) => {}
             }
@@ -1949,96 +2253,69 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         if let Some(watch) = watch.as_mut() {
             watch.last_look(matches!(wait_outcome, Ok(Some(_)))).await;
         }
-
-        if let Some(task) = stdin_task {
+        if let Some(task) = pipeline.stdin_task.take() {
             task.abort();
             let _ = task.await;
         }
 
         guard.end_tree(&mut child, self.grace_period_ms).await;
         let (stdout_cut_off, stderr_cut_off) = tokio::join!(
-            drain_optional_reader(stdout_task),
-            drain_optional_reader(stderr_task)
+            drain_optional_reader(pipeline.stdout_task.take()),
+            drain_optional_reader(pipeline.stderr_task.take())
         );
         if let Some(watch) = watch.take() {
             watch.send_last_note().await;
         }
         self.remove_tracked_row(tracked_record.as_ref()).await;
 
-        for (stream, capture) in [
-            (LogStream::Stdout, &stdout_capture),
-            (LogStream::Stderr, &stderr_capture),
-        ] {
-            let chunks = take_unfinished_chunks(capture, harness.as_deref(), stream);
-            if !chunks.is_empty() {
-                write_and_send_emitted_chunks(
-                    &req.node_id,
-                    stream,
-                    chunks,
-                    &shared_log_file,
-                    &log_tx,
-                    Some(Duration::from_millis(100)),
-                )
-                .await;
-                let mut file = shared_log_file.lock().await;
-                let _ = file.flush().await;
-            }
-        }
-
-        let cut_streams = match (stdout_cut_off, stderr_cut_off) {
-            (true, true) => Some("stdout and stderr"),
-            (true, false) => Some("stdout"),
-            (false, true) => Some("stderr"),
-            (false, false) => None,
-        };
-        if let Some(streams) = cut_streams {
-            let notice = format!(
-                "[harness] output drain cut off after {}ms ({streams}); trailing output or usage may be incomplete",
-                PIPE_DRAIN_TIMEOUT.as_millis()
-            );
-            tracing::warn!(
-                run_id = %req.run_id,
-                node_id = %req.node_id,
-                cli_bin = %mask_secrets(&program),
-                stdout_cut_off,
-                stderr_cut_off,
-                "{notice}"
-            );
-            let chunk = system_chunk(&req.node_id, &notice);
-            {
-                let mut file = shared_log_file.lock().await;
-                let _ = file.write_all(&chunk.bytes).await;
-                let _ = file.flush().await;
-            }
-            let _ = tokio::time::timeout(Duration::from_millis(100), log_tx.send(chunk)).await;
-        }
+        flush_remaining_captures(
+            &[
+                (LogStream::Stdout, &pipeline.stdout_capture),
+                (LogStream::Stderr, &pipeline.stderr_capture),
+            ],
+            harness.as_deref(),
+            &req.node_id,
+            &shared_log_file,
+            &log_tx,
+        )
+        .await;
+        emit_pipe_cutoff_notice(
+            &req,
+            &program,
+            stdout_cut_off,
+            stderr_cut_off,
+            &shared_log_file,
+            &log_tx,
+        )
+        .await;
 
         let mut record_windows = Vec::new();
         let exit_status = match wait_outcome {
             Ok(status) => {
                 // The CLI's own stream reported the end: the record's counts were interim, but
                 // its plan windows are read once more now that the run is over (FTR-METER).
-                if let Some(task) = follower {
-                    let last = last_record_read(&follow_stop, task).await;
-                    record_windows = (last.into_iter())
+                if let Some(task) = pipeline.follower.take() {
+                    let last = last_record_read(&pipeline.follow_stop, task).await;
+                    record_windows = last
+                        .into_iter()
                         .filter(|e| matches!(e, HarnessStreamEvent::PlanWindow { .. }))
                         .collect();
                 }
-                cut_guard.armed = false;
+                pipeline.cut_guard.armed = false;
                 status
             }
             Err(err) => {
                 // Cancelled or timed out. The readers are drained; their totals ride on the
                 // last note, since the error result cannot carry them.
-                let record = match follower {
-                    Some(task) => last_record_read(&follow_stop, task).await,
+                let record = match pipeline.follower.take() {
+                    Some(task) => last_record_read(&pipeline.follow_stop, task).await,
                     None => Vec::new(),
                 };
-                if let Some(line) = cut_note_line(record, cut_guard.partial()) {
+                if let Some(line) = cut_note_line(record, pipeline.cut_guard.partial()) {
                     let note = write_system_line(&shared_log_file, &log_tx, &req.node_id, &line);
                     let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, note).await;
                 }
-                cut_guard.armed = false;
+                pipeline.cut_guard.armed = false;
                 return Err(err);
             }
         };
@@ -2049,18 +2326,17 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         }
 
         // The run's times, as one note once the CLI has exited (FTR-USAGE).
-        let first_output = [&stdout_capture, &stderr_capture]
+        let first_output = [&pipeline.stdout_capture, &pipeline.stderr_capture]
             .iter()
             .filter_map(|capture| lock_capture_state(capture).first_output_at)
             .min();
-        let times = HarnessRunTimes {
-            queued_at_utc_ms: queued_at,
-            started_at_utc_ms: Some(started_at),
-            first_output_at_utc_ms: first_output,
-            finished_at_utc_ms: now_utc_ms(),
-        };
         let times_note = HarnessTelemetryNote {
-            times: Some(times),
+            times: Some(HarnessRunTimes {
+                queued_at_utc_ms: queued_at,
+                started_at_utc_ms: Some(started_at),
+                first_output_at_utc_ms: first_output,
+                finished_at_utc_ms: now_utc_ms(),
+            }),
             events: record_windows,
             ..HarnessTelemetryNote::default()
         };
@@ -2069,120 +2345,29 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             let chunk = system_chunk(&req.node_id, &line);
             let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, log_tx.send(chunk)).await;
         }
-        let stdout_acc =
-            finalize_capture_state(&stdout_capture, harness.as_deref(), LogStream::Stdout);
-        let stderr_acc =
-            finalize_capture_state(&stderr_capture, harness.as_deref(), LogStream::Stderr);
 
-        let summary = StreamSummary::merge(stdout_acc, stderr_acc);
-        // An error after a normal exit cannot carry the folded tokens either: as on a cut run,
-        // they ride on a last note when at least one usage report was folded.
-        let last_note = cut_note_line(Vec::new(), summary.any_usage.then_some(summary.token_usage));
-        let write_last_note = async || {
-            if let Some(line) = &last_note {
-                write_system_line(&shared_log_file, &log_tx, &req.node_id, line).await;
-            }
+        let summary = StreamSummary::merge(
+            finalize_capture_state(
+                &pipeline.stdout_capture,
+                harness.as_deref(),
+                LogStream::Stdout,
+            ),
+            finalize_capture_state(
+                &pipeline.stderr_capture,
+                harness.as_deref(),
+                LogStream::Stderr,
+            ),
+        );
+        let outcome_ctx = OutcomeContext {
+            program: &program,
+            harness: harness.as_deref(),
+            exit_status,
+            shared_log_file: &shared_log_file,
+            log_tx: &log_tx,
+            cancel: &cancel,
         };
-        if let Some(reason) = summary.tool_server_failure {
-            let reason = mask_secrets(&reason).into_owned();
-            let line = format!("[harness] tool_server_unreachable: {reason}");
-            write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
-            write_last_note().await;
-            return Err(HarnessError::ToolServerUnreachable(reason).into());
-        }
-        if let Some(report) = summary.unknown_events_report() {
-            let report = mask_secrets(&report);
-            tracing::warn!(
-                run_id = %req.run_id,
-                node_id = %req.node_id,
-                cli_bin = %mask_secrets(&program),
-                unknown_event_count = summary.unknown_event_count,
-                "{report}"
-            );
-            write_system_line(&shared_log_file, &log_tx, &req.node_id, &report).await;
-        }
-
-        let exit_code = exit_status.and_then(|status| status.code()).unwrap_or(-1);
-        if let Some(url) = req.command_line.env.set.get(LOCAL_MODEL_SERVER_URL_VAR)
-            && exit_code != 0
-            && !local_server_answers(url).await
-        {
-            let err = HarnessError::LocalServerUnreachable(mask_secrets(url).into_owned());
-            write_system_line(
-                &shared_log_file,
-                &log_tx,
-                &req.node_id,
-                &format!("[harness] {err}"),
-            )
-            .await;
-            write_last_note().await;
-            return Err(err.into());
-        }
-        let captured_files = match collect_output_globs(&req.workdir, &req.output_globs, usize::MAX)
-        {
-            Ok(files) => files,
-            Err(err) => {
-                write_last_note().await;
-                return Err(err);
-            }
-        };
-
-        // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
-        let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
-            Some(message) if exit_code == 0 => {
-                let message = mask_secrets(&message).into_owned();
-                let line = format!("[harness] the CLI reported an error and exited 0: {message}");
-                write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
-                let text = if summary.text.trim().is_empty() {
-                    message
-                } else {
-                    format!("{}\n{message}", summary.text)
-                };
-                (1, None, text)
-            }
-            Some(_) | None => (exit_code, summary.result_json, summary.text),
-        };
-
-        if exit_status.is_some()
-            && !cancel.is_cancelled()
-            && !summary.sub_agent_refs.is_empty()
-            && let Some(backend) = harness.as_deref()
-        {
-            let ctx = ExportRunContext {
-                backend,
-                parent_program: &program,
-                workdir: &req.workdir,
-                scratch_dir: &req.scratch_dir,
-                parent_env: &req.command_line.env,
-            };
-            let sub_agents = self
-                .collect_post_run_sub_agent_exports(
-                    &ctx,
-                    summary.session_id.as_deref(),
-                    &summary.sub_agent_refs,
-                    &cancel,
-                )
-                .await;
-            if !sub_agents.is_empty() {
-                let note = HarnessInsideNote {
-                    sub_agents,
-                    ..HarnessInsideNote::default()
-                };
-                if let Some(line) = note.to_log_line() {
-                    let chunk = system_chunk(&req.node_id, &line);
-                    let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, log_tx.send(chunk)).await;
-                }
-            }
-        }
-
-        Ok(HarnessOutcome {
-            exit_code,
-            token_usage: summary.token_usage,
-            quota_status: mask_quota_status(summary.quota_status),
-            stdout_json: stdout_json.map(masked_result_json),
-            stdout_text: masked_answer_text(&stdout_text),
-            captured_files,
-        })
+        self.finalize_run_outcome(&mut req, summary, &outcome_ctx)
+            .await
     }
 }
 

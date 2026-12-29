@@ -7,9 +7,10 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    combine_system_and_task, ev_reasoning, ev_session_started, ev_text, ev_unknown_event,
-    finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
-    resolve_resume_id, trimmed_effort, trimmed_model,
+    combine_system_and_task, ev_reasoning, ev_result_and_final, ev_session_started, ev_text,
+    ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
+    parse_structured_or_text_line, parse_sub_agent_object, resolve_resume_id, trimmed_effort,
+    trimmed_model,
 };
 pub use crate::codex_session::{
     codex_sub_run_tokens, parse_codex_child_session_events, parse_codex_child_session_tokens,
@@ -183,10 +184,12 @@ impl_cli_harness_backend! {
             // fact, never probed.
             let line_at = (map.get("timestamp").and_then(Value::as_str))
                 .and_then(super::antigravity::parse_rfc3339_utc_ms);
-            let windows = (payload.and_then(|p| p.get("rate_limits")))
+            let windows = payload
+                .and_then(|p| p.get("rate_limits"))
                 .and_then(Value::as_object)
-                .map(|limits| super::plan_windows::codex_windows(limits, line_at))
-                .unwrap_or_default();
+                .map_or_else(Vec::new, |limits| {
+                    super::plan_windows::codex_windows(limits, line_at)
+                });
             usage.into_iter().chain(windows).collect()
         }
 
@@ -195,10 +198,7 @@ impl_cli_harness_backend! {
         }
 
         fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
-            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
-                return Vec::new();
-            };
-            codex_sub_agent_events(&map)
+            parse_sub_agent_object(line, codex_sub_agent_events)
         }
 
         fn login_probe(&self) -> Option<HarnessCommandLine> {
@@ -252,11 +252,7 @@ fn parse_codex_json(
                 let text = first_non_empty_str(map, &["result", "text"])
                     .unwrap_or_default()
                     .to_owned();
-                events.push(HarnessStreamEvent::Result {
-                    text: text.clone(),
-                    json: None,
-                });
-                events.push(HarnessStreamEvent::Final { text, json: None });
+                events.extend(ev_result_and_final(text, None));
             }
             events
         }
@@ -297,16 +293,17 @@ fn parse_codex_item(
             let name = first_non_empty_str(item, &["tool", "name"])
                 .unwrap_or(kind)
                 .to_owned();
-            let summary = first_non_empty_str(item, &["command", "prompt"])
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
+            let summary = first_non_empty_str(item, &["command", "prompt"]).map_or_else(
+                || {
                     value_summary(
                         item.get("arguments")
                             .or_else(|| item.get("query"))
                             .or_else(|| item.get("changes"))
                             .or_else(|| item.get("receiver_thread_ids")),
                     )
-                });
+                },
+                str::to_owned,
+            );
             if completed {
                 let ok = if kind == "command_execution" {
                     item.get("exit_code").and_then(Value::as_i64) == Some(0)

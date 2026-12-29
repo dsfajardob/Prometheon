@@ -40,7 +40,11 @@ type Run = JoinHandle<Result<HarnessOutcome, ContractError>>;
 const DEADLINE: Duration = Duration::from_secs(15);
 
 fn act(action: Value) -> String {
-    json!({ "fake_cli": action }).to_string()
+    Value::Object(serde_json::Map::from_iter([(
+        "fake_cli".to_owned(),
+        action,
+    )]))
+    .to_string()
 }
 
 /// A line of a Codex session record with the session's running count.
@@ -153,7 +157,7 @@ struct Seen {
 }
 
 impl Seen {
-    fn add(&mut self, chunk: RawLogChunk) {
+    fn add(&mut self, chunk: &RawLogChunk) {
         let text = String::from_utf8_lossy(&chunk.bytes).into_owned();
         self.ends_with_note = false;
         match chunk.stream {
@@ -184,7 +188,7 @@ impl Seen {
         while !done.is_some_and(|done| done(self)) {
             let left = deadline.saturating_duration_since(Instant::now());
             match tokio::time::timeout(left, rx.recv()).await {
-                Ok(Some(chunk)) => self.add(chunk),
+                Ok(Some(chunk)) => self.add(&chunk),
                 Ok(None) if done.is_none() => return Ok(()),
                 Ok(None) => return Err("the log channel closed first".into()),
                 Err(_) => return Err(format!("timed out; stdout so far: {}", self.stdout).into()),

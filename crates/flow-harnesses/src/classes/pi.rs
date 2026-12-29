@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, ConversationMode, HarnessCapabilities, HarnessCommandLine,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
     McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource, TelemetryReportingState,
     ToolPermissions, UsageScope, WorkspacePaths,
@@ -9,8 +9,9 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    build_usage_event, ev_reasoning, ev_unknown_event, impl_cli_harness_backend,
-    parse_structured_or_text_line, push_optional_flags, resolve_resume_id, trimmed_effort,
+    UsageFields, build_usage_event, effective_stdin_prompt, ev_reasoning, ev_text_delta,
+    ev_unknown_event, impl_cli_harness_backend, is_fork_requested, parse_structured_or_text_line,
+    push_optional_flags, resolve_resume_id, trimmed_effort,
 };
 use crate::parser::{detect_quota_in_text, first_non_empty_str, parse_generic_json_events};
 
@@ -182,8 +183,7 @@ impl_cli_harness_backend! {
                 && let Some(conversation) = resolve_resume_id(invocation, true)
             {
                 let (session_id, folder_key) = split_conversation_id(conversation);
-                let forked = invocation.fork_session == Some(true)
-                    || matches!(invocation.conversation, ConversationMode::Fork { .. })
+                let forked = is_fork_requested(invocation)
                     || folder_key.is_some_and(|key| key != folder_key_of(&invocation.working_dir));
                 // A Pi session belongs to the folder it was recorded in: in another folder it is
                 // forked into the current one instead of reopened.
@@ -196,12 +196,7 @@ impl_cli_harness_backend! {
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
-                stdin: Some(
-                    invocation
-                        .stdin_prompt
-                        .clone()
-                        .unwrap_or_else(|| invocation.prompt.clone()),
-                ),
+                stdin: Some(effective_stdin_prompt(invocation)),
                 scratch_files,
                 ..HarnessCommandLine::default()
             }
@@ -351,12 +346,7 @@ fn parse_pi_json(
                 return Vec::new();
             };
             match event.get("type").and_then(Value::as_str) {
-                Some("text_delta") => first_non_empty_str(event, &["delta"])
-                    .map(|text| HarnessStreamEvent::TextDelta {
-                        text: text.to_owned(),
-                    })
-                    .into_iter()
-                    .collect(),
+                Some("text_delta") => ev_text_delta(first_non_empty_str(event, &["delta"])),
                 Some("thinking_end") => ev_reasoning(first_non_empty_str(event, &["content"])),
                 Some(_) | None => Vec::new(),
             }
@@ -365,8 +355,9 @@ fn parse_pi_json(
             .get("message")
             .and_then(Value::as_object)
             .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
-            .map(|message| pi_assistant_message_end(message, source))
-            .unwrap_or_default(),
+            .map_or_else(Vec::new, |message| {
+                pi_assistant_message_end(message, source)
+            }),
         Some("tool_execution_start") => vec![HarnessStreamEvent::ToolCall {
             name: pi_tool_name(map),
             summary: crate::parser::value_summary(map.get("args")),
@@ -425,13 +416,15 @@ fn pi_assistant_message_end(
         .and_then(Value::as_f64);
     let model = first_non_empty_str(message, &["model"]).map(str::to_owned);
     let mut events: Vec<HarnessStreamEvent> = build_usage_event(
-        field("input"),
-        field("output"),
-        field("cacheWrite"),
-        field("cacheRead"),
-        None,
-        cost,
-        model,
+        UsageFields {
+            fresh_input: field("input"),
+            output_tokens: field("output"),
+            cache_write_tokens: field("cacheWrite"),
+            cached_input_tokens: field("cacheRead"),
+            cost_usd: cost,
+            model,
+            ..UsageFields::default()
+        },
         UsageScope::Delta,
     )
     .into_iter()
