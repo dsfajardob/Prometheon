@@ -586,7 +586,7 @@ function layoutClustered(
         width: round1(cluster.width),
         height: round1(cluster.height),
         nodeCount: cluster.members.length,
-        colorIndex: (rowStart + c) % 10,
+        colorIndex: ((cluster.group % 10) + 10) % 10,
       });
       cursorX += cluster.width + CLUSTER_GAP;
       if (cluster.height > rowHeight) rowHeight = cluster.height;

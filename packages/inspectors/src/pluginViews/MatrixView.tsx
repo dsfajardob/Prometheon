@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import type { CSSProperties, ReactElement } from 'react';
 import type {
-  PluginMatrixCell, PluginMatrixMeter, PluginMatrixNote, PluginMatrixScore, PluginTone, PluginViewData,
+  PluginMatrixCell, PluginMatrixFilter, PluginMatrixMeter, PluginMatrixNote, PluginMatrixScore, PluginTone, PluginViewData,
 } from '@prometheon/contracts';
 import { Badge, Button, cn, formatNumber, part, useI18n } from '@prometheon/ui';
 import { Badges, CallBar, Entries, InlineSlot, Metric, TONE_TEXT, usePluginViewActions } from './viewParts';
 
 type MatrixData = Extract<PluginViewData, { kind: 'matrix' }>;
+const EMPTY_FILTERS: readonly PluginMatrixFilter[] = [];
 
 const HEAT_TOKEN: Readonly<Record<PluginTone, string>> = {
   neutral: '--muted-foreground',
@@ -170,7 +171,25 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
     return rows;
   }, [data.cells]);
 
-  const filters = data.filters ?? [];
+  const rowIdSet = useMemo(() => new Set(data.rows.map((r) => r.id)), [data.rows]);
+
+  const filters = data.filters ?? EMPTY_FILTERS;
+  const filterMatchCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const filter of filters) {
+      let matched = 0;
+      const seen = new Set<string>();
+      for (const id of filter.row_ids) {
+        if (!seen.has(id) && rowIdSet.has(id)) {
+          seen.add(id);
+          matched += 1;
+        }
+      }
+      counts.set(filter.id, matched);
+    }
+    return counts;
+  }, [filters, rowIdSet]);
+
   const activeFilter = selectedFilterId !== null
     ? (filters.find((f) => f.id === selectedFilterId) ?? null)
     : null;
@@ -228,7 +247,7 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
                 )}
               >
                 <span>{filter.label}</span>
-                <span className="text-muted-foreground tabular-nums">{formatNumber(filter.row_ids.length, locale)}</span>
+                <span className="text-muted-foreground tabular-nums">{formatNumber(filterMatchCounts.get(filter.id) ?? 0, locale)}</span>
               </button>
             );
           })}

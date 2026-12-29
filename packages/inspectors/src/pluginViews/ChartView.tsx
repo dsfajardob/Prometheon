@@ -195,250 +195,108 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
   const plotW = CHART_WIDTH - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
-  let svgBody: ReactElement;
+  const renderPlot = (): ReactElement => {
+    switch (data.chart_type) {
+      case 'scatter': {
+        const allPoints = visibleSeries.flatMap(({ series }) => series.points);
+        const xDomain = data.x_scale === 'log'
+          ? computeLogDomain(allPoints.map((p) => p.x))
+          : { isLog: false, ...computeLinearDomain(allPoints.map((p) => p.x), false) };
+        const yDomain = computeLinearDomain(allPoints.map((p) => p.y), false);
 
-  if (data.chart_type === 'scatter') {
-    const allPoints = visibleSeries.flatMap(({ series }) => series.points);
-    const xDomain = data.x_scale === 'log'
-      ? computeLogDomain(allPoints.map((p) => p.x))
-      : { isLog: false, ...computeLinearDomain(allPoints.map((p) => p.x), false) };
-    const yDomain = computeLinearDomain(allPoints.map((p) => p.y), false);
+        const mapX = (x: number): number => {
+          const val = xDomain.isLog ? Math.log10(Math.max(1e-9, x)) : x;
+          const tNorm = (val - xDomain.min) / Math.max(1e-9, xDomain.max - xDomain.min);
+          return round1(pad.left + tNorm * plotW);
+        };
+        const mapY = (y: number): number => {
+          const tNorm = (y - yDomain.min) / Math.max(1e-9, yDomain.max - yDomain.min);
+          return round1(pad.top + (1 - tNorm) * plotH);
+        };
 
-    const mapX = (x: number): number => {
-      const val = xDomain.isLog ? Math.log10(Math.max(1e-9, x)) : x;
-      const tNorm = (val - xDomain.min) / Math.max(1e-9, xDomain.max - xDomain.min);
-      return round1(pad.left + tNorm * plotW);
-    };
-    const mapY = (y: number): number => {
-      const tNorm = (y - yDomain.min) / Math.max(1e-9, yDomain.max - yDomain.min);
-      return round1(pad.top + (1 - tNorm) * plotH);
-    };
+        let maxSize = 0;
+        for (const p of allPoints) {
+          if (typeof p.size === 'number' && Number.isFinite(p.size) && p.size > maxSize) maxSize = p.size;
+        }
+        const radiusOf = (p: PluginChartPoint): number => {
+          if (typeof p.size !== 'number' || !Number.isFinite(p.size) || maxSize <= 0) return 6;
+          const norm = maxSize > 1 ? p.size / maxSize : p.size;
+          return round1(4.5 + Math.max(0, Math.min(1, norm)) * 7.5);
+        };
+        const showPointLabels = allPoints.length <= 14;
 
-    let maxSize = 0;
-    for (const p of allPoints) {
-      if (typeof p.size === 'number' && Number.isFinite(p.size) && p.size > maxSize) maxSize = p.size;
-    }
-    const radiusOf = (p: PluginChartPoint): number => {
-      if (typeof p.size !== 'number' || !Number.isFinite(p.size) || maxSize <= 0) return 6;
-      const norm = maxSize > 1 ? p.size / maxSize : p.size;
-      return round1(4.5 + Math.max(0, Math.min(1, norm)) * 7.5);
-    };
-    const showPointLabels = allPoints.length <= 14;
-
-    svgBody = (
-      <>
-        {yDomain.ticks.map((tick, i) => {
-          const y = mapY(tick);
-          return (
-            <g key={`y-${String(i)}`}>
-              <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
-              <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
-                {formatTick(tick, locale)}
-              </text>
-            </g>
-          );
-        })}
-        {xDomain.ticks.map((tick, i) => {
-          const x = mapX(tick);
-          return (
-            <g key={`x-${String(i)}`}>
-              <line x1={x} y1={pad.top} x2={x} y2={pad.top + plotH} stroke="var(--border)" strokeOpacity={0.6} strokeWidth={1} />
-              <text x={x} y={pad.top + plotH + 15} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
-                {formatTick(tick, locale)}
-              </text>
-            </g>
-          );
-        })}
-
-        {visibleSeries.map(({ series, index }) => {
-          if (!series.frontier || series.points.length < 2) return null;
-          const ordered = [...series.points].sort((a, b) => a.x - b.x || b.y - a.y);
-          const segments: string[] = [];
-          for (let i = 0; i < ordered.length; i += 1) {
-            const pt = ordered[i];
-            if (pt === undefined) continue;
-            const px = mapX(pt.x);
-            const py = mapY(pt.y);
-            if (i === 0) {
-              segments.push(`M ${String(px)} ${String(py)}`);
-            } else {
-              const prev = ordered[i - 1];
-              const prevY = prev !== undefined ? mapY(prev.y) : py;
-              // Orthogonal stepped Pareto frontier path.
-              segments.push(`L ${String(px)} ${String(prevY)} L ${String(px)} ${String(py)}`);
-            }
-          }
-          return (
-            <path
-              key={`frontier-${series.id}`}
-              data-testid={`plugin-chart-frontier-${series.id}`}
-              d={segments.join(' ')}
-              fill="none"
-              stroke={seriesColor(series, index)}
-              strokeWidth={1.75}
-              strokeDasharray="5 3"
-              strokeOpacity={0.85}
-            />
-          );
-        })}
-
-        {visibleSeries.map(({ series, index }) =>
-          series.points.map((pt, ptIdx) => {
-            const cx = mapX(pt.x);
-            const cy = mapY(pt.y);
-            const r = radiusOf(pt);
-            const color = pointColor(pt, series, index);
-            const isHovered = hovered?.point === pt && hovered.series.id === series.id;
-            const clickable = pt.open != null && ctx !== null && !ctx.busy;
-            return (
-              <g
-                key={`${series.id}-${pt.id ?? String(ptIdx)}`}
-                data-testid={`plugin-chart-point-${series.id}-${pt.id ?? String(ptIdx)}`}
-                role={pt.open != null ? 'button' : 'graphics-symbol'}
-                tabIndex={0}
-                aria-label={`${pt.label}: ${formatTick(pt.x, locale)}, ${formatTick(pt.y, locale)}`}
-                onMouseEnter={(): void => { setHovered({ series, point: pt, color }); }}
-                onMouseLeave={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
-                onFocus={(): void => { setHovered({ series, point: pt, color }); }}
-                onBlur={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
-                onClick={(): void => { triggerOpen(series.id, pt, ptIdx); }}
-                onKeyDown={(e): void => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    triggerOpen(series.id, pt, ptIdx);
-                  }
-                }}
-                className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
-              >
-                <circle cx={cx} cy={cy} r={Math.max(12, r + 4)} fill="transparent" />
-                {isHovered ? <circle cx={cx} cy={cy} r={r + 4} fill="none" stroke="var(--primary)" strokeWidth={1.75} /> : null}
-                <circle cx={cx} cy={cy} r={r} fill={color} fillOpacity={0.88} stroke="var(--card)" strokeWidth={1.5} />
-                {showPointLabels ? (
-                  <text x={cx} y={cy - r - 5} textAnchor="middle" fontSize={9.5} fill="var(--foreground)">
-                    {truncateText(pt.label, 16)}
+        return (
+          <>
+            {yDomain.ticks.map((tick, i) => {
+              const y = mapY(tick);
+              return (
+                <g key={`y-${String(i)}`}>
+                  <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
+                  <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
+                    {formatTick(tick, locale)}
                   </text>
-                ) : null}
-              </g>
-            );
-          }),
-        )}
-      </>
-    );
-  } else if (data.chart_type === 'grouped_bar' || data.chart_type === 'stacked_bar') {
-    const stacked = data.chart_type === 'stacked_bar';
-    const categories: string[] = [];
-    const seenCat = new Set<string>();
-    for (const { series } of visibleSeries) {
-      for (const pt of series.points) {
-        const cat = pt.group ?? pt.label;
-        if (!seenCat.has(cat)) {
-          seenCat.add(cat);
-          categories.push(cat);
-        }
-      }
-    }
+                </g>
+              );
+            })}
+            {xDomain.ticks.map((tick, i) => {
+              const x = mapX(tick);
+              return (
+                <g key={`x-${String(i)}`}>
+                  <line x1={x} y1={pad.top} x2={x} y2={pad.top + plotH} stroke="var(--border)" strokeOpacity={0.6} strokeWidth={1} />
+                  <text x={x} y={pad.top + plotH + 15} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
+                    {formatTick(tick, locale)}
+                  </text>
+                </g>
+              );
+            })}
 
-    const bySeriesAndCat = new Map<string, Map<string, { readonly point: PluginChartPoint; readonly idx: number }>>();
-    for (const { series } of visibleSeries) {
-      const catMap = new Map<string, { readonly point: PluginChartPoint; readonly idx: number }>();
-      for (let i = 0; i < series.points.length; i += 1) {
-        const pt = series.points[i];
-        if (pt === undefined) continue;
-        catMap.set(pt.group ?? pt.label, { point: pt, idx: i });
-      }
-      bySeriesAndCat.set(series.id, catMap);
-    }
-
-    const yValues: number[] = [0];
-    if (stacked) {
-      for (const cat of categories) {
-        let posSum = 0;
-        let negSum = 0;
-        for (const { series } of visibleSeries) {
-          const v = bySeriesAndCat.get(series.id)?.get(cat)?.point.y ?? 0;
-          if (v >= 0) posSum += v;
-          else negSum += v;
-        }
-        yValues.push(posSum, negSum);
-      }
-    } else {
-      for (const { series } of visibleSeries) {
-        for (const pt of series.points) yValues.push(pt.y);
-      }
-    }
-
-    const yDomain = computeLinearDomain(yValues, true);
-    const mapY = (y: number): number => {
-      const tNorm = (y - yDomain.min) / Math.max(1e-9, yDomain.max - yDomain.min);
-      return round1(pad.top + (1 - tNorm) * plotH);
-    };
-    const zeroY = mapY(0);
-    const slotW = plotW / Math.max(1, categories.length);
-    const groupPad = Math.min(18, slotW * 0.18);
-    const usableW = Math.max(8, slotW - groupPad * 2);
-
-    svgBody = (
-      <>
-        {yDomain.ticks.map((tick, i) => {
-          const y = mapY(tick);
-          return (
-            <g key={`y-${String(i)}`}>
-              <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
-              <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
-                {formatTick(tick, locale)}
-              </text>
-            </g>
-          );
-        })}
-        <line x1={pad.left} y1={zeroY} x2={pad.left + plotW} y2={zeroY} stroke="var(--border-strong)" strokeWidth={1} />
-
-        {categories.map((cat, catIdx) => {
-          const slotX = pad.left + catIdx * slotW;
-          let posCursor = 0;
-          let negCursor = 0;
-          const barW = stacked
-            ? Math.min(44, usableW)
-            : Math.max(4, Math.min(34, (usableW - Math.max(0, visibleSeries.length - 1) * 3) / Math.max(1, visibleSeries.length)));
-          const totalGroupW = stacked
-            ? barW
-            : barW * visibleSeries.length + Math.max(0, visibleSeries.length - 1) * 3;
-          const startX = slotX + (slotW - totalGroupW) / 2;
-
-          return (
-            <g key={cat}>
-              {visibleSeries.map(({ series, index }, visIdx) => {
-                const hit = bySeriesAndCat.get(series.id)?.get(cat);
-                if (hit === undefined) return null;
-                const { point: pt, idx: ptIdx } = hit;
-                const color = pointColor(pt, series, index);
-                let topY: number;
-                let botY: number;
-                if (stacked) {
-                  if (pt.y >= 0) {
-                    botY = mapY(posCursor);
-                    posCursor += pt.y;
-                    topY = mapY(posCursor);
-                  } else {
-                    topY = mapY(negCursor);
-                    negCursor += pt.y;
-                    botY = mapY(negCursor);
-                  }
+            {visibleSeries.map(({ series, index }) => {
+              if (!series.frontier || series.points.length < 2) return null;
+              const ordered = [...series.points].sort((a, b) => a.x - b.x || b.y - a.y);
+              const segments: string[] = [];
+              for (let i = 0; i < ordered.length; i += 1) {
+                const pt = ordered[i];
+                if (pt === undefined) continue;
+                const px = mapX(pt.x);
+                const py = mapY(pt.y);
+                if (i === 0) {
+                  segments.push(`M ${String(px)} ${String(py)}`);
                 } else {
-                  topY = pt.y >= 0 ? mapY(pt.y) : zeroY;
-                  botY = pt.y >= 0 ? zeroY : mapY(pt.y);
+                  const prev = ordered[i - 1];
+                  const prevY = prev !== undefined ? mapY(prev.y) : py;
+                  // Orthogonal stepped Pareto frontier path.
+                  segments.push(`L ${String(px)} ${String(prevY)} L ${String(px)} ${String(py)}`);
                 }
-                const bx = round1(stacked ? startX : startX + visIdx * (barW + 3));
-                const by = round1(Math.min(topY, botY));
-                const bh = round1(Math.max(2, Math.abs(botY - topY)));
+              }
+              return (
+                <path
+                  key={`frontier-${series.id}`}
+                  data-testid={`plugin-chart-frontier-${series.id}`}
+                  d={segments.join(' ')}
+                  fill="none"
+                  stroke={seriesColor(series, index)}
+                  strokeWidth={1.75}
+                  strokeDasharray="5 3"
+                  strokeOpacity={0.85}
+                />
+              );
+            })}
+
+            {visibleSeries.map(({ series, index }) =>
+              series.points.map((pt, ptIdx) => {
+                const cx = mapX(pt.x);
+                const cy = mapY(pt.y);
+                const r = radiusOf(pt);
+                const color = pointColor(pt, series, index);
                 const isHovered = hovered?.point === pt && hovered.series.id === series.id;
                 const clickable = pt.open != null && ctx !== null && !ctx.busy;
                 return (
                   <g
-                    key={`${series.id}-${cat}`}
+                    key={`${series.id}-${pt.id ?? String(ptIdx)}`}
                     data-testid={`plugin-chart-point-${series.id}-${pt.id ?? String(ptIdx)}`}
                     role={pt.open != null ? 'button' : 'graphics-symbol'}
                     tabIndex={0}
-                    aria-label={`${series.label} · ${cat}: ${formatTick(pt.y, locale)}`}
+                    aria-label={`${pt.label}: ${formatTick(pt.x, locale)}, ${formatTick(pt.y, locale)}`}
                     onMouseEnter={(): void => { setHovered({ series, point: pt, color }); }}
                     onMouseLeave={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
                     onFocus={(): void => { setHovered({ series, point: pt, color }); }}
@@ -452,124 +310,274 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                     }}
                     className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
                   >
-                    <rect
-                      x={bx}
-                      y={by}
-                      width={round1(barW)}
-                      height={bh}
-                      rx={3}
-                      ry={3}
-                      fill={color}
-                      fillOpacity={isHovered ? 1 : 0.85}
-                      stroke={isHovered ? 'var(--primary)' : 'none'}
-                      strokeWidth={isHovered ? 1.5 : 0}
-                    />
+                    <circle cx={cx} cy={cy} r={Math.max(12, r + 4)} fill="transparent" />
+                    {isHovered ? <circle cx={cx} cy={cy} r={r + 4} fill="none" stroke="var(--primary)" strokeWidth={1.75} /> : null}
+                    <circle cx={cx} cy={cy} r={r} fill={color} fillOpacity={0.88} stroke="var(--card)" strokeWidth={1.5} />
+                    {showPointLabels ? (
+                      <text x={cx} y={cy - r - 5} textAnchor="middle" fontSize={9.5} fill="var(--foreground)">
+                        {truncateText(pt.label, 16)}
+                      </text>
+                    ) : null}
                   </g>
                 );
-              })}
-              <text
-                x={round1(slotX + slotW / 2)}
-                y={pad.top + plotH + 15}
-                textAnchor="middle"
-                fontSize={10}
-                fill="var(--muted-foreground)"
-              >
-                {truncateText(cat, Math.max(8, Math.floor(slotW / 6.5)))}
-              </text>
-            </g>
-          );
-        })}
-      </>
-    );
-  } else {
-    // sparkline
-    const allPoints = visibleSeries.flatMap(({ series }) => series.points);
-    const xDomain = computeLinearDomain(allPoints.map((p) => p.x), false);
-    const yDomain = computeLinearDomain(allPoints.map((p) => p.y), false);
-    const mapX = (x: number): number => {
-      const tNorm = (x - xDomain.min) / Math.max(1e-9, xDomain.max - xDomain.min);
-      return round1(pad.left + tNorm * plotW);
-    };
-    const mapY = (y: number): number => {
-      const tNorm = (y - yDomain.min) / Math.max(1e-9, yDomain.max - yDomain.min);
-      return round1(pad.top + (1 - tNorm) * plotH);
-    };
-    const baseY = round1(pad.top + plotH);
+              }),
+            )}
+          </>
+        );
+      }
+      case 'grouped_bar':
+      case 'stacked_bar': {
+        const stacked = data.chart_type === 'stacked_bar';
+        const categories: string[] = [];
+        const seenCat = new Set<string>();
+        for (const { series } of visibleSeries) {
+          for (const pt of series.points) {
+            const cat = pt.group ?? pt.label;
+            if (!seenCat.has(cat)) {
+              seenCat.add(cat);
+              categories.push(cat);
+            }
+          }
+        }
 
-    svgBody = (
-      <>
-        {[yDomain.ticks[0], yDomain.ticks[yDomain.ticks.length - 1]].map((tick, i) => {
-          if (tick === undefined) return null;
-          const y = mapY(tick);
-          return (
-            <g key={`sy-${String(i)}`}>
-              <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
-              <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
-                {formatTick(tick, locale)}
-              </text>
-            </g>
-          );
-        })}
-        {visibleSeries.map(({ series, index }) => {
-          const ordered = series.points.map((point, idx) => ({ point, idx })).sort((a, b) => a.point.x - b.point.x);
-          const color = seriesColor(series, index);
-          const lineCoords = ordered.map(({ point }) => `${String(mapX(point.x))} ${String(mapY(point.y))}`);
-          const lineD = lineCoords.length > 0 ? `M ${lineCoords.join(' L ')}` : '';
-          const first = ordered[0];
-          const last = ordered[ordered.length - 1];
-          const areaD = first !== undefined && last !== undefined && lineCoords.length >= 2
-            ? `${lineD} L ${String(mapX(last.point.x))} ${String(baseY)} L ${String(mapX(first.point.x))} ${String(baseY)} Z`
-            : '';
-          return (
-            <g key={series.id}>
-              {areaD !== '' ? <path d={areaD} fill={color} fillOpacity={0.12} /> : null}
-              {lineD !== '' ? (
-                <path d={lineD} fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-              ) : null}
-              {ordered.map(({ point: pt, idx: ptIdx }, pos) => {
-                const cx = mapX(pt.x);
-                const cy = mapY(pt.y);
-                const isLast = pos === ordered.length - 1;
-                const isHovered = hovered?.point === pt && hovered.series.id === series.id;
-                const clickable = pt.open != null && ctx !== null && !ctx.busy;
-                return (
-                  <g
-                    key={`${series.id}-${pt.id ?? String(ptIdx)}`}
-                    data-testid={`plugin-chart-point-${series.id}-${pt.id ?? String(ptIdx)}`}
-                    role={pt.open != null ? 'button' : 'graphics-symbol'}
-                    tabIndex={0}
-                    aria-label={`${pt.label}: ${formatTick(pt.y, locale)}`}
-                    onMouseEnter={(): void => { setHovered({ series, point: pt, color: pointColor(pt, series, index) }); }}
-                    onMouseLeave={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
-                    onFocus={(): void => { setHovered({ series, point: pt, color: pointColor(pt, series, index) }); }}
-                    onBlur={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
-                    onClick={(): void => { triggerOpen(series.id, pt, ptIdx); }}
-                    onKeyDown={(e): void => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        triggerOpen(series.id, pt, ptIdx);
+        const bySeriesAndCat = new Map<string, Map<string, { readonly point: PluginChartPoint; readonly idx: number }>>();
+        for (const { series } of visibleSeries) {
+          const catMap = new Map<string, { readonly point: PluginChartPoint; readonly idx: number }>();
+          for (let i = 0; i < series.points.length; i += 1) {
+            const pt = series.points[i];
+            if (pt === undefined) continue;
+            catMap.set(pt.group ?? pt.label, { point: pt, idx: i });
+          }
+          bySeriesAndCat.set(series.id, catMap);
+        }
+
+        const yValues: number[] = [0];
+        if (stacked) {
+          for (const cat of categories) {
+            let posSum = 0;
+            let negSum = 0;
+            for (const { series } of visibleSeries) {
+              const v = bySeriesAndCat.get(series.id)?.get(cat)?.point.y ?? 0;
+              if (v >= 0) posSum += v;
+              else negSum += v;
+            }
+            yValues.push(posSum, negSum);
+          }
+        } else {
+          for (const { series } of visibleSeries) {
+            for (const pt of series.points) yValues.push(pt.y);
+          }
+        }
+
+        const yDomain = computeLinearDomain(yValues, true);
+        const mapY = (y: number): number => {
+          const tNorm = (y - yDomain.min) / Math.max(1e-9, yDomain.max - yDomain.min);
+          return round1(pad.top + (1 - tNorm) * plotH);
+        };
+        const zeroY = mapY(0);
+        const slotW = plotW / Math.max(1, categories.length);
+        const groupPad = Math.min(18, slotW * 0.18);
+        const usableW = Math.max(8, slotW - groupPad * 2);
+
+        return (
+          <>
+            {yDomain.ticks.map((tick, i) => {
+              const y = mapY(tick);
+              return (
+                <g key={`y-${String(i)}`}>
+                  <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
+                  <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
+                    {formatTick(tick, locale)}
+                  </text>
+                </g>
+              );
+            })}
+            <line x1={pad.left} y1={zeroY} x2={pad.left + plotW} y2={zeroY} stroke="var(--border-strong)" strokeWidth={1} />
+
+            {categories.map((cat, catIdx) => {
+              const slotX = pad.left + catIdx * slotW;
+              let posCursor = 0;
+              let negCursor = 0;
+              const barW = stacked
+                ? Math.min(44, usableW)
+                : Math.max(4, Math.min(34, (usableW - Math.max(0, visibleSeries.length - 1) * 3) / Math.max(1, visibleSeries.length)));
+              const totalGroupW = stacked
+                ? barW
+                : barW * visibleSeries.length + Math.max(0, visibleSeries.length - 1) * 3;
+              const startX = slotX + (slotW - totalGroupW) / 2;
+
+              return (
+                <g key={cat}>
+                  {visibleSeries.map(({ series, index }, visIdx) => {
+                    const hit = bySeriesAndCat.get(series.id)?.get(cat);
+                    if (hit === undefined) return null;
+                    const { point: pt, idx: ptIdx } = hit;
+                    const color = pointColor(pt, series, index);
+                    let topY: number;
+                    let botY: number;
+                    if (stacked) {
+                      if (pt.y >= 0) {
+                        botY = mapY(posCursor);
+                        posCursor += pt.y;
+                        topY = mapY(posCursor);
+                      } else {
+                        topY = mapY(negCursor);
+                        negCursor += pt.y;
+                        botY = mapY(negCursor);
                       }
-                    }}
-                    className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
+                    } else {
+                      topY = pt.y >= 0 ? mapY(pt.y) : zeroY;
+                      botY = pt.y >= 0 ? zeroY : mapY(pt.y);
+                    }
+                    const bx = round1(stacked ? startX : startX + visIdx * (barW + 3));
+                    const by = round1(Math.min(topY, botY));
+                    const bh = round1(Math.max(2, Math.abs(botY - topY)));
+                    const isHovered = hovered?.point === pt && hovered.series.id === series.id;
+                    const clickable = pt.open != null && ctx !== null && !ctx.busy;
+                    return (
+                      <g
+                        key={`${series.id}-${cat}`}
+                        data-testid={`plugin-chart-point-${series.id}-${pt.id ?? String(ptIdx)}`}
+                        role={pt.open != null ? 'button' : 'graphics-symbol'}
+                        tabIndex={0}
+                        aria-label={`${series.label} · ${cat}: ${formatTick(pt.y, locale)}`}
+                        onMouseEnter={(): void => { setHovered({ series, point: pt, color }); }}
+                        onMouseLeave={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
+                        onFocus={(): void => { setHovered({ series, point: pt, color }); }}
+                        onBlur={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
+                        onClick={(): void => { triggerOpen(series.id, pt, ptIdx); }}
+                        onKeyDown={(e): void => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            triggerOpen(series.id, pt, ptIdx);
+                          }
+                        }}
+                        className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
+                      >
+                        <rect
+                          x={bx}
+                          y={by}
+                          width={round1(barW)}
+                          height={bh}
+                          rx={3}
+                          ry={3}
+                          fill={color}
+                          fillOpacity={isHovered ? 1 : 0.85}
+                          stroke={isHovered ? 'var(--primary)' : 'none'}
+                          strokeWidth={isHovered ? 1.5 : 0}
+                        />
+                      </g>
+                    );
+                  })}
+                  <text
+                    x={round1(slotX + slotW / 2)}
+                    y={pad.top + plotH + 15}
+                    textAnchor="middle"
+                    fontSize={10}
+                    fill="var(--muted-foreground)"
                   >
-                    <circle cx={cx} cy={cy} r={12} fill="transparent" />
-                    <circle
-                      cx={cx}
-                      cy={cy}
-                      r={isHovered ? 5 : isLast ? 4 : 3}
-                      fill={pointColor(pt, series, index)}
-                      stroke="var(--card)"
-                      strokeWidth={1.5}
-                    />
-                  </g>
-                );
-              })}
-            </g>
-          );
-        })}
-      </>
-    );
-  }
+                    {truncateText(cat, Math.max(8, Math.floor(slotW / 6.5)))}
+                  </text>
+                </g>
+              );
+            })}
+          </>
+        );
+      }
+      case 'sparkline': {
+        const allPoints = visibleSeries.flatMap(({ series }) => series.points);
+        const xDomain = computeLinearDomain(allPoints.map((p) => p.x), false);
+        const yDomain = computeLinearDomain(allPoints.map((p) => p.y), false);
+        const mapX = (x: number): number => {
+          const tNorm = (x - xDomain.min) / Math.max(1e-9, xDomain.max - xDomain.min);
+          return round1(pad.left + tNorm * plotW);
+        };
+        const mapY = (y: number): number => {
+          const tNorm = (y - yDomain.min) / Math.max(1e-9, yDomain.max - yDomain.min);
+          return round1(pad.top + (1 - tNorm) * plotH);
+        };
+        const baseY = round1(pad.top + plotH);
+
+        return (
+          <>
+            {[yDomain.ticks[0], yDomain.ticks[yDomain.ticks.length - 1]].map((tick, i) => {
+              if (tick === undefined) return null;
+              const y = mapY(tick);
+              return (
+                <g key={`sy-${String(i)}`}>
+                  <line x1={pad.left} y1={y} x2={pad.left + plotW} y2={y} stroke="var(--border)" strokeWidth={1} />
+                  <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
+                    {formatTick(tick, locale)}
+                  </text>
+                </g>
+              );
+            })}
+            {visibleSeries.map(({ series, index }) => {
+              const ordered = series.points.map((point, idx) => ({ point, idx })).sort((a, b) => a.point.x - b.point.x);
+              const color = seriesColor(series, index);
+              const lineCoords = ordered.map(({ point }) => `${String(mapX(point.x))} ${String(mapY(point.y))}`);
+              const lineD = lineCoords.length > 0 ? `M ${lineCoords.join(' L ')}` : '';
+              const first = ordered[0];
+              const last = ordered[ordered.length - 1];
+              const areaD = first !== undefined && last !== undefined && lineCoords.length >= 2
+                ? `${lineD} L ${String(mapX(last.point.x))} ${String(baseY)} L ${String(mapX(first.point.x))} ${String(baseY)} Z`
+                : '';
+              return (
+                <g key={series.id}>
+                  {areaD !== '' ? <path d={areaD} fill={color} fillOpacity={0.12} /> : null}
+                  {lineD !== '' ? (
+                    <path d={lineD} fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+                  ) : null}
+                  {ordered.map(({ point: pt, idx: ptIdx }, pos) => {
+                    const cx = mapX(pt.x);
+                    const cy = mapY(pt.y);
+                    const isLast = pos === ordered.length - 1;
+                    const isHovered = hovered?.point === pt && hovered.series.id === series.id;
+                    const clickable = pt.open != null && ctx !== null && !ctx.busy;
+                    return (
+                      <g
+                        key={`${series.id}-${pt.id ?? String(ptIdx)}`}
+                        data-testid={`plugin-chart-point-${series.id}-${pt.id ?? String(ptIdx)}`}
+                        role={pt.open != null ? 'button' : 'graphics-symbol'}
+                        tabIndex={0}
+                        aria-label={`${pt.label}: ${formatTick(pt.y, locale)}`}
+                        onMouseEnter={(): void => { setHovered({ series, point: pt, color: pointColor(pt, series, index) }); }}
+                        onMouseLeave={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
+                        onFocus={(): void => { setHovered({ series, point: pt, color: pointColor(pt, series, index) }); }}
+                        onBlur={(): void => { setHovered((cur) => (cur?.point === pt ? null : cur)); }}
+                        onClick={(): void => { triggerOpen(series.id, pt, ptIdx); }}
+                        onKeyDown={(e): void => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            triggerOpen(series.id, pt, ptIdx);
+                          }
+                        }}
+                        className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
+                      >
+                        <circle cx={cx} cy={cy} r={12} fill="transparent" />
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={isHovered ? 5 : isLast ? 4 : 3}
+                          fill={pointColor(pt, series, index)}
+                          stroke="var(--card)"
+                          strokeWidth={1.5}
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })}
+          </>
+        );
+      }
+      default:
+        return data.chart_type satisfies never;
+    }
+  };
+
+  const svgBody = renderPlot();
 
   return (
     <div className="min-w-0 space-y-2.5" data-testid="plugin-view-chart" data-chart-type={data.chart_type}>

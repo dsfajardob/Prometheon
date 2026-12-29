@@ -521,23 +521,24 @@ describe('declared plugin views (1440x900)', () => {
     expect(tooltip.textContent).toContain('PR 0.42 · C=6');
     expect(tooltip.textContent).toContain('1 in · 1 out');
 
-    // Zoom controls update zoom percentage and Reset restores fit zoom.
+    // Zoom controls update zoom percentage; Fit preserves filters while Reset clears search, groups, and zoom.
     const initialZoom = screen.getByTestId('plugin-graph-zoom-pct').textContent;
-    fireEvent.click(screen.getByTestId('plugin-graph-zoom-in'));
-    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).not.toBe(initialZoom);
-    fireEvent.click(screen.getByTestId('plugin-graph-zoom-reset'));
-    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).toBe(initialZoom);
-
-    // Search reports match count; group chip narrows visible nodes.
     fireEvent.change(screen.getByTestId('plugin-graph-search'), { target: { value: 'Leaf' } });
     expect(screen.getByTestId('plugin-graph-match-count').textContent).toBe('1 matching');
-    fireEvent.change(screen.getByTestId('plugin-graph-search'), { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('plugin-graph-zoom-in'));
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).not.toBe(initialZoom);
+    fireEvent.click(screen.getByTestId('plugin-graph-zoom-fit'));
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).toBe(initialZoom);
+    expect(screen.getByTestId<HTMLInputElement>('plugin-graph-search').value).toBe('Leaf');
 
     fireEvent.click(screen.getByTestId('plugin-graph-group-1'));
     expect(screen.queryByTestId('plugin-graph-node-core')).toBeNull();
     expect(screen.getByTestId('plugin-graph-node-view')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('plugin-graph-group-all'));
+
+    fireEvent.click(screen.getByTestId('plugin-graph-zoom-reset'));
+    expect(screen.getByTestId<HTMLInputElement>('plugin-graph-search').value).toBe('');
     expect(screen.getByTestId('plugin-graph-node-core')).toBeTruthy();
+    expect(screen.getByTestId('plugin-graph-zoom-pct').textContent).toBe(initialZoom);
 
     // Clicking a node with `open` dispatches its action.
     fireEvent.click(screen.getByTestId('plugin-graph-node-core'));
@@ -548,6 +549,38 @@ describe('declared plugin views (1440x900)', () => {
     fireEvent.click(screen.getByTestId('plugin-graph-mode-list'));
     expect(screen.getByTestId('plugin-graph-list')).toBeTruthy();
     expect(screen.getByTestId('plugin-node-open-core')).toBeTruthy();
+  });
+
+  it('keeps identical group color tokens across legend chips, cluster hulls, and nodes for non-contiguous and filtered groups', async () => {
+    const view: PluginViewData = {
+      kind: 'graph',
+      layout: 'clustered',
+      nodes: [
+        { id: 'n2', label: 'Two', group: 2, group_label: 'Group Two' },
+        { id: 'n7', label: 'Seven', group: 7, group_label: 'Group Seven' },
+      ],
+      edges: [{ from: 'n2', to: 'n7' }],
+    };
+    draw(view);
+    expect(await screen.findByTestId('plugin-graph-svg')).toBeTruthy();
+
+    const readToken = (groupId: number): { readonly chip: string; readonly hull: string | null; readonly node: string | null } => {
+      const chipDot = screen.getByTestId(`plugin-graph-group-${String(groupId)}`).querySelector('span[aria-hidden="true"]');
+      const hullRect = screen.getByTestId(`plugin-graph-cluster-${String(groupId)}`).querySelector('rect');
+      const nodeCircles = screen.getByTestId(`plugin-graph-node-n${String(groupId)}`).querySelectorAll('circle');
+      return {
+        chip: chipDot instanceof HTMLElement ? chipDot.style.backgroundColor : '',
+        hull: hullRect?.getAttribute('stroke') ?? null,
+        node: nodeCircles[0]?.getAttribute('stroke') ?? null,
+      };
+    };
+
+    expect(readToken(2)).toEqual({ chip: 'var(--avatar-2)', hull: 'var(--avatar-2)', node: 'var(--avatar-2)' });
+    expect(readToken(7)).toEqual({ chip: 'var(--avatar-7)', hull: 'var(--avatar-7)', node: 'var(--avatar-7)' });
+
+    // Filtering down to group 7 alone keeps group 7's hull and node pinned to --avatar-7 (never jumping to --avatar-0).
+    fireEvent.click(screen.getByTestId('plugin-graph-group-7'));
+    expect(readToken(7)).toEqual({ chip: 'var(--avatar-7)', hull: 'var(--avatar-7)', node: 'var(--avatar-7)' });
   });
 
   it('draws ChartView for scatter (with frontier & log scale), grouped_bar, stacked_bar, and sparkline', async () => {
@@ -604,7 +637,7 @@ describe('declared plugin views (1440x900)', () => {
     const view: PluginViewData = {
       kind: 'matrix', corner_label: 'Case',
       filters: [
-        { id: 'regressed', label: 'Regressed', row_ids: ['c2'] },
+        { id: 'regressed', label: 'Regressed', row_ids: ['c2', 'c2', 'stale_row'] },
         { id: 'empty_filter', label: 'Errors', row_ids: [] },
       ],
       columns: [{ id: 'v1', label: 'Variant 1' }],
@@ -623,6 +656,8 @@ describe('declared plugin views (1440x900)', () => {
     };
     draw(view);
     expect(await screen.findByTestId('plugin-matrix-filters')).toBeTruthy();
+    // Deduplicates and ignores stale row IDs in filter pill counts.
+    expect(screen.getByTestId('plugin-matrix-filter-regressed').textContent).toBe('Regressed1');
     expect(screen.getByTestId('plugin-matrix-meter-c1-v1').textContent).toContain('90%');
     expect(screen.getByTestId('plugin-matrix-delta-c1-v1').textContent).toBe('+15%');
     const c1Cell = screen.getByTestId('plugin-matrix-cell-c1-v1').closest('td');
@@ -653,7 +688,11 @@ describe('declared plugin views (1440x900)', () => {
       nodes: [{ id: 'b', label: 'Node B', open: { action: 'drill', arguments: { id: 'b' } } }],
       edges: [],
     };
-    const drawerB: PluginViewData = { kind: 'text', text: 'Leaf B details' };
+    const drawerB: PluginViewData = {
+      kind: 'graph',
+      nodes: [{ id: 'c', label: 'Leaf C' }],
+      edges: [],
+    };
     let reads = 0;
     const loadData = vi.fn(() => Promise.resolve<PluginViewData>({ ...rootGraph, summary: `read ${String(++reads)}` }));
     const runAction = vi.fn((_id: string, args: Value) => {
@@ -670,21 +709,25 @@ describe('declared plugin views (1440x900)', () => {
     );
     expect(await screen.findByText('read 1')).toBeTruthy();
 
-    // First hop opens drawer without a Back button.
+    // First hop opens drawer without a Back button; typing in its search stays scoped to Drawer A.
     fireEvent.click(screen.getByTestId('plugin-graph-node-a'));
     const drawer = await screen.findByTestId('plugin-answer-drawer');
     expect(within(drawer).getByText('Detail A')).toBeTruthy();
     expect(screen.queryByTestId('plugin-answer-drawer-back')).toBeNull();
+    fireEvent.change(within(drawer).getByTestId('plugin-graph-search'), { target: { value: 'Node B' } });
+    expect(within(drawer).getByTestId<HTMLInputElement>('plugin-graph-search').value).toBe('Node B');
 
-    // Second hop inside drawer pushes onto history stack and shows Back.
+    // Second hop inside drawer pushes onto history stack, mounts fresh GraphView (empty search), and shows Back.
     fireEvent.click(within(drawer).getByTestId('plugin-graph-node-b'));
     await waitFor(() => { expect(within(drawer).getByText('Detail B')).toBeTruthy(); });
-    expect(within(drawer).getByText('Leaf B details')).toBeTruthy();
+    expect(within(drawer).getByTestId('plugin-graph-node-c')).toBeTruthy();
+    expect(within(drawer).getByTestId<HTMLInputElement>('plugin-graph-search').value).toBe('');
     expect(screen.getByTestId('plugin-answer-drawer-back')).toBeTruthy();
 
-    // Clicking Back pops back to Detail A.
+    // Clicking Back pops back to Detail A cleanly without carrying Drawer B state.
     fireEvent.click(screen.getByTestId('plugin-answer-drawer-back'));
     expect(within(drawer).getByText('Detail A')).toBeTruthy();
+    expect(within(drawer).getByTestId<HTMLInputElement>('plugin-graph-search').value).toBe('');
     expect(screen.queryByTestId('plugin-answer-drawer-back')).toBeNull();
 
     // Bumping host.refreshTick reloads surface data.

@@ -392,6 +392,7 @@ interface Notice {
 }
 
 interface PresentedEntry {
+  readonly id: number;
   readonly title: string;
   readonly view: PluginViewData | null;
 }
@@ -423,6 +424,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   // Bumped after an action finishes, so the surface's data is read again.
   const [reloads, setReloads] = useState(0);
   const running = useRef(false);
+  const presentedSeq = useRef(0);
   const { t } = useI18n();
   const defs = useMemo(() => new Map([...actions, ...(declaredActions ?? [])].map((a) => [a.id, a])), [actions, declaredActions]);
 
@@ -458,16 +460,18 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
       case 'dialog': {
         const mode = def.presents;
         const fromPresented = place === 'answer' || place.startsWith('answer/');
+        const entryId = presentedSeq.current + 1;
+        presentedSeq.current = entryId;
         setPresented((prev) => {
           if (fromPresented && prev !== null && prev.runAction === runAction && prev.mode === mode) {
-            const nextStack = [...prev.stack, { title, view }];
+            const nextStack = [...prev.stack, { id: entryId, title, view }];
             return {
               runAction,
               mode,
               stack: nextStack.length > MAX_PRESENTED_HISTORY ? nextStack.slice(-MAX_PRESENTED_HISTORY) : nextStack,
             };
           }
-          return { runAction, mode, stack: [{ title, view }] };
+          return { runAction, mode, stack: [{ id: entryId, title, view }] };
         });
         break;
       }
@@ -662,7 +666,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
                 <DialogTitle>{topPresented?.title ?? ''}</DialogTitle>
               </div>
             </DialogHeader>
-            <div className="max-h-[70vh] overflow-auto">{shownPresented?.mode === 'dialog' && topPresented !== null ? renderView(topPresented.view, 'answer') : null}</div>
+            <div key={topPresented?.id ?? 0} className="max-h-[70vh] overflow-auto">{shownPresented?.mode === 'dialog' && topPresented !== null ? renderView(topPresented.view, 'answer') : null}</div>
           </DialogContent>
         </Dialog>
         {shownPresented?.mode === 'drawer' && topPresented !== null ? (
@@ -680,7 +684,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
             testId="plugin-answer-drawer"
             onClose={(): void => { setPresented(null); }}
           >
-            <div className="p-4">{renderView(topPresented.view, 'answer')}</div>
+            <div key={topPresented.id} className="p-4">{renderView(topPresented.view, 'answer')}</div>
           </DrawerShell>
         ) : null}
       </section>

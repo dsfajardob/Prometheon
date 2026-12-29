@@ -390,7 +390,11 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
     [data.focus, data.layout, visibleEdges, visibleNodes],
   );
 
-  const layoutKey = `${layout.resolvedLayout}:${String(layout.nodes.length)}:${String(layout.edges.length)}:${data.focus ?? ''}:${[...validActiveGroups].join(',')}`;
+  const nodeSignature = useMemo(
+    () => visibleNodes.map((n) => n.id).join('\0'),
+    [visibleNodes],
+  );
+  const layoutKey = `${layout.resolvedLayout}:${String(layout.nodes.length)}:${String(layout.edges.length)}:${data.focus ?? ''}:${String(layout.bounds.minX)},${String(layout.bounds.minY)},${String(layout.bounds.width)},${String(layout.bounds.height)}:${nodeSignature}`;
   const fitTransform = useMemo(
     () => computeFitTransform(layout.bounds, VIEWPORT_WIDTH, VIEWPORT_HEIGHT),
     [layout.bounds],
@@ -430,8 +434,15 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
     [fitTransform, layoutKey],
   );
 
+  const fitView = useCallback((): void => {
+    setUserTransform(null);
+  }, []);
+
   const resetView = useCallback((): void => {
     setUserTransform(null);
+    setSearch('');
+    setActiveGroups([]);
+    setHoveredId(null);
   }, []);
 
   // Non-passive wheel listener so wheel zooming does not scroll the page.
@@ -510,7 +521,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
       applyZoom(1 / ZOOM_STEP);
     } else if (event.key === '0') {
       event.preventDefault();
-      resetView();
+      fitView();
     }
   };
 
@@ -585,7 +596,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 variant="ghost"
                 size="xs"
                 testId="plugin-graph-zoom-fit"
-                onClick={resetView}
+                onClick={fitView}
               >
                 {t('pluginView.graph.fit')}
               </Button>
@@ -643,9 +654,9 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
             {t('pluginView.graph.allGroups')}
             <span className="text-muted-foreground tabular-nums">{formatNumber(cappedNodes.length, locale)}</span>
           </button>
-          {groups.map((g, idx) => {
+          {groups.map((g) => {
             const pressed = validActiveGroups.has(g.group);
-            const dotColor = groupColor(idx);
+            const dotColor = groupColor(g.group);
             const label = g.label ?? t('pluginView.graph.group', { n: formatNumber(g.group, locale) });
             return (
               <button
@@ -719,7 +730,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
 
             <g transform={`translate(${String(transform.tx)} ${String(transform.ty)}) scale(${String(transform.scale)})`}>
               {layout.clusters.map((cluster) => {
-                const token = groupColor(cluster.colorIndex);
+                const token = groupColor(cluster.group);
                 const hullTitle = cluster.label ?? t('pluginView.graph.group', { n: formatNumber(cluster.group, locale) });
                 return (
                   <g key={cluster.group} data-testid={`plugin-graph-cluster-${String(cluster.group)}`}>
