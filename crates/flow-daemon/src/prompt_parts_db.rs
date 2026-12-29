@@ -36,6 +36,18 @@ pub struct StoredPromptParts {
     pub tokenizer: Option<String>,
 }
 
+/// Which prompt-part rows [`WorkspaceDb::prompt_parts_of`] selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptPartsTarget<'a> {
+    /// One invocation's recorded prompt parts.
+    Invocation(&'a str),
+    /// Every recorded invocation of a run, optionally narrowed to a single `node_id`.
+    Run {
+        run_id: &'a str,
+        node_id: Option<&'a str>,
+    },
+}
+
 fn word<T: Serialize>(value: &T) -> Result<String, DaemonError> {
     let value = serde_json::to_value(value)?;
     Ok(value
@@ -115,29 +127,38 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// The stored parts of each invocation `key` names: one invocation, or a run's (narrowed to
-    /// one node), in the order they ran. An invocation with no rows is left out.
+    /// The stored parts of each invocation selected by `target`: one invocation, or a run's
+    /// invocations (optionally narrowed to one node), in the order they ran. An invocation with
+    /// no rows is left out.
     pub async fn prompt_parts_of(
         &self,
-        run: bool,
-        key: &str,
-        node_id: Option<&str>,
+        target: PromptPartsTarget<'_>,
     ) -> Result<Vec<StoredPromptParts>, DaemonError> {
-        let sql = format!(
-            "SELECT {COLUMNS} FROM prompt_parts p
-             WHERE {} AND (?2 IS NULL OR p.node_id = ?2)
-             ORDER BY p.created_at_ms, p.invocation_id, p.ordinal",
-            if run {
-                "p.run_id = ?1"
-            } else {
-                "p.invocation_id = ?1"
+        let rows = match target {
+            PromptPartsTarget::Invocation(id) => {
+                let sql = format!(
+                    "SELECT {COLUMNS} FROM prompt_parts p
+                     WHERE p.invocation_id = ?1
+                     ORDER BY p.created_at_ms, p.invocation_id, p.ordinal"
+                );
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(id)
+                    .fetch_all(self.pool())
+                    .await?
             }
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(key)
-            .bind(node_id)
-            .fetch_all(self.pool())
-            .await?;
+            PromptPartsTarget::Run { run_id, node_id } => {
+                let sql = format!(
+                    "SELECT {COLUMNS} FROM prompt_parts p
+                     WHERE p.run_id = ?1 AND (?2 IS NULL OR p.node_id = ?2)
+                     ORDER BY p.created_at_ms, p.invocation_id, p.ordinal"
+                );
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(run_id)
+                    .bind(node_id)
+                    .fetch_all(self.pool())
+                    .await?
+            }
+        };
         let mut out: Vec<StoredPromptParts> = Vec::new();
         for row in &rows {
             let id: String = row.try_get("invocation_id")?;
@@ -268,6 +289,71 @@ mod tests {
                 .await?;
         let run = detail(run)?;
         assert!(run.contains("idx_prompt_parts_run"), "{run}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prompt_parts_target_selects_single_invocation_or_run_with_optional_node()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let section = word(&flow_contracts::PromptSection::System)?;
+        let source = word(&flow_contracts::PromptPartSourceCategory::Agent)?;
+        let origin = word(&flow_contracts::PromptPartOrigin::AgentSystem)?;
+        let method = word(&flow_contracts::TokenCountMethod::Counted)?;
+        for (inv_id, run_id, node_id, tokens, created_at_ms) in [
+            ("inv_1", "run_a", "node_x", 100_i64, 10_i64),
+            ("inv_2", "run_a", "node_y", 200_i64, 20_i64),
+            ("inv_3", "run_b", "node_x", 300_i64, 30_i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO prompt_parts (
+                    invocation_id, ordinal, run_id, node_id, agent_id, section, source, origin,
+                    token_count, count_method, char_count, created_at_ms
+                 ) VALUES (?1, 0, ?2, ?3, 'agt_1', ?4, ?5, ?6, ?7, ?8, 10, ?9)",
+            )
+            .bind(inv_id)
+            .bind(run_id)
+            .bind(node_id)
+            .bind(&section)
+            .bind(&source)
+            .bind(&origin)
+            .bind(tokens)
+            .bind(&method)
+            .bind(created_at_ms)
+            .execute(db.pool())
+            .await?;
+        }
+
+        let single = db
+            .prompt_parts_of(PromptPartsTarget::Invocation("inv_2"))
+            .await?;
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].invocation_id, "inv_2");
+        assert_eq!(single[0].parts[0].tokens, 200);
+
+        let all_run_a = db
+            .prompt_parts_of(PromptPartsTarget::Run {
+                run_id: "run_a",
+                node_id: None,
+            })
+            .await?;
+        let ids: Vec<&str> = all_run_a.iter().map(|s| s.invocation_id.as_str()).collect();
+        assert_eq!(ids, vec!["inv_1", "inv_2"]);
+
+        let filtered_run_a = db
+            .prompt_parts_of(PromptPartsTarget::Run {
+                run_id: "run_a",
+                node_id: Some("node_y"),
+            })
+            .await?;
+        assert_eq!(filtered_run_a.len(), 1);
+        assert_eq!(filtered_run_a[0].invocation_id, "inv_2");
+
+        let missing = db
+            .prompt_parts_of(PromptPartsTarget::Invocation("inv_none"))
+            .await?;
+        assert!(missing.is_empty());
         Ok(())
     }
 }

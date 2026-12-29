@@ -905,17 +905,30 @@ async fn list_flows(
         }
     }
 
-    for summary in &mut summaries {
-        let rev = flow_history_dir(&state.data_dir, &summary.id)
-            .ok()
-            .map_or(0, |dir| current_revision(&dir));
-        summary.current_version_id = if rev > 0 {
-            Some(format!("v{rev}"))
-        } else if flow_config_path(&state.data_dir, &summary.id).is_file() {
-            Some("v1".to_owned())
-        } else {
-            None
-        };
+    let data_dir = state.data_dir.clone();
+    let flow_ids: Vec<FlowId> = summaries.iter().map(|s| s.id.clone()).collect();
+    let version_ids = tokio::task::spawn_blocking(move || {
+        flow_ids
+            .into_iter()
+            .map(|id| {
+                let rev = flow_history_dir(&data_dir, &id)
+                    .ok()
+                    .map_or(0, |dir| current_revision(&dir));
+                if rev > 0 {
+                    Some(format!("v{rev}"))
+                } else if flow_config_path(&data_dir, &id).is_file() {
+                    Some("v1".to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|err| DaemonError::Internal(format!("flow version lookup task failed: {err}")))?;
+
+    for (summary, version_id) in summaries.iter_mut().zip(version_ids) {
+        summary.current_version_id = version_id;
         summary.session_count = Some(
             session_counts
                 .get(summary.id.as_str())

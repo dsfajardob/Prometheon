@@ -182,12 +182,13 @@ async fn taken_ids_and_names(
     let names = created.into_iter().map(|f| f.name).collect();
     let configs = list_valid_flow_configs(&state.db, &state.data_dir).await?;
     ids.extend(configs.into_iter().map(|f| f.flow_id));
-    if let Ok(files) = std::fs::read_dir(state.data_dir.join(FLOWS_SUBDIR)) {
-        let stems = files.flatten().filter_map(|f| {
-            let path = f.path();
-            Some(FlowId::new(path.file_stem()?.to_str()?))
-        });
-        ids.extend(stems);
+    if let Ok(mut files) = tokio::fs::read_dir(state.data_dir.join(FLOWS_SUBDIR)).await {
+        while let Ok(Some(entry)) = files.next_entry().await {
+            let path = entry.path();
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                ids.insert(FlowId::new(stem));
+            }
+        }
     }
     Ok((ids, names))
 }

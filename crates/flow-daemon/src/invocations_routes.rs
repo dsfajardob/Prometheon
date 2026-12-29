@@ -21,7 +21,7 @@ use flow_engine::{
     snapshot_from_agent_config,
 };
 
-use crate::prompt_parts_db::{PromptPartsFilter, StoredPromptParts};
+use crate::prompt_parts_db::{PromptPartsFilter, PromptPartsTarget, StoredPromptParts};
 use crate::{WorkspaceDb, error::DaemonError, routes::AppState, workspace_stores::WorkspaceLookup};
 
 pub fn invocations_router() -> Router<AppState> {
@@ -68,7 +68,12 @@ async fn get_invocation_prompt_parts(
         let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? else {
             continue;
         };
-        if let Some(stored) = store.db().prompt_parts_of(false, &id, None).await?.pop() {
+        if let Some(stored) = store
+            .db()
+            .prompt_parts_of(PromptPartsTarget::Invocation(&id))
+            .await?
+            .pop()
+        {
             return Ok(Json(prompt_parts_response(stored)));
         }
         let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM invocations WHERE id = ?1")
@@ -110,7 +115,13 @@ async fn list_run_prompt_parts(
         let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? else {
             continue;
         };
-        let stored = store.db().prompt_parts_of(true, &id, node).await?;
+        let stored = store
+            .db()
+            .prompt_parts_of(PromptPartsTarget::Run {
+                run_id: &id,
+                node_id: node,
+            })
+            .await?;
         let known: Option<i64> =
             sqlx::query_scalar("SELECT 1 FROM invocations WHERE run_id = ?1 LIMIT 1")
                 .bind(&id)

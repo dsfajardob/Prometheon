@@ -1485,33 +1485,49 @@ async fn sync_copies_in(
     record: &InstalledPluginRecord,
     roots: &[PathBuf],
 ) -> Result<Vec<PluginCopyFailure>, Spec002ApiError> {
-    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
-    let src = (cfg.sources.iter()).find(|s| s.id == record.source_id);
-    let Some(src) = src.filter(|s| s.kind == LibrarySourceKind::GitHub).cloned() else {
+    let data_dir = st.data_dir.clone();
+    let source_id = record.source_id.clone();
+    let pid = record.plugin_id.clone();
+    let app_enabled = record.app_enabled;
+    let roots_owned = roots.to_vec();
+    let planned = tokio::task::spawn_blocking(move || -> Result<_, DaemonError> {
+        let cfg = LibraryConfigStore::new(&data_dir).load()?;
+        let src = (cfg.sources.iter()).find(|s| s.id == source_id);
+        let Some(src) = src.filter(|s| s.kind == LibrarySourceKind::GitHub).cloned() else {
+            return Ok(None);
+        };
+        let mut targets = Vec::new();
+        for root in roots_owned {
+            let paths = WorkspacePaths::of(&root);
+            let has_copy = (paths.library_source_dir(&src.id))
+                .is_some_and(|d| std::fs::symlink_metadata(d).is_ok());
+            let raw = std::fs::read_to_string(&paths.settings_file).ok();
+            let ps: Option<ProjectSettingsFile> = raw.and_then(|r| serde_json::from_str(&r).ok());
+            let project = (ps.as_ref()).and_then(|ps| ps.plugins.as_ref()?.get(&pid)?.enabled);
+            let on = project.unwrap_or(app_enabled);
+            if has_copy || on {
+                targets.push((root, has_copy));
+            }
+        }
+        Ok(Some((src, targets)))
+    })
+    .await
+    .map_err(|err| DaemonError::Internal(format!("plugin copy scan task failed: {err}")))??;
+    let Some((src, targets)) = planned else {
         return Ok(vec![]);
     };
-    let pid = record.plugin_id.clone();
+    let pid = &record.plugin_id;
     let mut failures = Vec::new();
-    for root in roots {
-        let paths = WorkspacePaths::of(root);
-        let has_copy = (paths.library_source_dir(&src.id))
-            .is_some_and(|d| std::fs::symlink_metadata(d).is_ok());
-        let raw = std::fs::read_to_string(&paths.settings_file).ok();
-        let ps: Option<ProjectSettingsFile> = raw.and_then(|r| serde_json::from_str(&r).ok());
-        let project = (ps.as_ref()).and_then(|ps| ps.plugins.as_ref()?.get(&pid)?.enabled);
-        let on = project.unwrap_or(record.app_enabled);
-        if !has_copy && !on {
-            continue;
-        }
+    for (root, has_copy) in targets {
         let failed = |detail: String| PluginCopyFailure {
             workspace: root.clone(),
             detail,
         };
-        if has_copy && st.tool_service.plugin_inflight.is_held(&pid) {
+        if has_copy && st.tool_service.plugin_inflight.is_held(pid) {
             failures.push(failed("in use by a run".to_owned()));
             continue;
         }
-        if let Err(e) = fetch_project_copy(st, record, &src, root).await {
+        if let Err(e) = fetch_project_copy(st, record, &src, &root).await {
             failures.push(failed(e.detail));
         }
     }

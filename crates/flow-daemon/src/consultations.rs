@@ -30,7 +30,7 @@ use flow_engine::{
     },
     invocation_rules::effective_tool_grants,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -103,6 +103,80 @@ impl Drop for ScopeGuard {
     }
 }
 
+/// Releases a consultation concurrency permit and prunes the idle `State::slots` entry once no
+/// other caller holds a reference to that semaphore and all permits have been returned.
+struct SlotGuard {
+    service: ConsultationService,
+    key: String,
+    semaphore: Arc<Semaphore>,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        // Release the permit first so `OwnedSemaphorePermit` drops its internal `Arc<Semaphore>`
+        // and `available_permits()` reflects our return before we inspect strong_count under lock.
+        drop(self.permit.take());
+        let mut state = self.service.lock();
+        if let Some(entry) = state.slots.get(&self.key)
+            && Arc::ptr_eq(entry, &self.semaphore)
+            && Arc::strong_count(&self.semaphore) == 2
+            && self.semaphore.available_permits() == MAX_CONCURRENT_CONSULTS
+        {
+            state.slots.remove(&self.key);
+        }
+    }
+}
+
+/// Outcome of a failed [`consult`] execution, distinguishing whether the reserved conversation
+/// message and per-invocation consult budget should be refunded.
+enum ConsultFailure {
+    /// The peer did not answer through no fault of its own (setup/launch failure or cancel):
+    /// refund the reserved message and consult claim.
+    Refundable {
+        reason: String,
+        invocation_id: Option<String>,
+    },
+    /// The peer spent its budget (timeout) or already delivered an answer before post-answer
+    /// persistence failed: keep the message and consult claim spent.
+    Consumed {
+        reason: String,
+        invocation_id: Option<String>,
+    },
+}
+
+impl ConsultFailure {
+    fn refundable(reason: String, invocation_id: Option<String>) -> Self {
+        Self::Refundable {
+            reason,
+            invocation_id,
+        }
+    }
+
+    fn consumed(reason: String, invocation_id: Option<String>) -> Self {
+        Self::Consumed {
+            reason,
+            invocation_id,
+        }
+    }
+
+    fn into_consult_error(self) -> ConsultError {
+        match self {
+            Self::Refundable {
+                reason,
+                invocation_id,
+            }
+            | Self::Consumed {
+                reason,
+                invocation_id,
+            } => ConsultError {
+                reason,
+                invocation_id,
+            },
+        }
+    }
+}
+
 /// The conversation of one talk line in one step of a run: every round shares its budget.
 #[must_use]
 pub fn conversation_id(run_id: &RunId, line: &ResolvedTalkLine) -> String {
@@ -128,6 +202,32 @@ impl ConsultationService {
         ScopeGuard(self.clone(), invocation_id.to_owned())
     }
 
+    /// Acquires one concurrency slot for `key` while holding `state`, inserting a new semaphore
+    /// if absent and returning a [`SlotGuard`] that prunes the entry once idle. Keeping permit
+    /// acquisition inside `self.state` prevents any acquire-vs-prune race against [`SlotGuard::drop`].
+    fn acquire_slot_locked(&self, state: &mut State, key: String) -> Option<SlotGuard> {
+        let semaphore = if let Some(existing) = state.slots.get(&key) {
+            Arc::clone(existing)
+        } else {
+            let created = Arc::new(Semaphore::new(MAX_CONCURRENT_CONSULTS));
+            state.slots.insert(key.clone(), Arc::clone(&created));
+            created
+        };
+        let permit = Arc::clone(&semaphore).try_acquire_owned().ok()?;
+        Some(SlotGuard {
+            service: self.clone(),
+            key,
+            semaphore,
+            permit: Some(permit),
+        })
+    }
+
+    #[cfg(test)]
+    fn try_acquire_slot(&self, key: String) -> Option<SlotGuard> {
+        let mut state = self.lock();
+        self.acquire_slot_locked(&mut state, key)
+    }
+
     /// Answers one `ask_agent` call of `ctx`'s invocation: the answer, its `conv_…` thread, and
     /// the peer's consult invocation id.
     ///
@@ -140,29 +240,25 @@ impl ConsultationService {
         ctx: &ToolContext,
         args: AskAgentToolArgs,
     ) -> Result<(String, String, String), ConsultError> {
-        let key = (ctx.session_id.as_ref()).map_or_else(|| ctx.run_id.to_string(), |s| s.0.clone());
-        let (registered, slots) = {
+        let (scope, started, slot) = {
             let mut state = self.lock();
-            let slots = state
-                .slots
-                .entry(key)
-                .or_insert_with(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CONSULTS)));
-            let slots = Arc::clone(slots);
-            let reg = state
+            let Some((scope, started)) = state
                 .scopes
                 .get(&ctx.invocation_id)
-                .map(|(scope, started)| (Arc::clone(scope), Arc::clone(started)));
-            (reg, slots)
-        };
-        let Some((scope, started)) = registered else {
-            return Err("No one can be consulted in this step.".to_owned().into());
-        };
-        let Ok(slot) = slots.try_acquire_owned() else {
-            return Err(format!(
-                "{MAX_CONCURRENT_CONSULTS} consultations are already running in this session: \
-                 decide on your own or ask again later."
-            )
-            .into());
+                .map(|(scope, started)| (Arc::clone(scope), Arc::clone(started)))
+            else {
+                return Err("No one can be consulted in this step.".to_owned().into());
+            };
+            let key = (ctx.session_id.as_ref())
+                .map_or_else(|| ctx.run_id.as_str().to_owned(), |s| s.0.clone());
+            let Some(slot) = self.acquire_slot_locked(&mut state, key) else {
+                return Err(format!(
+                    "{MAX_CONCURRENT_CONSULTS} consultations are already running in this session: \
+                     decide on your own or ask again later."
+                )
+                .into());
+            };
+            (scope, started, slot)
         };
         // Claimed before the guard, so parallel asks never both pass `max_consults`.
         let max = scope.max_consults.unwrap_or(DEFAULT_MAX_CONSULTS);
@@ -229,20 +325,31 @@ impl ConsultationService {
             let outcome = consult(&store, ctx, &scope, conversation, args, last).await;
             // A question that got no answer through no fault of the peer's gives its message
             // back, and its consult with it (when `claim` drops).
-            if let Err((true, _, inv_id)) = &outcome {
-                let inv_id = inv_id.clone();
-                let refunded = store.db().refund_message(&conv_id).await;
-                refunded.map_err(|err| ConsultError {
-                    reason: internal(err),
-                    invocation_id: inv_id,
-                })?;
-            } else {
-                claim.keep();
+            match outcome {
+                Ok(answered) => {
+                    claim.keep();
+                    Ok(answered)
+                }
+                Err(ConsultFailure::Refundable {
+                    reason,
+                    invocation_id,
+                }) => {
+                    if let Err(err) = store.db().refund_message(&conv_id).await {
+                        return Err(ConsultError {
+                            reason: internal(err),
+                            invocation_id,
+                        });
+                    }
+                    Err(ConsultError {
+                        reason,
+                        invocation_id,
+                    })
+                }
+                Err(failure @ ConsultFailure::Consumed { .. }) => {
+                    claim.keep();
+                    Err(failure.into_consult_error())
+                }
             }
-            outcome.map_err(|(_, reason, invocation_id)| ConsultError {
-                reason,
-                invocation_id,
-            })
         });
         task.await.map_err(internal)?
     }
@@ -274,16 +381,15 @@ async fn consult(
     conversation: ConversationRecord,
     args: AskAgentToolArgs,
     last: bool,
-) -> Result<(String, String, String), (bool, String, Option<String>)> {
+) -> Result<(String, String, String), ConsultFailure> {
     let Some(peer) = scope.peers.get(&conversation.to_node) else {
-        return Err((
-            true,
+        return Err(ConsultFailure::refundable(
             format!("{} has no agent to consult.", conversation.to_node),
             None,
         ));
     };
     let db = store.db();
-    let fail = |err: crate::DaemonError| (true, internal(err), None);
+    let fail = |err: crate::DaemonError| ConsultFailure::refundable(internal(err), None);
     let (asker, target) = (&conversation.from_node, &conversation.to_node);
     // A follow-up resumes the thread's consult session; a new thread starts a fresh one.
     let mut thread = (format!("conv_{}", uuid::Uuid::new_v4().simple()), None);
@@ -327,7 +433,7 @@ async fn consult(
     };
     crate::event_store::append_ctx(db, &ctx, asked)
         .await
-        .map_err(|e| (true, internal(e), None))?;
+        .map_err(|e| ConsultFailure::refundable(internal(e), None))?;
 
     let snapshot = &peer.snapshot;
     let backend = scope.runner.harnesses.get(&snapshot.provider);
@@ -426,7 +532,10 @@ async fn consult(
     if let Some(backend) = backend
         && let Err(err) = backend.validate_invocation(&plan.invocation)
     {
-        return Err((true, format!("{target} could not answer: {err}"), None));
+        return Err(ConsultFailure::refundable(
+            format!("{target} could not answer: {err}"),
+            None,
+        ));
     }
     let request = InvocationRequest {
         plan,
@@ -443,19 +552,20 @@ async fn consult(
     match result.error_class {
         None => {}
         Some(Class::Cancelled) => {
-            return Err((true, CANCELLED_MESSAGE.to_owned(), Some(invocation_id)));
+            return Err(ConsultFailure::refundable(
+                CANCELLED_MESSAGE.to_owned(),
+                Some(invocation_id),
+            ));
         }
         // The peer spent its time: the message stays spent.
         Some(Class::Timeout) => {
-            return Err((
-                false,
+            return Err(ConsultFailure::consumed(
                 format!("{target} did not answer: {detail}"),
                 Some(invocation_id),
             ));
         }
         Some(_) => {
-            return Err((
-                true,
+            return Err(ConsultFailure::refundable(
                 format!("{target} could not answer: {detail}"),
                 Some(invocation_id),
             ));
@@ -465,7 +575,7 @@ async fn consult(
     let answer = message((target, asker), Kind::Answer, &text, &invocation_id);
     // The answer was given: from here on the message is spent even if recording fails.
     if let Err(err) = db.insert_agent_message(&answer, turn, card).await {
-        return Err((false, internal(err), Some(invocation_id)));
+        return Err(ConsultFailure::consumed(internal(err), Some(invocation_id)));
     }
     let answered = SessionEvent::ConsultAnswered {
         conversation_id: conversation.id,
@@ -476,7 +586,7 @@ async fn consult(
         preview: crate::event_store::preview_240(&text),
     };
     if let Err(err) = crate::event_store::append_ctx(db, &ctx, answered).await {
-        return Err((false, internal(err), Some(invocation_id)));
+        return Err(ConsultFailure::consumed(internal(err), Some(invocation_id)));
     }
     if let (true, Some(session_id)) = (last, ctx.session_id) {
         let event = SessionEvent::LimitReached {
@@ -489,8 +599,85 @@ async fn consult(
         };
         let new = NewEvent::session(session_id, Some(ctx.run_id), event);
         if let Err(err) = db.event_store().append(new).await {
-            return Err((false, internal(err), Some(invocation_id)));
+            return Err(ConsultFailure::consumed(internal(err), Some(invocation_id)));
         }
     }
     Ok((text, thread_id, invocation_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_map_prunes_idle_entries_across_many_keys() {
+        let svc = ConsultationService::default();
+        for i in 0..200 {
+            let key = format!("ses_{i}");
+            let guard = svc.try_acquire_slot(key);
+            assert!(guard.is_some(), "slot {i} should be acquired");
+            assert_eq!(svc.lock().slots.len(), 1);
+            drop(guard);
+            assert_eq!(svc.lock().slots.len(), 0);
+        }
+        assert!(svc.lock().slots.is_empty());
+    }
+
+    #[test]
+    fn slots_cap_enforces_max_concurrent_and_prunes_only_when_last_guard_drops() {
+        let svc = ConsultationService::default();
+        let mut guards = Vec::new();
+        for _ in 0..MAX_CONCURRENT_CONSULTS {
+            let g = svc.try_acquire_slot("ses_shared".to_owned());
+            assert!(g.is_some());
+            guards.push(g);
+        }
+        assert!(
+            svc.try_acquire_slot("ses_shared".to_owned()).is_none(),
+            "exceeding MAX_CONCURRENT_CONSULTS must be refused"
+        );
+        assert_eq!(svc.lock().slots.len(), 1);
+
+        // Dropping N-1 guards keeps the entry alive and frees a permit immediately.
+        guards.pop();
+        assert_eq!(svc.lock().slots.len(), 1);
+        let reacquired = svc.try_acquire_slot("ses_shared".to_owned());
+        assert!(reacquired.is_some());
+        drop(reacquired);
+        assert_eq!(svc.lock().slots.len(), 1);
+
+        guards.clear();
+        assert!(
+            svc.lock().slots.is_empty(),
+            "dropping the final guard must prune the idle slot"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_slot_acquire_and_drop_never_races_or_leaks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let svc = ConsultationService::default();
+        let mut tasks = Vec::new();
+        for worker in 0..16 {
+            let svc = svc.clone();
+            tasks.push(tokio::spawn(async move {
+                for iter in 0..150 {
+                    let key = format!("ses_{}", (worker + iter) % 8);
+                    if let Some(guard) = svc.try_acquire_slot(key) {
+                        tokio::task::yield_now().await;
+                        drop(guard);
+                    }
+                }
+            }));
+        }
+        for task in tasks {
+            task.await?;
+        }
+        assert_eq!(
+            svc.lock().slots.len(),
+            0,
+            "all slots must be pruned after concurrent acquire/drop storm"
+        );
+        Ok(())
+    }
 }
