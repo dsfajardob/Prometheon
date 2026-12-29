@@ -52,7 +52,7 @@ export function HomeHero(props: HomeHeroProps): ReactElement {
             id={valueId}
             {...part('hero-value')}
             data-testid="home-hero-value"
-            className="max-w-full break-words font-display text-display-2 font-semibold leading-tight tracking-tight text-card-foreground text-balance"
+            className="max-w-full @max-2xl/hero:break-words font-display text-display-2 font-semibold leading-tight tracking-tight text-card-foreground text-balance"
           >
             {copy.firstSegments.map((segment, index) => {
               if (segment.kind === 'numeral') {
@@ -85,7 +85,7 @@ export function HomeHero(props: HomeHeroProps): ReactElement {
           {...part('hero-line', { status: copy.secondStatus })}
           data-testid="home-hero-line"
           className={cn(
-            'max-w-full break-words text-heading-3 text-balance',
+            'max-w-full @max-2xl/hero:break-words text-heading-3 text-balance',
             copy.secondStatus === 'blocked'
               ? 'font-medium text-status-warning'
               : copy.secondStatus === 'failed'

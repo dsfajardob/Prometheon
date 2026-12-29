@@ -405,6 +405,82 @@ describe('Phase 13 VP-008 & VP-012: FlowCanvas parts/MiniMap, Timeline fade, Flo
     expect(onEffectiveCollapsedChange).toHaveBeenLastCalledWith(true);
   });
 
+  it('walks past display:contents wrappers for ResizeObserver and auto-collapses floating palettes on window resize', () => {
+    setActiveThemePack(packWithSlots({ 'palette.model': 'floating', 'palette.side': 'left' }));
+    const onEffectiveCollapsedChange = vi.fn<(collapsed: boolean) => void>();
+
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+
+    const observedTargets: Element[] = [];
+    let disconnected = false;
+    class TrackingResizeObserver implements ResizeObserver {
+      observe(target: Element): void {
+        observedTargets.push(target);
+      }
+      unobserve(): void { /* noop */ }
+      disconnect(): void {
+        disconnected = true;
+      }
+    }
+    vi.stubGlobal('ResizeObserver', TrackingResizeObserver);
+
+    try {
+      const { unmount } = render(
+        <div data-testid="floating-layout-ancestor" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div data-testid="floating-contents-wrapper" className="contents" style={{ display: 'contents' }}>
+            <FlowPaletteHost
+              rosterAgents={[]}
+              onAddNodeKind={vi.fn()}
+              onAddAgent={vi.fn()}
+              collapsed={false}
+              onToggleCollapse={vi.fn()}
+              onEffectiveCollapsedChange={onEffectiveCollapsedChange}
+            />
+          </div>
+        </div>,
+      );
+
+      // Must observe the real layout ancestor, never the display:contents wrapper
+      const layoutAncestor = screen.getByTestId('floating-layout-ancestor');
+      const contentsWrapper = screen.getByTestId('floating-contents-wrapper');
+      expect(observedTargets).toContain(layoutAncestor);
+      expect(observedTargets).not.toContain(contentsWrapper);
+
+      // Starts expanded at 1440px
+      expect(screen.getByTestId('flow-palette-floating-nodes')).toBeTruthy();
+
+      // Resizing window down to 676px triggers the window resize listener and auto-collapses
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 676 });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+
+      const toggleBtn = screen.getByTestId('flow-toggle-palette-sidebar');
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(toggleBtn.getAttribute('data-palette-auto-collapsed')).toBe('true');
+      expect(screen.queryByTestId('flow-palette-floating-nodes')).toBeNull();
+      expect(onEffectiveCollapsedChange).toHaveBeenLastCalledWith(true);
+
+      // Widening back to 1440px re-expands
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(screen.getByTestId('flow-palette-floating-nodes')).toBeTruthy();
+      expect(onEffectiveCollapsedChange).toHaveBeenLastCalledWith(false);
+
+      unmount();
+      expect(disconnected).toBe(true);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+    }
+  });
+
   it('supports ArrowLeft/ArrowRight/Home/End roving focus and focus-visible rings on LazyInspectorHost mode tabs with relaxed drawer floor', () => {
     const graph = loadStarterFlow();
     const backendNode = graph.nodes.find((node) => node.id === 'agent-backend-dev');

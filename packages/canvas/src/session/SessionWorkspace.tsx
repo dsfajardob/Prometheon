@@ -769,11 +769,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     <AttachmentHostContext value={pictureHost}>
     <div
       data-testid="session-workspace"
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto text-foreground"
+      className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto text-foreground"
     >
       <SessionTreeBreadcrumb session={session} client={effectiveClient} />
       {/* Row 1: Session header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3 pb-1">
+      <header className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3 pb-1">
         <div className="flex min-w-[min(100%,14rem)] flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <Button
             variant="ghost"
@@ -848,7 +848,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </div>
           )}
 
-          <span className="flex min-w-0 shrink items-center gap-1.5 truncate text-xs text-muted-foreground">
+          <span
+            data-testid="session-header-status-strip"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground"
+          >
             <span className="tabular-nums">{progressSummaryText}</span>
             {/* Nothing left to estimate (no cards to do, or none with an estimate) shows nothing. */}
             {session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
@@ -911,7 +914,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           ) : null}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
           <ReviewLater cards={session.cards} />
           <YoloSwitchesPopover
             testId="session-yolo-toggle"

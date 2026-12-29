@@ -397,6 +397,17 @@ describe('HomeHero component', () => {
     expect(sprite.getAttribute('data-frames')).toBe('8');
     expect(sprite.getAttribute('data-axis')).toBe('y');
   });
+
+  it('scopes break-words to @max-2xl/hero so wide desktop themes never split hero words mid-word', () => {
+    render(<HomeHero sessions={[makeRunningSession()]} />);
+    const valueTokens = screen.getByTestId('home-hero-value').className.split(/\s+/);
+    const lineTokens = screen.getByTestId('home-hero-line').className.split(/\s+/);
+
+    expect(valueTokens).toContain('@max-2xl/hero:break-words');
+    expect(valueTokens).not.toContain('break-words');
+    expect(lineTokens).toContain('@max-2xl/hero:break-words');
+    expect(lineTokens).not.toContain('break-words');
+  });
 });
 
 describe('RunningNowSection presentations (rows, tiles, table)', () => {

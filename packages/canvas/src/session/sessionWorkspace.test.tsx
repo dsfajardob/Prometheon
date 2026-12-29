@@ -2619,4 +2619,55 @@ describe('SessionWorkspace Suspense transition and tab preload (PERF-006)', () =
     });
     expect(await screen.findByTestId('perf006-sync-graph')).toBeTruthy();
   });
+
+  it('contains absolute descendants and wraps the session status strip cleanly at narrow viewports', async () => {
+    const session = makeSession({
+      id: 'ses_vp_board_contain',
+      project_name: 'Very Long Project Name For Narrow Strip',
+      title: 'Site launch',
+      status: 'Running',
+      cards: [
+        makeCard({
+          id: 'crd_blocked_age',
+          code: 'K-4',
+          title: 'Pricing table',
+          column: 'Blocked',
+          column_entered_at_utc_ms: Date.now() - 120_000,
+        }),
+      ],
+    });
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: [boardSessionViewPlugin],
+    });
+
+    render(
+      <SessionWorkspace
+        session={session}
+        activeTab="board"
+        agents={[]}
+        flows={[]}
+        invocations={[]}
+        registry={registry}
+        onChangeTab={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+
+    const workspace = screen.getByTestId('session-workspace');
+    expect(workspace.className).toContain('relative');
+    expect(workspace.className).toContain('overflow-x-hidden');
+
+    const statusStrip = screen.getByTestId('session-header-status-strip');
+    const stripTokens = statusStrip.className.split(/\s+/);
+    expect(stripTokens).toContain('flex-wrap');
+    expect(stripTokens).not.toContain('truncate');
+
+    const board = await screen.findByTestId('session-view-board');
+    const lanesGrid = board.querySelector('.overflow-x-auto');
+    expect(lanesGrid).not.toBeNull();
+    expect(lanesGrid?.className).toContain('relative');
+
+    const blockedCard = screen.getByTestId('board-card-K-4');
+    expect(blockedCard.className).toContain('relative');
+  });
 });

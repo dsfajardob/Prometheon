@@ -971,7 +971,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {/* Lanes */}
-      <div className="grid min-w-0 grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
+      <div className="relative grid min-w-0 grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
         {ALL_BOARD_COLUMNS.map((column) => {
           const columnCards = cardsByColumn.get(column) ?? EMPTY_COLUMN_CARDS;
           // While a card is dragged only the Backlog shows itself as a target.
@@ -1042,7 +1042,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
                         if (control === null || control === e.currentTarget) openDetail?.(card.id);
                       }}
-                      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
+                      className={`relative rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums text-muted-foreground">

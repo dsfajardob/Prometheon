@@ -211,8 +211,33 @@ function FlowPaletteDrawer(props: FlowPaletteHostProps): ReactElement {
   );
 }
 
-function isNarrowFloatingContainer(parent: HTMLElement | null): boolean {
-  const width = parent?.clientWidth ?? 0;
+function isDisplayContents(element: HTMLElement): boolean {
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    if (window.getComputedStyle(element).display === 'contents') {
+      return true;
+    }
+    if (element.style.display === '' && element.classList.contains('contents')) {
+      return true;
+    }
+    return false;
+  }
+  return element.classList.contains('contents');
+}
+
+/**
+ * Walks past `display: contents` wrappers (which generate no CSS layout box and
+ * never fire `ResizeObserver`) to locate the real layout ancestor to observe.
+ */
+function findLayoutContainer(anchor: HTMLElement | null): HTMLElement | null {
+  let current = anchor?.parentElement ?? null;
+  while (current !== null && isDisplayContents(current)) {
+    current = current.parentElement;
+  }
+  return current;
+}
+
+function isNarrowFloatingContainer(container: HTMLElement | null): boolean {
+  const width = container?.clientWidth ?? 0;
   if (width > 0) {
     return width < FLOATING_PALETTE_AUTO_COLLAPSE_WIDTH_PX;
   }
@@ -250,34 +275,33 @@ function FlowPaletteFloating(props: FlowPaletteHostProps): ReactElement {
   }));
 
   useEffect(() => {
-    const parent = anchorRef.current?.parentElement ?? null;
+    const container = findLayoutContainer(anchorRef.current);
     const applyWidth = (width: number): void => {
       const nextNarrow =
         width > 0
           ? width < FLOATING_PALETTE_AUTO_COLLAPSE_WIDTH_PX
-          : isNarrowFloatingContainer(parent);
+          : isNarrowFloatingContainer(container);
       setNarrowState((prev) =>
         prev.isNarrow === nextNarrow
           ? prev
           : { isNarrow: nextNarrow, userExpandedWhileNarrow: false },
       );
     };
-    applyWidth(parent?.clientWidth ?? 0);
-    if (parent !== null && typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver((entries) => {
+    applyWidth(container?.clientWidth ?? 0);
+    let observer: ResizeObserver | null = null;
+    if (container !== null && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver((entries) => {
         const entry = entries[0];
-        applyWidth(entry?.contentRect.width ?? parent.clientWidth);
+        applyWidth(entry?.contentRect.width ?? container.clientWidth);
       });
-      observer.observe(parent);
-      return (): void => {
-        observer.disconnect();
-      };
+      observer.observe(container);
     }
     const onResize = (): void => {
-      applyWidth(parent?.clientWidth ?? 0);
+      applyWidth(container?.clientWidth ?? 0);
     };
     window.addEventListener('resize', onResize);
     return (): void => {
+      observer?.disconnect();
       window.removeEventListener('resize', onResize);
     };
   }, []);
