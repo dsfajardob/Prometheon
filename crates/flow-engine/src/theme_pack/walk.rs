@@ -413,17 +413,13 @@ impl<'a> Walk<'a> {
         if !self.custom_ref(token.name(), group, at)? {
             return Ok(false);
         }
-        let values: Vec<Value> = self
-            .custom
-            .get(token.name())
-            .map(|t| {
-                t.values
-                    .iter()
-                    .filter(|v| v.kept)
-                    .map(|v| v.value.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let values: Vec<Value> = self.custom.get(token.name()).map_or_default(|t| {
+            t.values
+                .iter()
+                .filter(|v| v.kept)
+                .map(|v| v.value.clone())
+                .collect()
+        });
         self.custom_ok = false;
         let checked = values
             .iter()
@@ -644,8 +640,8 @@ pub(super) fn shape_matches(c: &ThemeContract, form: &FieldSpec, v: &Value) -> b
     let needs_kind =
         |fields: &BTreeMap<String, FieldSpec>| fields.get("kind").is_some_and(|k| k.required);
     match (&form.ty, v) {
-        (ValueType::Boolean, Value::Bool(_)) => true,
-        (
+        (ValueType::Boolean, Value::Bool(_))
+        | (
             ValueType::Number
             | ValueType::Integer
             | ValueType::Length
@@ -653,8 +649,8 @@ pub(super) fn shape_matches(c: &ThemeContract, form: &FieldSpec, v: &Value) -> b
             | ValueType::Corners
             | ValueType::FontWeight,
             Value::Number(_),
-        ) => true,
-        (
+        )
+        | (
             ValueType::Number
             | ValueType::Integer
             | ValueType::Length
@@ -671,17 +667,17 @@ pub(super) fn shape_matches(c: &ThemeContract, form: &FieldSpec, v: &Value) -> b
             | ValueType::Vector
             | ValueType::VectorColor,
             Value::String(_),
-        ) => true,
-        (
+        )
+        | (
             ValueType::List | ValueType::Shadow | ValueType::Corners | ValueType::ViewBox,
             Value::Array(_),
-        ) => true,
+        )
+        | (ValueType::Animation | ValueType::Font | ValueType::FontAxes, Value::Object(_)) => true,
         (ValueType::Object, Value::Object(_)) => !needs_kind(&form.fields),
         (ValueType::Effect(name), Value::Object(_)) => c
             .effects
             .get(name)
             .is_some_and(|e| !needs_kind(&e.value.fields)),
-        (ValueType::Animation | ValueType::Font | ValueType::FontAxes, Value::Object(_)) => true,
         (ValueType::OneOf, _) => form.forms.values().any(|f| shape_matches(c, f, v)),
         _ => false,
     }

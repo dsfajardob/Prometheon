@@ -102,8 +102,7 @@ impl SubRunFold {
     pub fn tool_calls(&self, id: &SubRunId) -> Vec<LiveToolCall> {
         let at = self.records.iter().position(|r| &r.id == id);
         at.and_then(|at| self.live.get(at))
-            .map(|l| l.calls.iter().map(|(_, call)| call.clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|l| l.calls.iter().map(|(_, call)| call.clone()).collect())
     }
 
     /// Takes one event seen at `now_ms`. A new record's id comes from `new_id`. A line for a

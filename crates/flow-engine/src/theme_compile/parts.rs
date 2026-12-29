@@ -674,7 +674,7 @@ fn decoration(cx: &Cx<'_>, w: &mut Writer<'_>, v: &Value, path: &str) -> C<()> {
             .get("decoration")
             .and_then(|d| d.value.fields.get("before"))
             .and_then(|l| l.forms.get("layer"))
-            .map(|l| l.fields.clone())
+            .map(|l| &l.fields)
             .ok_or_else(|| unusable("the contract lacks the layer of a decoration"))?;
     for layer in ["before", "after"] {
         let Some(lv) = map.get(layer) else { continue };
@@ -683,17 +683,14 @@ fn decoration(cx: &Cx<'_>, w: &mut Writer<'_>, v: &Value, path: &str) -> C<()> {
             w.skip(&at, "the part carries a mark, which takes ::after");
             continue;
         }
-        match decoration_kind(cx, lv)? {
-            "layer" => {
-                let rule = decoration_layer(cx, w, &layer_fields, lv, layer)?;
-                w.extra.push(rule);
-                w.isolate = true;
-            }
-            _ => {
-                let pseudo = w.pseudo.clone();
-                let output = call(cx, w, "decoration", lv, &pseudo, Some(layer), true);
-                w.take(output);
-            }
+        if decoration_kind(cx, lv)? == "layer" {
+            let rule = decoration_layer(cx, w, layer_fields, lv, layer)?;
+            w.extra.push(rule);
+            w.isolate = true;
+        } else {
+            let pseudo = w.pseudo.clone();
+            let output = call(cx, w, "decoration", lv, &pseudo, Some(layer), true);
+            w.take(output);
         }
     }
     Ok(())

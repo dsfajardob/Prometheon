@@ -86,7 +86,9 @@ fn put_json(h: &mut blake3::Hasher, json: &Value) {
         Value::String(s) => put(h, b"s", s.as_bytes()),
         Value::Array(items) => {
             put(h, b"a", &len(items.len()));
-            items.iter().for_each(|item| put_json(h, item));
+            for item in items {
+                put_json(h, item);
+            }
         }
         Value::Object(map) => {
             let mut entries: Vec<_> = map.iter().collect();

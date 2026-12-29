@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Pure per-invocation agent resolution with immutable [`AgentDefinitionSnapshot`] capture
 //! (INSPECT-02). Zero I/O.
 
@@ -62,44 +55,42 @@ pub fn resolve_agent_with_snapshot(
     let role = resolved_role(profile, base_config);
     let model = resolved.model.clone().unwrap_or_default();
 
-    let snapshot = match base_config {
-        Some(base) => {
-            let mut cfg = base.clone();
-            cfg.agent_id = resolved.agent_id.clone();
-            cfg.name = resolved.name.clone();
-            cfg.role = role;
-            cfg.provider = resolved.harness_id.clone();
-            cfg.model = model;
-            cfg.effort = resolved.effort.clone();
-            cfg.system_prompt = resolved.system_prompt.clone();
-            cfg.main_prompt = resolved.main_prompt.clone();
-            cfg.output_contract = resolved.output_contract.clone();
-            cfg.tools = resolved.tools.clone();
-            cfg.budgets = resolved.budgets.clone();
-            if resolved.origins.fallback_models != OverrideLayer::Agent || profile.ui_meta.is_some()
-            {
-                cfg.fallback_models = resolved.fallback_models.clone();
-            }
-            if resolved.origins.context_mode != OverrideLayer::Agent {
-                cfg.context_mode = Some(resolved.context_mode);
-            }
-            if resolved.origins.env_names != OverrideLayer::Agent {
-                cfg.env_names = Some(resolved.env_names.clone());
-            }
-            snapshot_from_agent_config(&resolved.agent_id, &cfg)
+    let config = base_config.map(|base| {
+        let mut cfg = base.clone();
+        cfg.agent_id.clone_from(&resolved.agent_id);
+        cfg.name.clone_from(&resolved.name);
+        cfg.role.clone_from(&role);
+        cfg.provider.clone_from(&resolved.harness_id);
+        cfg.model.clone_from(&model);
+        cfg.effort.clone_from(&resolved.effort);
+        cfg.system_prompt.clone_from(&resolved.system_prompt);
+        cfg.main_prompt.clone_from(&resolved.main_prompt);
+        cfg.output_contract.clone_from(&resolved.output_contract);
+        cfg.tools.clone_from(&resolved.tools);
+        cfg.budgets.clone_from(&resolved.budgets);
+        if resolved.origins.fallback_models != OverrideLayer::Agent || profile.ui_meta.is_some() {
+            cfg.fallback_models.clone_from(&resolved.fallback_models);
         }
-        None => AgentDefinitionSnapshot {
-            agent_id: resolved.agent_id.clone(),
-            name: resolved.name.clone(),
-            role,
-            harness_id: resolved.harness_id.clone(),
-            model,
-            effort: resolved.effort.clone(),
-            system_prompt: resolved.system_prompt.clone(),
-            main_prompt: resolved.main_prompt.clone(),
-            output_contract: resolved.output_contract.clone(),
-            config: None,
-        },
+        if resolved.origins.context_mode != OverrideLayer::Agent {
+            cfg.context_mode = Some(resolved.context_mode);
+        }
+        if resolved.origins.env_names != OverrideLayer::Agent {
+            cfg.env_names = Some(resolved.env_names.clone());
+        }
+        cfg
+    });
+
+    let snapshot = AgentDefinitionSnapshot {
+        agent_id: resolved.agent_id.clone(),
+        name: resolved.name.clone(),
+        role,
+        harness_id: resolved.harness_id.clone(),
+        model,
+        effort: resolved.effort.clone(),
+        system_prompt: resolved.system_prompt.clone(),
+        main_prompt: resolved.main_prompt.clone(),
+        output_contract: resolved.output_contract.clone(),
+        config,
     };
 
     (resolved, snapshot)
@@ -118,7 +109,7 @@ pub fn snapshot_from_agent_config(
         agent_id.clone()
     };
     let mut cloned_config = config.clone();
-    cloned_config.agent_id = resolved_agent_id.clone();
+    cloned_config.agent_id.clone_from(&resolved_agent_id);
     let role = if config.role.trim().is_empty() {
         category_role_label(config.category)
             .unwrap_or_default()
@@ -126,7 +117,7 @@ pub fn snapshot_from_agent_config(
     } else {
         config.role.clone()
     };
-    cloned_config.role = role.clone();
+    cloned_config.role.clone_from(&role);
 
     AgentDefinitionSnapshot {
         agent_id: resolved_agent_id,

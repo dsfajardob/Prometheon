@@ -8,77 +8,31 @@ use crate::{
     FlowInputBindingDef, FlowRepeat, FolderPreflightStatus, GateKind, NodeId, NodeRunStatus,
     OutputFinding, OutputKind, OutputValidationRecord, PauseReason, PluginId, ProjectId,
     RoundSummary, RunId, SessionRepeatState, SessionStop, SpecDocument, SpecId, StepId, TokenUsage,
-    generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
 
 // ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
 
-macro_rules! impl_session_prefixed_id {
-    ($name:ident, $prefix:literal) => {
-        impl $name {
-            #[must_use]
-            pub fn new(value: impl Into<String>) -> Self {
-                Self(value.into())
-            }
-
-            #[must_use]
-            pub fn generate() -> Self {
-                Self(generate_prefixed_ulid($prefix))
-            }
-
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(value: &str) -> Self {
-                Self(value.to_owned())
-            }
-        }
-
-        impl From<String> for $name {
-            fn from(value: String) -> Self {
-                Self(value)
-            }
-        }
-    };
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct SessionId(pub String); // "ses_01J..."
-impl_session_prefixed_id!(SessionId, "ses");
+crate::impl_branded_id!(SessionId, "ses");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct TurnId(pub String); // "trn_01J..."
-impl_session_prefixed_id!(TurnId, "trn");
+crate::impl_branded_id!(TurnId, "trn");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct CardId(pub String); // "crd_01J..."
-impl_session_prefixed_id!(CardId, "crd");
+crate::impl_branded_id!(CardId, "crd");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct ReviewCommentId(pub String); // "cmt_01J..."
-impl_session_prefixed_id!(ReviewCommentId, "cmt");
+crate::impl_branded_id!(ReviewCommentId, "cmt");
 
 // ─── 1. HOST FILESYSTEM FOLDER BROWSER CONTRACTS ────────────────────────────
 

@@ -183,10 +183,13 @@ impl V<'_> {
             .is_some_and(|n| matches!(n.kind, NodeKind::LoopController { .. }))
     }
 
+    fn err_node(&mut self, code: &str, msg: impl Into<String>, node: &FlowNode) {
+        err!(self, code, msg, node_id: Some(node.id.clone()), turn_id: turn_of(node).cloned());
+    }
+
     fn check_base(&mut self) {
         let mut starts = 0usize;
         for n in &self.graph.nodes {
-            let t = turn_of(n).cloned();
             match &n.kind {
                 NodeKind::Start {} => {
                     starts += 1;
@@ -200,12 +203,12 @@ impl V<'_> {
                         .filter_map(|r| r.when.as_deref())
                         .filter_map(expr_err)
                     {
-                        err!(self, "invalid_expression", m, node_id: Some(n.id.clone()), turn_id: t.clone());
+                        self.err_node("invalid_expression", m, n);
                     }
                 }
                 NodeKind::LoopController { policy } => {
                     if let Some(m) = policy.exit_when.as_deref().and_then(expr_err) {
-                        err!(self, "invalid_expression", m, node_id: Some(n.id.clone()), loop_id: Some(n.id.clone()), turn_id: t);
+                        err!(self, "invalid_expression", m, node_id: Some(n.id.clone()), loop_id: Some(n.id.clone()), turn_id: turn_of(n).cloned());
                     }
                 }
                 NodeKind::Code {
@@ -214,11 +217,19 @@ impl V<'_> {
                     ..
                 } => {
                     if *timeout_secs == 0 {
-                        err!(self, "invalid_code_timeout", "Code node timeout_secs must be > 0", node_id: Some(n.id.clone()), turn_id: t.clone());
+                        self.err_node(
+                            "invalid_code_timeout",
+                            "Code node timeout_secs must be > 0",
+                            n,
+                        );
                     }
                     for env_name in env_names {
                         if !is_valid_env_var_name(env_name) {
-                            err!(self, "invalid_code_env_name", format!("Invalid env_names entry '{env_name}'"), node_id: Some(n.id.clone()), turn_id: t.clone());
+                            self.err_node(
+                                "invalid_code_env_name",
+                                format!("Invalid env_names entry '{env_name}'"),
+                                n,
+                            );
                         }
                     }
                 }
@@ -451,8 +462,16 @@ impl V<'_> {
             .unwrap_or(OutputKind::Any)
     }
 
-    fn produces(&self, node: &FlowNode, target: OutputKind, seen: &mut BTreeSet<NodeId>) -> bool {
-        if !seen.insert(node.id.clone()) {
+    fn produces<'a>(
+        &self,
+        node: &'a FlowNode,
+        target: OutputKind,
+        seen: &mut BTreeSet<&'a NodeId>,
+    ) -> bool
+    where
+        Self: 'a,
+    {
+        if !seen.insert(&node.id) {
             return false;
         }
         let tk = turn_of(node)
@@ -483,7 +502,7 @@ impl V<'_> {
             }
             NodeKind::LoopController { .. } => {
                 tk == Some(target)
-                    || loop_members(node, self.graph).iter().any(|m| {
+                    || loop_members(node, self.graph).into_iter().any(|m| {
                         self.nodes
                             .get(m)
                             .is_some_and(|n| self.produces(n, target, seen))
@@ -529,14 +548,14 @@ impl V<'_> {
             let dt = src
                 .and_then(|n| n.outputs.iter().find(|p| p.id == e.source_port))
                 .map(|p| p.data_type);
-            let t = src.and_then(turn_of).cloned();
+            let t = src.and_then(turn_of);
             let cards_p = dt.is_none_or(|d| matches!(d, PortDataType::Json | PortDataType::Any));
             if e.fan_out == Some(true)
                 && !(cards_p
                     && src
                         .is_some_and(|n| self.produces(n, OutputKind::Cards, &mut BTreeSet::new())))
             {
-                err!(self, "invalid_fan_out_source", "Needs Cards", edge_id: Some(e.id.clone()), node_id: Some(e.source_node.clone()), turn_id: t.clone());
+                err!(self, "invalid_fan_out_source", "Needs Cards", edge_id: Some(e.id.clone()), node_id: Some(e.source_node.clone()), turn_id: t.cloned());
             }
             let verd_p = dt.is_none_or(|d| {
                 matches!(
@@ -550,11 +569,10 @@ impl V<'_> {
                         self.produces(n, OutputKind::Verdict, &mut BTreeSet::new())
                     }))
             {
-                err!(self, "invalid_verdict_source", "Needs Verdict", edge_id: Some(e.id.clone()), node_id: Some(e.source_node.clone()), turn_id: t);
+                err!(self, "invalid_verdict_source", "Needs Verdict", edge_id: Some(e.id.clone()), node_id: Some(e.source_node.clone()), turn_id: t.cloned());
             }
         }
         for node in &self.graph.nodes {
-            let t = turn_of(node).cloned();
             let fwd: Vec<_> = self
                 .graph
                 .edges
@@ -575,7 +593,7 @@ impl V<'_> {
                     "Conditional branches from \"{}\" need a default or approved/rejected verdict paths.",
                     label_or_id(node)
                 );
-                err!(self, "non_exhaustive_conditional_branches", msg, node_id: Some(node.id.clone()), turn_id: t.clone());
+                self.err_node("non_exhaustive_conditional_branches", msg, node);
             }
             if let NodeKind::Router { routes, .. } = &node.kind {
                 let whens: Vec<_> = routes
@@ -585,7 +603,7 @@ impl V<'_> {
                 if whens.iter().any(|w| has_verdict_expr(w))
                     && !self.produces(node, OutputKind::Verdict, &mut BTreeSet::new())
                 {
-                    err!(self, "invalid_verdict_source", "Router needs Verdict", node_id: Some(node.id.clone()), turn_id: t.clone());
+                    self.err_node("invalid_verdict_source", "Router needs Verdict", node);
                 }
                 if !whens.is_empty()
                     && !routes.iter().any(|r| r.is_default)
@@ -595,7 +613,7 @@ impl V<'_> {
                         "Router \"{}\" needs a default route or approved/rejected verdict routes.",
                         label_or_id(node)
                     );
-                    err!(self, "non_exhaustive_conditional_branches", msg, node_id: Some(node.id.clone()), turn_id: t);
+                    self.err_node("non_exhaustive_conditional_branches", msg, node);
                 }
             }
         }
@@ -609,7 +627,7 @@ impl V<'_> {
                 err!(self, "invalid_parent_loop", format!("Bad parent '{pl}'"), loop_id: Some(pl.clone()), node_id: Some(n.id.clone()), turn_id: turn_of(n).cloned());
             }
         }
-        let mut declared: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+        let mut declared: BTreeMap<&NodeId, BTreeSet<&NodeId>> = BTreeMap::new();
         for node in &self.graph.nodes {
             let NodeKind::LoopController { policy } = &node.kind else {
                 continue;
@@ -620,7 +638,7 @@ impl V<'_> {
             }
             let members = loop_members(node, self.graph);
             let mut mturns = BTreeSet::new();
-            for mid in &members {
+            for &mid in &members {
                 let Some(m) = self.nodes.get(mid).copied() else {
                     err!(self, "missing_node", format!("Unknown '{mid}'"), loop_id: Some(node.id.clone()), node_id: Some(mid.clone()), turn_id: lt.cloned());
                     continue;
@@ -640,7 +658,7 @@ impl V<'_> {
             if lt.is_none() && mturns.len() > 1 {
                 err!(self, "loop_crosses_turns", "Spans steps", loop_id: Some(node.id.clone()), node_id: Some(node.id.clone()));
             }
-            declared.insert(node.id.clone(), members);
+            declared.insert(&node.id, members);
         }
         let mut g = DiGraph::<&NodeId, ()>::new();
         let imap: BTreeMap<&NodeId, _> =
@@ -746,7 +764,7 @@ impl V<'_> {
                 }
             }
         }
-        let mut talk_ok = BTreeSet::new();
+        let mut talk_ok: BTreeSet<&NodeId> = BTreeSet::new();
         let ui_talks = self
             .graph
             .ui_meta
@@ -792,8 +810,8 @@ impl V<'_> {
                 }
             }
             if ok {
-                talk_ok.insert(from.clone());
-                talk_ok.insert(to.clone());
+                talk_ok.insert(from);
+                talk_ok.insert(to);
             }
         }
         let conv_turns = self
@@ -820,13 +838,12 @@ impl V<'_> {
         chosen: Option<&AgentId>,
         ovs: Option<&AgentOverride>,
     ) {
-        let t = turn_of(n).cloned();
         let Some(aid) = chosen else {
-            err!(self, "agent_not_chosen", "No agent", node_id: Some(n.id.clone()), turn_id: t);
+            self.err_node("agent_not_chosen", "No agent", n);
             return;
         };
         let Some(prof) = self.ctx.agents.get(aid) else {
-            err!(self, "unknown_agent", format!("Unknown '{aid}'"), node_id: Some(n.id.clone()), turn_id: t);
+            self.err_node("unknown_agent", format!("Unknown '{aid}'"), n);
             return;
         };
         let mut layers: Vec<_> = ovs
@@ -842,21 +859,25 @@ impl V<'_> {
             AgentRuntimeConfig::CliHarness { provider, .. } => {
                 let eff = ov_p.unwrap_or(provider);
                 let Some(desc) = self.ctx.harnesses.get(eff) else {
-                    err!(self, "unknown_harness", format!("Unknown '{eff}'"), node_id: Some(n.id.clone()), turn_id: t);
+                    self.err_node("unknown_harness", format!("Unknown '{eff}'"), n);
                     return;
                 };
                 if !self.ctx.installed_harnesses.contains(eff) {
-                    err!(self, "harness_not_installed", format!("'{}' not installed", desc.display_name), node_id: Some(n.id.clone()), turn_id: t.clone());
+                    self.err_node(
+                        "harness_not_installed",
+                        format!("'{}' not installed", desc.display_name),
+                        n,
+                    );
                 }
                 let Some(mid) = res.model.as_deref() else {
-                    err!(self, "missing_agent_model", "No model", node_id: Some(n.id.clone()), turn_id: t);
+                    self.err_node("missing_agent_model", "No model", n);
                     return;
                 };
                 if let Some(cat) = desc.models.iter().find(|m| m.id == mid)
                     && let Some(ef) = &res.effort
                     && (cat.efforts.is_empty() || !cat.efforts.contains(ef))
                 {
-                    err!(self, "unsupported_effort", format!("Unsupported '{ef}'"), node_id: Some(n.id.clone()), turn_id: t.clone());
+                    self.err_node("unsupported_effort", format!("Unsupported '{ef}'"), n);
                 }
                 if model_supports_vision(mid, None, Some(&desc.models)) == Some(false)
                     && self.node_needs_vision(n, prof)
@@ -871,7 +892,7 @@ impl V<'_> {
                             "{node_name} (agent '{agent_name}') uses model '{mid}', which lacks vision to review visual assets."
                         ),
                         node_id: Some(n.id.clone()),
-                        turn_id: t,
+                        turn_id: turn_of(n).cloned(),
                     );
                 }
             }
@@ -881,7 +902,7 @@ impl V<'_> {
                 ..
             } => {
                 if !*enabled || approved_hash.as_deref().is_none_or(|h| h.trim().is_empty()) {
-                    err!(self, "custom_program_not_enabled", "Disabled", node_id: Some(n.id.clone()), turn_id: t);
+                    self.err_node("custom_program_not_enabled", "Disabled", n);
                 }
             }
         }
@@ -909,7 +930,10 @@ impl V<'_> {
             .any(|sid| self.step_receives_asset_output(sid))
     }
 
-    fn edge_delivers_asset(&self, e: &FlowEdge, seen: &mut BTreeSet<NodeId>) -> bool {
+    fn edge_delivers_asset<'a>(&self, e: &'a FlowEdge, seen: &mut BTreeSet<&'a NodeId>) -> bool
+    where
+        Self: 'a,
+    {
         if !is_fwd_edge(e) {
             return false;
         }
@@ -932,7 +956,7 @@ impl V<'_> {
         if src_asset_port || dst_asset_port {
             return true;
         }
-        if !seen.insert(src.id.clone()) {
+        if !seen.insert(&src.id) {
             return false;
         }
         match &src.kind {
@@ -1089,18 +1113,18 @@ fn in_turn_active(n: &FlowNode, tid: &StepId, dis: bool) -> bool {
     ) && !dis
         && (turn_of(n) == Some(tid) || turn_tasks(n).iter().any(|t| &t.turn_id == tid))
 }
-fn loop_members(ln: &FlowNode, g: &FlowGraph) -> BTreeSet<NodeId> {
+fn loop_members<'a>(ln: &'a FlowNode, g: &'a FlowGraph) -> BTreeSet<&'a NodeId> {
     let base = ln
         .ui_meta
         .as_ref()
         .and_then(|x| x.loop_member_ids.as_deref())
         .unwrap_or(&[]);
-    let mut m: BTreeSet<NodeId> = base.iter().filter(|id| *id != &ln.id).cloned().collect();
+    let mut m: BTreeSet<&'a NodeId> = base.iter().filter(|id| *id != &ln.id).collect();
     for n in &g.nodes {
         if n.id != ln.id
             && n.ui_meta.as_ref().and_then(|x| x.parent_loop_id.as_ref()) == Some(&ln.id)
         {
-            m.insert(n.id.clone());
+            m.insert(&n.id);
         }
     }
     m
@@ -1136,9 +1160,9 @@ fn is_exhaustive_verdict(whens: &[&str]) -> bool {
         matches!(expr, Expr::Binary { op: BinaryOp::Eq, left, right } if pair(left, right) || pair(right, left))
     };
     let parsed: Vec<Expr> = whens.iter().filter_map(|w| parse_expr(w).ok()).collect();
-    let any = |f: &dyn Fn(&Expr) -> bool| parsed.iter().any(f);
-    (any(&|e| is_eq(e, "approved")) && any(&|e| is_eq(e, "rejected")))
-        || (any(&|e| is_approved(e, true)) && any(&|e| is_approved(e, false)))
+    (parsed.iter().any(|e| is_eq(e, "approved")) && parsed.iter().any(|e| is_eq(e, "rejected")))
+        || (parsed.iter().any(|e| is_approved(e, true))
+            && parsed.iter().any(|e| is_approved(e, false)))
 }
 
 #[cfg(test)]

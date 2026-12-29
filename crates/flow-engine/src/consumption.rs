@@ -416,7 +416,7 @@ pub fn dashboard_csv(rows: &[DashboardRow]) -> String {
                 none_priced,
             ),
             m.unpriced_runs.to_string(),
-            r.last_run_at_utc_ms.map(csv_time).unwrap_or_default(),
+            r.last_run_at_utc_ms.map_or_default(csv_time),
         ];
         out.push_str(&fields.join(","));
         out.push_str("\r\n");

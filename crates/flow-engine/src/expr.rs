@@ -662,10 +662,10 @@ fn eval_binary(op: BinaryOp, left: &Expr, right: &Expr, ctx: &Value) -> Value {
             }
         }
         BinaryOp::And => {
-            if !is_truthy(&eval_value(left, ctx)) {
-                Value::Bool(false)
-            } else {
+            if is_truthy(&eval_value(left, ctx)) {
                 Value::Bool(is_truthy(&eval_value(right, ctx)))
+            } else {
+                Value::Bool(false)
             }
         }
         BinaryOp::Eq => Value::Bool(values_equal(

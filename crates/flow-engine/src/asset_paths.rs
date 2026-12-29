@@ -436,15 +436,15 @@ pub enum ProjectFileSeen {
 pub fn asset_in_project(kept: &AssetHandle, seen: &ProjectFileSeen) -> AssetInProject {
     match seen {
         ProjectFileSeen::NotThere => AssetInProject::NotThere,
-        ProjectFileSeen::NotAPlainFile => AssetInProject::Changed,
-        ProjectFileSeen::Plain { size_bytes, .. } if *size_bytes != kept.size_bytes => {
-            AssetInProject::Changed
-        }
         ProjectFileSeen::Plain {
-            hash: Some(hash), ..
-        } if *hash == kept.hash => AssetInProject::Same,
-        ProjectFileSeen::Plain { hash: Some(_), .. } => AssetInProject::Changed,
-        ProjectFileSeen::Plain { hash: None, .. } => AssetInProject::NotChecked,
+            size_bytes,
+            hash: Some(hash),
+        } if *size_bytes == kept.size_bytes && *hash == kept.hash => AssetInProject::Same,
+        ProjectFileSeen::Plain {
+            size_bytes,
+            hash: None,
+        } if *size_bytes == kept.size_bytes => AssetInProject::NotChecked,
+        ProjectFileSeen::NotAPlainFile | ProjectFileSeen::Plain { .. } => AssetInProject::Changed,
     }
 }
 

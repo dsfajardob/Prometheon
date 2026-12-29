@@ -252,7 +252,7 @@ mod tests {
         assert!(
             serde_json::to_value(FlowInterfaceDef::default())?
                 .as_object()
-                .is_some_and(|o| o.is_empty())
+                .is_some_and(serde_json::Map::is_empty)
         );
         Ok(())
     }

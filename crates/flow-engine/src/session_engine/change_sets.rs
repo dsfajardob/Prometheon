@@ -93,9 +93,9 @@ pub fn mask_lines(lines: &mut [SpecDiffLine], mask: &dyn Fn(&str) -> Cow<'_, str
     }
     let parts: Vec<&str> = out.split('\n').collect();
     if parts.len() != lines.len() {
-        lines
-            .iter_mut()
-            .for_each(|l| SECRET_REMOVED_MARK.clone_into(&mut l.text));
+        for l in lines.iter_mut() {
+            SECRET_REMOVED_MARK.clone_into(&mut l.text);
+        }
         return u32::try_from(lines.len()).unwrap_or(u32::MAX);
     }
     let mut marks = 0u32;

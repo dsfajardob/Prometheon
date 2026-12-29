@@ -20,8 +20,7 @@ pub fn requested_host_grants(manifest: &PrometheonPluginManifest) -> Vec<PluginH
     let asked = manifest
         .permissions
         .as_ref()
-        .map(|p| p.uses_grants.as_slice())
-        .unwrap_or_default();
+        .map_or_default(|p| p.uses_grants.as_slice());
     PluginHostGrant::ALL
         .into_iter()
         .filter(|grant| asked.iter().any(|token| token == grant.token()))

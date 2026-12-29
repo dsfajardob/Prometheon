@@ -27,71 +27,31 @@ use crate::{
     TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
 };
 
-macro_rules! impl_runtime_id {
-    ($name:ident) => {
-        impl $name {
-            #[must_use]
-            pub fn new(value: impl Into<String>) -> Self {
-                Self(value.into())
-            }
-
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(value: &str) -> Self {
-                Self(value.to_owned())
-            }
-        }
-
-        impl From<String> for $name {
-            fn from(value: String) -> Self {
-                Self(value)
-            }
-        }
-    };
-}
-
 /// A step of a flow, as named in the flow definition (`FlowTurnDef::id`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct StepId(pub String);
-impl_runtime_id!(StepId);
+crate::impl_branded_id!(StepId);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct GateId(pub String);
-impl_runtime_id!(GateId);
+crate::impl_branded_id!(GateId);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct QuestionId(pub String);
-impl_runtime_id!(QuestionId);
+crate::impl_branded_id!(QuestionId);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct BreakpointId(pub String);
-impl_runtime_id!(BreakpointId);
+crate::impl_branded_id!(BreakpointId);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct DeliveryId(pub String);
-impl_runtime_id!(DeliveryId);
+crate::impl_branded_id!(DeliveryId);
 
 /// Who did something.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -3039,8 +2999,7 @@ mod tests {
             let wire = serde_json::to_value(&report)?;
             let keys: Vec<&str> = wire
                 .as_object()
-                .map(|fields| fields.keys().map(String::as_str).collect())
-                .unwrap_or_default();
+                .map_or_default(|fields| fields.keys().map(String::as_str).collect());
             assert!(keys.iter().all(|key| {
                 !["key", "token", "secret", "credential", "password"]
                     .iter()
@@ -3315,8 +3274,7 @@ mod tests {
         ] {
             let keys: Vec<&str> = wire
                 .as_object()
-                .map(|fields| fields.keys().map(String::as_str).collect())
-                .unwrap_or_default();
+                .map_or_default(|fields| fields.keys().map(String::as_str).collect());
             assert!(keys.iter().all(|key| {
                 ![
                     "token",

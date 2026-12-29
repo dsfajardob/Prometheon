@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Pure template instantiation planner: resolves template starter agents against existing local
 //! agents (case-insensitive name reuse) or binds cloned agents to installed CLI harnesses.
 
@@ -38,7 +31,7 @@ pub struct PlannedAgentCreation {
 }
 
 /// Inputs required by [`plan_template_instantiation`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct TemplateInstantiationInput<'a> {
     pub template: &'a FlowConfigFile,
     pub starter_agents: &'a [AgentConfigFile],
@@ -165,8 +158,9 @@ fn build_cloned_agent(
         ..template_agent.clone()
     };
 
+    let config_file_path = Some(format!("agents/{new_id}.json"));
     let profile = AgentProfile {
-        id: new_id.clone(),
+        id: new_id,
         project_id: None,
         name,
         role,
@@ -194,7 +188,7 @@ fn build_cloned_agent(
             quota_windows: Vec::new(),
             backing_kind: Some(AgentBackingKind::ConfigFile),
             harness_class: Some(config.harness_class.clone()),
-            config_file_path: Some(format!("agents/{new_id}.json")),
+            config_file_path,
             capabilities: (!capabilities.is_empty()).then_some(capabilities),
             context_mode: config.context_mode,
             env_names: config.env_names.clone(),
@@ -259,17 +253,17 @@ pub fn plan_template_instantiation(
         .map(str::trim)
         .filter(|name| !name.is_empty())
     {
-        flow_config.name = custom.to_owned();
+        custom.clone_into(&mut flow_config.name);
     }
 
     let mut resolved_by_source_id: HashMap<AgentId, AgentId> = HashMap::new();
     let mut created_by_name: HashMap<String, AgentId> = HashMap::new();
     let mut created_agents: Vec<PlannedAgentCreation> = Vec::new();
     let mut reused_agent_ids: Vec<AgentId> = Vec::new();
-    let mut reused_seen: HashSet<AgentId> = HashSet::new();
+    let mut reused_seen: HashSet<&AgentId> = HashSet::new();
 
     for binding in &mut flow_config.agents {
-        let Some(source_id) = binding.agent_id.clone() else {
+        let Some(source_id) = binding.agent_id.take() else {
             continue;
         };
 
@@ -297,7 +291,7 @@ pub fn plan_template_instantiation(
             .copied()
             .or_else(|| existing_by_id.get(source_id.as_str()).copied())
         {
-            if reused_seen.insert(existing.id.clone()) {
+            if reused_seen.insert(&existing.id) {
                 reused_agent_ids.push(existing.id.clone());
             }
             existing.id.clone()

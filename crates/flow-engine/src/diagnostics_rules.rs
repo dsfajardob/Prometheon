@@ -377,8 +377,7 @@ fn evaluate_harness(cli: HarnessFacts<'_>) -> DiagnosticCheckItem {
                 .detection
                 .version
                 .as_deref()
-                .map(|v| format!(" {v}"))
-                .unwrap_or_default();
+                .map_or_default(|v| format!(" {v}"));
             ok(
                 DiagnosticCheckId::Harness,
                 subject,

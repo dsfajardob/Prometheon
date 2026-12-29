@@ -123,7 +123,6 @@ pub fn transition(
                 },
             }
         }
-        (LifecycleRequest::RunDrained, _) => current.clone(),
         (LifecycleRequest::StopNow { reason }, _) => paused(reason),
         (LifecycleRequest::Resume, SessionStatus::Paused) => {
             let waiting = state.gates.iter().any(|g| g.decision.is_none());
@@ -138,8 +137,8 @@ pub fn transition(
             }
         }
         (LifecycleRequest::Resume, _) => return Err(LifecycleError::NotPaused(status)),
-        // Only an ended session reopens; one still going stays as it is.
-        (LifecycleRequest::Reopen, _) => current.clone(),
+        // Only an ended session reopens; a drain outside Pausing also leaves state untouched.
+        (LifecycleRequest::RunDrained | LifecycleRequest::Reopen, _) => current.clone(),
         (LifecycleRequest::Cancel, _) => Lifecycle {
             status: SessionStatus::Cancelled,
             pause_reason: None,

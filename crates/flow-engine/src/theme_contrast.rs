@@ -23,6 +23,7 @@
 //!
 //! Pure: no I/O.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -340,7 +341,7 @@ struct ModeEval<'a> {
     background: Srgb,
     art: Option<&'a Map<String, Value>>,
     pictures: Option<&'a BTreeMap<String, DecodedPicture>>,
-    display_steps: BTreeSet<String>,
+    display_steps: BTreeSet<&'a str>,
 }
 
 impl<'a> ModeEval<'a> {
@@ -360,23 +361,21 @@ impl<'a> ModeEval<'a> {
         } else {
             Srgb::WHITE
         };
-        let background = mv
-            .token_color("background")
-            .map(|c| composite_srgb(oklch_srgb(&c), c.alpha.to_f64(), mode_fallback))
-            .unwrap_or(mode_fallback);
+        let background = mv.token_color("background").map_or(mode_fallback, |c| {
+            composite_srgb(oklch_srgb(&c), c.alpha.to_f64(), mode_fallback)
+        });
         let display_steps = c
             .part_style
             .properties
             .get("text")
             .and_then(|t| t.fields.get("size"))
-            .map(|s| {
+            .map_or_default(|s| {
                 s.value_flags
                     .iter()
                     .filter(|(_, f)| f.as_str() == "display")
-                    .map(|(k, _)| k.clone())
+                    .map(|(k, _)| k.as_str())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Self {
             c,
             mv,
@@ -483,7 +482,7 @@ impl<'a> ModeEval<'a> {
 
     fn surface_candidates(&self, surface_token: &str) -> Option<Vec<Surface>> {
         let color = self.mv.token_color(surface_token)?;
-        let base_surfaces: Vec<Surface> = if surface_token == "background" {
+        let mut base_surfaces: Vec<Surface> = if surface_token == "background" {
             vec![Surface {
                 label: surface_token.to_owned(),
                 srgb: composite_srgb(oklch_srgb(&color), color.alpha.to_f64(), self.mode_fallback),
@@ -512,9 +511,8 @@ impl<'a> ModeEval<'a> {
                 srgb: oklch_srgb(&color),
             }]
         };
-        let mut out = base_surfaces.clone();
         let Some(art) = self.art else {
-            return Some(out);
+            return Some(base_surfaces);
         };
         let def_op = self
             .c
@@ -533,6 +531,7 @@ impl<'a> ModeEval<'a> {
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
 
+        let mut extra = Vec::new();
         for (slot, covered) in &self.c.assets.backdrop_surfaces {
             if covered != surface_token {
                 continue;
@@ -553,15 +552,16 @@ impl<'a> ModeEval<'a> {
                 .unwrap_or(def_dim);
             let label = format!("{surface_token} ({slot})");
             if let Some(id) = self.per_mode_str(image_val) {
-                self.push_picture(&mut out, &base_surfaces, Some(id), opacity, dim, &label);
+                self.push_picture(&mut extra, &base_surfaces, Some(id), opacity, dim, &label);
             }
             if entry.get("drift").and_then(Value::as_str) == Some("slow")
                 && let Some(id) = entry.get("drift_image").and_then(|v| self.per_mode_str(v))
             {
-                self.push_picture(&mut out, &base_surfaces, Some(id), opacity, dim, &label);
+                self.push_picture(&mut extra, &base_surfaces, Some(id), opacity, dim, &label);
             }
         }
-        Some(out)
+        base_surfaces.extend(extra);
+        Some(base_surfaces)
     }
 
     /// Surfaces that may lie behind a glass part: its own behind surfaces, `background`
@@ -726,13 +726,7 @@ impl<'a> ModeEval<'a> {
             target.floor
         };
 
-        let mut current = match block.get("background") {
-            Some(bg) => self.fill_surfaces(bg, 1.0, &behind, &format!("{path}/background")),
-            None => behind.clone(),
-        };
-        let mut checked = Vec::new();
-
-        if let Some(glass) = block.get("glass").and_then(Value::as_object) {
+        let glass_surfaces = block.get("glass").and_then(Value::as_object).map(|glass| {
             let mut gs = Vec::new();
             if let Some(v) = glass.get("fallback")
                 && let Some(c) = self.resolve_color(v)
@@ -747,11 +741,16 @@ impl<'a> ModeEval<'a> {
                 let label = Self::color_label(v, &format!("{path}/glass/fill"));
                 gs.extend(Self::composite_layer(&c, 1.0, &glass_under, &label));
             }
-            if !gs.is_empty() {
-                checked.extend(gs.iter().cloned());
-                current = gs;
-            }
-        }
+            gs
+        });
+        let mut current = match glass_surfaces {
+            Some(gs) if !gs.is_empty() => gs,
+            _ => match block.get("background") {
+                Some(bg) => self.fill_surfaces(bg, 1.0, &behind, &format!("{path}/background")),
+                None => behind,
+            },
+        };
+        let mut checked = Vec::new();
 
         if let Some(dec) = block.get("decoration").and_then(Value::as_object) {
             for layer_name in ["before", "after"] {
@@ -806,40 +805,45 @@ impl<'a> ModeEval<'a> {
             }
         }
 
-        let mut surfaces = if let Some(tape) = block.get("tape").and_then(Value::as_object)
-            && let Some(v) = tape.get("color")
-            && let Some(c) = self.resolve_color(v)
-        {
-            Self::composite_layer(
-                &c,
-                1.0,
-                &current,
-                &Self::color_label(v, &format!("{path}/tape/color")),
-            )
+        let marker_spec = block
+            .get("marker")
+            .and_then(Value::as_object)
+            .and_then(|m| {
+                let v = m.get("color")?;
+                let c = self.resolve_color(v)?;
+                let ms = Self::composite_layer(
+                    &c,
+                    1.0,
+                    &current,
+                    &Self::color_label(v, &format!("{path}/marker/color")),
+                );
+                let full_block = m.get("kind").and_then(Value::as_str) == Some("block")
+                    && m.get("cover").and_then(Value::as_f64).unwrap_or(1.0) >= 1.0;
+                Some((ms, full_block))
+            });
+
+        let surfaces = if let Some((ms, true)) = marker_spec {
+            ms
         } else {
-            let mut combined = current.clone();
-            combined.extend(checked);
+            let mut combined = if let Some(tape) = block.get("tape").and_then(Value::as_object)
+                && let Some(v) = tape.get("color")
+                && let Some(c) = self.resolve_color(v)
+            {
+                Self::composite_layer(
+                    &c,
+                    1.0,
+                    &current,
+                    &Self::color_label(v, &format!("{path}/tape/color")),
+                )
+            } else {
+                current.extend(checked);
+                current
+            };
+            if let Some((ms, false)) = marker_spec {
+                combined.extend(ms);
+            }
             combined
         };
-
-        if let Some(marker) = block.get("marker").and_then(Value::as_object)
-            && let Some(v) = marker.get("color")
-            && let Some(c) = self.resolve_color(v)
-        {
-            let ms = Self::composite_layer(
-                &c,
-                1.0,
-                &current,
-                &Self::color_label(v, &format!("{path}/marker/color")),
-            );
-            let full_block = marker.get("kind").and_then(Value::as_str) == Some("block")
-                && marker.get("cover").and_then(Value::as_f64).unwrap_or(1.0) >= 1.0;
-            if full_block {
-                surfaces = ms;
-            } else {
-                surfaces.extend(ms);
-            }
-        }
 
         let (ratio, surface) = Self::worst_over(&fg, &surfaces)?;
         Some(Measured {
@@ -910,6 +914,7 @@ impl<'a> ModeEval<'a> {
             .collect();
         let text_floor = self.floor_value("text", 4.5);
 
+        let empty = Map::new();
         for (part_name, entry_val) in parts {
             let (Some(spec), Some(entry)) = (self.c.parts.get(part_name), entry_val.as_object())
             else {
@@ -918,8 +923,7 @@ impl<'a> ModeEval<'a> {
             let base = entry
                 .get("base")
                 .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+                .unwrap_or(&empty);
             let cp = contract_parts.get(part_name.as_str()).copied();
             let mut check = |block: &Map<String, Value>,
                              path: String,
@@ -933,12 +937,12 @@ impl<'a> ModeEval<'a> {
             };
 
             if cp.is_none() {
-                check(&base, format!("theme.json#/parts/{part_name}/base"), None);
+                check(base, format!("theme.json#/parts/{part_name}/base"), None);
             }
             for state in spec.states.iter().filter(|s| s.as_str() != "disabled") {
                 if let Some(sb) = entry.get(state).and_then(Value::as_object) {
                     check(
-                        &merge_blocks(&base, sb),
+                        &merge_blocks(base, sb),
                         format!("theme.json#/parts/{part_name}/{state}"),
                         None,
                     );
@@ -959,7 +963,7 @@ impl<'a> ModeEval<'a> {
                     let facet_base = sub_map
                         .get("base")
                         .and_then(Value::as_object)
-                        .map_or_else(|| base.clone(), |fb| merge_blocks(&base, fb));
+                        .map_or(Cow::Borrowed(base), |fb| Cow::Owned(merge_blocks(base, fb)));
                     if sub_map.contains_key("base") {
                         check(
                             &facet_base,
@@ -969,10 +973,12 @@ impl<'a> ModeEval<'a> {
                     }
                     for state in spec.states.iter().filter(|s| s.as_str() != "disabled") {
                         if let Some(sb) = sub_map.get(state).and_then(Value::as_object) {
-                            let with_top = entry.get(state).and_then(Value::as_object).map_or_else(
-                                || facet_base.clone(),
-                                |ts| merge_blocks(&facet_base, ts),
-                            );
+                            let with_top = entry
+                                .get(state)
+                                .and_then(Value::as_object)
+                                .map_or(Cow::Borrowed(facet_base.as_ref()), |ts| {
+                                    Cow::Owned(merge_blocks(&facet_base, ts))
+                                });
                             check(
                                 &merge_blocks(&with_top, sb),
                                 format!("theme.json#/parts/{part_name}/{dim}/{val}/{state}"),
@@ -1079,22 +1085,21 @@ impl<'a> ModeEval<'a> {
             }
         };
 
+        let pick = |kind: &str, state: Option<&str>, field: &str| {
+            pick_edge_field(theme_edges, kind, all, state, field)
+                .or_else(|| pick_edge_field(base_edges, kind, all, state, field))
+        };
         for kind in &self.c.graph.edge_kinds {
-            let idle_color = pick_edge_field(theme_edges, kind, all, None, "color")
-                .or_else(|| pick_edge_field(base_edges, kind, all, None, "color"));
-            let idle_op = pick_edge_field(theme_edges, kind, all, None, "opacity")
-                .or_else(|| pick_edge_field(base_edges, kind, all, None, "opacity"))
+            let idle_color = pick(kind, None, "color");
+            let idle_op = pick(kind, None, "opacity")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0);
             if let Some(cv) = idle_color {
                 record(cv, idle_op, format!("theme.json#/graph/edges/{kind}"));
             }
             for state in &self.c.graph.edge_states {
-                let sc = pick_edge_field(theme_edges, kind, all, Some(state), "color")
-                    .or_else(|| pick_edge_field(base_edges, kind, all, Some(state), "color"));
-                let so = pick_edge_field(theme_edges, kind, all, Some(state), "opacity")
-                    .or_else(|| pick_edge_field(base_edges, kind, all, Some(state), "opacity"))
-                    .and_then(Value::as_f64);
+                let sc = pick(kind, Some(state), "color");
+                let so = pick(kind, Some(state), "opacity").and_then(Value::as_f64);
                 if (sc.is_some() || so.is_some())
                     && let Some(cv) = sc.or(idle_color)
                 {

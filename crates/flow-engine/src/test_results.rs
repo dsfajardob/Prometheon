@@ -143,7 +143,10 @@ fn add_line(slot: &mut Option<String>, line: &str) {
     let l = line.trim_end();
     if !l.is_empty() {
         match slot {
-            Some(s) => s.push_str(&format!("\n{l}")),
+            Some(s) => {
+                s.push('\n');
+                s.push_str(l);
+            }
             None => *slot = Some(l.to_owned()),
         }
     }

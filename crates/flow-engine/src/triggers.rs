@@ -360,15 +360,12 @@ pub fn render_trigger_input(template: &str, ctx: &TriggerRenderContext<'_>) -> S
             };
             Some((text, close + 1))
         });
-        match value {
-            Some((text, used)) => {
-                out.push_str(&text);
-                rest = from_brace.get(used..).unwrap_or_default();
-            }
-            None => {
-                out.push('{');
-                rest = from_brace.get(1..).unwrap_or_default();
-            }
+        if let Some((text, used)) = value {
+            out.push_str(&text);
+            rest = from_brace.get(used..).unwrap_or_default();
+        } else {
+            out.push('{');
+            rest = from_brace.get(1..).unwrap_or_default();
         }
     }
     out.push_str(rest);

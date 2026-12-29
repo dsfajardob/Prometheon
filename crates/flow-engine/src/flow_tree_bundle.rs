@@ -79,9 +79,8 @@ pub fn compute_flow_use_counts(flows: &[FlowConfigFile]) -> Vec<FlowUseCountsEnt
     (by_id.keys())
         .filter_map(|&id| {
             let (uses, used_by) = (reach(id, &down, &by_id), reach(id, &up, &by_id));
-            let flow_id = id.clone();
-            (!uses.is_empty() || !used_by.is_empty()).then_some(FlowUseCountsEntry {
-                flow_id,
+            (!uses.is_empty() || !used_by.is_empty()).then(|| FlowUseCountsEntry {
+                flow_id: id.clone(),
                 uses,
                 used_by,
             })
@@ -358,7 +357,7 @@ pub fn plan_bundled_flow_import(
         config.name = free_name(&from_name, &mut names);
         for step in config.subflow_nodes.iter_mut().flatten() {
             if let Some(to) = new_ids.get(&step.flow_id) {
-                step.flow_id = to.clone();
+                step.flow_id.clone_from(to);
             }
         }
         let (flow_id, name) = (config.flow_id.clone(), config.name.clone());

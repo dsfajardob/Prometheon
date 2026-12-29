@@ -13,23 +13,13 @@ fn is_disabled(node: &FlowNode) -> bool {
             .and_then(|m| m.override_patch.as_ref())
             .and_then(|o| o.enabled)
             == Some(false)
-        || match &node.kind {
+        || matches!(
+            &node.kind,
             NodeKind::Agent {
                 overrides: Some(ov),
                 ..
-            } => ov.enabled == Some(false),
-            NodeKind::Agent {
-                overrides: None, ..
-            }
-            | NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. }
-            | NodeKind::SubFlow { .. } => false,
-        }
+            } if ov.enabled == Some(false)
+        )
 }
 
 fn is_active_work_node(node: &FlowNode) -> bool {
@@ -116,10 +106,10 @@ pub fn build_flow_overview(
 
     let entry_node_ids = compute_entry_nodes(graph, &active_node_ids);
 
-    let mut turn_defs = graph
+    let mut turn_defs: Vec<&flow_contracts::FlowTurnDef> = graph
         .ui_meta
         .as_ref()
-        .map_or_else(Vec::new, |meta| meta.turns.clone());
+        .map_or_else(Vec::new, |meta| meta.turns.iter().collect());
     turn_defs.sort_by(|a, b| {
         a.order_index
             .cmp(&b.order_index)
@@ -137,25 +127,25 @@ pub fn build_flow_overview(
                 .collect();
             let turn_entries = compute_entry_nodes(graph, &turn_active);
             FlowOverviewTurnSummary {
-                turn_id: turn.id,
-                title: turn.title,
+                turn_id: turn.id.clone(),
+                title: turn.title.clone(),
                 active_node_ids: turn_active,
                 entry_node_ids: turn_entries,
-                output_name: turn.output_name,
+                output_name: turn.output_name.clone(),
                 output_kind: turn.output_kind,
-                gate: turn.gate,
+                gate: turn.gate.clone(),
             }
         })
         .collect();
 
     let mut talk_lines = Vec::new();
-    let mut seen_talk_ids = BTreeSet::new();
-    let mut seen_pairs = BTreeSet::new();
+    let mut seen_talk_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_pairs: BTreeSet<(&NodeId, &NodeId)> = BTreeSet::new();
 
     if let Some(meta_talks) = graph.ui_meta.as_ref().and_then(|m| m.talk_lines.as_ref()) {
         for talk in meta_talks {
-            seen_talk_ids.insert(talk.id.clone());
-            seen_pairs.insert((talk.from_node.clone(), talk.to_node.clone()));
+            seen_talk_ids.insert(talk.id.as_str());
+            seen_pairs.insert((&talk.from_node, &talk.to_node));
             talk_lines.push(talk.clone());
         }
     }
@@ -164,11 +154,11 @@ pub fn build_flow_overview(
         if edge.interaction != Some(EdgeInteraction::Conversation) {
             continue;
         }
-        let pair = (edge.source_node.clone(), edge.target_node.clone());
-        if seen_talk_ids.contains(&edge.id) || seen_pairs.contains(&pair) {
+        let pair = (&edge.source_node, &edge.target_node);
+        if seen_talk_ids.contains(edge.id.as_str()) || seen_pairs.contains(&pair) {
             continue;
         }
-        seen_talk_ids.insert(edge.id.clone());
+        seen_talk_ids.insert(edge.id.as_str());
         seen_pairs.insert(pair);
 
         let turn_id = graph

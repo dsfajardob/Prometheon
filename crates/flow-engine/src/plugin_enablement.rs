@@ -181,7 +181,7 @@ fn resolve_settings(
     force_safe: bool,
 ) -> (BTreeMap<String, Value>, Vec<String>, Vec<String>) {
     let mut chosen: BTreeMap<&str, &Value> = BTreeMap::new();
-    let mut defaulted = BTreeSet::new();
+    let mut defaulted: BTreeSet<&str> = BTreeSet::new();
     for layer in stack {
         for &(key, value) in &layer.settings {
             match schema.iter().find(|f| &f.key == key) {
@@ -190,7 +190,7 @@ fn resolve_settings(
                 }
                 // Out of the field's scopes, or not in the schema: dropped and reported.
                 Some(_) | None => {
-                    defaulted.insert(key.clone());
+                    defaulted.insert(key.as_str());
                 }
             }
         }
@@ -203,7 +203,7 @@ fn resolve_settings(
         } else {
             let set = chosen.get(f.key.as_str()).filter(|v| is_valid(f, v));
             if set.is_none() {
-                defaulted.insert(f.key.clone());
+                defaulted.insert(f.key.as_str());
             }
             set.map(|v| (*v).clone())
         };
@@ -211,7 +211,11 @@ fn resolve_settings(
             settings.insert(f.key.clone(), v);
         }
     }
-    (settings, defaulted.into_iter().collect(), forced)
+    (
+        settings,
+        defaulted.into_iter().map(str::to_owned).collect(),
+        forced,
+    )
 }
 
 fn resolve_layer_switches(
@@ -399,7 +403,7 @@ pub fn migrate_legacy_switches(
     if legacy.is_empty() || plugins.is_empty() {
         return false;
     }
-    let mut moved_keys = Vec::new();
+    let mut moved_keys: Vec<&str> = Vec::new();
     for &(plugin_id, declared) in plugins {
         for def in declared {
             if let Some(val) = legacy.get(&def.id).and_then(Value::as_bool) {
@@ -409,12 +413,12 @@ pub fn migrate_legacy_switches(
                     .switches
                     .get_or_insert_with(PluginAgentSwitchValues::default);
                 switches.0.entry(def.id.clone()).or_insert(val);
-                moved_keys.push(def.id.clone());
+                moved_keys.push(def.id.as_str());
             }
         }
     }
     for key in &moved_keys {
-        legacy.remove(key);
+        legacy.remove(*key);
     }
     !moved_keys.is_empty()
 }
