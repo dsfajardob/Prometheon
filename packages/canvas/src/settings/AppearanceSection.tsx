@@ -150,12 +150,35 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
     if (workerClient == null || applyingId !== null) return;
     const id = entry.manifest.id;
     const previousPackId = appearance?.theme_pack ?? null;
+    const previousActive = useThemePackStore.getState().active;
+    const previousFailure = useThemePackStore.getState().activeFailure;
     setApplyingId(id);
     try {
-      await useAppSettingsStore.getState().patch(workerClient, {
-        appearance: { theme_pack: id },
-      });
-      if (themesClient !== null) {
+      // `syncActive` reads `/api/themes/{id}` + `/api/themes/{id}/compiled` independently of the
+      // settings PATCH, so both run in parallel (eliminating the sequential 2-RTT waterfall).
+      const [patchOutcome] = await Promise.allSettled([
+        useAppSettingsStore.getState().patch(workerClient, {
+          appearance: { theme_pack: id },
+        }),
+        themesClient !== null
+          ? useThemePackStore.getState().syncActive(themesClient, id)
+          : Promise.resolve(),
+      ]);
+      const saved = patchOutcome.status === 'fulfilled' && patchOutcome.value;
+      if (!saved) {
+        if (themesClient !== null) {
+          useThemePackStore.setState({
+            active: previousActive,
+            activeFailure: previousFailure,
+          });
+        }
+        return;
+      }
+      if (
+        themesClient !== null &&
+        useThemePackStore.getState().active?.id !== id &&
+        useThemePackStore.getState().activeFailure === null
+      ) {
         await useThemePackStore.getState().syncActive(themesClient, id);
       }
       const activeAfter = useThemePackStore.getState().active;

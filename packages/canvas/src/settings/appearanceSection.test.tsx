@@ -865,6 +865,108 @@ describe('Appearance section (1440x900)', () => {
     expect(screen.getByTestId('theme-install-preview-button')).toBeDefined();
   });
 
+  it('applies a theme pack by running settings PATCH and theme syncActive in parallel (PERF-011)', async () => {
+    const ink = makeInstalled('ink', { name: 'Ink', version: '1.0.0', author: 'Studio' });
+    const listResponse: ThemesListResponse = {
+      core_version: '0.2.0',
+      contract_version: 1,
+      builtin: { id: BUILTIN_THEME_ID, name: 'Base', modes: ['light', 'dark'] },
+      installed: [ink],
+    };
+    let resolvePatch: (saved: AppSettings) => void = (): void => {};
+    const patchSettings = vi.fn(() => new Promise<AppSettings>((resolve) => {
+      resolvePatch = resolve;
+    }));
+    const worker: WorkerApiClient = {
+      ...fakeWorkerClient({}).client,
+      patchSettings,
+    };
+    const { client: themes, get, compiled } = fakeThemesClient(listResponse);
+    useAppSettingsStore.setState({ settings: {}, effective: null, projectEffective: {}, loading: false, fieldErrors: {} });
+
+    render(
+      <ThemePackProvider themesClient={themes}>
+        <SettingsClientsContext.Provider value={{ workerClient: worker }}>
+          <ThemeKeepBar workerClient={worker} themesClient={themes} />
+          <AppearanceSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+        </SettingsClientsContext.Provider>
+      </ThemePackProvider>,
+    );
+
+    await screen.findByTestId('theme-pack-use-ink');
+    fireEvent.click(screen.getByTestId('theme-pack-use-ink'));
+
+    // `syncActive` starts immediately in parallel while `patchSettings` is still pending.
+    await waitFor(() => {
+      expect(patchSettings).toHaveBeenCalledWith({ appearance: { theme_pack: 'ink' } });
+      expect(vi.mocked(get)).toHaveBeenCalledWith('ink');
+      expect(vi.mocked(compiled)).toHaveBeenCalledWith('ink');
+      expect(useThemePackStore.getState().active?.id).toBe('ink');
+    });
+
+    // Keep bar waits until the settings PATCH also completes.
+    expect(screen.queryByTestId('theme-keep-bar')).toBeNull();
+
+    resolvePatch({ appearance: { theme_pack: 'ink' } });
+    await screen.findByTestId('theme-keep-bar');
+    expect(useThemePackStore.getState().active?.id).toBe('ink');
+  });
+
+  it('rolls back the active theme pack cleanly if settings PATCH fails during parallel apply (PERF-011)', async () => {
+    const kiln = makeInstalled('kiln', { name: 'Kiln', version: '1.0.0', author: 'Studio' });
+    const ink = makeInstalled('ink', { name: 'Ink', version: '1.0.0', author: 'Studio' });
+    const listResponse: ThemesListResponse = {
+      core_version: '0.2.0',
+      contract_version: 1,
+      builtin: { id: BUILTIN_THEME_ID, name: 'Base', modes: ['light', 'dark'] },
+      installed: [kiln, ink],
+    };
+    let rejectPatch: (err: Error) => void = (): void => {};
+    const patchSettings = vi.fn(() => new Promise<AppSettings>((_resolve, reject) => {
+      rejectPatch = reject;
+    }));
+    const worker: WorkerApiClient = {
+      ...fakeWorkerClient({ appearance: { theme_pack: 'kiln' } }).client,
+      patchSettings,
+    };
+    const { client: themes } = fakeThemesClient(listResponse);
+    useAppSettingsStore.setState({
+      settings: { appearance: { theme_pack: 'kiln' } },
+      effective: null,
+      projectEffective: {},
+      loading: false,
+      fieldErrors: {},
+    });
+    useThemePackStore.setState({ active: makeCompiled('kiln'), activeFailure: null });
+
+    render(
+      <ThemePackProvider themesClient={themes}>
+        <SettingsClientsContext.Provider value={{ workerClient: worker }}>
+          <ThemeKeepBar workerClient={worker} themesClient={themes} />
+          <AppearanceSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+        </SettingsClientsContext.Provider>
+      </ThemePackProvider>,
+    );
+
+    await screen.findByTestId('theme-pack-use-ink');
+    fireEvent.click(screen.getByTestId('theme-pack-use-ink'));
+
+    // Parallel syncActive finishes first while PATCH is still in flight.
+    await waitFor(() => {
+      expect(useThemePackStore.getState().active?.id).toBe('ink');
+    });
+
+    // PATCH fails -> active pack rolls back to kiln, keep bar never opens, error is preserved.
+    rejectPatch(new Error('Settings write refused'));
+    await waitFor(() => {
+      expect(useThemePackStore.getState().active?.id).toBe('kiln');
+      expect(useAppSettingsStore.getState().fieldErrors['appearance']).toBe('Settings write refused');
+      expect(screen.getByTestId('theme-pack-use-ink').hasAttribute('disabled')).toBe(false);
+    });
+    expect(useThemeKeepStore.getState().pending).toBeNull();
+    expect(screen.queryByTestId('theme-keep-bar')).toBeNull();
+  });
+
   it('marks the page column that compact density targets and lists its rows at order 30', () => {
     render(<PageContainer testId="page">x</PageContainer>);
     expect(screen.getByTestId('page').classList.contains('prometheon-page')).toBe(true);

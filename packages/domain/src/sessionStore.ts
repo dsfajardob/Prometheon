@@ -142,10 +142,18 @@ export function cardHasDiff(card: SessionCard): boolean {
   return merged || (card.column !== 'Done' && card.branch_name != null);
 }
 
-/** Runs `run` before the next paint, or soon where there is no paint (tests, a worker). */
-function nextFrame(run: () => void): void {
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-  else setTimeout(run, 16);
+/** Runs `run` before the next paint (or soon where there is no paint) and returns a cancel handle. */
+function nextFrame(run: () => void): () => void {
+  if (typeof requestAnimationFrame === 'function') {
+    const id = requestAnimationFrame(run);
+    return (): void => {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+    };
+  }
+  const id = setTimeout(run, 16);
+  return (): void => {
+    clearTimeout(id);
+  };
 }
 
 /** The key of `ownerRoutes` for a card of the session in the folder (`null`: the daemon picks it). */
@@ -212,8 +220,18 @@ async function runDeliveryAction(
 
 /** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
 const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }>();
-/** The number of each session's newest plan read: an older answer arriving later is dropped. */
+/** Monotonic ticket counter (never reset to 0) so stale responses across calls or resets never match. */
+let nextReadTicket = 0;
+/** The ticket of the newest `loadSessions` read: an older answer or error arriving later is dropped. */
+let sessionListRead = 0;
+/** The ticket of each session's newest plan read: an older answer arriving later is dropped. */
 const planReads = new Map<SessionId, number>();
+/** The ticket of each session's newest held-breakpoints read: an older answer arriving later is dropped. */
+const heldBreakpointReads = new Map<SessionId, number>();
+/** The ticket of each `(sessionId, folderId)` newest owner-routes read: an older answer arriving later is dropped. */
+const ownerRouteReads = new Map<string, number>();
+/** The ticket of each session's newest `ownersChecked` read: an older answer arriving later is dropped. */
+const ownersCheckedReads = new Map<SessionId, number>();
 
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -1041,9 +1059,14 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         return get().sessions;
       }
 
+      const read = ++nextReadTicket;
+      sessionListRead = read;
       set({ loading: true, errorMessage: null });
       try {
         const fetched = await activeClient.listSessions(projectId);
+        if (sessionListRead !== read) {
+          return get().sessions;
+        }
         set((state) => ({
           sessions: fetched.map((s) => keepReadValues(state.sessions.find((p) => p.id === s.id), s)),
           loading: false,
@@ -1051,6 +1074,9 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         }));
         return get().sessions;
       } catch (err: unknown) {
+        if (sessionListRead !== read) {
+          return get().sessions;
+        }
         set({
           loading: false,
           errorMessage: extractErrorMessage(err),
@@ -2075,10 +2101,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (client === null || client.connectSessionEvents === undefined) {
         return (): void => {};
       }
+      let stopped = false;
       let refreshing = false;
       let again = false;
       let refreshQueued = false;
+      let cancelRefreshFrame: (() => void) | null = null;
       const refresh = async (): Promise<void> => {
+        if (stopped) return;
         if (refreshing) {
           again = true;
           return;
@@ -2088,33 +2117,41 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           do {
             again = false;
             const fresh = await client.getSession(sessionId);
+            if (stopped) return;
             set((state) => (state.sessions.some((s) => s.id === fresh.id) ? { sessions: putSessionRead(state.sessions, fresh) } : {}));
           } while (again);
         } catch (err: unknown) {
-          // The session stays as last read; the reason shows, as a lasting failure would otherwise go unseen.
-          set({ errorMessage: extractErrorMessage(err) });
+          if (!stopped) {
+            // The session stays as last read; the reason shows, as a lasting failure would otherwise go unseen.
+            set({ errorMessage: extractErrorMessage(err) });
+          }
         } finally {
           refreshing = false;
         }
       };
       // Every event of one frame (a burst of card moves, a step's run starting) makes one read.
       const queueRefresh = (): void => {
-        if (refreshQueued) return;
+        if (stopped || refreshQueued) return;
         refreshQueued = true;
-        nextFrame(() => {
+        cancelRefreshFrame = nextFrame(() => {
+          cancelRefreshFrame = null;
           refreshQueued = false;
-          void refresh();
+          if (!stopped) void refresh();
         });
       };
       let pendingMoves: Readonly<Record<CardId, CardMove>> | null = null;
+      let cancelMovesFrame: (() => void) | null = null;
       const flushMoves = (): void => {
+        cancelMovesFrame = null;
         const batch = pendingMoves;
         pendingMoves = null;
-        if (batch !== null) set((state) => ({ cardMoves: { ...state.cardMoves, [sessionId]: { ...state.cardMoves[sessionId], ...batch } } }));
+        if (!stopped && batch !== null) {
+          set((state) => ({ cardMoves: { ...state.cardMoves, [sessionId]: { ...state.cardMoves[sessionId], ...batch } } }));
+        }
       };
       const stop = client.connectSessionEvents(sessionId, {
         onEvent: (frame) => {
-          if (frame.stream !== 'session') return;
+          if (stopped || frame.stream !== 'session') return;
           const change = frame.queue;
           if (change !== undefined || QUEUE_CLEARING_EVENT_TYPES.has(frame.type)) {
             set((state) => ({
@@ -2136,7 +2173,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           // The log read again on connect brings many moves: they reach the Board together, once a frame.
           const moved = frame.cardMoved;
           if (moved !== undefined) {
-            if (pendingMoves === null) nextFrame(flushMoves);
+            if (pendingMoves === null) cancelMovesFrame = nextFrame(flushMoves);
             pendingMoves = { ...pendingMoves, [moved.cardId]: moved };
           }
           if (PIPELINE_EVENT_TYPES.has(frame.type)) set((state) => ({ treeEvents: { ...state.treeEvents, [sessionId]: (state.treeEvents[sessionId] ?? 0) + 1 } }));
@@ -2147,7 +2184,20 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           if (DELIVERY_EVENT_TYPES.has(frame.type) && get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, client);
         },
       });
-      sessionWatches.set(sessionId, { count: 1, stop });
+      sessionWatches.set(sessionId, {
+        count: 1,
+        stop: (): void => {
+          stopped = true;
+          cancelRefreshFrame?.();
+          cancelRefreshFrame = null;
+          refreshQueued = false;
+          cancelMovesFrame?.();
+          cancelMovesFrame = null;
+          pendingMoves = null;
+          again = false;
+          stop();
+        },
+      });
       return release;
     },
 
@@ -2166,29 +2216,41 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (globalSessionWatch !== null) { globalSessionWatch.count += 1; return release; }
       const streamClient = get().eventStreamClient;
       if (streamClient === null) return (): void => {};
+      let stopped = false;
       let refreshing = false, again = false, refreshQueued = false;
+      let cancelRefreshFrame: (() => void) | null = null;
       const refreshAll = async (): Promise<void> => {
         const activeClient = get().client;
-        if (activeClient === null) return;
+        if (stopped || activeClient === null) return;
         if (refreshing) { again = true; return; }
         refreshing = true;
-        try { do { again = false; await get().loadSessions(activeClient); } while (again); }
+        try {
+          do {
+            again = false;
+            await get().loadSessions(activeClient);
+            if (stopped) return;
+          } while (again);
+        }
         finally { refreshing = false; }
       };
       const queueGlobalRefresh = (): void => {
-        if (get().client === null || refreshQueued) return;
+        if (stopped || get().client === null || refreshQueued) return;
         refreshQueued = true;
-        nextFrame(() => { refreshQueued = false; void refreshAll(); });
+        cancelRefreshFrame = nextFrame(() => {
+          cancelRefreshFrame = null;
+          refreshQueued = false;
+          if (!stopped) void refreshAll();
+        });
       };
       const stop = streamClient.subscribeGlobal({
         onEvent: (frame): void => {
-          if (frame.stream !== 'session') return;
+          if (stopped || frame.stream !== 'session') return;
           set((state) => { const patched = applyGlobalSessionEvent(state.sessions, frame); return patched === null ? {} : { sessions: patched }; });
           // An agent's start or end (for the watch wall) changes no session of the list.
           if (frame.eventType !== 'node_queue_updated' && frame.eventType !== 'invocation_started' && frame.eventType !== 'invocation_finished') queueGlobalRefresh();
         },
         onLagged: (): void => {
-          queueGlobalRefresh();
+          if (!stopped) queueGlobalRefresh();
         },
       });
       // What waits for the person rides on the same socket (D2); the open gates follow its lists.
@@ -2197,9 +2259,21 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       };
       const stopAttention = useAttentionStore.getState().watch(attentionReader, streamClient);
       const stopGates = useAttentionStore.subscribe((next, prev) => {
-        if (next.loaded && next.items !== prev.items) set({ gates: openGatesOf(next.items) });
+        if (!stopped && next.loaded && next.items !== prev.items) set({ gates: openGatesOf(next.items) });
       });
-      globalSessionWatch = { count: 1, stop: (): void => { stopGates(); stopAttention(); stop(); } };
+      globalSessionWatch = {
+        count: 1,
+        stop: (): void => {
+          stopped = true;
+          cancelRefreshFrame?.();
+          cancelRefreshFrame = null;
+          refreshQueued = false;
+          again = false;
+          stopGates();
+          stopAttention();
+          stop();
+        },
+      };
       return release;
     },
 
@@ -2374,9 +2448,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async loadHeldBreakpoints(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient?.listHeldBreakpoints === undefined) return;
+      const read = ++nextReadTicket;
+      heldBreakpointReads.set(sessionId, read);
       try {
         const held = await activeClient.listHeldBreakpoints(sessionId);
-        set((state) => ({ heldBreakpoints: { ...state.heldBreakpoints, [sessionId]: held } }));
+        if (heldBreakpointReads.get(sessionId) === read) {
+          set((state) => ({ heldBreakpoints: { ...state.heldBreakpoints, [sessionId]: held } }));
+        }
       } catch {
         // A failed read keeps the holds shown; a late decision answers 409 and reads again.
       }
@@ -2512,7 +2590,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async loadPlan(sessionId: SessionId, client?: Spec003ApiClient): Promise<string | null> {
       const active = client ?? get().client;
       if (active?.getSessionPlan === undefined) return 'The plan needs the Prometheon daemon.';
-      const read = (planReads.get(sessionId) ?? 0) + 1;
+      const read = ++nextReadTicket;
       planReads.set(sessionId, read);
       try {
         const plan = await active.getSessionPlan(sessionId);
@@ -2525,14 +2603,23 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     async loadOwnerRoutes(sessionId: SessionId, folderId: string | null, client?: Spec003ApiClient): Promise<void> {
       const active = client ?? get().client;
+      const key = ownerRoutesKey(sessionId, folderId);
+      const read = ++nextReadTicket;
+      ownerRouteReads.set(key, read);
+      ownersCheckedReads.set(sessionId, read);
       const answer = await active?.getSessionRoutes?.(sessionId, folderId).then((r) => r, () => null) ?? null;
+      const isLatestRoute = ownerRouteReads.get(key) === read;
+      const isLatestChecked = ownersCheckedReads.get(sessionId) === read;
+      if (!isLatestRoute && !isLatestChecked) return;
       if (answer === null) {
-        set((state) => ({ ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: [] } }));
+        if (isLatestRoute) {
+          set((state) => ({ ownerRoutes: { ...state.ownerRoutes, [key]: [] } }));
+        }
         return;
       }
       set((state) => ({
-        ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: answer.routes },
-        ownersChecked: { ...state.ownersChecked, [sessionId]: answer.owners_checked === true },
+        ...(isLatestRoute ? { ownerRoutes: { ...state.ownerRoutes, [key]: answer.routes } } : {}),
+        ...(isLatestChecked ? { ownersChecked: { ...state.ownersChecked, [sessionId]: answer.owners_checked === true } } : {}),
       }));
     },
 
@@ -2560,7 +2647,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       useAttentionStore.getState().reset();
       invocationFollowCounts.clear();
       deliveryReads.clear();
+      sessionListRead = ++nextReadTicket;
       planReads.clear();
+      heldBreakpointReads.clear();
+      ownerRouteReads.clear();
+      ownersCheckedReads.clear();
       set(createInitialData());
     },
     };
