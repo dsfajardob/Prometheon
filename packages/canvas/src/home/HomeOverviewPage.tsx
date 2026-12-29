@@ -201,7 +201,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     <div
       data-testid="home-overview-page"
       data-home-layout={homeLayout}
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
+      className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer>
         <PageHeader

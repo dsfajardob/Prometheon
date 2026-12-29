@@ -586,7 +586,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   return (
     <section
       data-testid="specs-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
+      className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer width="wide" className="gap-6">
         <div className="flex min-w-0 flex-col gap-1">

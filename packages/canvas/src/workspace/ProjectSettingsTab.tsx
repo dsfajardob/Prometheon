@@ -428,7 +428,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
     envInputError ?? mergedFieldErrors['env_names_input'] ?? mergedFieldErrors['env_names'] ?? mergedFieldErrors['settings.env_names'];
 
   return (
-    <section data-testid="project-settings-tab" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <section data-testid="project-settings-tab" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide" className="gap-6 [&>*]:max-w-5xl">
         <SectionHeading
           title={t('projectSettings.title')}

@@ -187,7 +187,7 @@ export function ProjectSessionsTab(
   }
 
   return (
-    <section data-testid="project-sessions-tab" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <section data-testid="project-sessions-tab" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide" className="gap-5 [&>*]:max-w-5xl">
         <SectionHeading
           title={tr('project.tab.sessions')}

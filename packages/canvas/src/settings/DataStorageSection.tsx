@@ -336,7 +336,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
             </ActionMenu>
           )}
         />
-        <div className="grid grid-cols-3 gap-3" data-testid="settings-data-usage-grid">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" data-testid="settings-data-usage-grid">
           <StatTile label={t('settings.section.projects')} value={fmtUsage(usage?.total_bytes ?? 0)} hint={usageHint} testId="settings-data-usage-projects" valueTestId="settings-data-usage-projects-value" />
           {USAGE_BUCKETS.map((b) => {
             const totals = catTotals(usage, b.cats);

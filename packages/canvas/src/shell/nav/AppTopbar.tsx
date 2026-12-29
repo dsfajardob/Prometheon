@@ -156,6 +156,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
 
   const navRef = useRef<HTMLElement>(null);
   const measureRowRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const [visibleCount, setVisibleCount] = useState<number>(places.length);
 
   const recomputeOverflow = useCallback((): void => {
@@ -192,6 +193,13 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
   const overflowPlugins = overflowPlaces.filter((p) => p.kind === 'plugin');
   if (overflowPlaces.length === 0 && moreOpen) setMoreOpen(false);
 
+  const handleMoreOpenChange = useCallback((nextOpen: boolean): void => {
+    if (!nextOpen && moreOpen && navRef.current?.contains(document.activeElement) === true) {
+      moreTriggerRef.current?.focus();
+    }
+    setMoreOpen(nextOpen);
+  }, [moreOpen]);
+
   const handleOpenProject = (projectId: ProjectId | null): void => { setProjectPanelOpen(false); openProject(projectId); };
   const handleSelectFlow = (flowId: typeof activeFlowId): void => { setProjectPanelOpen(false); onSelectFlow(flowId); };
   const handleOpenLibrary = (): void => {
@@ -207,7 +215,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
       {...(place.isActive ? { 'aria-current': 'page' as const } : {})}
       onClick={(): void => {
         // Focus the trigger before closing/opening a dialog so focus returns cleanly on close.
-        document.querySelector<HTMLElement>('[data-testid="topbar-more-trigger"]')?.focus();
+        moreTriggerRef.current?.focus();
         setMoreOpen(false);
         place.onSelect();
       }}
@@ -286,8 +294,9 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
           ))}
 
           {overflowPlaces.length > 0 ? (
-            <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
+            <DropdownMenu open={moreOpen} onOpenChange={handleMoreOpenChange}>
               <button
+                ref={moreTriggerRef}
                 type="button" data-topbar-tab="true" data-nav-focus-target="true" data-testid="topbar-more-trigger"
                 {...(overflowHasActive ? { 'data-has-current': 'true' } : {})}
                 {...part('nav-item', { variant: 'topbar', state: { current: overflowHasActive, attention: overflowHasAttention } })}
@@ -302,6 +311,12 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
                 <div
                   role="menu" aria-label={t('shell.nav.moreLabel')} className="flex flex-col gap-0.5"
                   onKeyDown={(e): void => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setMoreOpen(false);
+                      moreTriggerRef.current?.focus();
+                      return;
+                    }
                     const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
                     moveRovingFocus(e, items, 'ArrowDown', 'ArrowUp', false);
                   }}

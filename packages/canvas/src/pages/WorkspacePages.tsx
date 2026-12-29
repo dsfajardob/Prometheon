@@ -652,7 +652,7 @@ function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactEleme
   const client = useContext(DashboardClientContext);
   const { t } = useI18n();
   return (
-    <div data-testid="page-dashboard" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <div data-testid="page-dashboard" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <LazyDashboardPage
         client={client}
         onWatch={(): void => { useNavigationStore.getState().setActivePage('watch'); }}
@@ -812,7 +812,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   return (
     <div
       data-testid="page-watch"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
+      className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer>
         <PageHeader

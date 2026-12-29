@@ -48,7 +48,7 @@ export function BigNumbers(props: { readonly response: DashboardResponse; readon
   const { locale, t } = useI18n();
   const tiles: readonly [DashboardChartMetric, BigNumberDelta][] = [['tokens', r.tokens], ['billed_usd', r.billed_usd], ['api_equivalent_usd', r.api_equivalent_usd], ['sessions', r.sessions]];
   return (
-    <dl className="grid grid-cols-4 gap-3">
+    <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {tiles.map(([metric, delta]) => (
         <div key={metric} {...part('stat')} className="rounded-lg border border-border bg-card p-4" data-testid={`big-${metric}`}>
           <dt className="text-xs text-muted-foreground">{t(METRIC_LABEL[metric])}</dt>

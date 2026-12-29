@@ -162,7 +162,7 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
   }
 
   return (
-    <section data-testid="triggers-tab" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <section data-testid="triggers-tab" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide" className="gap-4 [&>*]:max-w-5xl">
         <SectionHeading
           title={say('triggersTab.title')}

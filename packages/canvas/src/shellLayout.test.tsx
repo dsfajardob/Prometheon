@@ -227,7 +227,8 @@ describe('AppSidebar nav.side mirroring, shell parts and guarded stop', () => {
     const handle = screen.getByTestId('sidebar-resize-handle');
     expect(handle.getAttribute('data-part')).toBe('resize-handle');
     expect(handle.getAttribute('data-variant')).toBe('vertical');
-    expect(handle.className).toContain('-right-1');
+    expect(handle.className).toContain('right-0');
+    expect(handle.className).not.toContain('-right-1');
     expect(handle.getAttribute('data-state')).toBeNull();
 
     // Dragging sets data-state="dragging" and clears it on pointer up.
@@ -244,7 +245,8 @@ describe('AppSidebar nav.side mirroring, shell parts and guarded stop', () => {
     expect(aside.getAttribute('data-side')).toBe('right');
     expect(aside.className).toContain('border-l');
     expect(aside.className).not.toContain('border-r');
-    expect(handle.className).toContain('-left-1');
+    expect(handle.className).toContain('left-0');
+    expect(handle.className).not.toContain('-left-1');
     expect(aside.querySelector('[data-part="nav-header"]')?.className).toContain('flex-row-reverse');
     expect(screen.getByTestId('sidebar-toggle').querySelector('svg')?.getAttribute('class')).toContain('-scale-x-100');
 

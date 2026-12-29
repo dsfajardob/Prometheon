@@ -104,7 +104,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
     <div data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="default">
         <PageHeader title={t('shell.page.settings')} titleTestId="settings-page-title" />
-        <div className="grid grid-cols-[13rem_minmax(0,1fr)] items-start gap-10">
+        <div data-testid="settings-layout-grid" className="grid grid-cols-1 items-start gap-6 md:grid-cols-[13rem_minmax(0,1fr)] md:gap-10">
           <nav ref={navRef} aria-label={t('settings.sections')} className="flex flex-col gap-3">
             <Input
               type="search" value={query} placeholder={t('settings.search')} ariaLabel={t('settings.search')} testId="settings-search"

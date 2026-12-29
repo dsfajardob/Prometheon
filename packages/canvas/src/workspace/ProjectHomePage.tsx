@@ -261,7 +261,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
   return (
     <div
       data-testid="project-home-page"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
+      className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer width="default">
         <PageHeader

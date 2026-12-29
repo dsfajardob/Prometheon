@@ -85,16 +85,15 @@ export function AppContextBar(props: AppContextBarProps): ReactElement {
       data-testid="app-context-bar"
       aria-label={t('shell.contextBar.label')}
       style={{ height: 'var(--nav-bar-height)' }}
-      className="relative z-30 isolate flex w-full shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar px-3 text-sidebar-foreground select-none"
+      className="relative z-30 isolate flex w-full min-w-0 shrink-0 items-center gap-1.5 border-b border-sidebar-border bg-sidebar px-2 text-sidebar-foreground select-none min-[860px]:gap-2 min-[860px]:px-3"
     >
       <IconContext context="nav">
-        <span data-testid="context-bar-title" className="min-w-0 truncate text-mid font-semibold tracking-tight text-foreground">
+        <span data-testid="context-bar-title" className="min-w-16 flex-1 truncate text-mid font-semibold tracking-tight text-foreground">
           {screenTitle}
         </span>
-        <span className="flex-1" />
 
         <Popover open={projectOpen} onOpenChange={setProjectOpen} className="shrink-0">
-          <PopoverTrigger variant="secondary" testId="context-bar-project-trigger" ariaLabel={projectTitle} className="max-w-44 shrink-0">
+          <PopoverTrigger variant="secondary" testId="context-bar-project-trigger" ariaLabel={projectTitle} className="max-w-28 shrink-0 md:max-w-44">
             <Icon name="folder-git-2" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">{projectLabel}</span>
             <Icon name="chevron-down" className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
@@ -110,7 +109,7 @@ export function AppContextBar(props: AppContextBarProps): ReactElement {
         <Popover open={flowsOpen} onOpenChange={setFlowsOpen} className="shrink-0">
           <PopoverTrigger variant="ghost" testId="context-bar-flows-trigger" ariaLabel={t('shell.contextBar.flows')} className="shrink-0">
             <Icon name="git-branch" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t('shell.contextBar.flows')}</span>
+            <span className="hidden min-[860px]:inline">{t('shell.contextBar.flows')}</span>
             <Icon name="chevron-down" className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
           </PopoverTrigger>
           <PopoverContent align="end" testId="context-bar-flows-panel" className="w-72 p-0">

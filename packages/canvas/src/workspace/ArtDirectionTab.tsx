@@ -313,7 +313,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
   }
 
   return (
-    <section data-testid="art-direction-tab" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <section data-testid="art-direction-tab" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide" className="gap-5 [&>*]:max-w-5xl">
         <form onSubmit={(e): void => { void handleSave(e); }} noValidate className="space-y-5" data-testid="art-direction-form">
           <div className="flex min-w-0 flex-col gap-1">

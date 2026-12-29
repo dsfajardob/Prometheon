@@ -24,7 +24,7 @@ export interface NavAgentLibraryProps extends NavSectionProps {
 
 /** The global agent library, with how many agents belong to no project. */
 export function NavAgentLibrary(props: NavAgentLibraryProps): ReactElement | null {
-  const { compact, onOpenAgentLibrary } = props;
+  const { orientation, compact, onOpenAgentLibrary } = props;
   const { t } = useI18n();
   const activePage = useNavigationStore((state) => state.activePage);
   const allAgents = useAgentRosterStore((state) => state.agents);
@@ -47,22 +47,30 @@ export function NavAgentLibrary(props: NavAgentLibraryProps): ReactElement | nul
     useNavigationStore.getState().setActivePage('agents');
   };
 
+  const isHorizontal = orientation === 'horizontal';
+  const label = t('shell.sidebar.agentLibrary');
+
   return (
     <button
       type="button"
       {...part('nav-item', { variant: 'sidebar', state: { current: activePage === 'agents' } })}
       data-testid="sidebar-global-agent-library"
+      {...(isHorizontal ? { 'aria-label': label, title: label } : {})}
       onPointerEnter={preloadAgentsPage}
       onFocus={preloadAgentsPage}
       onClick={handleOpenGlobalAgentLibrary}
       className={
         activePage === 'agents'
-          ? 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-sidebar-foreground transition-colors hover:bg-sidebar-accent'
-          : 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+          ? isHorizontal
+            ? 'flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-mid text-sidebar-foreground transition-colors hover:bg-sidebar-accent min-[860px]:gap-2.5 min-[860px]:px-2.5'
+            : 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-sidebar-foreground transition-colors hover:bg-sidebar-accent'
+          : isHorizontal
+            ? 'flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground min-[860px]:gap-2.5 min-[860px]:px-2.5'
+            : 'flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
       }
     >
       <Icon name="bot" className="h-4 w-4 shrink-0" aria-hidden="true" />
-      <span className="truncate">{t('shell.sidebar.agentLibrary')}</span>
+      <span className={isHorizontal ? 'hidden truncate min-[860px]:inline' : 'truncate'}>{label}</span>
       <span
         data-testid="sidebar-global-agent-count"
         className="ml-auto text-2xs leading-none tabular-nums text-muted-foreground/70"

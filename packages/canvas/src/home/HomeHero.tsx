@@ -31,7 +31,7 @@ export function HomeHero(props: HomeHeroProps): ReactElement {
       data-hero-art={heroArt}
       aria-labelledby={valueId}
       className={cn(
-        'relative flex flex-wrap items-center justify-between gap-6 rounded-xl border border-border bg-card px-6 py-6 shadow-card',
+        '@container/hero relative flex flex-wrap items-center justify-between gap-6 overflow-hidden rounded-xl border border-border bg-card px-6 py-6 shadow-card @max-2xl/hero:gap-4 @max-2xl/hero:px-4 @max-2xl/hero:py-4',
         isSprite ? 'flex-col items-stretch' : undefined,
       )}
     >
@@ -39,13 +39,20 @@ export function HomeHero(props: HomeHeroProps): ReactElement {
         <SlotArt slot="hero.home" height={120} testId="home-hero-art" className="w-full shrink-0 overflow-hidden" />
       ) : null}
 
-      <div className="min-w-0 flex-1 space-y-2">
+      <div
+        className={cn(
+          'min-w-0 flex-1 space-y-2',
+          '@max-2xl/hero:[--text-display-1:clamp(2.25rem,11cqi,4.5rem)]',
+          '@max-2xl/hero:[--text-display-2:clamp(1.5rem,7cqi,3rem)]',
+          '@max-2xl/hero:[--text-display-3:clamp(1.125rem,5cqi,2rem)]',
+        )}
+      >
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <p
             id={valueId}
             {...part('hero-value')}
             data-testid="home-hero-value"
-            className="font-display text-display-2 font-semibold leading-tight tracking-tight text-card-foreground text-balance"
+            className="max-w-full break-words font-display text-display-2 font-semibold leading-tight tracking-tight text-card-foreground text-balance"
           >
             {copy.firstSegments.map((segment, index) => {
               if (segment.kind === 'numeral') {
@@ -78,7 +85,7 @@ export function HomeHero(props: HomeHeroProps): ReactElement {
           {...part('hero-line', { status: copy.secondStatus })}
           data-testid="home-hero-line"
           className={cn(
-            'text-heading-3 text-balance',
+            'max-w-full break-words text-heading-3 text-balance',
             copy.secondStatus === 'blocked'
               ? 'font-medium text-status-warning'
               : copy.secondStatus === 'failed'

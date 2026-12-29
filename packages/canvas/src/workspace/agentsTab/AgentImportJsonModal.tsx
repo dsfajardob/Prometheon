@@ -1,9 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type { AgentProfile, CreateAgentProfileRequest, PluginListEntry } from '@prometheon/contracts';
 import { parseAndValidateAgentConfigJson } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
-import { Button, ErrorBanner, Icon, part, useI18n } from '@prometheon/ui';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  ErrorBanner,
+  Icon,
+  part,
+  useI18n,
+} from '@prometheon/ui';
 import {
   collectRosterErrorMessages,
   collectStoreAgentErrors,
@@ -39,25 +49,6 @@ export function AgentImportJsonModal(props: AgentImportJsonModalProps): ReactEle
     setImportErrors([]);
     onClose();
   };
-
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !isImporting) {
-        event.preventDefault();
-        setImportJsonText('');
-        setImportFileName(null);
-        setImportErrors([]);
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return (): void => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open, isImporting, onClose]);
 
   if (!open) {
     return null;
@@ -138,30 +129,17 @@ export function AgentImportJsonModal(props: AgentImportJsonModalProps): ReactEle
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
-      onClick={(event): void => {
-        if (event.target === event.currentTarget) {
-          handleClose();
-        }
-      }}
-    >
-      <div
-        {...part('dialog', { state: 'open' })}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="agent-import-modal-title"
-        data-testid="agent-import-json-modal"
-        className="w-full max-w-2xl rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop"
+    <Dialog open onOpenChange={(next): void => { if (!next) handleClose(); }}>
+      <DialogContent
+        showCloseButton={false}
+        testId="agent-import-json-modal"
+        className="max-w-2xl p-5"
       >
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h3
-              id="agent-import-modal-title"
-              className="text-sm font-semibold text-popover-foreground"
-            >
+            <DialogTitle className="text-sm font-semibold text-popover-foreground">
               {t('agentDialogs.import.title')}
-            </h3>
+            </DialogTitle>
           </div>
           <button
             {...part('button', { variant: 'ghost', size: 'icon-sm' })}
@@ -176,9 +154,9 @@ export function AgentImportJsonModal(props: AgentImportJsonModalProps): ReactEle
           </button>
         </div>
 
-        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">
+        <DialogDescription className="mb-4 text-xs leading-relaxed text-muted-foreground">
           {t('agentDialogs.import.description')}
-        </p>
+        </DialogDescription>
 
         <form
           onSubmit={(event): void => {
@@ -278,7 +256,7 @@ export function AgentImportJsonModal(props: AgentImportJsonModalProps): ReactEle
             </Button>
           </div>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

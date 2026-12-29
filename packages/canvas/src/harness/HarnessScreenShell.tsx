@@ -216,7 +216,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
   ];
 
   return (
-    <div data-testid="harness-screen-shell" data-harness-id={descriptor.harness_id} className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <div data-testid="harness-screen-shell" data-harness-id={descriptor.harness_id} className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide">
         <PageHeader
           title={descriptor.display_name}

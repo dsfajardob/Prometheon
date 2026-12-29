@@ -59,7 +59,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
   }
 
   return (
-    <div data-testid="harnesses-page-fallback" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <div data-testid="harnesses-page-fallback" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer>
         <PageHeader
           title={t('harnessPage.title')}

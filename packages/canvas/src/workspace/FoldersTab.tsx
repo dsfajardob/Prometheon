@@ -581,7 +581,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   return (
     <section
       data-testid="folders-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
+      className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer width="wide" className="gap-6 [&>*]:max-w-5xl">
         <div className="flex min-w-0 flex-col gap-1">

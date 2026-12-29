@@ -141,7 +141,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           }}
           className={cn(
             'absolute inset-y-0 z-10 w-2 cursor-col-resize transition-colors hover:bg-ring/20 focus-visible:bg-ring/40 focus-visible:outline-none',
-            isRight ? '-left-1' : '-right-1',
+            isRight ? 'left-0' : 'right-0',
           )}
         />
       )}
@@ -179,29 +179,49 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         </button>
       </div>
 
-      {/* Primary Navigation */}
-      <nav aria-label={t('shell.sidebar.primary')} className="shrink-0 space-y-px px-2 pt-1 pb-2">
-        <NavPrimaryItems {...layout} onOpenProject={openProject} />
-        <NavPluginPages {...layout} dialog={pluginPages} />
-      </nav>
+      {sidebarCollapsed ? (
+        <div
+          data-testid="sidebar-collapsed-scroll"
+          className="prometheon-sidebar-scroll flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"
+        >
+          {/* Primary Navigation */}
+          <nav aria-label={t('shell.sidebar.primary')} className="shrink-0 space-y-px px-2 pt-1 pb-2">
+            <NavPrimaryItems {...layout} onOpenProject={openProject} />
+            <NavPluginPages {...layout} dialog={pluginPages} />
+          </nav>
 
-      {/* One project list: each row opens its project, and expands to its sessions and triggers; flows below. */}
-      <section
-        data-testid="workspace-project-switcher"
-        aria-label={t('shell.sidebar.projectsAndFlows')}
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        {sidebarCollapsed ? (
-          <NavProjects {...projectList} compact />
-        ) : (
-          <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pt-3 pb-3">
-            <NavProjects {...projectList} compact={false} />
-            <NavAgentLibrary {...listLayout} onOpenAgentLibrary={onOpenAgentLibrary} />
-            <NavFlows {...listLayout} savedFlows={savedFlows} activeFlowId={activeFlowId} onSelectFlow={onSelectFlow} query={searchQuery} />
-            <NavShowArchived {...listLayout} savedFlows={savedFlows} />
-          </div>
-        )}
-      </section>
+          {/* Compact project expand button stays inside the scrollable rail so short viewports never collide with PlanMeterStrip. */}
+          <section
+            data-testid="workspace-project-switcher"
+            aria-label={t('shell.sidebar.projectsAndFlows')}
+            className="flex shrink-0 flex-col pb-2"
+          >
+            <NavProjects {...projectList} compact />
+          </section>
+        </div>
+      ) : (
+        <>
+          {/* Primary Navigation */}
+          <nav aria-label={t('shell.sidebar.primary')} className="shrink-0 space-y-px px-2 pt-1 pb-2">
+            <NavPrimaryItems {...layout} onOpenProject={openProject} />
+            <NavPluginPages {...layout} dialog={pluginPages} />
+          </nav>
+
+          {/* One project list: each row opens its project, and expands to its sessions and triggers; flows below. */}
+          <section
+            data-testid="workspace-project-switcher"
+            aria-label={t('shell.sidebar.projectsAndFlows')}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pt-3 pb-3">
+              <NavProjects {...projectList} compact={false} />
+              <NavAgentLibrary {...listLayout} onOpenAgentLibrary={onOpenAgentLibrary} />
+              <NavFlows {...listLayout} savedFlows={savedFlows} activeFlowId={activeFlowId} onSelectFlow={onSelectFlow} query={searchQuery} />
+              <NavShowArchived {...listLayout} savedFlows={savedFlows} />
+            </div>
+          </section>
+        </>
+      )}
 
       <PlanMeterStrip client={planMeterClient} compact={sidebarCollapsed} />
 

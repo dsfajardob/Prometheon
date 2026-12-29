@@ -150,7 +150,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <div data-testid="page-library" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+      <div data-testid="page-library" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
         <PageContainer>
           <PageHeader
             title={t('shell.page.library')} description={t('library.description')}
