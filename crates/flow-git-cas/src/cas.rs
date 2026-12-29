@@ -363,7 +363,9 @@ impl AssetStore for FsAssetStore {
             .map_err(|e| ContractError::Cas(format!("size conversion overflow: {e}")))?;
         let final_path = sharded_blob_path(&self.blobs_dir(), &hash)?;
 
-        if !tokio::fs::try_exists(&final_path).await? {
+        if tokio::fs::try_exists(&final_path).await? {
+            touch_blob(&final_path).await;
+        } else {
             tokio::fs::create_dir_all(self.tmp_dir()).await?;
             let staging_path = self.next_staging_path();
             let mut staging = tokio::fs::OpenOptions::new()
@@ -388,8 +390,6 @@ impl AssetStore for FsAssetStore {
             }
 
             self.install_staging_blob(&staging_path, &hash).await?;
-        } else {
-            touch_blob(&final_path).await;
         }
 
         let clean_name = if filename.is_empty() {

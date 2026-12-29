@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Where the app keeps its settings and definitions, and quick checks on folders and programs.
 //! The data folder rule is the one the daemon starts with (FTR-STORE): `--data-dir` or
 //! `FLOW_DATA_DIR`, else the OS data home. Nothing here starts a process.

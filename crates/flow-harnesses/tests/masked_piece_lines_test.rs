@@ -205,7 +205,11 @@ fn hermes_text_piece(piece: &str) -> String {
 }
 
 fn act(action: Value) -> String {
-    json!({ "fake_cli": action }).to_string()
+    Value::Object(serde_json::Map::from_iter([(
+        "fake_cli".to_owned(),
+        action,
+    )]))
+    .to_string()
 }
 
 fn build_fixture_request(

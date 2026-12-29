@@ -61,11 +61,11 @@ const CLEAN_RUNS: [(&str, Strs, Vars, Strs, Strs); 6] = [
     ("Hermes", &[], &[], &[], &[]),
 ];
 
-fn fnv(text: &str) -> Option<u64> {
+fn fnv(text: &str) -> u64 {
     let hash = text.bytes().fold(0x811c_9dc5_u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
-    Some(u64::from(hash))
+    u64::from(hash)
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -117,7 +117,7 @@ async fn run_probe(
 ) -> Result<Value, Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join("probe.mjs"), PROBE_JS)?;
-    command_line.program = "node".to_owned();
+    "node".clone_into(&mut command_line.program);
     let probe = dir.join("probe.mjs").to_string_lossy().into_owned();
     command_line.args.insert(0, probe);
     let outcome = execute(adapter, dir, Some(HarnessId::new(harness_id)), command_line).await??;
@@ -206,15 +206,18 @@ async fn every_class_switches_its_clean_run_on_work_and_consult_runs_with_only_p
             // PATH inherited unchanged, HOME (or USERPROFILE) held back, the run's own TMPDIR
             // over the inherited one, and the class's clean-run variables and no other's.
             let mut expected = BTreeMap::from([
-                ("PATH", fnv(&path)),
+                ("PATH", Some(fnv(&path))),
                 ("HOME", None),
                 ("USERPROFILE", None),
-                ("TMPDIR", fnv(&scratch)),
-                ("FLOW_RUN_ID", fnv("run-env03")),
+                ("TMPDIR", Some(fnv(&scratch))),
+                ("FLOW_RUN_ID", Some(fnv("run-env03"))),
             ]);
             expected.extend(CLEAN_VARS.map(|name| (name, None)));
             for (name, value) in clean_vars {
-                expected.insert(name, fnv(if *value == SCRATCH { &scratch } else { value }));
+                expected.insert(
+                    name,
+                    Some(fnv(if *value == SCRATCH { &scratch } else { value })),
+                );
             }
             assert_eq!(env_of(&seen), expected, "what the {id} {kind} run sees");
         }
@@ -232,8 +235,13 @@ async fn inherited_names_apply_before_remove_and_set_and_none_inherits_everythin
     // (passed names, removed, set, what the child sees of OUTSIDE)
     let cases = [
         (listed.clone(), names(&[OUTSIDE]), None, None),
-        (listed, Vec::new(), Some(from_set.clone()), fnv(&from_set)),
-        (None, Vec::new(), None, fnv(&host)),
+        (
+            listed,
+            Vec::new(),
+            Some(from_set.clone()),
+            Some(fnv(&from_set)),
+        ),
+        (None, Vec::new(), None, Some(fnv(&host))),
     ];
     for (index, (inherit_only, remove, set, outside)) in cases.into_iter().enumerate() {
         let set = set
@@ -253,7 +261,11 @@ async fn inherited_names_apply_before_remove_and_set_and_none_inherits_everythin
         let report = run_probe(&adapter, &dir, "ClaudeCode", command_line).await?;
         let seen = env_of(&report);
         let memory = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
-        for (name, want) in [(OUTSIDE, outside), ("PATH", fnv(&path)), (memory, fnv("1"))] {
+        for (name, want) in [
+            (OUTSIDE, outside),
+            ("PATH", Some(fnv(&path))),
+            (memory, Some(fnv("1"))),
+        ] {
             assert_eq!(
                 seen.get(name).copied().flatten(),
                 want,

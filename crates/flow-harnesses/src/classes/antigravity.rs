@@ -9,9 +9,10 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    build_usage_event, combine_system_and_task, ev_conversation, ev_reasoning, ev_session_started,
-    ev_text, ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
-    parse_structured_or_text_line, push_optional_flags,
+    UsageFields, build_usage_event, combine_system_and_task, ev_conversation, ev_init_or_system,
+    ev_reasoning, ev_result_and_final, ev_session_started, ev_text, ev_unknown_event,
+    finalize_result_events, first_f64, first_u64, impl_cli_harness_backend,
+    parse_structured_or_text_line, parse_sub_agent_object, push_optional_flags,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events};
 
@@ -112,10 +113,9 @@ impl_cli_harness_backend! {
         }
 
         fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
-            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
-                return Vec::new();
-            };
-            antigravity_sub_agent_event(&map).into_iter().collect()
+            parse_sub_agent_object(line, |map| {
+                antigravity_sub_agent_event(map).into_iter().collect()
+            })
         }
 
         fn output_parsers(&self) -> &'static [&'static str] {
@@ -283,26 +283,19 @@ fn antigravity_usage_from_obj(
     u: &Map<String, Value>,
     model: Option<String>,
 ) -> Option<HarnessStreamEvent> {
-    let cache_write = u
-        .get("cache_write_tokens")
-        .or_else(|| u.get("cache_creation_input_tokens"))
-        .and_then(Value::as_u64);
-    let cache_read = u
-        .get("cache_read_tokens")
-        .or_else(|| u.get("cached_input_tokens"))
-        .and_then(Value::as_u64);
-    let reasoning = u
-        .get("thinking_tokens")
-        .or_else(|| u.get("reasoning_tokens"))
-        .and_then(Value::as_u64);
     build_usage_event(
-        u.get("input_tokens").and_then(Value::as_u64),
-        u.get("output_tokens").and_then(Value::as_u64),
-        cache_write,
-        cache_read,
-        reasoning,
-        u.get("cost_usd").and_then(Value::as_f64),
-        model,
+        UsageFields {
+            fresh_input: first_u64(u, &["input_tokens"]),
+            output_tokens: first_u64(u, &["output_tokens"]),
+            cache_write_tokens: first_u64(
+                u,
+                &["cache_write_tokens", "cache_creation_input_tokens"],
+            ),
+            cached_input_tokens: first_u64(u, &["cache_read_tokens", "cached_input_tokens"]),
+            reasoning_tokens: first_u64(u, &["thinking_tokens", "reasoning_tokens"]),
+            cost_usd: first_f64(u, &["cost_usd"]),
+            model,
+        },
         UsageScope::Total,
     )
 }
@@ -315,16 +308,7 @@ fn parse_antigravity_json(
     if let Some(kind) = map.get("type").and_then(Value::as_str) {
         return match kind {
             "init" | "session_start" | "session.started" | "system" => {
-                if let Some(id) = first_non_empty_str(map, &["session_id", "conversation_id"]) {
-                    ev_session_started(Some(id), first_non_empty_str(map, &["model"]))
-                } else if kind == "system" {
-                    vec![HarnessStreamEvent::LogLine {
-                        line: trimmed.to_owned(),
-                        source: Some(source),
-                    }]
-                } else {
-                    ev_unknown_event(kind, trimmed)
-                }
+                ev_init_or_system(kind, map, trimmed, source)
             }
             "text" => ev_text(first_non_empty_str(map, &["text", "response"])),
             "reasoning" | "thinking" => {
@@ -424,12 +408,7 @@ fn parse_antigravity_object(
                 kind: Some(AssetKind::Image),
             });
         }
-        let json = Some(Value::Object(map.clone()));
-        events.push(HarnessStreamEvent::Result {
-            text: text.clone(),
-            json: json.clone(),
-        });
-        events.push(HarnessStreamEvent::Final { text, json });
+        events.extend(ev_result_and_final(text, Some(Value::Object(map.clone()))));
     }
     events
 }

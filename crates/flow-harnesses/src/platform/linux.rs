@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! The Linux backend (and the one for any other Unix but macOS). `systemd-inhibit` keeps the
 //! computer awake, `notify-send` shows notifications and `xdg-open` opens files, folders and
 //! addresses. Each is optional: looked up on `PATH` and, when missing, reported with how to

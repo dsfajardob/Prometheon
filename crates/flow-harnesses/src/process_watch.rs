@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 //! The process watch of one run (FTR-INSIDE): which programs a run started, which it left running.
 //!
 //! The watch only looks: it never delays, weakens or replaces the end of a run's processes.

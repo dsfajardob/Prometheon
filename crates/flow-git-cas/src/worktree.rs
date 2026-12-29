@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fmt,
     path::{Path, PathBuf},
     process::Stdio,
@@ -8,7 +8,6 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -22,6 +21,10 @@ use tokio::{process::Command, sync::Mutex};
 use tracing::{debug, warn};
 
 use crate::{
+    git_cmd::{
+        GIT_PROBE_TIMEOUT, apply_envs, base_command, run_git_bytes, run_git_checked as run_git,
+        run_git_probe, run_git_probe_env, run_git_stdout_trimmed,
+    },
     identity::IdentityEnv,
     leases::{
         WorktreeLease, delete_lease, delete_lease_by_id, get_lease, init_worktree_leases_schema,
@@ -33,19 +36,12 @@ use crate::{
 /// Default worktree lease time-to-live (1 hour in milliseconds).
 pub const DEFAULT_LEASE_TTL_MS: u64 = 3_600_000;
 
-const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 static EXCLUDE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Git environment variables that must be cleared when invoking `git -C <path>` so parent
-/// git hooks or enclosing worktrees never hijack the target repository.
-pub(crate) const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-];
+fn has_lock_suffix(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lock"))
+}
 
 fn validate_git_ref_syntax(full_ref: &str) -> ContractResult<usize> {
     if full_ref.contains("..")
@@ -53,7 +49,7 @@ fn validate_git_ref_syntax(full_ref: &str) -> ContractResult<usize> {
         || full_ref.contains("//")
         || full_ref.ends_with('/')
         || full_ref.ends_with('.')
-        || full_ref.ends_with(".lock")
+        || has_lock_suffix(full_ref)
         || full_ref.bytes().any(|b| {
             b <= 0x20 || b == 0x7f || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
         })
@@ -65,7 +61,7 @@ fn validate_git_ref_syntax(full_ref: &str) -> ContractResult<usize> {
 
     let mut segment_count: usize = 0;
     for segment in full_ref.split('/') {
-        if segment.is_empty() || segment.starts_with('.') || segment.ends_with(".lock") {
+        if segment.is_empty() || segment.starts_with('.') || has_lock_suffix(segment) {
             return Err(ContractError::InvalidInput(format!(
                 "invalid segment in Git ref: {full_ref}"
             )));
@@ -172,123 +168,6 @@ fn combine_diff_output(stat_bytes: &[u8], patch_bytes: &[u8]) -> Option<Vec<u8>>
             combined.extend_from_slice(patch_bytes);
             Some(combined)
         }
-    }
-}
-
-pub(crate) struct GitOutput {
-    pub(crate) stdout: Vec<u8>,
-}
-
-pub(crate) async fn run_git<I, S>(cwd: &Path, args: I) -> ContractResult<GitOutput>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let arg_list: Vec<OsString> = args
-        .into_iter()
-        .map(|arg| arg.as_ref().to_os_string())
-        .collect();
-
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(cwd);
-    for arg in &arg_list {
-        cmd.arg(arg);
-    }
-    cmd.stdin(Stdio::null());
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    for key in ISOLATED_GIT_ENV_KEYS {
-        cmd.env_remove(key);
-    }
-
-    let output = cmd.output().await.map_err(|err| {
-        ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
-    })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let rendered_args: Vec<String> = arg_list
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        return Err(ContractError::Git(format!(
-            "git -C {} {} failed (status {:?}): stderr='{}' stdout='{}'",
-            cwd.display(),
-            rendered_args.join(" "),
-            output.status.code(),
-            stderr.trim(),
-            stdout.trim()
-        )));
-    }
-
-    Ok(GitOutput {
-        stdout: output.stdout,
-    })
-}
-
-pub(crate) async fn run_git_stdout_trimmed<I, S>(cwd: &Path, args: I) -> ContractResult<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let out = run_git(cwd, args).await?;
-    let text = String::from_utf8(out.stdout)
-        .map_err(|err| ContractError::Git(format!("non-UTF-8 git output: {err}")))?;
-    Ok(text.trim().to_owned())
-}
-
-pub(crate) async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    run_git_bytes_env(cwd, args, &[]).await
-}
-
-/// [`run_git_bytes`] with environment changes: `Some` sets a variable, `None` removes it.
-async fn run_git_bytes_env(
-    cwd: &Path,
-    args: &[&str],
-    envs: &[(&str, Option<&OsStr>)],
-) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(cwd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for key in ISOLATED_GIT_ENV_KEYS {
-        cmd.env_remove(key);
-    }
-    apply_envs(&mut cmd, envs);
-    match tokio::time::timeout(GIT_PROBE_TIMEOUT, cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => Some(out.stdout),
-        _ => None,
-    }
-}
-
-pub(crate) async fn run_git_probe(cwd: &Path, args: &[&str]) -> Option<String> {
-    run_git_probe_env(cwd, args, &[]).await
-}
-
-/// [`run_git_probe`] with environment changes, as [`run_git_bytes_env`] takes them.
-async fn run_git_probe_env(
-    cwd: &Path,
-    args: &[&str],
-    envs: &[(&str, Option<&OsStr>)],
-) -> Option<String> {
-    Some(
-        String::from_utf8_lossy(&run_git_bytes_env(cwd, args, envs).await?)
-            .trim()
-            .to_owned(),
-    )
-}
-
-fn apply_envs(cmd: &mut Command, envs: &[(&str, Option<&OsStr>)]) {
-    for (key, value) in envs {
-        match value {
-            Some(value) => cmd.env(key, value),
-            None => cmd.env_remove(key),
-        };
     }
 }
 
@@ -401,8 +280,8 @@ pub async fn probe_git_workspace(dir: &Path) -> Option<GitWorkspaceInfo> {
 }
 
 async fn resolve_git_workspace(dir: &Path) -> ContractResult<GitWorkspaceInfo> {
-    let out = run_git(dir, REV_PARSE_WORKSPACE_ARGS).await?;
-    parse_git_workspace_output(dir, &out.stdout)
+    let stdout = run_git(dir, REV_PARSE_WORKSPACE_ARGS).await?;
+    parse_git_workspace_output(dir, &stdout)
         .await?
         .ok_or_else(|| {
             ContractError::Git(format!(
@@ -666,8 +545,10 @@ impl GitWorktreeDriver {
         Ok((full_ref, rev, git_info))
     }
 
-    fn opts_key(p: &Path) -> PathBuf {
-        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    async fn opts_key(p: &Path) -> PathBuf {
+        tokio::fs::canonicalize(p)
+            .await
+            .unwrap_or_else(|_| p.to_path_buf())
     }
 
     /// The commit `HEAD` points at in `worktree`.
@@ -704,8 +585,8 @@ impl GitWorktreeDriver {
     /// # Errors
     /// Fails when `worktree` is not a Git checkout.
     pub async fn is_clean_worktree(worktree: &Path) -> ContractResult<bool> {
-        let out = run_git(worktree, ["status", "--porcelain", "--untracked-files=all"]).await?;
-        Ok(out.stdout.iter().all(u8::is_ascii_whitespace))
+        let stdout = run_git(worktree, ["status", "--porcelain", "--untracked-files=all"]).await?;
+        Ok(stdout.iter().all(u8::is_ascii_whitespace))
     }
 
     /// Paths that differ from `start_ref` anywhere in the repository (committed, staged or
@@ -747,9 +628,8 @@ impl GitWorktreeDriver {
         )
         .await?;
         let mut files: Vec<String> = diff
-            .stdout
             .split(|b| *b == 0)
-            .chain(untracked.stdout.split(|b| *b == 0))
+            .chain(untracked.split(|b| *b == 0))
             .filter(|p| !p.is_empty())
             .map(|p| relative_to_prefix(&String::from_utf8_lossy(p), &prefix))
             .collect();
@@ -773,24 +653,24 @@ impl GitWorktreeDriver {
             "prometheon-patch-{}-{seq}.index",
             std::process::id()
         ));
-        let mut steps = vec![vec!["read-tree", rev], vec!["add", "-A", "--", ":/"]];
-        steps.push(vec!["diff", "--cached", "--binary", "--no-color", rev]);
+        let steps = [
+            vec!["read-tree", rev],
+            vec!["add", "-A", "--", ":/"],
+            vec!["diff", "--cached", "--binary", "--no-color", rev],
+        ];
         let mut patch = Vec::new();
-        let mut failed = None;
         for args in steps {
-            let mut cmd = Command::new("git");
-            cmd.arg("-C").arg(worktree).args(&args).stdin(Stdio::null());
-            for key in ISOLATED_GIT_ENV_KEYS {
-                cmd.env_remove(key);
-            }
-            cmd.env("GIT_INDEX_FILE", &index)
-                .env("GIT_TERMINAL_PROMPT", "0");
-            match cmd.output().await {
-                Ok(out) if out.status.success() => patch = out.stdout,
-                Ok(out) => failed = Some(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
-                Err(err) => failed = Some(err.to_string()),
-            }
-            if let Some(err) = &failed {
+            let mut cmd = base_command(worktree);
+            cmd.args(&args).env("GIT_INDEX_FILE", &index);
+            let err = match cmd.output().await {
+                Ok(out) if out.status.success() => {
+                    patch = out.stdout;
+                    None
+                }
+                Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+                Err(err) => Some(err.to_string()),
+            };
+            if let Some(err) = err {
                 let _ = tokio::fs::remove_file(&index).await;
                 return Err(ContractError::Git(format!(
                     "git {} failed: {err}",
@@ -809,16 +689,8 @@ impl GitWorktreeDriver {
     /// Fails with Git's own words when the patch does not apply.
     pub async fn apply_patch(dir: &Path, patch: &Path) -> ContractResult<()> {
         let top = run_git_stdout_trimmed(dir, ["rev-parse", "--show-toplevel"]).await?;
-        let mut cmd = Command::new("git");
-        cmd.arg("-C")
-            .arg(&top)
-            .args(["apply", "--whitespace=nowarn", "--"]);
-        cmd.arg(patch)
-            .stdin(Stdio::null())
-            .env("GIT_TERMINAL_PROMPT", "0");
-        for key in ISOLATED_GIT_ENV_KEYS {
-            cmd.env_remove(key);
-        }
+        let mut cmd = base_command(Path::new(&top));
+        cmd.args(["apply", "--whitespace=nowarn", "--"]).arg(patch);
         let out = cmd.output().await?;
         if out.status.success() {
             return Ok(());
@@ -955,12 +827,20 @@ async fn apply_ignored(
     let anchored: Vec<String> = top_rels.iter().map(|p| format!("/{p}")).collect();
     let refs: Vec<&str> = anchored.iter().map(String::as_str).collect();
     ensure_git_exclude_lines(wt, &refs).await?;
-    for rel in rels {
-        let src = ws.join(rel);
-        if src.exists() {
-            copy_safe_sync(ws, &src, &target.join(rel))?;
+    let ws = ws.to_path_buf();
+    let target = target.to_path_buf();
+    let rels = rels.to_vec();
+    tokio::task::spawn_blocking(move || {
+        for rel in &rels {
+            let src = ws.join(rel);
+            if src.exists() {
+                copy_safe_sync(&ws, &src, &target.join(rel))?;
+            }
         }
-    }
+        Ok::<(), ContractError>(())
+    })
+    .await
+    .map_err(|err| ContractError::Git(format!("ignored-file copy join error: {err}")))??;
     Ok(())
 }
 
@@ -981,7 +861,9 @@ async fn check_submodules_clean(top: &Path) -> ContractResult<()> {
             .await
             .is_some_and(|s| !s.is_empty());
         let sd = top.join(&sub);
-        let di = sd.join(".git").exists()
+        let di = tokio::fs::try_exists(sd.join(".git"))
+            .await
+            .unwrap_or(false)
             && run_git_probe(&sd, &["status", "--porcelain"])
                 .await
                 .is_some_and(|s| !s.is_empty());
@@ -1023,14 +905,7 @@ async fn ensure_ignored_unstaged(top: &Path, rels: &[String]) -> ContractResult<
 /// daemon's environment; the fallback identity where that configuration has none.
 async fn git_cmd_with_identity(top: &Path, env: &IdentityEnv) -> Command {
     let envs = env.vars();
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(top)
-        .stdin(Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0");
-    for key in ISOLATED_GIT_ENV_KEYS {
-        cmd.env_remove(key);
-    }
+    let mut cmd = base_command(top);
     apply_envs(&mut cmd, &envs);
     // IDENTITY-FALLBACK: a snapshot or merge in a repository without an identity is made as
     // "Prometheon <prometheon@local>"; whether to keep that is a separate product decision.
@@ -1161,7 +1036,7 @@ impl GitWorktreeDriver {
         ) else {
             return Ok(None);
         };
-        let Some(combined) = combine_diff_output(&stat.stdout, &patch.stdout) else {
+        let Some(combined) = combine_diff_output(&stat, &patch) else {
             return Ok(None);
         };
         let producer = parse_producer_node_from_ref(hidden_ref);
@@ -1286,10 +1161,11 @@ impl WorktreeDriver for GitWorktreeDriver {
                 &toplevel_ignored,
             )
             .await?;
+            let opts_key = Self::opts_key(&worktree_path).await;
             self.worktree_options
                 .lock()
                 .await
-                .insert(Self::opts_key(&worktree_path), stored_opts);
+                .insert(opts_key, stored_opts);
             return Ok(target_dir);
         }
 
@@ -1339,7 +1215,10 @@ impl WorktreeDriver for GitWorktreeDriver {
             return Err(err);
         }
 
-        if worktree_path.join(".gitmodules").is_file() {
+        if tokio::fs::metadata(worktree_path.join(".gitmodules"))
+            .await
+            .is_ok_and(|m| m.is_file())
+        {
             run_git(
                 &worktree_path,
                 [
@@ -1374,10 +1253,11 @@ impl WorktreeDriver for GitWorktreeDriver {
             &toplevel_ignored,
         )
         .await?;
+        let opts_key = Self::opts_key(&worktree_path).await;
         self.worktree_options
             .lock()
             .await
-            .insert(Self::opts_key(&worktree_path), stored_opts);
+            .insert(opts_key, stored_opts);
         Ok(target_dir)
     }
 
@@ -1385,11 +1265,12 @@ impl WorktreeDriver for GitWorktreeDriver {
         validate_hidden_ref(hidden_ref)?;
         let git_info = resolve_git_workspace(worktree).await?;
         let toplevel = &git_info.toplevel;
+        let opts_key = Self::opts_key(toplevel).await;
         let options = self
             .worktree_options
             .lock()
             .await
-            .get(&Self::opts_key(toplevel))
+            .get(&opts_key)
             .cloned()
             .unwrap_or_default();
 
@@ -1403,23 +1284,22 @@ impl WorktreeDriver for GitWorktreeDriver {
         let stat_out = run_git(toplevel, ["diff", "--cached", "--stat"]).await?;
         let patch_out = run_git(toplevel, ["diff", "--cached"]).await?;
 
-        let diff_asset =
-            if let Some(combined) = combine_diff_output(&stat_out.stdout, &patch_out.stdout) {
-                let producer = parse_producer_node_from_ref(hidden_ref);
-                let handle = self
-                    .asset_store
-                    .put_bytes(
-                        &combined,
-                        "diff.patch",
-                        AssetKind::Text,
-                        "text/x-diff",
-                        &producer,
-                    )
-                    .await?;
-                Some(handle)
-            } else {
-                None
-            };
+        let diff_asset = if let Some(combined) = combine_diff_output(&stat_out, &patch_out) {
+            let producer = parse_producer_node_from_ref(hidden_ref);
+            let handle = self
+                .asset_store
+                .put_bytes(
+                    &combined,
+                    "diff.patch",
+                    AssetKind::Text,
+                    "text/x-diff",
+                    &producer,
+                )
+                .await?;
+            Some(handle)
+        } else {
+            None
+        };
         // A shell-less agent's work was already committed by its own submit checkpoint, so this
         // one stages nothing: the node keeps that commit's diff, so the Inspector still shows it.
         let diff_asset = match diff_asset {
@@ -1485,9 +1365,10 @@ impl WorktreeDriver for GitWorktreeDriver {
         let _guard = repo_lock.lock().await;
         Self::force_remove_worktree_locked(Some(&lease.repo_root), &lease.worktree_path, true)
             .await;
+        let canonical = Self::opts_key(&lease.worktree_path).await;
         let mut map = self.worktree_options.lock().await;
         map.remove(&lease.worktree_path);
-        map.remove(&Self::opts_key(&lease.worktree_path));
+        map.remove(&canonical);
         drop(map);
         delete_lease(&self.pool, run_id, node_id).await?;
         Ok(())
@@ -1517,9 +1398,10 @@ impl WorktreeDriver for GitWorktreeDriver {
             let _guard = repo_lock.lock().await;
             Self::force_remove_worktree_locked(Some(&lease.repo_root), &lease.worktree_path, true)
                 .await;
+            let canonical = Self::opts_key(&lease.worktree_path).await;
             let mut map = self.worktree_options.lock().await;
             map.remove(&lease.worktree_path);
-            map.remove(&Self::opts_key(&lease.worktree_path));
+            map.remove(&canonical);
             drop(map);
             delete_lease_by_id(&self.pool, &lease.id).await?;
         }
@@ -1533,17 +1415,18 @@ impl WorktreeDriver for GitWorktreeDriver {
         other: &GitSnapshot,
     ) -> ContractResult<WorktreeMergeOutcome> {
         let git_info = resolve_git_workspace(worktree).await?;
+        let opts_key = Self::opts_key(&git_info.toplevel).await;
         let options = self
             .worktree_options
             .lock()
             .await
-            .get(&Self::opts_key(&git_info.toplevel))
+            .get(&opts_key)
             .cloned()
             .unwrap_or_default();
-        let raw_rev = if !other.commit_sha.trim().is_empty() {
-            other.commit_sha.as_str()
-        } else {
+        let raw_rev = if other.commit_sha.trim().is_empty() {
             other.hidden_ref.as_str()
+        } else {
+            other.commit_sha.as_str()
         };
         if raw_rev.trim().is_empty() {
             return Err(ContractError::InvalidInput(

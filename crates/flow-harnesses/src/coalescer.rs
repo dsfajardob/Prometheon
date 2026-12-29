@@ -127,12 +127,11 @@ pub fn spawn_log_coalescer(
                     }
                 }
                 maybe_chunk = rx.recv() => {
-                    match maybe_chunk {
-                        Some(chunk) => buffer.push(chunk),
-                        None => {
-                            let _ = buffer.flush_into(&tx).await;
-                            break;
-                        }
+                    if let Some(chunk) = maybe_chunk {
+                        buffer.push(chunk);
+                    } else {
+                        let _ = buffer.flush_into(&tx).await;
+                        break;
                     }
                 }
             }

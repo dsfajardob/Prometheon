@@ -387,9 +387,16 @@ async fn change_set_diff_names_every_kind_of_file_over_two_commits() -> TestResu
         return Ok(());
     }
     let mut repo = Repo::new().await?;
-    let story: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+    use std::fmt::Write as _;
+    let story = (1..=12).fold(String::new(), |mut s, n| {
+        let _ = writeln!(s, "line {n}");
+        s
+    });
     let moved = story.replace("line 6\n", "line six\n");
-    let big: String = (1..=1_200).map(|n| format!("row {n}\n")).collect();
+    let big = (1..=1_200).fold(String::new(), |mut s, n| {
+        let _ = writeln!(s, "row {n}");
+        s
+    });
     let before = [
         ("changed.txt", Some("one\ntwo\n")),
         ("deleted.txt", Some("gone\n")),

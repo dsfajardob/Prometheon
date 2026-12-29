@@ -357,9 +357,11 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     async fn next_message(&mut self, meter: &OutputMeter) -> Result<Value, Stop> {
         let mut chunk = [0_u8; 8192];
         loop {
-            while let Some(frame) = take_frame(&mut self.buf) {
-                if let Some(message) = frame {
-                    return Ok(message);
+            loop {
+                match take_frame(&mut self.buf) {
+                    Frame::Message(message) => return Ok(message),
+                    Frame::NonJson => {}
+                    Frame::Incomplete => break,
                 }
             }
             let read = match self.inner.read(&mut chunk).await {
@@ -377,18 +379,33 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     }
 }
 
-/// Pure. Takes one complete frame off the front of `buf`: `Some(Some(message))` for a JSON
-/// message, `Some(None)` for a line that is not one, `None` when the frame is still incomplete.
-fn take_frame(buf: &mut Vec<u8>) -> Option<Option<Value>> {
+enum Frame {
+    Incomplete,
+    NonJson,
+    Message(Value),
+}
+
+/// Pure. Takes one complete frame off the front of `buf`.
+fn take_frame(buf: &mut Vec<u8>) -> Frame {
     const HEADER: &[u8] = b"content-length:";
-    let head = buf.get(..HEADER.len().min(buf.len()))?;
-    let framed = head.eq_ignore_ascii_case(HEADER.get(..head.len())?);
+    let Some(head) = buf.get(..HEADER.len().min(buf.len())) else {
+        return Frame::Incomplete;
+    };
+    let Some(header_prefix) = HEADER.get(..head.len()) else {
+        return Frame::Incomplete;
+    };
+    let framed = head.eq_ignore_ascii_case(header_prefix);
     if framed && !head.is_empty() {
         if head.len() < HEADER.len() {
-            return None;
+            return Frame::Incomplete;
         }
-        let end = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
-        let headers = String::from_utf8_lossy(buf.get(..end)?).into_owned();
+        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return Frame::Incomplete;
+        };
+        let Some(header_bytes) = buf.get(..end) else {
+            return Frame::Incomplete;
+        };
+        let headers = String::from_utf8_lossy(header_bytes).into_owned();
         let length = headers.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
             name.trim()
@@ -398,15 +415,25 @@ fn take_frame(buf: &mut Vec<u8>) -> Option<Option<Value>> {
         let start = end + 4;
         let Some(length) = length else {
             buf.drain(..start);
-            return Some(None);
+            return Frame::NonJson;
         };
-        let body = buf.get(start..start.checked_add(length)?)?;
+        let Some(body_end) = start.checked_add(length) else {
+            return Frame::Incomplete;
+        };
+        let Some(body) = buf.get(start..body_end) else {
+            return Frame::Incomplete;
+        };
         let message = serde_json::from_slice(body).ok();
-        buf.drain(..start + length);
-        return Some(message);
+        buf.drain(..body_end);
+        return message.map_or(Frame::NonJson, Frame::Message);
     }
-    let newline = buf.iter().position(|b| *b == b'\n')?;
-    let message = serde_json::from_slice(buf.get(..newline)?).ok();
+    let Some(newline) = buf.iter().position(|b| *b == b'\n') else {
+        return Frame::Incomplete;
+    };
+    let Some(line) = buf.get(..newline) else {
+        return Frame::Incomplete;
+    };
+    let message = serde_json::from_slice(line).ok();
     buf.drain(..=newline);
-    Some(message)
+    message.map_or(Frame::NonJson, Frame::Message)
 }

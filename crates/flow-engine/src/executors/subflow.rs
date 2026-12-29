@@ -104,16 +104,22 @@ impl NodeExecutor for SubFlowExecutor {
         } else {
             ""
         };
-        let context = self.context.clone().unwrap_or_else(|| FlowContextSnapshot {
-            input: prompt.to_owned(),
-            round: NonZeroU32::new(run_key.scope.round).unwrap_or(NonZeroU32::MIN),
-            nodes: BTreeMap::new(),
-            previous: BTreeMap::new(),
-            given: None,
-        });
+        let fallback_context;
+        let context = if let Some(ctx) = &self.context {
+            ctx
+        } else {
+            fallback_context = FlowContextSnapshot {
+                input: prompt.to_owned(),
+                round: NonZeroU32::new(run_key.scope.round).unwrap_or(NonZeroU32::MIN),
+                nodes: BTreeMap::new(),
+                previous: BTreeMap::new(),
+                given: None,
+            };
+            &fallback_context
+        };
         // An empty render falls back to what the step was handed, as an agent's prompt does.
         let brief = (input_template.as_deref())
-            .map(|template| fill(template, &context))
+            .map(|template| fill(template, context))
             .filter(|brief| !brief.trim().is_empty())
             .unwrap_or_else(|| prompt.to_owned());
         // A name with no value yet (`previous.*` in round 1) is left out, never handed empty.
@@ -123,7 +129,7 @@ impl NodeExecutor for SubFlowExecutor {
                     SubFlowGivenValue::Text { text } => text.clone(),
                     SubFlowGivenValue::Context { source } => {
                         let name = parse_context_ref(source).ok()?;
-                        text_of(resolve_context_ref(&name, &context)?)
+                        text_of(resolve_context_ref(&name, context)?)
                     }
                 };
                 Some((one.name.clone(), capped(value)))
@@ -151,7 +157,7 @@ impl NodeExecutor for SubFlowExecutor {
             yolo: *yolo,
             limits: *limits,
             skip_spec_if_card_is_spec: *skip_spec_if_card_is_spec,
-            workspace_inputs: req.workspace_inputs.clone(),
+            workspace_inputs: req.workspace_inputs,
             feedback,
             round_report: self.round_report.clone(),
         };
@@ -188,7 +194,7 @@ fn returned(root: &Path, outcome: SubFlowRunOutcome) -> BTreeMap<PortId, FlowVal
         status,
         reason,
         mut outputs,
-        heads,
+        mut heads,
         ..
     } = outcome;
     let shown = [
@@ -199,10 +205,13 @@ fn returned(root: &Path, outcome: SubFlowRunOutcome) -> BTreeMap<PortId, FlowVal
     let mut kept: BTreeMap<PortId, FlowValue> = (shown.into_iter().map(PortId::from))
         .filter_map(|port| outputs.remove(&port).map(|value| (port, value)))
         .collect();
-    let head = (heads.iter().find(|h| h.repo_root.as_path() == root)).or(heads.first());
-    if let Some(head) = head {
+    let head_idx = heads
+        .iter()
+        .position(|h| h.repo_root.as_path() == root)
+        .or_else(|| (!heads.is_empty()).then_some(0));
+    if let Some(idx) = head_idx {
         let port = PortId::from(ports::HARNESS_OUT_WORKSPACE);
-        kept.insert(port, FlowValue::Workspace(head.clone()));
+        kept.insert(port, FlowValue::Workspace(heads.swap_remove(idx)));
     }
     if status != SessionStatus::Completed {
         let status = serde_json::to_value(status).unwrap_or_default();
@@ -317,9 +326,9 @@ mod tests {
         }
     }
 
-    fn outcome(status: SessionStatus) -> ContractResult<SubFlowRunOutcome> {
+    fn outcome(status: SessionStatus) -> SubFlowRunOutcome {
         let outputs = [("text", "drawn"), ("workspace", "not a head"), ("log", "x")];
-        Ok(SubFlowRunOutcome {
+        SubFlowRunOutcome {
             child_session_id: SessionId::new("ses_child"),
             attempt: NonZeroU32::MIN,
             status,
@@ -328,7 +337,7 @@ mod tests {
                 .map(|(port, text)| (PortId::from(*port), FlowValue::Text((*text).to_owned())))
                 .collect(),
             heads: vec![snap("/elsewhere", "other_head"), snap("/ws", "child_head")],
-        })
+        }
     }
 
     fn request(keyed: bool, template: Option<&str>) -> NodeExecutionRequest {
@@ -423,7 +432,7 @@ mod tests {
             (None, None, "a dog", None),
         ];
         for (context, template, brief, plan) in cases {
-            let fake = runner(Some(outcome(SessionStatus::Completed)));
+            let fake = runner(Some(Ok(outcome(SessionStatus::Completed))));
             let step = SubFlowExecutor::new(Arc::<FakeRunner>::clone(&fake));
             let step = match context {
                 Some(context) => step.with_context(context),
@@ -464,7 +473,7 @@ mod tests {
     async fn a_loop_s_second_pass_tells_the_child_what_its_check_found() -> TestResult {
         let found = json!({"verdict": "rejected", "findings": ["too dark"]});
         for (pass, want) in [(1, None), (2, Some(found.to_string()))] {
-            let fake = runner(Some(outcome(SessionStatus::Completed)));
+            let fake = runner(Some(Ok(outcome(SessionStatus::Completed))));
             let mut req = request(true, None);
             req.iteration = pass;
             let port = PortId::from(ports::HARNESS_IN_FEEDBACK);
@@ -495,17 +504,25 @@ mod tests {
             format!("The session inside {how}: enough. Go on inside, or start it again.")
         };
         let cases: [Case; 7] = [
-            (outcome(S::Completed), Ok(None), false),
-            (outcome(S::Stopped), Ok(Some(stopped("Stopped"))), false),
+            (Ok(outcome(S::Completed)), Ok(None), false),
+            (Ok(outcome(S::Stopped)), Ok(Some(stopped("Stopped"))), false),
             (
-                outcome(S::StoppedAtLimit),
+                Ok(outcome(S::StoppedAtLimit)),
                 Ok(Some(stopped("StoppedAtLimit"))),
                 false,
             ),
-            (outcome(S::Failed), Err(inside("failed")), false),
-            (outcome(S::Cancelled), Err(inside("was cancelled")), false),
+            (Ok(outcome(S::Failed)), Err(inside("failed")), false),
+            (
+                Ok(outcome(S::Cancelled)),
+                Err(inside("was cancelled")),
+                false,
+            ),
             // The parent's pause: the child settled paused, the node leaves the line.
-            (outcome(S::Paused), Err("execution cancelled".into()), true),
+            (
+                Ok(outcome(S::Paused)),
+                Err("execution cancelled".into()),
+                true,
+            ),
             (
                 Err(ContractError::Cancelled),
                 Err("execution cancelled".into()),

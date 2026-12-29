@@ -145,7 +145,7 @@ impl ConcurrencyQueueState {
         while let Some(index) = pick_next(&self.waiting, &self.last_served, |job| {
             self.fits(&job.request)
         }) {
-            let job = self.waiting.remove(index);
+            let job = self.waiting.swap_remove(index);
             self.admissions = self.admissions.saturating_add(1);
             self.last_served.insert(job.key.clone(), self.admissions);
             self.running.insert(
@@ -186,7 +186,7 @@ impl ConcurrencyQueueState {
         let Some(index) = self.waiting.iter().position(|job| job.ticket == ticket) else {
             return false;
         };
-        let job = self.waiting.remove(index);
+        let job = self.waiting.swap_remove(index);
         self.forget_if_idle(&job.key);
         true
     }
@@ -201,7 +201,7 @@ impl ConcurrencyQueueState {
         let mut sequence = self.admissions;
         let mut ahead: u32 = 0;
         while let Some(index) = pick_next(&rest, &served, |_| true) {
-            let job = rest.remove(index);
+            let job = rest.swap_remove(index);
             sequence = sequence.saturating_add(1);
             served.insert(job.key.clone(), sequence);
             order.push(QueuePosition {
@@ -217,31 +217,46 @@ impl ConcurrencyQueueState {
     }
 
     fn fits(&self, request: &ExecutionPermitRequest) -> bool {
-        let running = self.running.len();
-        if running >= cap(self.settings.global_max_workers) {
+        if self.running.len() >= cap(self.settings.global_max_workers) {
             return false;
         }
-        if let Some(harness_cap) = self.settings.per_harness_caps.get(&request.harness_id) {
-            let on_harness = self
-                .running
-                .values()
-                .filter(|job| job.harness_id == request.harness_id)
-                .count();
-            if on_harness >= cap(*harness_cap) {
+        let harness_limit = self
+            .settings
+            .per_harness_caps
+            .get(&request.harness_id)
+            .map(|&limit| cap(limit));
+        let local_limit = request
+            .local_model
+            .then(|| cap(self.settings.local_model_max_workers));
+        let mut on_harness = 0usize;
+        let mut local = 0usize;
+        for job in self.running.values() {
+            if let Some(limit) = harness_limit
+                && job.harness_id == request.harness_id
+            {
+                on_harness += 1;
+                if on_harness >= limit {
+                    return false;
+                }
+            }
+            if let Some(limit) = local_limit
+                && job.local_model
+            {
+                local += 1;
+                if local >= limit {
+                    return false;
+                }
+            }
+            if !request.exclusive_items.is_empty()
+                && job
+                    .exclusive_items
+                    .iter()
+                    .any(|item| request.exclusive_items.contains(item))
+            {
                 return false;
             }
         }
-        if request.local_model {
-            let local = self.running.values().filter(|job| job.local_model).count();
-            if local >= cap(self.settings.local_model_max_workers) {
-                return false;
-            }
-        }
-        !self.running.values().any(|job| {
-            job.exclusive_items
-                .iter()
-                .any(|item| request.exclusive_items.contains(item))
-        })
+        true
     }
 
     /// Drops a key's round-robin history once it has nothing waiting or running, so the map
@@ -289,18 +304,21 @@ fn pick_next<W: std::borrow::Borrow<Waiting>>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use std::num::NonZeroU32;
 
+    fn nz(n: u32) -> NonZeroU32 {
+        NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)
+    }
+
     fn settings(global: u32, local: u32, harness: &[(&str, u32)]) -> ConcurrencySettings {
         ConcurrencySettings {
-            global_max_workers: NonZeroU32::new(global).unwrap(),
-            local_model_max_workers: NonZeroU32::new(local).unwrap(),
+            global_max_workers: nz(global),
+            local_model_max_workers: nz(local),
             per_harness_caps: harness
                 .iter()
-                .map(|(id, n)| (HarnessId(id.to_string()), NonZeroU32::new(*n).unwrap()))
+                .map(|(id, n)| (HarnessId(id.to_string()), nz(*n)))
                 .collect(),
         }
     }
