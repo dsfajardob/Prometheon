@@ -1149,6 +1149,8 @@ export const THEME_PROTECTED_FILES: Readonly<Record<string, ThemeProtectedLevel>
   'packages/canvas/src/settings/RawCssWarningDialog.tsx': 'locked',
   'packages/canvas/src/settings/RawCssUseDialog.tsx': 'locked',
   'packages/canvas/src/settings/RawCssTrialDialog.tsx': 'locked',
+  'packages/inspectors/src/pluginViews/RunsView.tsx': 'locked',
+  'packages/inspectors/src/pluginViews/ProposalsView.tsx': 'locked',
   'packages/canvas/src/trust/ExecutionDisclaimerPanel.tsx': 'locked',
   'packages/canvas/src/settings/ThemeKeepBar.tsx': 'locked',
   'packages/canvas/src/settings/SafeThemeBanner.tsx': 'locked',

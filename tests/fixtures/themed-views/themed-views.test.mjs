@@ -79,14 +79,14 @@ void describe('PLUGVIEW-03 CLI args and theme run-list resolution', () => {
   void it('resolves view-gallery manifest across all five plugin slots', () => {
     const meta = readPluginManifest(GALLERY_DIR);
     assert.equal(meta.pluginId, 'view-gallery');
-    assert.equal(meta.surfaces.length, 36);
+    assert.equal(meta.surfaces.length, 61);
     const grouped = groupSurfacesBySlot(meta.surfaces);
-    assert.equal(grouped.app_page.length, 8);
-    assert.equal(grouped.project_section.length, 7);
-    assert.equal(grouped.agent_section.length, 7);
-    assert.equal(grouped.inspector_panel.length, 7);
+    assert.equal(grouped.app_page.length, 13);
+    assert.equal(grouped.project_section.length, 12);
+    assert.equal(grouped.agent_section.length, 12);
+    assert.equal(grouped.inspector_panel.length, 12);
     assert.deepEqual([...grouped.session_view_section.keys()], ['summary']);
-    assert.equal(grouped.session_view_section.get('summary')?.length, 7);
+    assert.equal(grouped.session_view_section.get('summary')?.length, 12);
   });
 
   void it('resolves reveal triggers for projects, flows, and nav items', () => {

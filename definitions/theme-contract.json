@@ -2573,7 +2573,11 @@
           "packages/canvas/src/settings/PluginUpdateDialog.tsx", "packages/canvas/src/settings/PluginsSection.tsx"
         ]
       },
-      { "surface": "language-pack-notice", "level": "locked", "files": [] },
+      {
+        "surface": "language-pack-notice",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/PackNotice.tsx"]
+      },
       {
         "surface": "theme-pack-notice",
         "level": "locked",
@@ -2590,8 +2594,16 @@
         "level": "locked",
         "files": ["packages/canvas/src/settings/RawCssTrialDialog.tsx"]
       },
-      { "surface": "plugin-grant-prompt", "level": "locked", "files": [] },
-      { "surface": "definition-change-proposal", "level": "locked", "files": [] },
+      {
+        "surface": "plugin-grant-prompt",
+        "level": "locked",
+        "files": ["packages/inspectors/src/pluginViews/RunsView.tsx"]
+      },
+      {
+        "surface": "definition-change-proposal",
+        "level": "locked",
+        "files": ["packages/inspectors/src/pluginViews/ProposalsView.tsx"]
+      },
       {
         "surface": "execution-disclaimer",
         "level": "locked",

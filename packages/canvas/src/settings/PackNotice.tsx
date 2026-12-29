@@ -98,8 +98,8 @@ export function PackNotice(props: PackNoticeProps): ReactElement {
     } = props;
     return (
       <Dialog open={open} onOpenChange={(next): void => { if (!next) onCancel(); }}>
-        <DialogContent testId={testId}>
-          <Protected level="locked" as="div" className="flex flex-col">
+        <Protected level="locked" as="div">
+          <DialogContent testId={testId}>
             <DialogHeader>
               <DialogTitle>{title ?? t('packNotice.title', { name })}</DialogTitle>
               <DialogDescription>
@@ -111,8 +111,8 @@ export function PackNotice(props: PackNoticeProps): ReactElement {
               <PackNoticeBody author={author} notReviewed={notReviewed} report={report} testId={testId} />
             </div>
             <DialogFooter>{actions}</DialogFooter>
-          </Protected>
-        </DialogContent>
+          </DialogContent>
+        </Protected>
       </Dialog>
     );
   }

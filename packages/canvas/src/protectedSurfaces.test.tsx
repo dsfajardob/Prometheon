@@ -45,6 +45,8 @@ import { ExecutionDisclaimerDialog, ExecutionDisclaimerPanel } from './trust/Exe
 const OWN = 'packages/canvas/src/';
 /** Wrapped and tested in `@prometheon/ui` itself. */
 const UI = 'packages/ui/src/';
+/** Wrapped and tested in `@prometheon/inspectors` itself. */
+const INSPECTORS = 'packages/inspectors/src/';
 const OWN_FILES = Object.entries(THEME_PROTECTED_FILES).filter(([file]) => file.startsWith(OWN));
 /** This package's sources by path, as the contract names them. */
 const SOURCES = new Map(Object.entries(import.meta.glob<string>(['./**/*.tsx', '!./**/*.test.tsx'], { query: '?raw', import: 'default', eager: true }))
@@ -261,6 +263,7 @@ const SHOWINGS: Readonly<Record<string, readonly Showing[]>> = {
   ],
   'packages/canvas/src/settings/PackNotice.tsx': [
     { name: 'third-party pack notice', show: () => { render(<PackNotice title="Install Phosphor?" authorLine="Made by Alex." summaryLines={['Data only.']} />); return screen.getByTestId('pack-notice'); } },
+    { name: 'modal language pack notice', marksItself: false, show: () => { render(<PackNotice open onCancel={vi.fn()} kind="Language pack" name="Español" version="1.0.0" author="Alex" notReviewed="Not reviewed by Prometheon." actions={<button type="button">Cancel</button>} testId="language-pack-notice-modal" />); return screen.getByTestId('language-pack-notice-modal'); } },
     { name: 'raw CSS notice block (on)', show: () => { render(<RawCssNoticeBlock switchOn packName="Phosphor" bytes={256} css=".a { color: red; }" consented={false} onConsentChange={vi.fn()} />); return screen.getByTestId('raw-css-notice'); } },
   ],
   'packages/canvas/src/settings/RawCssWarningDialog.tsx': [
@@ -338,8 +341,8 @@ const SHOWINGS: Readonly<Record<string, readonly Showing[]>> = {
 };
 
 describe('protected surfaces (C10, D-099)', () => {
-  it('the contract lists files of the two core packages only, and each of this one has its showings here', () => {
-    const elsewhere = Object.keys(THEME_PROTECTED_FILES).filter((file) => !file.startsWith(OWN) && !file.startsWith(UI));
+  it('the contract lists files of the core UI packages only, and each of this one has its showings here', () => {
+    const elsewhere = Object.keys(THEME_PROTECTED_FILES).filter((file) => !file.startsWith(OWN) && !file.startsWith(UI) && !file.startsWith(INSPECTORS));
     expect(elsewhere).toEqual([]);
     expect(Object.keys(SHOWINGS).sort()).toEqual(OWN_FILES.map(([file]) => file).sort());
   });

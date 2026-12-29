@@ -130,7 +130,9 @@ describe('host cards: runs and proposals (1440x900)', () => {
     );
 
     const card = await screen.findByTestId('plugin-run-batch-prb_1');
-    expect(card.querySelector('[data-protected="locked"]')).toBeTruthy();
+    const marked = card.closest('[data-protected]');
+    expect(marked?.getAttribute('data-protected')).toBe('locked');
+    expect(marked).not.toBe(card);
     expect(screen.getByTestId('plugin-run-count-prb_1').textContent).toContain('6');
     expect(screen.getByTestId('plugin-run-count-prb_1').textContent).toContain('4 listed + 2 reserved follow-up');
     expect(screen.getByTestId('plugin-run-plans-prb_1').textContent).toContain('ClaudeCode (Max): 4');
@@ -278,7 +280,9 @@ describe('host cards: runs and proposals (1440x900)', () => {
     );
 
     const card1 = await screen.findByTestId('plugin-proposal-ppr_1');
-    expect(card1.querySelector('[data-protected="locked"]')).toBeTruthy();
+    const marked1 = card1.closest('[data-protected]');
+    expect(marked1?.getAttribute('data-protected')).toBe('locked');
+    expect(marked1).not.toBe(card1);
     expect(listProposals).toHaveBeenCalledWith({ group: 'exp_1', status: null });
     expect(screen.queryByTestId('plugin-proposal-ppr_3')).toBeNull();
 

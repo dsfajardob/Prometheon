@@ -632,10 +632,17 @@ describe('the theme contract', () => {
     expect(levels).toEqual(['locked', 'guarded']);
     const surfaces = list(section('protected')['surfaces'], 'surfaces').map((surface) => record(surface, 'surface'));
     expectNames(surfaces.map((surface) => text(surface['surface'], 'surface')), KEBAB, 'protected surfaces');
-    const files = surfaces.flatMap((surface) => {
-      expect(levels).toContain(surface['level']);
-      return names(surface['files'], 'files');
-    });
+    const byFile = new Map<string, string>();
+    for (const surface of surfaces) {
+      const level = text(surface['level'], 'level');
+      expect(levels).toContain(level);
+      for (const file of names(surface['files'], 'files')) {
+        const existing = byFile.get(file);
+        if (existing !== undefined) expect(existing).toBe(level);
+        byFile.set(file, level);
+      }
+    }
+    const files = [...byFile.keys()];
     expect(files.length).toBeGreaterThan(0);
     expect(files.filter((file) => !existsSync(join(ROOT, file)))).toEqual([]);
     expect(Object.keys(THEME_PROTECTED_FILES)).toEqual(files);

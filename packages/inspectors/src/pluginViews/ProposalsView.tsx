@@ -193,9 +193,8 @@ export function ProposalCard(props: ProposalCardProps): ReactElement {
   };
 
   return (
-    <Card testId={`plugin-proposal-${id}`} className="gap-2 p-4">
-      <Protected level="locked">
-        <div className="space-y-2.5">
+    <Protected level="locked" as="div" className="block">
+      <Card testId={`plugin-proposal-${id}`} className="gap-2 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-foreground">{t(targetKey)}</span>
           <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{targetIds}</span>
@@ -332,9 +331,8 @@ export function ProposalCard(props: ProposalCardProps): ReactElement {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        </div>
-      </Protected>
-    </Card>
+      </Card>
+    </Protected>
   );
 }
 

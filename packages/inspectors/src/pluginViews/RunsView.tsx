@@ -242,9 +242,8 @@ export function RunBatchCard(props: RunBatchCardProps): ReactElement {
   const followUpsRemaining = (batch.follow_ups_left ?? []).reduce((sum, r) => sum + r.runs, 0);
 
   return (
-    <Card testId={`plugin-run-batch-${batch.batch_id}`} className="gap-3 p-4">
-      <Protected level="locked">
-        <div className="space-y-3">
+    <Protected level="locked" as="div" className="block">
+      <Card testId={`plugin-run-batch-${batch.batch_id}`} className="gap-3 p-4">
         <CardHeader className="p-0">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
@@ -436,9 +435,8 @@ export function RunBatchCard(props: RunBatchCardProps): ReactElement {
             </Button>
           </CardFooter>
         ) : null}
-        </div>
-      </Protected>
-    </Card>
+      </Card>
+    </Protected>
   );
 }
 
