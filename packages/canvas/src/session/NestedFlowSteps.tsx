@@ -156,22 +156,34 @@ function LaneGroup(props: LaneGroupProps): ReactElement {
 function useChildTimeline(sessionId: SessionId, tree: SessionPipelineResponse | null): SessionTimelineResponse | null {
   const load = useSessionStore((s) => s.client)?.getSessionTimeline;
   const [timeline, setTimeline] = useState<SessionTimelineResponse | null>(null);
-  const reads = useRef<Reads | null>(null);
+  const reads = useRef<{
+    readonly handle: Reads;
+    readonly requestFor: (targetSessionId: SessionId, snapshot: SessionPipelineResponse | null) => void;
+  } | null>(null);
   useEffect(() => {
     if (load === undefined) return undefined;
-    const mine = throttledReads(async () => {
+    const handle = throttledReads(async () => {
       const answer = await load(sessionId);
-      if (reads.current === mine) setTimeline(answer);
+      if (reads.current?.handle === handle) setTimeline(answer);
     }, PIPELINE_READ_GAP_MS);
-    reads.current = mine;
+    let lastSnapshot: SessionPipelineResponse | null | undefined = undefined;
+    const entry = {
+      handle,
+      requestFor: (targetSessionId: SessionId, snapshot: SessionPipelineResponse | null): void => {
+        if (targetSessionId !== sessionId || lastSnapshot === snapshot) return;
+        lastSnapshot = snapshot;
+        handle.request();
+      },
+    };
+    reads.current = entry;
     return (): void => {
-      mine.stop();
-      if (reads.current === mine) reads.current = null;
+      handle.stop();
+      if (reads.current === entry) reads.current = null;
     };
   }, [load, sessionId]);
   useEffect(() => {
-    reads.current?.request();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again with each read of the tree
+    if (load === undefined) return;
+    reads.current?.requestFor(sessionId, tree);
   }, [load, sessionId, tree]);
   return timeline;
 }

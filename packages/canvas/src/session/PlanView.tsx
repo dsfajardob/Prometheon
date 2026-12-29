@@ -87,10 +87,18 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const folderKey = [...new Set(session.cards.map((c) => c.folder_id ?? ''))].sort().join('\n');
   const bindingsKey = JSON.stringify(session.folder_bindings ?? null);
   const flowId = session.launch_snapshot?.flow.flow_id ?? null;
+  const ownerRoutesRequest = useMemo(
+    () => ({
+      sessionId: session.id,
+      folders: folderKey.split('\n').map((folder) => (folder === '' ? null : folder)),
+      scopeKey: `${bindingsKey}\0${flowId ?? ''}`,
+    }),
+    [session.id, folderKey, bindingsKey, flowId],
+  );
   useEffect(() => {
-    for (const folder of folderKey.split('\n')) void useSessionStore.getState().loadOwnerRoutes(session.id, folder === '' ? null : folder);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when the folder bindings or the launched flow change
-  }, [session.id, folderKey, bindingsKey, flowId]);
+    const { sessionId, folders } = ownerRoutesRequest;
+    for (const folder of folders) void useSessionStore.getState().loadOwnerRoutes(sessionId, folder);
+  }, [ownerRoutesRequest]);
   const routesOf = (card: SessionCard): readonly RouteTarget[] => ownerRoutes[ownerRoutesKey(session.id, card.folder_id ?? null)] ?? [];
   // A card with no owner name has Any owner, never the first route that takes any tag.
   const routeIndex = (card: SessionCard): number => card.assigned_agent_name == null ? -1

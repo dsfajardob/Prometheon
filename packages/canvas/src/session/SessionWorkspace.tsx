@@ -439,10 +439,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     () => pictureClientProp ?? (effectiveClient !== null ? createPictureRequestApiClient(resolvedApiBaseUrl) : null),
     [pictureClientProp, effectiveClient, resolvedApiBaseUrl],
   );
+  const pictureLoadTarget = useMemo(
+    () => (pictureClient === null ? null : { client: pictureClient, sessionId: session.id, updatedAtUtcMs: session.updated_at_utc_ms }),
+    [pictureClient, session.id, session.updated_at_utc_ms],
+  );
   useEffect(() => {
-    if (pictureClient !== null) void usePictureRequestStore.getState().load(pictureClient, session.id);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again each time the session changes
-  }, [pictureClient, session.id, session.updated_at_utc_ms]);
+    if (pictureLoadTarget === null) return;
+    const { client, sessionId } = pictureLoadTarget;
+    void usePictureRequestStore.getState().load(client, sessionId);
+  }, [pictureLoadTarget]);
   // Picture frames come on the stream given to the screen, the one the questions arrive on.
   const pictureStream = eventStreamClient ?? null;
   useEffect(() => pictureStream?.subscribeGlobal({ onEvent: usePictureRequestStore.getState().applyFrame }), [pictureStream]);

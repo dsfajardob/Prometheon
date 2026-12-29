@@ -353,14 +353,6 @@ function NewSessionModalBody(
     [rawTemplates, agents, resolvedFlows, installedPlugins],
   );
   const firstTemplate = templates[0];
-  const agentsRef = useRef<readonly AgentProfile[]>(agents);
-  useEffect(() => {
-    agentsRef.current = agents;
-  }, [agents]);
-  const projectsRef = useRef<readonly Project[]>(projects);
-  useEffect(() => {
-    projectsRef.current = projects;
-  }, [projects]);
   const userPickedTemplateRef = useRef<boolean>(false);
   const userToggledYoloRef = useRef<boolean>(false);
 
@@ -374,10 +366,14 @@ function NewSessionModalBody(
   const [projectId, setProjectId] = useState<string>(
     initialMatchedProject !== undefined ? initialMatchedProject.id : '',
   );
-  const projectIdRef = useRef<string>(projectId);
+  const templateContextRef = useRef<{
+    readonly agents: readonly AgentProfile[];
+    readonly projects: readonly Project[];
+    readonly projectId: string;
+  }>({ agents, projects, projectId });
   useEffect(() => {
-    projectIdRef.current = projectId;
-  }, [projectId]);
+    templateContextRef.current = { agents, projects, projectId };
+  }, [agents, projects, projectId]);
 
   const storeSpecs = useProjectStore((s) => s.specs);
   const userYolo = useAppSettingsStore((s) => s.settings.default_yolo ?? null);
@@ -474,8 +470,9 @@ function NewSessionModalBody(
         setTemplatesLoadError(null);
         setRawTemplates(fetched);
         if (!userPickedTemplateRef.current) {
-          const activeProject = projectsRef.current.find(
-            (p) => p.id === projectIdRef.current && p.available !== false,
+          const { agents: latestAgents, projects: latestProjects, projectId: latestProjectId } = templateContextRef.current;
+          const activeProject = latestProjects.find(
+            (p) => p.id === latestProjectId && p.available !== false,
           );
           const projectYolo = activeProject?.settings?.yolo_defaults;
           const first = fetched[0];
@@ -488,7 +485,7 @@ function NewSessionModalBody(
             setTurns(
               mapTemplateConfigToTurnDrafts(
                 first.config,
-                agentsRef.current,
+                latestAgents,
                 spec003Client,
               ),
             );
@@ -651,11 +648,6 @@ function NewSessionModalBody(
 
   useEffect(() => {
     if (chosenProject === undefined) return undefined;
-    if (seededProjectIdRef.current !== chosenProject.id) {
-      seededProjectIdRef.current = chosenProject.id;
-      setCheckedFolderIds(defaultCheckedFolderIds(chosenProject));
-      setTargetBranchByFolderId(defaultBranchMap(chosenProject));
-    }
     let cancelled = false;
     for (const f of chosenProject.linked_folders) {
       if (folderHasGit(f)) readBranches(f.id, () => cancelled);
@@ -830,12 +822,12 @@ function NewSessionModalBody(
   const launchReq = flowLaunch && chosenProject !== undefined && selectedFlowId !== null ? buildRequest(chosenProject) : null;
   const preflightKey = launchReq === null ? '' : JSON.stringify({ ...launchReq, title: '', brief: '', named_inputs: null, attachments: null });
 
-  const launchReqRef = useRef<CreateSessionRequest | null>(launchReq);
   // A given value is being typed: the next checks wait for a pause instead of running per letter.
   const givenTypedRef = useRef<boolean>(false);
+  const launchReqRef = useRef<CreateSessionRequest | null>(null);
   useEffect(() => {
     launchReqRef.current = launchReq;
-  });
+  }, [launchReq, launchReqRef]);
 
   /**
    * The checks of `req`: the daemon's answer, or its refusal (a 422, in its words), which takes
@@ -920,9 +912,8 @@ function NewSessionModalBody(
   const missingIdentity = blockersFromPreflight(preflight?.missing_git_identity?.filter((m) => checkedFolderIds.has(m.folder_id)));
   const recheckIdentity = (): void => {
     folderIdentity.checkAgain();
-    const current = launchReqRef.current;
-    if (current === null) return;
-    const { attachments: _files, ...req } = current;
+    if (launchReq === null) return;
+    const { attachments: _files, ...req } = launchReq;
     void runChecks(req).then((checked) => {
       if (checked === null) return;
       setPreflight(checked.answer);
@@ -1039,6 +1030,11 @@ function NewSessionModalBody(
                       const matched = projects.find(
                         (p) => p.id === nextId && p.available !== false,
                       );
+                      if (matched !== undefined && seededProjectIdRef.current !== matched.id) {
+                        seededProjectIdRef.current = matched.id;
+                        setCheckedFolderIds(defaultCheckedFolderIds(matched));
+                        setTargetBranchByFolderId(defaultBranchMap(matched));
+                      }
                       if (
                         !userToggledYoloRef.current &&
                         matched?.settings?.yolo_defaults !== undefined &&

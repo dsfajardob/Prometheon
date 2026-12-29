@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   CardDiffResponse, ChangeSetRecord, NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, Session, SessionTurn,
@@ -114,21 +114,25 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const [open, setOpen] = useState<ChangeSetRecord | null>(null);
   const [comments, setComments] = useState<readonly ReviewComment[]>([]);
+  const activeRequestRef = useRef<{ readonly client: ChangeSetsApiClient; readonly token: string } | null>(null);
+  const refreshToken = `${session.id}\0${turn.id}\0${String(turn.round)}\0${turn.status}\0${String(session.updated_at_utc_ms)}`;
 
   useEffect(() => {
-    let live = true;
+    const request = { client, token: refreshToken };
+    activeRequestRef.current = request;
     // A read that fails keeps what was shown: the delivery bar still counts the work.
-    client.listChangeSets(session.id, turn.id, turn.round).then(
-      (entries) => { if (live) setRecords(entries.map((e) => e.record)); },
+    void client.listChangeSets(session.id, turn.id, turn.round).then(
+      (entries) => { if (activeRequestRef.current === request) setRecords(entries.map((e) => e.record)); },
       () => undefined,
     );
-    client.listStepComments(session.id, turn.id, turn.round).then(
-      (read) => { if (live) setComments(read); },
+    void client.listStepComments(session.id, turn.id, turn.round).then(
+      (read) => { if (activeRequestRef.current === request) setComments(read); },
       () => undefined,
     );
-    return (): void => { live = false; };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when the step runs or the session changes
-  }, [client, session.id, turn.id, turn.round, turn.status, session.updated_at_utc_ms]);
+    return (): void => {
+      if (activeRequestRef.current === request) activeRequestRef.current = null;
+    };
+  }, [client, session.id, turn.id, turn.round, refreshToken]);
 
   // Only this step's comments of this round count: a read of another turn may still be on screen.
   const mine = comments.filter((c) => c.turn_id === turn.id && c.round === turn.round);

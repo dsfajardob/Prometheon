@@ -41,6 +41,7 @@ export interface SessionHandovers {
 
 interface Loaded {
   readonly sessionId: SessionId;
+  readonly revision: string;
   readonly rows: readonly SessionTreeRow[];
   readonly byChild: ReadonlyMap<SessionId, HandoverRecord>;
   readonly error: string | null;
@@ -66,22 +67,35 @@ export function useSessionHandovers(session: Session, withTree: boolean): Sessio
     return (): void => { handle.close(); };
   }, [enabled, stream, session.id]);
 
+  const refreshRevision = `${session.status}:${String(tick)}`;
+
   useEffect(() => {
     if (!enabled) return undefined;
     let live = true;
     const tree = withTree && sessionClient != null ? sessionClient.getSessionTree(session.id) : Promise.resolve(null);
-    Promise.all([client.listHandovers(session.id), tree]).then(
+    void Promise.all([client.listHandovers(session.id), tree]).then(
       ([records, answer]) => {
-        if (live) setLoaded({ sessionId: session.id, rows: answer?.rows ?? NO_ROWS, byChild: new Map(records.map((r) => [r.child_session_id, r])), error: null });
+        if (live) {
+          setLoaded({
+            sessionId: session.id,
+            revision: refreshRevision,
+            rows: answer?.rows ?? NO_ROWS,
+            byChild: new Map(records.map((r) => [r.child_session_id, r])),
+            error: null,
+          });
+        }
       },
       (err: unknown) => {
         const error = err instanceof Error ? err.message : tr('childHandovers.unread');
-        if (live) setLoaded((prev) => (prev?.sessionId === session.id ? { ...prev, error } : { sessionId: session.id, rows: NO_ROWS, byChild: NO_HANDOVERS, error }));
+        if (live) {
+          setLoaded((prev) => (prev?.sessionId === session.id
+            ? { ...prev, revision: refreshRevision, error }
+            : { sessionId: session.id, revision: refreshRevision, rows: NO_ROWS, byChild: NO_HANDOVERS, error }));
+        }
       },
     );
     return (): void => { live = false; };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again on each handover event and when the session changes state
-  }, [enabled, withTree, sessionClient, client, session.id, session.status, tick]);
+  }, [enabled, withTree, sessionClient, client, session.id, refreshRevision]);
 
   const current = loaded?.sessionId === session.id ? loaded : null;
   return {

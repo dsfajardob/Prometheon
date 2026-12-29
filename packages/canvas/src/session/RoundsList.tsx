@@ -58,18 +58,18 @@ export function useSessionRounds(
 ): SessionRoundsAnswer | null {
   const storeClient = useSessionStore((state) => state.client);
   const load = enabled ? (client !== undefined ? client : storeClient)?.getSessionRounds : undefined;
-  const [answer, setAnswer] = useState<(SessionRoundsAnswer & { readonly sessionId: SessionId }) | null>(null);
+  const refreshRevision = `${String(session.current_round)}:${session.status}`;
+  const [answer, setAnswer] = useState<(SessionRoundsAnswer & { readonly sessionId: SessionId; readonly revision: string }) | null>(null);
 
   useEffect(() => {
     if (load === undefined) return undefined;
     let live = true;
-    load(session.id).then(
-      (data) => { if (live) setAnswer({ sessionId: session.id, data, error: null }); },
-      (err: unknown) => { if (live) setAnswer({ sessionId: session.id, data: null, error: err instanceof Error ? err.message : translate(getLocale(), 'rounds.unread') }); },
+    void load(session.id).then(
+      (data) => { if (live) setAnswer({ sessionId: session.id, revision: refreshRevision, data, error: null }); },
+      (err: unknown) => { if (live) setAnswer({ sessionId: session.id, revision: refreshRevision, data: null, error: err instanceof Error ? err.message : translate(getLocale(), 'rounds.unread') }); },
     );
     return (): void => { live = false; };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when a round starts or the session changes state
-  }, [load, session.id, session.current_round, session.status]);
+  }, [load, session.id, refreshRevision]);
 
   return answer?.sessionId === session.id ? answer : null;
 }

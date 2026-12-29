@@ -77,16 +77,15 @@ export function useSessionEstimateRead(session: Session): SessionEstimateRead {
   const client = useContext(EstimateClientContext);
   const done = session.cards.filter((c) => c.column === 'Done').length;
   const key = `${String(session.current_estimate?.computed_at_utc_ms ?? '')}|${String(done)}`;
-  const [loaded, setLoaded] = useState<{ readonly sessionId: string; readonly read: SessionEstimateRead } | null>(null);
+  const [loaded, setLoaded] = useState<{ readonly sessionId: string; readonly key: string; readonly read: SessionEstimateRead } | null>(null);
   useEffect(() => {
     if (client === null) return undefined;
     let cancelled = false;
-    client.session(session.id).then(
-      (answer) => { if (!cancelled) setLoaded({ sessionId: session.id, read: { actuals: answer.actuals, appetitePolicy: answer.appetite_policy ?? null } }); },
-      () => { if (!cancelled) setLoaded({ sessionId: session.id, read: NOTHING_READ }); },
+    void client.session(session.id).then(
+      (answer) => { if (!cancelled) setLoaded({ sessionId: session.id, key, read: { actuals: answer.actuals, appetitePolicy: answer.appetite_policy ?? null } }); },
+      () => { if (!cancelled) setLoaded({ sessionId: session.id, key, read: NOTHING_READ }); },
     );
     return () => { cancelled = true; };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when the estimate is computed anew or a card goes Done
   }, [client, session.id, key]);
   return client !== null && loaded?.sessionId === session.id ? loaded.read : NOTHING_READ;
 }

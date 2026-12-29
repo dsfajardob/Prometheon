@@ -343,8 +343,12 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
+  const lastFeedScrollKeyRef = useRef<string | null>(null);
   // A reopened draft gets its caret at the end.
-  const pendingCaret = useRef<number | null>(draft.length);
+  const pendingCaret = useRef<{ readonly pos: number; readonly forKey: string } | null>({
+    pos: draft.length,
+    forKey: `${draft}\0${String(draft.length)}`,
+  });
   /** This drawer's send while it is on its way, and the sends an earlier drawer left on theirs. */
   const inFlight = useRef<Promise<ChatDraft | null> | null>(null);
   const waiting = useRef<readonly Promise<ChatDraft | null>[]>(opened?.pending ?? []);
@@ -413,17 +417,23 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     ? (chat?.error != null ? words.loadFailed : messages.length === 0 ? words.loading : null)
     : messages.length === 0 ? words.empty : null;
   const footer = lastSent?.chatId !== chatId ? null : awaiting ? words.waiting : lastSent.unanswered ? words.noReply : null;
-  // After each render: follow the newest message only while the reader is at the bottom, and
-  // put the caret after a mention just chosen.
+  const caretKey = `${draft}\0${String(caret)}`;
+  const feedScrollKey = `${String(messages.length)}\0${messages.at(-1)?.id ?? ''}\0${footer ?? ''}\0${feedState ?? ''}`;
+  // Follow the newest message only when feed content/status changes while the reader is at the bottom.
   useLayoutEffect(() => {
+    if (lastFeedScrollKeyRef.current === feedScrollKey) return;
+    lastFeedScrollKeyRef.current = feedScrollKey;
     const feed = feedRef.current;
     if (feed !== null && followRef.current) feed.scrollTop = feed.scrollHeight;
+  }, [feedScrollKey]);
+  // Put the caret after a reopened draft or a mention just chosen.
+  useLayoutEffect(() => {
     const composer = composerRef.current;
-    const pos = pendingCaret.current;
-    if (composer === null || pos === null) return;
+    const pending = pendingCaret.current;
+    if (composer === null || pending === null || pending.forKey !== caretKey) return;
     pendingCaret.current = null;
-    composer.setSelectionRange(pos, pos);
-  });
+    composer.setSelectionRange(pending.pos, pending.pos);
+  }, [caretKey]);
 
   const unnamed = messages.flatMap((m) => m.attachment_ids).filter((id) => fileNames[id] === undefined).join(' ');
   useEffect(() => {
@@ -440,7 +450,6 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const answers = attributionText(listing?.responder, harnesses, words);
   const mention = leadingMention(draft, caret);
   const candidates = mention === null ? [] : targets.filter((t) => [t.name, t.node_id].some((word) => word.toLowerCase().startsWith(mention.query)));
-  const caretKey = `${draft}\0${String(caret)}`;
   const listOpen = candidates.length > 0 && dismissedAt !== caretKey;
   const active = Math.min(mentionIndex, candidates.length - 1);
 
@@ -464,8 +473,10 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     if (mention === null) return;
     const shared = targets.filter((t) => t.name.toLowerCase() === target.name.toLowerCase()).length > 1;
     const word = `@${shared ? target.node_id : target.name} `;
-    pendingCaret.current = mention.start + word.length;
-    editDraft(`${draft.slice(0, mention.start)}${word}${draft.slice(mention.end).replace(/^ /, '')}`, mention.start + word.length);
+    const nextText = `${draft.slice(0, mention.start)}${word}${draft.slice(mention.end).replace(/^ /, '')}`;
+    const nextPos = mention.start + word.length;
+    pendingCaret.current = { pos: nextPos, forKey: `${nextText}\0${String(nextPos)}` };
+    editDraft(nextText, nextPos);
   };
   const addFiles = (added: readonly File[]): void => {
     composerRef.current?.focus();

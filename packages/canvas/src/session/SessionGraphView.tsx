@@ -187,10 +187,14 @@ function HeldPauses(props: { readonly session: Session }): ReactElement | null {
   // A node can stay held after its pause was taken away (a breakpoint removed, or Continue
   // without pausing on a sibling), so the list is read whatever the session pauses at now:
   // on mount and whenever a Needs you item asks for a hold. Breakpoint events read it again.
+  const holdReadTarget = useMemo(
+    () => ({ sessionId: session.id, focusedBreakpointId: focused }),
+    [session.id, focused],
+  );
   useEffect(() => {
-    void useSessionStore.getState().loadHeldBreakpoints(session.id);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- also re-reads when a Needs you item focuses a hold
-  }, [session.id, focused]);
+    const { sessionId } = holdReadTarget;
+    void useSessionStore.getState().loadHeldBreakpoints(sessionId);
+  }, [holdReadTarget]);
   if (held.length === 0) return null;
   const { nodes, cards } = pauseRows(session);
   const labelOf = (h: HeldBreakpoint): string =>

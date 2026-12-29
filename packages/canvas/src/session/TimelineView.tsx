@@ -178,18 +178,19 @@ function useServerTimeline(
   version: number,
 ): SessionTimelineResponse | null {
   const [server, setServer] = useState<{ readonly sessionId: SessionId; readonly timeline: SessionTimelineResponse } | null>(null);
-  const ask = useRef<(() => void) | null>(null);
+  const ask = useRef<((targetSessionId: SessionId, targetVersion: number) => void) | null>(null);
   useEffect(() => {
     if (load === undefined) return undefined;
     let live = true;
     let inFlight = false;
     let waiting = false;
     let lastReadAt = Number.NEGATIVE_INFINITY;
+    let lastRequestedVersion: number | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const read = (): void => {
       inFlight = true;
       lastReadAt = Date.now();
-      load(sessionId)
+      void load(sessionId)
         .then(
           (timeline) => { if (live) setServer({ sessionId, timeline }); },
           () => { /* The stored spans stay on screen. */ },
@@ -218,16 +219,21 @@ function useServerTimeline(
         request();
       }, wait);
     };
-    ask.current = request;
+    const requestFor = (targetSessionId: SessionId, targetVersion: number): void => {
+      if (targetSessionId !== sessionId || lastRequestedVersion === targetVersion) return;
+      lastRequestedVersion = targetVersion;
+      request();
+    };
+    ask.current = requestFor;
     return (): void => {
       live = false;
-      ask.current = null;
+      if (ask.current === requestFor) ask.current = null;
       if (timer !== null) clearTimeout(timer);
     };
   }, [load, sessionId]);
   useEffect(() => {
-    ask.current?.();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again whenever the session changes
+    if (load === undefined) return;
+    ask.current?.(sessionId, version);
   }, [load, sessionId, version]);
   return server?.sessionId === sessionId ? server.timeline : null;
 }

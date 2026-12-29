@@ -54,18 +54,18 @@ export function useLiveYolo(session: Session): YoloConfig {
 export function useTurnLine(session: Session, client?: Pick<Spec003ApiClient, 'getTurnLine'> | null): TurnLineResponse | null {
   const storeClient = useSessionStore((state) => state.client);
   const load = (client !== undefined ? client : storeClient)?.getTurnLine;
-  const [answer, setAnswer] = useState<{ readonly sessionId: string; readonly line: TurnLineResponse } | null>(null);
+  const [answer, setAnswer] = useState<{ readonly sessionId: string; readonly revision: string; readonly line: TurnLineResponse } | null>(null);
   const changes = session.turns.map((t) => `${t.id}:${t.status}`).join(',');
+  const revision = `${session.status}\0${session.active_turn_id ?? ''}\0${String(session.current_round)}\0${changes}`;
   useEffect(() => {
     if (load === undefined) return undefined;
     let live = true;
-    load(session.id).then(
-      (line) => { if (live) setAnswer({ sessionId: session.id, line }); },
+    void load(session.id).then(
+      (line) => { if (live) setAnswer({ sessionId: session.id, revision, line }); },
       () => { /* The line falls back to the session's own figures. */ },
     );
     return (): void => { live = false; };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when a turn changes state or the session moves on
-  }, [load, session.id, session.status, session.active_turn_id, session.current_round, changes]);
+  }, [load, session.id, revision]);
   return answer?.sessionId === session.id ? answer.line : null;
 }
 

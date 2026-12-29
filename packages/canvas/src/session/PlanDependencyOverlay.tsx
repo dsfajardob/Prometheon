@@ -51,7 +51,11 @@ interface DrawnArrow { readonly edge: CardDependencyEdge; readonly d: string }
 export function PlanDependencyOverlay(props: PlanDependencyOverlayProps): ReactElement {
   const { containerRef, edges, layoutKey, isHighlighted, isRemovable, onRemove } = props;
   const markerId = useId();
-  const [arrows, setArrows] = useState<readonly DrawnArrow[]>([]);
+  const [measured, setMeasured] = useState<{ readonly layoutKey: string; readonly arrows: readonly DrawnArrow[] }>({
+    layoutKey,
+    arrows: [],
+  });
+  const arrows = measured.arrows;
 
   useLayoutEffect(() => {
     const box = containerRef.current;
@@ -73,7 +77,7 @@ export function PlanDependencyOverlay(props: PlanDependencyOverlayProps): ReactE
         const bend = Math.max(24, Math.abs(x2 - x1) / 2);
         return [{ edge, d: `M ${String(x1)} ${String(y1)} C ${String(x1 + bend)} ${String(y1)}, ${String(x2 - bend)} ${String(y2)}, ${String(x2)} ${String(y2)}` }];
       });
-      setArrows(next);
+      setMeasured({ layoutKey, arrows: next });
     };
     measure();
     // The cards move when the box changes size (a lane grows, cards are grouped another way).
@@ -81,7 +85,6 @@ export function PlanDependencyOverlay(props: PlanDependencyOverlayProps): ReactE
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     return (): void => { observer.disconnect(); };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- measured again when the cards are laid out another way
   }, [containerRef, edges, layoutKey]);
 
   return (
