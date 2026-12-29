@@ -56,8 +56,8 @@ use crate::{
 
 use pack_io::{
     Answer, CoreThemes, MAX_FOLDER_ENTRIES, RawFile, cap_u64, cap_usize, check_and_prepare,
-    compile_checked, envelope, files_content_hash, files_notice_hash, internal, raw_css_notice,
-    read_source_value, refused, unreadable,
+    compile_checked, envelope, files_content_hash, files_notice_hash, internal,
+    prepare_source_async, raw_css_notice, read_prepared_source, refused, unreadable,
 };
 
 /// This core's version, the one a pack's `core` range is read against.
@@ -866,11 +866,14 @@ async fn list(State(state): State<AppState>) -> Answer<Json<ThemesListResponse>>
 
 async fn preview(State(state): State<AppState>, body: Body) -> Answer<Json<ThemePackPreview>> {
     let source_val = read_json_body(body).await?;
+    let prepared_source = prepare_source_async(source_val, &state.plugin_clone_dir)
+        .await
+        .map_err(refused)?;
     let data_dir = state.data_dir.clone();
     let store = store(&state);
     blocking(move || {
         let core = CoreThemes::load()?;
-        let raw_files = read_source_value(&source_val, &core.contract).map_err(refused)?;
+        let raw_files = read_prepared_source(&prepared_source, &core.contract).map_err(refused)?;
         let mut prepared = check_and_prepare(&core, &raw_files, true, true).map_err(refused)?;
 
         let id = prepared.checked.manifest.id.as_str();
@@ -995,14 +998,17 @@ async fn install(
         .and_then(|s| s.appearance)
         .and_then(|a| a.raw_theme_css)
         .unwrap_or(false);
+    if request.confirmed_raw_css_notice_hash.is_some() && !raw_css_enabled {
+        return Err(refused(ThemePackRefusal::RawCssOff));
+    }
+    let prepared_source = prepare_source_async(request.source, &state.plugin_clone_dir)
+        .await
+        .map_err(refused)?;
     let data_dir = state.data_dir.clone();
     let store = store(&state);
     let result = blocking(move || {
-        if request.confirmed_raw_css_notice_hash.is_some() && !raw_css_enabled {
-            return Err(refused(ThemePackRefusal::RawCssOff));
-        }
         let core = CoreThemes::load()?;
-        let raw_files = read_source_value(&request.source, &core.contract).map_err(refused)?;
+        let raw_files = read_prepared_source(&prepared_source, &core.contract).map_err(refused)?;
         let prepared = check_and_prepare(&core, &raw_files, false, true).map_err(refused)?;
 
         if let ExtensionCompatibility::NeedsNewerCore { core, min } =

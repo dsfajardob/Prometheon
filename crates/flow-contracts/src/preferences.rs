@@ -200,9 +200,9 @@ pub struct ConfirmationPreferences {
 /// Left unset because no app default exists: `profile.display_name`, `locale.language` (the
 /// browser's language is used), `appearance.theme_pack` (the configured default pack is used
 /// when it is installed), `default_cli` (no CLI is chosen until the user or a project chooses
-/// one), and the user's own folders, address, command and orchestrator
-/// (`workspace_root`, `skill_library_path`, `local_model_server_url`,
-/// `legacy_code_check_command`, `default_orchestrator_harness`).
+/// one), `setup_completed` (unset until the first-time setup wizard finishes), and the user's own
+/// folders, address, command and orchestrator (`workspace_root`, `skill_library_path`,
+/// `local_model_server_url`, `legacy_code_check_command`, `default_orchestrator_harness`).
 #[must_use]
 pub fn preference_app_defaults() -> AppSettings {
     AppSettings {

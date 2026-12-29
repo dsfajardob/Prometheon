@@ -799,6 +799,8 @@ export type AppSettings = {
 	cost_limits?: CostCeilingSettings | null,
 	/**  The shares at which a plan window warns and turns critical (FTR-METER; 80 and 95). */
 	plan_meter?: PlanMeterThresholds | null,
+	/**  Whether the user has completed the first-time setup wizard. Left `None` until completed. */
+	setup_completed?: boolean | null,
 };
 
 export type AppearancePreferences = {
@@ -13968,8 +13970,8 @@ export type ThemePackRuntime = {
 
 /**
  *  Where a pack to preview or install comes from. Always something the user picked: there is no
- *  catalog of packs and nothing is fetched. A path is absolute; a relative one is refused as
- *  `unreadable`. No zip and no tar: a pack passed around as one file is the single-file form.
+ *  catalog of packs. A local path is absolute; a relative one is refused as `unreadable`. No zip
+ *  and no tar: a pack passed around as one file is the single-file form.
  */
 export type ThemePackSource = 
 /**  A folder on this computer holding the manifest and the files it names. */
@@ -13977,7 +13979,13 @@ export type ThemePackSource =
 /**  A single-file pack on this computer. */
 { kind: "file"; path: string } | 
 /**  A single-file pack the app read itself (a file picked in the browser). */
-{ kind: "inline"; pack: ThemePackFile };
+{ kind: "inline"; pack: ThemePackFile } | 
+/**
+ *  A GitHub repository URL (`https://github.com/<owner>/<repo>[/tree/<ref>[/<subpath>]]`,
+ *  `github.com/<owner>/<repo>`, or `<owner>/<repo>`) or direct HTTPS raw/release pack URL
+ *  (`https://raw.githubusercontent.com/...` or `https://github.com/.../releases/download/.../*.prometheon-theme-pack.json`).
+ */
+{ kind: "github"; url: string; git_ref?: string | null };
 
 /**
  *  `theme.json`: the theme as its author wrote it, one object per section. The sections named

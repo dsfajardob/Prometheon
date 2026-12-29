@@ -292,3 +292,88 @@ async fn effective_preferences_and_refused_writes() -> TestResult {
     daemon.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn setup_completed_persists_across_patch_settings_and_restart() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let config = || {
+        support::accepted(DaemonConfig {
+            data_dir: data_dir.clone(),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        })
+    };
+
+    let daemon = start_daemon_with_detector(
+        config(),
+        Arc::new(FakeDetector(Arc::new(Mutex::new(Vec::new())))),
+    )
+    .await?;
+
+    // Unset by default in both stored and effective preferences.
+    let (status, initial) = send(&daemon, Method::GET, "/api/settings", None).await?;
+    assert_eq!(status, StatusCode::OK, "{initial}");
+    assert!(initial.get("setup_completed").is_none());
+
+    // Invalid type is refused with 422 naming `setup_completed`.
+    let (status, bad) = send(
+        &daemon,
+        Method::PATCH,
+        "/api/settings",
+        Some(json!({ "setup_completed": "yes" })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    assert_eq!(refused_field(&bad), Some("setup_completed"));
+
+    // PATCH { "setup_completed": true } persists cleanly.
+    let (status, patched) = send(
+        &daemon,
+        Method::PATCH,
+        "/api/settings",
+        Some(json!({ "setup_completed": true })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched.get("setup_completed"), Some(&json!(true)));
+
+    let (status, fetched) = send(&daemon, Method::GET, "/api/settings", None).await?;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched.get("setup_completed"), Some(&json!(true)));
+
+    let (status, eff) = send(&daemon, Method::GET, "/api/settings/effective", None).await?;
+    assert_eq!(status, StatusCode::OK, "{eff}");
+    assert_eq!(eff.pointer("/settings/setup_completed"), Some(&json!(true)));
+    assert_eq!(
+        eff.pointer("/sources/setup_completed"),
+        Some(&json!("user"))
+    );
+
+    daemon.shutdown().await;
+
+    // Persists across daemon restart.
+    let restarted = start_daemon_with_detector(
+        config(),
+        Arc::new(FakeDetector(Arc::new(Mutex::new(Vec::new())))),
+    )
+    .await?;
+    let (status, after_restart) = send(&restarted, Method::GET, "/api/settings", None).await?;
+    assert_eq!(status, StatusCode::OK, "{after_restart}");
+    assert_eq!(after_restart.get("setup_completed"), Some(&json!(true)));
+
+    // Sending null clears the setting cleanly.
+    let (status, cleared) = send(
+        &restarted,
+        Method::PATCH,
+        "/api/settings",
+        Some(json!({ "setup_completed": null })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert!(cleared.get("setup_completed").is_none());
+
+    restarted.shutdown().await;
+    Ok(())
+}

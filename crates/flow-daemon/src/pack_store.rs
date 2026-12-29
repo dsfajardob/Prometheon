@@ -83,6 +83,13 @@ fn pack_id(id: &str) -> bool {
     plain(id) && !id.starts_with('.')
 }
 
+/// Whether `rel` is a safe relative `/`-separated path inside a pack tree (plain, non-hidden
+/// components, bounded depth, no `..`, no backslashes, no leading or trailing `/`).
+#[must_use]
+pub(crate) fn is_safe_tree_rel_path(rel: &str) -> bool {
+    tree_components(rel).is_some()
+}
+
 /// Splits a safe relative `/`-separated path inside a pack tree into plain, non-hidden components.
 fn tree_components(rel: &str) -> Option<Vec<&str>> {
     if rel.is_empty() || rel.contains('\\') || rel.starts_with('/') || rel.ends_with('/') {
@@ -197,7 +204,7 @@ pub struct FolderEntry {
 
 /// A kind of direct entry inside an opened folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EntryKind {
+pub(crate) enum EntryKind {
     File,
     Dir,
     Link,
@@ -230,9 +237,43 @@ impl Folder {
         opened.map_err(|err| not_opened(&err, os::seen_in(&self.handle, name), true))
     }
 
+    fn open_child_if_present(&self, name: &str) -> Result<Option<Self>, ReadProblem> {
+        match os::open_in(&self.handle, name, true) {
+            Ok(handle) => Ok(Some(Self { handle })),
+            Err(err) => {
+                let target = os::seen_in(&self.handle, name);
+                if !os::refused_link(&err)
+                    && target.is_none()
+                    && err.kind() == io::ErrorKind::NotFound
+                {
+                    Ok(None)
+                } else {
+                    Err(not_opened(&err, target, true))
+                }
+            }
+        }
+    }
+
     fn open_file(&self, name: &str) -> Result<fs::File, ReadProblem> {
         let opened = os::open_in(&self.handle, name, false);
         opened.map_err(|err| not_opened(&err, os::seen_in(&self.handle, name), false))
+    }
+
+    fn open_file_if_present(&self, name: &str) -> Result<Option<fs::File>, ReadProblem> {
+        match os::open_in(&self.handle, name, false) {
+            Ok(file) => Ok(Some(file)),
+            Err(err) => {
+                let target = os::seen_in(&self.handle, name);
+                if !os::refused_link(&err)
+                    && target.is_none()
+                    && err.kind() == io::ErrorKind::NotFound
+                {
+                    Ok(None)
+                } else {
+                    Err(not_opened(&err, target, false))
+                }
+            }
+        }
     }
 
     fn list_entries(&self) -> Result<Vec<(String, EntryKind)>, ReadProblem> {
@@ -265,9 +306,38 @@ impl Folder {
         Self::open(&self.path.join(name), false)
     }
 
+    fn open_child_if_present(&self, name: &str) -> Result<Option<Self>, ReadProblem> {
+        self.still_there()?;
+        let path = self.path.join(name);
+        match seen(&path) {
+            None => Ok(None),
+            Some((true, _)) => Err(ReadProblem::Link),
+            Some((false, false)) => Err(unreadable("it is not a folder")),
+            Some((false, true)) => Self::open(&path, false).map(Some),
+        }
+    }
+
     fn open_file(&self, name: &str) -> Result<fs::File, ReadProblem> {
         let path = self.path.join(name);
         os::open_file(&path, false).map_err(|err| not_opened(&err, seen(&path), false))
+    }
+
+    fn open_file_if_present(&self, name: &str) -> Result<Option<fs::File>, ReadProblem> {
+        let path = self.path.join(name);
+        match os::open_file(&path, false) {
+            Ok(file) => Ok(Some(file)),
+            Err(err) => {
+                let target = seen(&path);
+                if !os::refused_link(&err)
+                    && target.is_none()
+                    && err.kind() == io::ErrorKind::NotFound
+                {
+                    Ok(None)
+                } else {
+                    Err(not_opened(&err, target, false))
+                }
+            }
+        }
     }
 
     fn list_entries(&self) -> Result<Vec<(String, EntryKind)>, ReadProblem> {
@@ -332,6 +402,61 @@ impl Folder {
         let bytes = read_opened(self.open_file(name)?, max)?;
         self.still_there()?;
         Ok(bytes)
+    }
+
+    /// Opens a subfolder at a relative `/`-separated path inside this folder, opening every
+    /// component without following links.
+    pub(crate) fn open_rel_dir(&self, rel: &str) -> Result<Self, ReadProblem> {
+        let parts = tree_components(rel).ok_or_else(|| unreadable("it is not a safe path"))?;
+        let mut current = self.child(parts[0])?;
+        for &dir in &parts[1..] {
+            current = current.child(dir)?;
+        }
+        Ok(current)
+    }
+
+    /// Lists direct entries in this folder, sorted by name, without following links.
+    pub(crate) fn list_direct_entries(&self) -> Result<Vec<(String, EntryKind)>, ReadProblem> {
+        let mut entries = self.list_entries()?;
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(entries)
+    }
+
+    /// Reads a file at a relative `/`-separated path inside this folder if present, returning
+    /// `Ok(None)` when the file or an intermediate folder does not exist, while still refusing
+    /// symlinks, special files, unsafe paths, and oversized reads.
+    pub(crate) fn read_rel_if_present(
+        &self,
+        rel: &str,
+        max: usize,
+    ) -> Result<Option<Vec<u8>>, ReadProblem> {
+        let parts = tree_components(rel).ok_or_else(|| unreadable("it is not a safe path"))?;
+        let (file, dirs) = parts
+            .split_last()
+            .ok_or_else(|| unreadable("it is not a safe path"))?;
+        if dirs.is_empty() {
+            let Some(handle) = self.open_file_if_present(file)? else {
+                return Ok(None);
+            };
+            let bytes = read_opened(handle, max)?;
+            self.still_there()?;
+            return Ok(Some(bytes));
+        }
+        let Some(mut current) = self.open_child_if_present(dirs[0])? else {
+            return Ok(None);
+        };
+        for &dir in &dirs[1..] {
+            let Some(next) = current.open_child_if_present(dir)? else {
+                return Ok(None);
+            };
+            current = next;
+        }
+        let Some(handle) = current.open_file_if_present(file)? else {
+            return Ok(None);
+        };
+        let bytes = read_opened(handle, max)?;
+        current.still_there()?;
+        Ok(Some(bytes))
     }
 
     /// Reads a file at a relative `/`-separated path inside this folder, opening every

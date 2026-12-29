@@ -29,7 +29,7 @@ use crate::{
     stored_files::{SETTINGS_NESTED_GROUPS, merge_over_stored, refuse_newer_file},
 };
 
-pub(crate) const KNOWN_KEYS: [&str; 25] = [
+pub(crate) const KNOWN_KEYS: [&str; 26] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -55,6 +55,7 @@ pub(crate) const KNOWN_KEYS: [&str; 25] = [
     "plan_prices",
     "cost_limits",
     "plan_meter",
+    "setup_completed",
 ];
 
 /// Upper bound on `ProcessWatchSettings::max_per_run` so one settings file cannot hold unbounded
@@ -280,6 +281,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         plan_prices: parse_opt(obj, "plan_prices", &mut errors),
         cost_limits: parse_opt(obj, "cost_limits", &mut errors),
         plan_meter: parse_opt(obj, "plan_meter", &mut errors),
+        setup_completed: parse_opt(obj, "setup_completed", &mut errors),
     };
     errors.extend(money_errors(&settings));
     if let Some(raw_url) = settings.local_model_server_url.take() {
@@ -1034,6 +1036,7 @@ mod tests {
             plan_prices: Some(Vec::new()),
             cost_limits: Some(flow_contracts::CostCeilingSettings::default()),
             plan_meter: Some(flow_contracts::PlanMeterThresholds::default()),
+            setup_completed: Some(true),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
@@ -1061,6 +1064,7 @@ mod tests {
             "plan_prices",
             "cost_limits",
             "plan_meter",
+            "setup_completed",
         ]);
         assert_eq!(covered, known_keys);
         Ok(())

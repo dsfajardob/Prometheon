@@ -1159,3 +1159,51 @@ async fn theme_app_icon_sync_tracks_active_pack_lifecycle() -> TestResult {
     restarted.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn github_theme_source_rejects_unsafe_urls_on_preview_and_install() -> TestResult {
+    let data = TempDir::new()?;
+    let d = boot(data.path()).await?;
+
+    let hostile_sources = [
+        json!({ "kind": "github", "url": "http://github.com/owner/repo" }),
+        json!({ "kind": "github", "url": "file:///etc/passwd" }),
+        json!({ "kind": "github", "url": "ssh://git@github.com/owner/repo.git" }),
+        json!({ "kind": "github", "url": "https://user:pass@github.com/owner/repo" }),
+        json!({ "kind": "github", "url": "https://evil.example/owner/repo" }),
+        json!({ "kind": "github", "url": "https://127.0.0.1/owner/repo" }),
+        json!({ "kind": "github", "url": "https://github.com/owner/repo/tree/main/../escape" }),
+        json!({ "kind": "github", "url": "-u=evil/repo" }),
+        json!({ "kind": "github", "url": "owner/repo", "git_ref": "--upload-pack=evil" }),
+        json!({ "kind": "github", "url": "https://raw.githubusercontent.com/owner/repo/main/README.md" }),
+    ];
+
+    for source in hostile_sources {
+        let (p_status, p_body) = post(&d, "/api/themes/preview", &source).await?;
+        assert_eq!(
+            (p_status, refusal_code(&p_body)),
+            (UNPROCESSABLE, &json!("unreadable")),
+            "preview should reject {source}: {p_body}"
+        );
+        let (i_status, i_body) = post(
+            &d,
+            "/api/themes",
+            &json!({
+                "source": source,
+                "confirmed_notice_hash": "0".repeat(64),
+            }),
+        )
+        .await?;
+        assert_eq!(
+            (i_status, refusal_code(&i_body)),
+            (UNPROCESSABLE, &json!("unreadable")),
+            "install should reject {source}: {i_body}"
+        );
+    }
+
+    assert!(!data.path().join("themes").exists());
+    assert!(!data.path().join("clones").exists());
+
+    d.shutdown().await;
+    Ok(())
+}

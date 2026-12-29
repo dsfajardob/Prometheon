@@ -259,8 +259,8 @@ pub struct ThemePackFile {
 }
 
 /// Where a pack to preview or install comes from. Always something the user picked: there is no
-/// catalog of packs and nothing is fetched. A path is absolute; a relative one is refused as
-/// `unreadable`. No zip and no tar: a pack passed around as one file is the single-file form.
+/// catalog of packs. A local path is absolute; a relative one is refused as `unreadable`. No zip
+/// and no tar: a pack passed around as one file is the single-file form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ThemePackSource {
@@ -270,6 +270,15 @@ pub enum ThemePackSource {
     File { path: PathBuf },
     /// A single-file pack the app read itself (a file picked in the browser).
     Inline { pack: Box<ThemePackFile> },
+    /// A GitHub repository URL (`https://github.com/<owner>/<repo>[/tree/<ref>[/<subpath>]]`,
+    /// `github.com/<owner>/<repo>`, or `<owner>/<repo>`) or direct HTTPS raw/release pack URL
+    /// (`https://raw.githubusercontent.com/...` or `https://github.com/.../releases/download/.../*.prometheon-theme-pack.json`).
+    #[serde(rename = "github")]
+    GitHub {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_ref: Option<String>,
+    },
 }
 
 /// The contrast of one pair in one mode, as the engine measured it: a pair of the contract
@@ -829,6 +838,8 @@ mod tests {
             json!({ "kind": "folder", "path": "/packs/phosphor" }),
             json!({ "kind": "file", "path": "/packs/phosphor.prometheon-theme-pack.json" }),
             json!({ "kind": "inline", "pack": pack }),
+            json!({ "kind": "github", "url": "https://github.com/prometheon-ai/kiln" }),
+            json!({ "kind": "github", "url": "prometheon-ai/kiln", "git_ref": "v1.0.0" }),
         ] {
             assert_eq!(round_trip::<ThemePackSource>(&source), Some(source));
         }

@@ -106,6 +106,9 @@ pub struct AppSettings {
     /// The shares at which a plan window warns and turns critical (FTR-METER; 80 and 95).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_meter: Option<crate::PlanMeterThresholds>,
+    /// Whether the user has completed the first-time setup wizard. Left `None` until completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_completed: Option<bool>,
 }
 
 /// How many cards a per-card turn runs at once when neither its step nor the settings say.
