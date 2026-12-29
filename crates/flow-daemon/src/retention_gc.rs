@@ -194,7 +194,7 @@ async fn catalog_hashes(conn: &mut SqliteConnection) -> Result<BTreeSet<String>,
     Ok(rows.into_iter().map(|h| h.to_ascii_lowercase()).collect())
 }
 
-/// Subset of `wanted` present in `assets`, lower-cased.
+/// Subset of `wanted` present in `assets`, querying the `assets(hash TEXT PRIMARY KEY)` index.
 async fn catalog_hashes_matching(
     conn: &mut SqliteConnection,
     wanted: &BTreeSet<String>,
@@ -202,7 +202,7 @@ async fn catalog_hashes_matching(
     let mut found = BTreeSet::new();
     for hash in wanted {
         let exists: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM assets WHERE lower(hash) = ?1 LIMIT 1")
+            sqlx::query_scalar("SELECT 1 FROM assets WHERE hash = ?1 LIMIT 1")
                 .bind(hash)
                 .fetch_optional(&mut *conn)
                 .await?;
@@ -320,8 +320,8 @@ pub async fn remove_unreferenced(
             if eligible([(hash.clone(), written)], &tx_refs, now).is_empty() {
                 continue;
             }
-            sqlx::query("DELETE FROM assets WHERE lower(hash) = ?1")
-                .bind(hash.as_str().to_ascii_lowercase())
+            sqlx::query("DELETE FROM assets WHERE hash = ?1")
+                .bind(hash.as_str())
                 .execute(&mut *tx)
                 .await?;
             committed_deletes.push((hash, size));
@@ -340,8 +340,8 @@ pub async fn remove_unreferenced(
             continue;
         }
         let recatalogued: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM assets WHERE lower(hash) = ?1 LIMIT 1")
-                .bind(hash.as_str().to_ascii_lowercase())
+            sqlx::query_scalar("SELECT 1 FROM assets WHERE hash = ?1 LIMIT 1")
+                .bind(hash.as_str())
                 .fetch_optional(store.db().pool())
                 .await?;
         if recatalogued.is_some() {

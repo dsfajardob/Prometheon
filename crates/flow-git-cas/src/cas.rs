@@ -556,7 +556,9 @@ impl AssetStore for FsAssetStore {
                     perms.set_readonly(false);
                     std::fs::set_permissions(&tmp, perms)?;
                 }
-                let file = std::fs::OpenOptions::new().read(true).open(&tmp)?;
+                // Open with write access so Windows `FlushFileBuffers` (`sync_all`) succeeds
+                // without `ERROR_ACCESS_DENIED` (no create/truncate; `&tmp` was just made writable).
+                let file = std::fs::OpenOptions::new().write(true).open(&tmp)?;
                 file.sync_all()?;
                 drop(file);
                 match std::fs::rename(&tmp, &dst) {

@@ -287,17 +287,6 @@ pub(crate) struct ExclusiveClosedContext {
     pub took_over_stale_lock: bool,
 }
 
-struct MaintainingGuard {
-    maintaining: Arc<std::sync::RwLock<HashSet<PathBuf>>>,
-    root: PathBuf,
-}
-
-impl Drop for MaintainingGuard {
-    fn drop(&mut self) {
-        crate::lock::write_rwlock(&self.maintaining).remove(&self.root);
-    }
-}
-
 /// RAII guard pinning a workspace store open while `run_id` is active in this daemon.
 pub struct ActiveWorkspaceRunGuard {
     active_runs: Arc<std::sync::RwLock<HashMap<RunId, PathBuf>>>,
@@ -474,12 +463,13 @@ pub enum WorkspaceLookup {
 pub struct WorkspaceStores {
     stores: RwLock<BTreeMap<PathBuf, Arc<WorkspaceStore>>>,
     open_gate: Mutex<()>,
+    /// In-memory reader/writer gate coordinating `read_uncached` (`.read().await`) against
+    /// `with_exclusive_closed(EvictForMaintenance)` (`.write().await`). Lock order:
+    /// `open_gate -> maintenance_gate`. Purely in-memory (no disk locks) so GETs stay read-only.
+    maintenance_gate: RwLock<()>,
     repo_locks: SharedRepoLocks,
     data_dir: Option<PathBuf>,
     active_runs: Arc<std::sync::RwLock<HashMap<RunId, PathBuf>>>,
-    /// Canonical workspace roots currently undergoing exclusive closed maintenance (e.g. restore),
-    /// checked by `read_uncached` so uncached readers serialize behind `open_gate`.
-    maintaining: Arc<std::sync::RwLock<HashSet<PathBuf>>>,
     /// The one Git configuration of every identity read and commit of the daemon's Git drivers
     /// (`DaemonConfig::git_config_global`).
     identity_env: IdentityEnv,
@@ -491,10 +481,10 @@ impl WorkspaceStores {
         Self {
             stores: RwLock::new(BTreeMap::new()),
             open_gate: Mutex::new(()),
+            maintenance_gate: RwLock::new(()),
             repo_locks: Arc::new(Mutex::new(HashMap::new())),
             data_dir: None,
             active_runs: Arc::new(std::sync::RwLock::new(HashMap::new())),
-            maintaining: Arc::new(std::sync::RwLock::new(HashSet::new())),
             identity_env: IdentityEnv::Process,
         }
     }
@@ -682,12 +672,8 @@ impl WorkspaceStores {
                 self.evict_key_locked(&gate, canonical).await;
             }
         }
-        let _maintaining = if mode == ExclusiveClosedMode::EvictForMaintenance {
-            crate::lock::write_rwlock(&self.maintaining).insert(canonical.clone());
-            Some(MaintainingGuard {
-                maintaining: Arc::clone(&self.maintaining),
-                root: canonical.clone(),
-            })
+        let _maint_write = if mode == ExclusiveClosedMode::EvictForMaintenance {
+            Some(self.maintenance_gate.write().await)
         } else {
             None
         };
@@ -710,13 +696,9 @@ impl WorkspaceStores {
         };
         let outcome = work(ctx).await;
         let _ = tokio::task::spawn_blocking(move || dir_lock.release()).await;
-        drop(_maintaining);
+        drop(_maint_write);
         drop(gate);
         outcome.map(Some)
-    }
-
-    fn is_maintaining(&self, canonical_root: &Path) -> bool {
-        crate::lock::read_rwlock(&self.maintaining).contains(canonical_root)
     }
 
     async fn validate_or_evict(&self, raw_root: &Path) -> Result<WorkspacePaths, DaemonError> {
@@ -805,11 +787,10 @@ impl WorkspaceStores {
         let workspace = validate_workspace_dir(raw_root, self.data_dir.as_deref())
             .await
             .ok()?;
-        if self.is_maintaining(&workspace.workspace_root) {
-            // Serialize behind exclusive closed maintenance (e.g. backup restore) so we never open
-            // `store.db` while its file or WAL sidecars are being swapped on disk.
-            let _gate = self.open_gate.lock().await;
-        }
+        // Hold shared in-memory read lock across existence check + SQLite connect so exclusive
+        // maintenance (e.g. backup restore) cannot delete `-wal`/`-shm` or replace `store.db`
+        // mid-connect; uses zero disk locks (preserving Strict GET Rule).
+        let _maint_read = self.maintenance_gate.read().await;
         if !store_db_is_regular_file(&workspace).await {
             return None;
         }

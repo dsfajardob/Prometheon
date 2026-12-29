@@ -498,14 +498,14 @@ fn has_dead_lock_owner_sync(owner_path: &Path) -> bool {
     if let Ok(owner) = serde_json::from_str::<LockOwner>(&raw) {
         !is_process_alive(owner.pid)
     } else {
-        // An empty or newly created owner file (<1s old) is treated as live/in-flight rather
-        // than dead so concurrent lock acquisition never triggers false stale-lock recovery.
-        let is_fresh = meta
-            .modified()
+        // Only classify an empty/unparseable owner file as dead once its modification time is
+        // proven to be at least `OWNER_FILE_FRESH_GRACE` in the past; future timestamps (clock
+        // skew / coarse filesystem granularity) stay live so in-flight writes are never treated as
+        // stale.
+        meta.modified()
             .ok()
             .and_then(|m| SystemTime::now().duration_since(m).ok())
-            .is_some_and(|age| age < OWNER_FILE_FRESH_GRACE);
-        !is_fresh
+            .is_some_and(|age| age >= OWNER_FILE_FRESH_GRACE)
     }
 }
 
@@ -1070,7 +1070,8 @@ async fn is_dir_older_than_grace(dir: &Path, grace: Duration) -> bool {
     let Ok(modified) = meta.modified() else {
         return false;
     };
-    if now.duration_since(modified).is_ok_and(|age| age < grace) {
+    // Require proven age >= grace so future timestamps (clock skew / coarse FS mtime) stay fresh.
+    if !now.duration_since(modified).is_ok_and(|age| age >= grace) {
         return false;
     }
     // Also check direct children (e.g. `logs/`, `scratch/`) so a run actively writing inside a
@@ -1079,10 +1080,13 @@ async fn is_dir_older_than_grace(dir: &Path, grace: Duration) -> bool {
         return false;
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
-        if let Ok(child_meta) = tokio::fs::symlink_metadata(entry.path()).await
-            && let Ok(child_mod) = child_meta.modified()
-            && now.duration_since(child_mod).is_ok_and(|age| age < grace)
-        {
+        let Ok(child_meta) = tokio::fs::symlink_metadata(entry.path()).await else {
+            return false;
+        };
+        let Ok(child_mod) = child_meta.modified() else {
+            return false;
+        };
+        if !now.duration_since(child_mod).is_ok_and(|age| age >= grace) {
             return false;
         }
     }
@@ -1294,6 +1298,42 @@ mod tests {
         assert!(
             has_dead_lock_owner_sync(&owner_path),
             "stale corrupt owner file older than grace must be classified dead"
+        );
+
+        let future = SystemTime::now() + Duration::from_mins(1);
+        std::fs::File::open(&owner_path)?.set_modified(future)?;
+        assert!(
+            !has_dead_lock_owner_sync(&owner_path),
+            "clock-skewed future owner file must stay live (not classified dead)"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn is_dir_older_than_grace_treats_future_timestamps_as_fresh()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let future_dir = tmp.path().join("future_dir");
+        tokio::fs::create_dir_all(&future_dir).await?;
+        let future = SystemTime::now() + Duration::from_mins(1);
+        std::fs::File::open(&future_dir)?.set_modified(future)?;
+        assert!(
+            !is_dir_older_than_grace(&future_dir, ORPHAN_RUN_DIR_GRACE).await,
+            "directory with future mtime must not be classified older than grace"
+        );
+
+        // Old parent dir containing a child with a future mtime must also stay fresh.
+        let mixed_dir = tmp.path().join("mixed_dir");
+        let child = mixed_dir.join("logs");
+        tokio::fs::create_dir_all(&child).await?;
+        let old = SystemTime::now()
+            .checked_sub(Duration::from_hours(1))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        std::fs::File::open(&child)?.set_modified(future)?;
+        std::fs::File::open(&mixed_dir)?.set_modified(old)?;
+        assert!(
+            !is_dir_older_than_grace(&mixed_dir, ORPHAN_RUN_DIR_GRACE).await,
+            "directory with future child mtime must not be classified older than grace"
         );
         Ok(())
     }
