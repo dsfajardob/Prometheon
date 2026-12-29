@@ -85,15 +85,22 @@ export interface LazyInspectorHostProps {
 
 type InspectorHostMode = 'inspect' | 'config' | 'replace';
 
-type LazyInspectorComponent = LazyExoticComponent<
-  ComponentType<InspectorPanelProps>
->;
+type InspectorComponent = ComponentType<InspectorPanelProps>;
 
-// Module-level WeakMaps keyed by InspectorPlugin instance so React.lazy wrappers
-// and preloaded module promises are shared once per plugin without cross-test collisions.
+// Module-level WeakMaps keyed by InspectorPlugin instance so preloaded promises,
+// synchronously resolved components, and React.lazy wrappers are shared once per
+// plugin without cross-test collisions.
 const inspectorLoadPromises = new WeakMap<
   InspectorPlugin,
   ReturnType<InspectorPlugin['loadComponent']>
+>();
+const resolvedInspectorComponents = new WeakMap<
+  InspectorPlugin,
+  InspectorComponent
+>();
+const inspectorComponentCache = new WeakMap<
+  InspectorPlugin,
+  InspectorComponent
 >();
 
 function loadInspectorModule(
@@ -103,10 +110,16 @@ function loadInspectorModule(
   if (existing !== undefined) {
     return existing;
   }
-  const pending = plugin.loadComponent().catch((err: unknown) => {
-    inspectorLoadPromises.delete(plugin);
-    throw err;
-  });
+  const pending = plugin
+    .loadComponent()
+    .then((mod) => {
+      resolvedInspectorComponents.set(plugin, mod.default);
+      return mod;
+    })
+    .catch((err: unknown) => {
+      inspectorLoadPromises.delete(plugin);
+      throw err;
+    });
   inspectorLoadPromises.set(plugin, pending);
   return pending;
 }
@@ -129,17 +142,44 @@ export function preloadInspectorsForNode(
   }
 }
 
-const lazyInspectorCache = new WeakMap<InspectorPlugin, LazyInspectorComponent>();
+/** Preloads matching inspector plugin chunks for all inspectable nodes in a graph (deduplicated). */
+export function preloadInspectorsForNodes(
+  registry: PluginRegistry,
+  nodes: readonly FlowNode[],
+): void {
+  const seen = new Set<InspectorPlugin>();
+  for (const node of nodes) {
+    if ('Start' in node.kind || 'End' in node.kind) {
+      continue;
+    }
+    for (const plugin of registry.getInspectorsForNode(node)) {
+      if (seen.has(plugin)) {
+        continue;
+      }
+      seen.add(plugin);
+      preloadInspectorPlugin(plugin);
+    }
+  }
+}
 
-function getLazyInspectorComponent(
-  plugin: InspectorPlugin,
-): LazyInspectorComponent {
-  const cached = lazyInspectorCache.get(plugin);
+function hasResolvedInspector(plugin: InspectorPlugin): boolean {
+  return resolvedInspectorComponents.has(plugin);
+}
+
+function getInspectorComponent(plugin: InspectorPlugin): InspectorComponent {
+  const cached = inspectorComponentCache.get(plugin);
   if (cached !== undefined) {
     return cached;
   }
-  const next = lazy(() => loadInspectorModule(plugin));
-  lazyInspectorCache.set(plugin, next);
+  const resolved = resolvedInspectorComponents.get(plugin);
+  if (resolved !== undefined) {
+    inspectorComponentCache.set(plugin, resolved);
+    return resolved;
+  }
+  const next: LazyExoticComponent<InspectorComponent> = lazy(() =>
+    loadInspectorModule(plugin),
+  );
+  inspectorComponentCache.set(plugin, next);
   return next;
 }
 
@@ -291,18 +331,25 @@ export function LazyInspectorHost(
       ? matchingInspectors.find((plugin) => plugin.id === selectedInspectorId)
       : undefined) ?? matchingInspectors[0];
 
-  // Keep controlled edits on the same inspector plugin synchronous; only defer across
-  // inspector plugin switches so React keeps the previous inspector interactive instead
-  // of flashing React 19's 300 ms Suspense fallback throttle while the new chunk loads.
+  // Keep controlled edits on the same inspector plugin synchronous; defer initial uncached
+  // mount (initialValue = null) and cross-plugin switches via React 19's transition deferred
+  // lane so the outer Suspense boundary commits revealed first and never triggers React 19's
+  // 300 ms FALLBACK_THROTTLE_MS while a lazy inspector chunk loads.
   const currentInspectorPair = useMemo(
     () => (activeInspector === undefined ? null : { plugin: activeInspector, node }),
     [activeInspector, node],
   );
-  const deferredInspectorPair = useDeferredValue(currentInspectorPair);
+  const isActiveInspectorResolved =
+    activeInspector !== undefined && hasResolvedInspector(activeInspector);
+  const deferredInspectorPair = useDeferredValue(
+    currentInspectorPair,
+    isActiveInspectorResolved ? currentInspectorPair : null,
+  );
   const renderedInspector =
-    deferredInspectorPair !== null &&
     activeInspector !== undefined &&
-    deferredInspectorPair.plugin === activeInspector
+    (isActiveInspectorResolved ||
+      (deferredInspectorPair !== null &&
+        deferredInspectorPair.plugin === activeInspector))
       ? { plugin: activeInspector, node }
       : deferredInspectorPair;
   const renderedNodeId = renderedInspector?.node.id ?? node.id;
@@ -765,9 +812,11 @@ export function LazyInspectorHost(
               />
             </FlowStepsProvider>
           </DrawerShell>
-        ) : renderedInspector !== null ? (
-          // Keep Suspense outside the keyed ErrorBoundary so switching inspector plugins/nodes
-          // reuses the existing Suspense boundary during transitions without flashing fallback.
+        ) : activeInspector !== undefined ? (
+          // Keep Suspense mounted and revealed on initial mount (rendering the lightweight
+          // placeholder as revealed content while the DeferredLane loads an uncached chunk)
+          // and outside the keyed ErrorBoundary so switching inspector plugins/nodes reuses
+          // the existing Suspense boundary without triggering React 19's 300 ms throttle.
           <Suspense
             fallback={
               <InspectorSuspenseFallback
@@ -777,32 +826,40 @@ export function LazyInspectorHost(
               />
             }
           >
-            <ErrorBoundary
-              key={`${renderedInspector.plugin.id}:${renderedInspector.node.id}`} title={t('lazyInspector.crashed')} secondary={{ label: t('lazyInspector.closePanel'), onClick: onClose }}
-              onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary"
-            >
-              {createElement(getLazyInspectorComponent(renderedInspector.plugin), {
-                node: renderedInspector.node,
-                runtime,
-                logs,
-                apiBaseUrl,
-                onClose,
-                onUpdateNode: handleUpdateNode,
-                graph: resolvedGraph,
-                rosterAgents: resolvedRosterAgents,
-                registry,
-                onReplaceNode: resolvedOnReplaceNode,
-                loadToolCalls: invocationsClient?.listToolCalls ?? null,
-                invocationId: runtime?.invocationId ?? null,
-                loadInvocation: invocationsClient?.getInvocation ?? null,
-                loadPromptParts: promptPartsClient.invocationParts,
-                pluginSwitches: activeSwitches,
-                availableFlows,
-                loadFlowVersions,
-                projectFolders,
-                overlay,
-              })}
-            </ErrorBoundary>
+            {renderedInspector !== null ? (
+              <ErrorBoundary
+                key={`${renderedInspector.plugin.id}:${renderedInspector.node.id}`} title={t('lazyInspector.crashed')} secondary={{ label: t('lazyInspector.closePanel'), onClick: onClose }}
+                onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary"
+              >
+                {createElement(getInspectorComponent(renderedInspector.plugin), {
+                  node: renderedInspector.node,
+                  runtime,
+                  logs,
+                  apiBaseUrl,
+                  onClose,
+                  onUpdateNode: handleUpdateNode,
+                  graph: resolvedGraph,
+                  rosterAgents: resolvedRosterAgents,
+                  registry,
+                  onReplaceNode: resolvedOnReplaceNode,
+                  loadToolCalls: invocationsClient?.listToolCalls ?? null,
+                  invocationId: runtime?.invocationId ?? null,
+                  loadInvocation: invocationsClient?.getInvocation ?? null,
+                  loadPromptParts: promptPartsClient.invocationParts,
+                  pluginSwitches: activeSwitches,
+                  availableFlows,
+                  loadFlowVersions,
+                  projectFolders,
+                  overlay,
+                })}
+              </ErrorBoundary>
+            ) : (
+              <InspectorSuspenseFallback
+                label={resolvedNodeTitle}
+                headerActions={sameAgentTurnBadge}
+                onClose={onClose}
+              />
+            )}
           </Suspense>
         ) : (
           <DrawerShell

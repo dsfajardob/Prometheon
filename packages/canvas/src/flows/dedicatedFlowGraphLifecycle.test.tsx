@@ -1,16 +1,19 @@
 import { Profiler } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultPortsForKind } from '@prometheon/contracts';
-import type { AgentProfile, FlowGraph } from '@prometheon/contracts';
+import { createDefaultPortsForKind, createPluginRegistry } from '@prometheon/contracts';
+import type { AgentProfile, FlowGraph, InspectorPanelProps } from '@prometheon/contracts';
 import {
   createStarterAgents,
   useAgentRosterStore,
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
+import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowCanvas } from '../FlowCanvas';
+import { DedicatedFlowGraphView } from './DedicatedFlowGraphView';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 
 function makeGraph(roster: readonly AgentProfile[]): FlowGraph {
@@ -267,5 +270,146 @@ describe('Phase 8 canvas lifecycle & O(1) scalar wiring', () => {
     });
 
     expect(headerRenderCount).toBe(rendersWhileRunning + 1);
+  });
+
+  it('preloads inspector chunks on FlowCanvas node hover and skips Start/End boundary anchors (OI-01)', () => {
+    function MockInspector(): ReactElement {
+      return <div data-testid="hover-preloaded-inspector" />;
+    }
+    const loadComponent = vi.fn(
+      (): Promise<{ readonly default: ComponentType<InspectorPanelProps> }> =>
+        Promise.resolve({ default: MockInspector }),
+    );
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, [
+      { id: 'insp_hover_oi01', label: 'Hover Inspector', supports: () => true, loadComponent },
+    ]);
+    const roster = useAgentRosterStore.getState().agents;
+
+    render(
+      <div style={{ width: 1200, height: 700 }}>
+        <FlowCanvas
+          registry={registry}
+          edgeMode="Forward"
+          paletteAgents={roster}
+        />
+      </div>,
+    );
+
+    expect(loadComponent).not.toHaveBeenCalled();
+
+    // Hovering Start boundary anchor must not trigger inspector preload.
+    fireEvent.mouseEnter(screen.getByTestId('node-card-start_1'));
+    expect(loadComponent).not.toHaveBeenCalled();
+
+    // Hovering a working agent node triggers inspector preload once.
+    fireEvent.mouseEnter(screen.getByTestId('node-card-agent_1'));
+    expect(loadComponent).toHaveBeenCalledTimes(1);
+
+    // Hovering a second node using the same plugin reuses the cached promise.
+    fireEvent.mouseEnter(screen.getByTestId('node-card-agent_2'));
+    expect(loadComponent).toHaveBeenCalledTimes(1);
+  });
+
+  it('warms visible graph inspector plugins on idle in DedicatedFlowGraphView without re-scheduling on drags, and cancels on unmount (OI-01)', () => {
+    vi.useFakeTimers();
+    try {
+      const loadAgent = vi.fn(
+        (): Promise<{ readonly default: ComponentType<InspectorPanelProps> }> =>
+          Promise.resolve({ default: () => <div /> }),
+      );
+      const loadCode = vi.fn(
+        (): Promise<{ readonly default: ComponentType<InspectorPanelProps> }> =>
+          Promise.resolve({ default: () => <div /> }),
+      );
+      const registry = createPluginRegistry(STARTER_NODE_PLUGINS, [
+        { id: 'insp_code_idle', label: 'Code', supports: (n) => 'Code' in n.kind, loadComponent: loadCode },
+        { id: 'insp_agent_idle', label: 'Agent', supports: () => true, loadComponent: loadAgent },
+      ]);
+      const roster = useAgentRosterStore.getState().agents;
+
+      let idleCallbacks: Array<() => void> = [];
+      let nextIdleId = 1;
+      const cancelledIds = new Set<number>();
+      const requestIdleSpy = vi.fn((cb: IdleRequestCallback): number => {
+        const id = nextIdleId;
+        nextIdleId += 1;
+        idleCallbacks.push(() => {
+          if (!cancelledIds.has(id)) {
+            cb({ didTimeout: false, timeRemaining: () => 50 });
+          }
+        });
+        return id;
+      });
+      const cancelIdleSpy = vi.fn((id: number): void => {
+        cancelledIds.add(id);
+      });
+      const originalReq = window.requestIdleCallback;
+      const originalCancel = window.cancelIdleCallback;
+      Object.defineProperty(window, 'requestIdleCallback', { configurable: true, writable: true, value: requestIdleSpy });
+      Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, writable: true, value: cancelIdleSpy });
+
+      try {
+        const baseProps = {
+          registry,
+          apiBaseUrl: 'http://127.0.0.1:4310',
+          rosterAgents: roster,
+          savedFlows: [],
+          edgeMode: 'Forward' as const,
+          edgeInteraction: 'OutputHandoff' as const,
+          activeTurnFilter: null,
+          hideTalkLines: false,
+          isSaving: false,
+          isStartingRun: false,
+          isCancellingRun: false,
+          selectedNode: null,
+          bannerTitle: '',
+          bannerMessages: [],
+          canDismissBanner: false,
+          onBackToFlows: vi.fn(),
+          onChangeEdgeMode: vi.fn(),
+          onChangeEdgeInteraction: vi.fn(),
+          onChangeTurnFilter: vi.fn(),
+          onToggleHideTalkLines: vi.fn(),
+          onRefreshSavedFlows: vi.fn(),
+          onSave: vi.fn(),
+          onRun: vi.fn(async () => undefined),
+          onCancel: vi.fn(),
+          onBrowseDirectory: vi.fn(async () => ({ current_path: '/', parent_path: null, is_writable_on_disk: false, shortcuts: [], entries: [] })),
+          onCloseInspector: vi.fn(),
+          onUpdateNode: vi.fn(),
+          onDeleteNode: vi.fn(),
+          onDismissBanner: vi.fn(),
+        };
+
+        // 1. Unmount before idle fires cancels the scheduled warm-up cleanly.
+        const first = render(<DedicatedFlowGraphView {...baseProps} />);
+        expect(requestIdleSpy).toHaveBeenCalledTimes(1);
+        expect(loadAgent).not.toHaveBeenCalled();
+        first.unmount();
+        expect(cancelIdleSpy).toHaveBeenCalledTimes(1);
+        for (const run of idleCallbacks) run();
+        expect(loadAgent).not.toHaveBeenCalled();
+
+        // 2. Mount, drag node position (must NOT re-schedule idle warm-up), then fire idle callback.
+        idleCallbacks = [];
+        const second = render(<DedicatedFlowGraphView {...baseProps} />);
+        const scheduledAfterMount = requestIdleSpy.mock.calls.length;
+        act(() => {
+          useFlowGraphStore.getState().updateNodePosition('agent_1', { x: 260, y: 140 });
+          useFlowGraphStore.getState().updateNodePosition('agent_1', { x: 280, y: 160 });
+        });
+        expect(requestIdleSpy).toHaveBeenCalledTimes(scheduledAfterMount);
+
+        for (const run of idleCallbacks) run();
+        expect(loadAgent).toHaveBeenCalledTimes(1);
+        expect(loadCode).not.toHaveBeenCalled();
+        second.unmount();
+      } finally {
+        Object.defineProperty(window, 'requestIdleCallback', { configurable: true, writable: true, value: originalReq });
+        Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, writable: true, value: originalCancel });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

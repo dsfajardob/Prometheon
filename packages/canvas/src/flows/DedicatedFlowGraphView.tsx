@@ -76,7 +76,11 @@ import type { SubflowCardInfo } from '@prometheon/nodes';
 import { BuilderModalSheet } from '../builder/BuilderModalSheet';
 import type { BuilderDraftEditorContext } from '../builder/BuilderWorkspace';
 import { FlowCanvas } from '../FlowCanvas';
-import { LazyInspectorHost } from '../LazyInspectorHost';
+import {
+  LazyInspectorHost,
+  preloadInspectorsForNode,
+  preloadInspectorsForNodes,
+} from '../LazyInspectorHost';
 import { ensureNodePluginRegistry } from '../registry';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
 import { FlowConfigModal } from './FlowConfigModal';
@@ -691,12 +695,62 @@ export function DedicatedFlowGraphView(
     [activeTurnFilter, onChangeTurnFilter],
   );
 
+  const preloadInspectorForNodeId = useCallback(
+    (nodeId: NodeId): void => {
+      const target = useFlowGraphStore
+        .getState()
+        .nodes.find((entry) => entry.id === nodeId);
+      if (target !== undefined) {
+        preloadInspectorsForNode(registry, target);
+      }
+    },
+    [registry],
+  );
+
+  // Warm inspector chunks for visible node types during browser idle time after the graph mounts.
+  // Keyed on distinct node kind tags so 60 Hz drag position updates never re-schedule idle work.
+  const inspectableKindKey = useMemo<string>(() => {
+    const tags = new Set<string>();
+    for (const node of nodes) {
+      if ('Start' in node.kind || 'End' in node.kind) continue;
+      const tag = Object.keys(node.kind)[0];
+      if (tag !== undefined) tags.add(tag);
+    }
+    return [...tags].sort().join(',');
+  }, [nodes]);
+
+  const latestNodesRef = useRef<readonly FlowNode[]>(nodes);
+  useEffect(() => {
+    latestNodesRef.current = nodes;
+  }, [nodes]);
+
+  useEffect(() => {
+    if (inspectableKindKey.length === 0) return undefined;
+    const warmUp = (): void => {
+      preloadInspectorsForNodes(registry, latestNodesRef.current);
+    };
+    if (
+      typeof window.requestIdleCallback === 'function' &&
+      typeof window.cancelIdleCallback === 'function'
+    ) {
+      const idleId = window.requestIdleCallback(warmUp, { timeout: 1000 });
+      return (): void => {
+        window.cancelIdleCallback(idleId);
+      };
+    }
+    const timerId = window.setTimeout(warmUp, 150);
+    return (): void => {
+      window.clearTimeout(timerId);
+    };
+  }, [inspectableKindKey, registry]);
+
   const handleSelectNodeFromStepDrawer = useCallback(
     (nodeId: NodeId): void => {
+      preloadInspectorForNodeId(nodeId);
       setSelectedStepSelection(null);
       useFlowGraphStore.getState().selectNode(nodeId);
     },
-    [],
+    [preloadInspectorForNodeId],
   );
 
   const handleFlowRestored = useCallback(
@@ -872,15 +926,20 @@ export function DedicatedFlowGraphView(
   const handleSelectDiagnostic = useCallback((diag: ValidationDiagnostic): void => {
     const targetNodeId = diag.node_id ?? diag.loop_id ?? null;
     if (targetNodeId !== null) {
+      preloadInspectorForNodeId(targetNodeId);
       setSelectedStepSelection(null);
       if (diag.turn_id != null && activeTurnFilter !== null && activeTurnFilter !== diag.turn_id) onChangeTurnFilter(null);
       useFlowGraphStore.getState().selectNode(targetNodeId);
     } else if (diag.turn_id != null) { handleTimelineSelectStep(diag.turn_id); }
     else if (diag.edge_id != null) {
       const edge = edges.find((e) => e.id === diag.edge_id);
-      if (edge !== undefined) { setSelectedStepSelection(null); useFlowGraphStore.getState().selectNode(edge.source_node); }
+      if (edge !== undefined) {
+        preloadInspectorForNodeId(edge.source_node);
+        setSelectedStepSelection(null);
+        useFlowGraphStore.getState().selectNode(edge.source_node);
+      }
     }
-  }, [activeTurnFilter, edges, handleTimelineSelectStep, onChangeTurnFilter]);
+  }, [activeTurnFilter, edges, handleTimelineSelectStep, onChangeTurnFilter, preloadInspectorForNodeId]);
 
   const handleToolbarRun = useCallback((): void => {
     const graphState = useFlowGraphStore.getState();
@@ -1164,6 +1223,7 @@ export function DedicatedFlowGraphView(
                   activeTurnFilter={activeTurnFilter}
                   onChangeViewMode={setViewMode}
                   onAddAgent={handleAddPaletteAgent}
+                  onPreloadNode={preloadInspectorForNodeId}
                 />
               </div>
             )}
@@ -1291,6 +1351,7 @@ export function DedicatedFlowGraphView(
                 handleSelectStep(nextStepId);
               }}
               onSelectNode={handleSelectNodeFromStepDrawer}
+              onPreloadNode={preloadInspectorForNodeId}
               onAddAgentToStep={handleAddAgentToStep}
               onDeleteStep={handleDeleteStep}
             />

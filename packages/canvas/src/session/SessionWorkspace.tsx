@@ -1,7 +1,6 @@
 import {
   Suspense,
   lazy,
-  startTransition,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -87,6 +86,7 @@ import type {
   Spec003ApiClient,
 } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
+import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { useOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
 import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
@@ -124,7 +124,42 @@ import type { SessionInvocationContextValue } from './sessionInvocationContext';
 export { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 export type { SessionInvocationContextValue } from './sessionInvocationContext';
 
-const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
+let invocationInspectorPromise: ReturnType<typeof loadInvocationInspectorDrawer> | null = null;
+let resolvedInvocationInspector: ComponentType<InvocationInspectorDrawerProps> | null = null;
+
+function fetchInvocationInspectorDrawer(): ReturnType<typeof loadInvocationInspectorDrawer> {
+  if (invocationInspectorPromise === null) {
+    invocationInspectorPromise = loadInvocationInspectorDrawer()
+      .then((mod) => {
+        resolvedInvocationInspector = mod.default;
+        return mod;
+      })
+      .catch((err: unknown) => {
+        invocationInspectorPromise = null;
+        throw err;
+      });
+  }
+  return invocationInspectorPromise;
+}
+
+const LazyInvocationInspectorDrawer = lazy(() => fetchInvocationInspectorDrawer());
+
+function DeferredInvocationInspectorSlot(
+  props: InvocationInspectorDrawerProps,
+): ReactElement {
+  const [Component] = useState<ComponentType<InvocationInspectorDrawerProps>>(
+    () => resolvedInvocationInspector ?? LazyInvocationInspectorDrawer,
+  );
+  const deferredId = useDeferredValue(
+    props.invocationId,
+    resolvedInvocationInspector !== null ? props.invocationId : null,
+  );
+  return (
+    <Suspense fallback={null}>
+      {deferredId !== null ? <Component {...props} /> : null}
+    </Suspense>
+  );
+}
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -535,10 +570,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const handleInspectInvocation = useCallback((id: string): void => {
     const trimmed = id.trim();
     if (trimmed.length === 0) return;
-    void loadInvocationInspectorDrawer().catch(() => undefined);
-    startTransition(() => {
-      setInspectedInvocation({ sessionId: session.id, invocationId: trimmed });
-    });
+    void fetchInvocationInspectorDrawer().catch(() => undefined);
+    setInspectedInvocation({ sessionId: session.id, invocationId: trimmed });
   }, [session.id]);
   const resolvedInvocations = useRunInvocations({
     sessionId: session.id,
@@ -1296,16 +1329,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         <div className="fixed inset-y-0 right-0 z-40 flex">
           <LiveActivityScope session={session} invocationId={inspectedInvocationId} records={resolvedInvocations}>
             {(live) => (
-              <Suspense fallback={null}>
-                <LazyInvocationInspectorDrawer
-                  key={inspectedInvocationId} invocationId={inspectedInvocationId}
-                  loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
-                  apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
-                  loadPromptParts={promptPartsClient.invocationParts}
-                  inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
-                  onClose={(): void => { setInspectedInvocation(null); }}
-                />
-              </Suspense>
+              <DeferredInvocationInspectorSlot
+                key={inspectedInvocationId} invocationId={inspectedInvocationId}
+                loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
+                apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
+                loadPromptParts={promptPartsClient.invocationParts}
+                inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
+                onClose={(): void => { setInspectedInvocation(null); }}
+              />
             )}
           </LiveActivityScope>
         </div>

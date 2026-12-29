@@ -65,6 +65,7 @@ export interface StepInspectorDrawerProps {
   readonly onClose: () => void;
   readonly onSelectStep: (stepId: string) => void;
   readonly onSelectNode: (nodeId: NodeId) => void;
+  readonly onPreloadNode?: ((nodeId: NodeId) => void) | undefined;
   readonly onAddAgentToStep: (stepId: string, agent?: AgentProfile) => void;
   readonly onDeleteStep: (stepId: string) => void;
   readonly overridesClient?: OverridesApiClient | undefined;
@@ -392,6 +393,7 @@ export function StepInspectorDrawer(
     onClose,
     onSelectStep,
     onSelectNode,
+    onPreloadNode,
     onAddAgentToStep,
     onDeleteStep,
   } = props;
@@ -922,6 +924,16 @@ export function StepInspectorDrawer(
                       {...part('row')}
                       type="button"
                       data-testid={`step-inspector-upstream-${src.key}`}
+                      onPointerEnter={(): void => {
+                        if (src.targetStepId === null) {
+                          onPreloadNode?.(src.targetNodeId);
+                        }
+                      }}
+                      onFocus={(): void => {
+                        if (src.targetStepId === null) {
+                          onPreloadNode?.(src.targetNodeId);
+                        }
+                      }}
                       onClick={(): void => {
                         if (src.targetStepId !== null) {
                           onSelectStep(src.targetStepId);
@@ -1096,6 +1108,12 @@ export function StepInspectorDrawer(
                       {...part('row')}
                       type="button"
                       data-testid={`step-inspector-select-loop-${loopNode.id}`}
+                      onPointerEnter={(): void => {
+                        onPreloadNode?.(loopNode.id);
+                      }}
+                      onFocus={(): void => {
+                        onPreloadNode?.(loopNode.id);
+                      }}
                       onClick={(): void => {
                         onSelectNode(loopNode.id);
                       }}
@@ -1264,6 +1282,8 @@ export function StepInspectorDrawer(
                         {...part('row')}
                         type="button"
                         data-testid={`step-inspector-member-${member.id}`}
+                        onPointerEnter={(): void => { onPreloadNode?.(member.id); }}
+                        onFocus={(): void => { onPreloadNode?.(member.id); }}
                         onClick={(): void => { onSelectNode(member.id); }}
                         className={cn('flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left', memberDisabled ? 'opacity-60' : '')}
                       >

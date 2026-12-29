@@ -77,6 +77,7 @@ import {
   useGraphSkin,
 } from './flows/graphSkin';
 import { ensureNodePluginRegistry } from './registry';
+import { preloadInspectorsForNode } from './LazyInspectorHost';
 import {
   FLOW_PALETTE_MIME_TYPE,
   allocateNextPalettePosition,
@@ -1554,6 +1555,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         return;
       }
       if (node.type === 'prometheon-visual-loop-router') {
+        const loopNode = useFlowGraphStore
+          .getState()
+          .nodes.find((entry) => entry.id === node.data.loopNodeId);
+        if (loopNode !== undefined) {
+          preloadInspectorsForNode(registry, loopNode);
+        }
         onSelectStep?.(null);
         setFlowCheckNotice(null);
         setFocusedConsultTarget(null);
@@ -1606,6 +1613,16 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
       const logicalNodeId = node.type === 'prometheon-node' ? (node.data.logicalNodeId ?? node.data.flowNode.id) : node.id;
       const instanceTurnId = node.type === 'prometheon-node' ? (node.data.instanceTurnId ?? null) : null;
+      if (node.type === 'prometheon-node') {
+        preloadInspectorsForNode(registry, node.data.flowNode);
+      } else {
+        const targetFlowNode = useFlowGraphStore
+          .getState()
+          .nodes.find((entry) => entry.id === logicalNodeId);
+        if (targetFlowNode !== undefined) {
+          preloadInspectorsForNode(registry, targetFlowNode);
+        }
+      }
       onSelectStep?.(null); setFlowCheckNotice(null); setFocusedConsultTarget(null);
       setSelectedEdgeId(null); setQuickAddState(null);
       setOpenCardPopoverState((prev) => (prev !== null && prev.nodeId !== logicalNodeId ? null : prev));
@@ -1636,6 +1653,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       onSelectStep,
       rfInstance,
       flowId,
+      registry,
     ],
   );
 
@@ -1680,9 +1698,19 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   ]);
 
   const handleNodeMouseEnter = useCallback((_event: ReactMouseEvent, node: PrometheonFlowNode): void => {
-    if (node.type !== 'prometheon-node') return;
-    setHoveredNodeTarget({ flowId, logicalNodeId: node.data.logicalNodeId ?? node.data.flowNode.id, agentId: getFlowNodeAgentId(node.data.flowNode) });
-  }, [flowId]);
+    if (node.type === 'prometheon-node') {
+      preloadInspectorsForNode(registry, node.data.flowNode);
+      setHoveredNodeTarget({ flowId, logicalNodeId: node.data.logicalNodeId ?? node.data.flowNode.id, agentId: getFlowNodeAgentId(node.data.flowNode) });
+      return;
+    }
+    if (node.type === 'prometheon-visual-loop-router' || node.type === 'prometheon-loop-package') {
+      const loopNodeId = node.type === 'prometheon-visual-loop-router' ? node.data.loopNodeId : node.id;
+      const loopNode = useFlowGraphStore.getState().nodes.find((entry) => entry.id === loopNodeId);
+      if (loopNode !== undefined) {
+        preloadInspectorsForNode(registry, loopNode);
+      }
+    }
+  }, [flowId, registry]);
 
   const handleNodeMouseLeave = useCallback((): void => {
     setHoveredNodeTarget((prev) => (prev !== null ? null : prev));

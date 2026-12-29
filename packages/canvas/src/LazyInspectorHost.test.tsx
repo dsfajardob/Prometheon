@@ -15,6 +15,7 @@ import {
   LazyInspectorHost,
   preloadInspectorPlugin,
   preloadInspectorsForNode,
+  preloadInspectorsForNodes,
 } from './LazyInspectorHost';
 import { createDefaultPluginRegistry } from './registry';
 
@@ -476,5 +477,107 @@ describe('LazyInspectorHost Suspense transition and chunk preload (PERF-006)', (
     });
     expect(await screen.findByTestId('second-inspector-body')).toBeTruthy();
     expect(loadSecond).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders synchronously on first mount with zero fallback when inspector preload already resolved (OI-01)', async () => {
+    const backendNode = findNodeOrThrow(useFlowGraphStore.getState().nodes, 'agent-backend-dev');
+    function SyncReadyInspector(): ReactElement {
+      return <div data-testid="sync-ready-inspector-body">Ready Immediately</div>;
+    }
+    const loadComponent = vi.fn(
+      (): Promise<{ readonly default: ComponentType<InspectorPanelProps> }> =>
+        Promise.resolve({ default: SyncReadyInspector }),
+    );
+    const plugin: InspectorPlugin = {
+      id: 'insp_sync_ready_oi01',
+      label: 'Sync Ready Inspector',
+      supports: () => true,
+      loadComponent,
+    };
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, [plugin]);
+
+    preloadInspectorsForNode(registry, backendNode);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    render(
+      <LazyInspectorHost
+        node={backendNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+        onUpdateNode={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('sync-ready-inspector-body')).toBeTruthy();
+    expect(screen.queryByTestId('inspector-loading-fallback')).toBeNull();
+    expect(loadComponent).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers uncached first-mount inspector load without blocking host controls or close, and reveals immediately on resolve (OI-01)', async () => {
+    const backendNode = findNodeOrThrow(useFlowGraphStore.getState().nodes, 'agent-backend-dev');
+    function DeferredInspector(): ReactElement {
+      return <div data-testid="deferred-first-mount-body">Deferred Ready</div>;
+    }
+    let resolveChunk: ((mod: { readonly default: ComponentType<InspectorPanelProps> }) => void) | null = null;
+    const chunkPromise = new Promise<{ readonly default: ComponentType<InspectorPanelProps> }>((resolve) => {
+      resolveChunk = resolve;
+    });
+    const loadComponent = vi.fn(() => chunkPromise);
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, [
+      { id: 'insp_deferred_oi01', label: 'Deferred', supports: () => true, loadComponent },
+    ]);
+    const onClose = vi.fn<() => void>();
+
+    render(
+      <LazyInspectorHost
+        node={backendNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={onClose}
+        onUpdateNode={vi.fn()}
+      />,
+    );
+
+    // Host chrome, mode tabs, and lightweight DrawerShell placeholder mount immediately on click.
+    expect(screen.getByTestId('lazy-inspector-host')).toBeTruthy();
+    expect(screen.getByTestId('inspector-host-tab-inspect')).toBeTruthy();
+    expect(screen.getByTestId('inspector-loading-fallback')).toBeTruthy();
+    expect(screen.queryByTestId('deferred-first-mount-body')).toBeNull();
+    expect(loadComponent).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveChunk?.({ default: DeferredInspector });
+      await chunkPromise;
+    });
+
+    expect(await screen.findByTestId('deferred-first-mount-body')).toBeTruthy();
+    expect(screen.queryByTestId('inspector-loading-fallback')).toBeNull();
+    expect(loadComponent).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates matching inspector plugins in preloadInspectorsForNodes and ignores Start/End anchors (OI-01)', () => {
+    const nodes = useFlowGraphStore.getState().nodes;
+    const startAndEnd = nodes.filter((node) => 'Start' in node.kind || 'End' in node.kind);
+    const loadAgent = vi.fn(
+      (): Promise<{ readonly default: ComponentType<InspectorPanelProps> }> =>
+        Promise.resolve({ default: () => <div /> }),
+    );
+    const loadUnused = vi.fn(
+      (): Promise<{ readonly default: ComponentType<InspectorPanelProps> }> =>
+        Promise.resolve({ default: () => <div /> }),
+    );
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, [
+      { id: 'insp_code_only', label: 'Code', supports: (n) => 'Code' in n.kind, loadComponent: loadUnused },
+      { id: 'insp_all_nodes', label: 'All', supports: () => true, loadComponent: loadAgent },
+    ]);
+
+    preloadInspectorsForNodes(registry, startAndEnd);
+    expect(loadAgent).not.toHaveBeenCalled();
+    expect(loadUnused).not.toHaveBeenCalled();
+
+    preloadInspectorsForNodes(registry, nodes);
+    expect(loadAgent).toHaveBeenCalledTimes(1);
+    expect(loadUnused).not.toHaveBeenCalled();
   });
 });

@@ -41,6 +41,7 @@ export interface FlowGraphListViewProps {
   readonly activeTurnFilter: string | null;
   readonly onChangeViewMode: (mode: 'graph' | 'list') => void;
   readonly onAddAgent: (agent: AgentProfile) => void;
+  readonly onPreloadNode?: ((nodeId: NodeId) => void) | undefined;
 }
 
 type EdgeModeOptionValue =
@@ -402,7 +403,7 @@ function ListEdgeConditionBadges(props: { readonly edge: FlowEdge }): ReactEleme
 export function FlowGraphListView(
   props: FlowGraphListViewProps,
 ): ReactElement {
-  const { rosterAgents, activeTurnFilter, onChangeViewMode, onAddAgent } =
+  const { rosterAgents, activeTurnFilter, onChangeViewMode, onAddAgent, onPreloadNode } =
     props;
   const { locale, t } = useI18n();
 
@@ -762,7 +763,14 @@ export function FlowGraphListView(
                             {...part('link')}
                             type="button"
                             data-testid={`flow-list-inspect-node-${node.id}`}
+                            onPointerEnter={(): void => {
+                              onPreloadNode?.(node.id);
+                            }}
+                            onFocus={(): void => {
+                              onPreloadNode?.(node.id);
+                            }}
                             onClick={(): void => {
+                              onPreloadNode?.(node.id);
                               selectNode(node.id);
                             }}
                             className="cursor-pointer text-left font-medium text-card-foreground underline-offset-2 hover:text-primary hover:underline"
