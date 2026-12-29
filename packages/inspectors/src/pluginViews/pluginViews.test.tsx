@@ -5,6 +5,7 @@ import { PluginViewRenderer } from './PluginViewRenderer';
 import { FormView, createPatternChecker } from './FormView';
 import type { PatternWorker } from './FormView';
 import { MatrixView, matrixCellHeatStyle } from './MatrixView';
+import { sanitizeSvgFilename } from './svgExport';
 import type { PatternChecker } from './viewParts';
 
 const surface = (view: PluginSurfaceDef['view']): PluginSurfaceDef => ({ id: 's', title: 'Surface', slot: 'app_page', view, data_file: 's.json' });
@@ -844,5 +845,126 @@ describe('declared plugin views (1440x900)', () => {
     });
     expect(await screen.findByTestId('plugin-chart-point-one-r1')).toBeTruthy();
     expect(screen.getByTestId('plugin-chart-svg').innerHTML).not.toContain('NaN');
+  });
+
+  it('GraphView pins leaf node details on click/keyboard and exports standalone themed SVG without mutating live DOM', async () => {
+    const view: PluginViewData = {
+      kind: 'graph',
+      summary: 'Subsystem Graph',
+      nodes: [
+        {
+          id: 'leaf', label: 'Leaf Helper', subtitle: 'src/util/leaf.rs',
+          metrics: 'fan-in 1 · LOC 42', badge: { label: 'Leaf', tone: 'info' },
+          group: 0, group_label: 'Utilities', tone: 'info',
+        },
+        {
+          id: 'hub', label: 'Hub Node', subtitle: 'src/hub.rs',
+          open: { action: 'inspect', arguments: { id: 'hub' } },
+        },
+      ],
+      edges: [{ from: 'hub', to: 'leaf', label: 'calls' }],
+    };
+    const { runAction } = draw(view, { actions: [action('inspect', { presents: 'drawer' })] });
+    const svg = await screen.findByTestId('plugin-graph-svg');
+    const leafNode = screen.getByTestId('plugin-graph-node-leaf');
+    const hubNode = screen.getByTestId('plugin-graph-node-hub');
+
+    expect(leafNode.getAttribute('role')).toBe('button');
+    expect(leafNode.getAttribute('tabindex')).toBe('0');
+    expect(leafNode.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByTestId('plugin-graph-pinned-node')).toBeNull();
+
+    // Clicking a leaf node without `open` pins its full detail bar without invoking actions.
+    fireEvent.click(leafNode);
+    expect(runAction).not.toHaveBeenCalled();
+    expect(leafNode.getAttribute('aria-pressed')).toBe('true');
+    const pinned = screen.getByTestId('plugin-graph-pinned-node');
+    expect(pinned.textContent).toContain('Leaf Helper');
+    expect(pinned.textContent).toContain('src/util/leaf.rs');
+    expect(pinned.textContent).toContain('fan-in 1 · LOC 42');
+    expect(pinned.textContent).toContain('Leaf');
+    expect(pinned.textContent).toContain('1 in · 0 out');
+    expect(pinned.textContent).toContain('Utilities');
+
+    // Dismissing unpins; keyboard Enter re-pins; Space toggles off; Enter on openable node dispatches action.
+    fireEvent.click(screen.getByTestId('plugin-graph-pinned-close'));
+    expect(screen.queryByTestId('plugin-graph-pinned-node')).toBeNull();
+    fireEvent.keyDown(leafNode, { key: 'Enter' });
+    expect(screen.getByTestId('plugin-graph-pinned-node')).toBeTruthy();
+    fireEvent.keyDown(leafNode, { key: ' ' });
+    expect(screen.queryByTestId('plugin-graph-pinned-node')).toBeNull();
+    fireEvent.keyDown(hubNode, { key: 'Enter' });
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('inspect', { id: 'hub' }); });
+
+    // Export SVG serializes computed theme tokens into :root and presentation attrs and downloads Blob.
+    document.documentElement.style.setProperty('--canvas', 'oklch(0.18 0.01 250)');
+    document.documentElement.style.setProperty('--card', 'oklch(0.22 0.01 250)');
+    const capturedBlobs: Blob[] = [];
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource): string => {
+      if (obj instanceof Blob) capturedBlobs.push(obj);
+      return 'blob:svg-export-graph';
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((): void => {});
+    try {
+      fireEvent.click(screen.getByTestId('plugin-graph-export-svg'));
+      expect(createUrl).toHaveBeenCalledTimes(1);
+      expect(revokeUrl).toHaveBeenCalledWith('blob:svg-export-graph');
+      expect(capturedBlobs).toHaveLength(1);
+      expect(svg.querySelector('rect[data-export-bg="true"]')).toBeNull();
+
+      const serialized = await capturedBlobs[0]?.text();
+      expect(serialized).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+      expect(serialized).toContain('xmlns="http://www.w3.org/2000/svg"');
+      expect(serialized).toContain('<title>Subsystem Graph</title>');
+      expect(serialized).toContain('--canvas: oklch(0.18 0.01 250);');
+      expect(serialized).toContain('data-export-bg="true"');
+      expect(serialized).toContain('fill="oklch(0.22 0.01 250)"');
+      expect(sanitizeSvgFilename('Subsystem Graph / v2', 'graph')).toBe('prometheon-subsystem-graph-v2.svg');
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      document.documentElement.style.removeProperty('--canvas');
+      document.documentElement.style.removeProperty('--card');
+    }
+  });
+
+  it('ChartView supports keyboard point activation and exports standalone themed SVG', async () => {
+    const view: PluginViewData = {
+      kind: 'chart',
+      chart_type: 'grouped_bar',
+      title: 'Rubric Scores',
+      y_label: 'Mean score',
+      series: [{
+        id: 'arm-a',
+        label: 'Arm A',
+        points: [{ id: 'clarity', label: 'Clarity', group: 'Clarity', x: 0, y: 4.5, open: { action: 'inspect', arguments: { arm: 'a' } } }],
+      }],
+    };
+    const { runAction } = draw(view, { actions: [action('inspect', { presents: 'drawer' })] });
+    const pt = await screen.findByTestId('plugin-chart-point-arm-a-clarity');
+    expect(pt.getAttribute('role')).toBe('button');
+    expect(pt.getAttribute('tabindex')).toBe('0');
+    fireEvent.keyDown(pt, { key: ' ' });
+    await waitFor(() => { expect(runAction).toHaveBeenCalledWith('inspect', { arm: 'a' }); });
+
+    const blobs: Blob[] = [];
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource): string => {
+      if (obj instanceof Blob) blobs.push(obj);
+      return 'blob:svg-export-chart';
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((): void => {});
+    try {
+      fireEvent.click(screen.getByTestId('plugin-chart-export-svg'));
+      expect(createUrl).toHaveBeenCalledTimes(1);
+      expect(revokeUrl).toHaveBeenCalledWith('blob:svg-export-chart');
+      expect(blobs).toHaveLength(1);
+      const markup = await blobs[0]?.text();
+      expect(markup).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+      expect(markup).toContain('<title>Rubric Scores</title>');
+      expect(markup).toContain('data-export-bg="true"');
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+    }
   });
 });

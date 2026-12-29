@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginChartPoint, PluginChartSeries, PluginTone, PluginViewData } from '@prometheon/contracts';
-import { Badge, cn, formatNumber, part, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, cn, formatNumber, part, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
+import { downloadThemedSvg } from './svgExport';
 import { InlineSlot, usePluginViewActions } from './viewParts';
 
 type ChartData = Extract<PluginViewData, { kind: 'chart' }>;
@@ -138,6 +139,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
   const ctx = usePluginViewActions();
   const [hiddenSeries, setHiddenSeries] = useState<readonly string[]>([]);
   const [hovered, setHovered] = useState<HoveredItem | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
   const validHidden = useMemo(() => {
     const known = new Set(data.series.map((s) => s.id));
@@ -192,6 +194,13 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
   const triggerOpen = (seriesId: string, pt: PluginChartPoint, idx: number): void => {
     if (pt.open == null || ctx === null || ctx.busy) return;
     void ctx.run(pt.open, `${place}/chart:${seriesId}/${pt.id ?? String(idx)}`);
+  };
+
+  const handleExportSvg = (): void => {
+    downloadThemedSvg(svgRef.current, data.title ?? data.chart_type, 'chart', {
+      backgroundToken: '--card',
+      title: data.title ?? data.chart_type,
+    });
   };
 
   const isSparkline = data.chart_type === 'sparkline';
@@ -399,7 +408,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                         triggerOpen(series.id, pt, ptIdx);
                       }
                     }}
-                    className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
+                    className={cn('focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
                   >
                     <circle cx={cx} cy={cy} r={Math.max(12, r + 4)} fill="transparent" />
                     {isHovered ? <circle cx={cx} cy={cy} r={r + 4} fill="none" stroke="var(--primary)" strokeWidth={1.75} /> : null}
@@ -552,7 +561,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                             triggerOpen(series.id, pt, ptIdx);
                           }
                         }}
-                        className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
+                        className={cn('focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
                       >
                         <rect
                           x={bx}
@@ -680,9 +689,10 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                             triggerOpen(series.id, pt, ptIdx);
                           }
                         }}
-                        className={cn('focus-visible:outline-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
+                        className={cn('focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', clickable ? 'cursor-pointer' : 'cursor-default')}
                       >
                         <circle cx={cx} cy={cy} r={12} fill="transparent" />
+                        {isHovered ? <circle cx={cx} cy={cy} r={8} fill="none" stroke="var(--primary)" strokeWidth={1.5} /> : null}
                         <circle
                           cx={cx}
                           cy={cy}
@@ -709,12 +719,25 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
 
   return (
     <div className="min-w-0 space-y-2.5" data-testid="plugin-view-chart" data-chart-type={data.chart_type}>
-      {data.title != null || data.subtitle != null ? (
-        <div className="space-y-0.5">
-          {data.title != null ? <p className="text-sm font-medium text-foreground">{data.title}</p> : null}
-          {data.subtitle != null ? <p className="text-xs text-muted-foreground">{data.subtitle}</p> : null}
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        {data.title != null || data.subtitle != null ? (
+          <div className="min-w-0 space-y-0.5">
+            {data.title != null ? <p className="text-sm font-medium text-foreground">{data.title}</p> : null}
+            {data.subtitle != null ? <p className="text-xs text-muted-foreground">{data.subtitle}</p> : null}
+          </div>
+        ) : <span />}
+        <Button
+          variant="ghost"
+          size="xs"
+          ariaLabel={t('pluginView.chart.exportSvg')}
+          title={t('pluginView.chart.exportSvg')}
+          testId="plugin-chart-export-svg"
+          onClick={handleExportSvg}
+        >
+          <Icon name="download" className="size-3.5" aria-hidden="true" />
+          {t('pluginView.chart.exportSvg')}
+        </Button>
+      </div>
 
       {data.series.length > 1 || data.series.some((s) => s.frontier === true) ? (
         <div
@@ -754,6 +777,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
 
       <div {...part('card')} className="relative w-full overflow-hidden rounded-lg border border-border bg-card p-2">
         <svg
+          ref={svgRef}
           role="img"
           aria-label={data.title ?? data.chart_type}
           data-testid="plugin-chart-svg"

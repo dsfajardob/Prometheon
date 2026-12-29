@@ -7,6 +7,7 @@ import {
   Badge, Button, Icon, Input, ToggleGroup, ToggleGroupItem, cn, formatNumber, isEditableElementFocused, part, useI18n,
 } from '@prometheon/ui';
 import { computeEdgePath, computeGraphLayout } from './graphLayout';
+import { downloadThemedSvg } from './svgExport';
 import { InlineSlot, ToneDot, usePluginViewActions } from './viewParts';
 
 type GraphData = Extract<PluginViewData, { kind: 'graph' }>;
@@ -281,6 +282,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
   const [hiddenEdgeKinds, setHiddenEdgeKinds] = useState<readonly string[]>([]);
   const [hiddenConfidences, setHiddenConfidences] = useState<readonly PluginGraphEdgeConfidence[]>([]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [pinnedNodeId, setPinnedNodeId] = useState<string | null>(null);
   const [userTransform, setUserTransform] = useState<(ViewportTransform & { readonly key: string }) | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -460,6 +462,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
     setHiddenEdgeKinds([]);
     setHiddenConfidences([]);
     setHoveredId(null);
+    setPinnedNodeId(null);
   }, []);
 
   const focusNode = data.focus != null ? (layout.nodeById.get(data.focus) ?? null) : null;
@@ -585,7 +588,9 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
   };
 
   const activeHover = hoveredId !== null ? (layout.nodeById.get(hoveredId) ?? null) : null;
-  const hoverNeighbors = activeHover !== null ? (adjacency.get(activeHover.node.id) ?? null) : null;
+  const pinnedNode = pinnedNodeId !== null ? (layout.nodeById.get(pinnedNodeId) ?? null) : null;
+  const highlightedNode = activeHover ?? pinnedNode;
+  const hoverNeighbors = highlightedNode !== null ? (adjacency.get(highlightedNode.node.id) ?? null) : null;
   const showAllEdgeLabels = renderedEdges.length <= 24;
   const showInlineMetrics = layout.nodes.length <= 20;
   const showMinimap = layout.nodes.length >= MINIMAP_MIN_NODES;
@@ -597,9 +602,20 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
   });
   const zoomPercent = `${String(Math.round(transform.scale * 100))}%`;
 
-  const triggerNodeOpen = (node: PluginGraphNode): void => {
-    if (node.open == null || ctx === null || ctx.busy) return;
-    void ctx.run(node.open, `${place}/node:${node.id}`);
+  const handleNodeActivate = (node: PluginGraphNode): void => {
+    if (node.open != null) {
+      if (ctx === null || ctx.busy) return;
+      void ctx.run(node.open, `${place}/node:${node.id}`);
+      return;
+    }
+    setPinnedNodeId((cur) => (cur === node.id ? null : node.id));
+  };
+
+  const handleExportSvg = (): void => {
+    downloadThemedSvg(svgRef.current, data.summary ?? data.focus ?? 'graph', 'graph', {
+      backgroundToken: '--canvas',
+      title: data.summary ?? t('pluginView.graph.canvasLabel'),
+    });
   };
 
   const miniPad = 24;
@@ -694,6 +710,17 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 onClick={resetView}
               >
                 {t('pluginView.graph.reset')}
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                ariaLabel={t('pluginView.graph.exportSvg')}
+                title={t('pluginView.graph.exportSvg')}
+                testId="plugin-graph-export-svg"
+                onClick={handleExportSvg}
+              >
+                <Icon name="download" className="size-3.5" aria-hidden="true" />
+                {t('pluginView.graph.exportSvg')}
               </Button>
             </div>
           ) : null}
@@ -964,11 +991,11 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 const visual = resolveEdgeVisual(pe.edge);
                 const geom = computeEdgePath(pe, source, target);
                 const touchesHover =
-                  activeHover !== null &&
-                  (pe.fromId === activeHover.node.id || pe.toId === activeHover.node.id);
+                  highlightedNode !== null &&
+                  (pe.fromId === highlightedNode.node.id || pe.toId === highlightedNode.node.id);
                 const matchesSearch =
                   matchedIds === null || (matchedIds.has(pe.fromId) && matchedIds.has(pe.toId));
-                const opacity = activeHover !== null
+                const opacity = highlightedNode !== null
                   ? touchesHover
                     ? 1
                     : 0.14
@@ -1014,9 +1041,10 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 const { node } = pn;
                 const isFocus = data.focus != null && node.id === data.focus;
                 const isHovered = activeHover?.node.id === node.id;
+                const isPinned = pinnedNode?.node.id === node.id;
                 const isNeighbor = hoverNeighbors === null || hoverNeighbors.has(node.id);
                 const isSearchMatch = matchedIds === null || matchedIds.has(node.id);
-                const dimmed = (activeHover !== null && !isNeighbor) || !isSearchMatch;
+                const dimmed = (highlightedNode !== null && !isNeighbor) || !isSearchMatch;
                 const accentToken = node.tone != null
                   ? TONE_COLOR_TOKEN[node.tone]
                   : node.group != null
@@ -1024,7 +1052,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                     : isFocus
                       ? 'var(--primary)'
                       : 'var(--port-border)';
-                const clickable = node.open != null && ctx !== null && !ctx.busy;
+                const interactive = node.open == null || (ctx !== null && !ctx.busy);
                 const isHub = isFocus || pn.normalizedWeight >= 0.65;
 
                 return (
@@ -1034,8 +1062,9 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                     data-testid={`plugin-graph-node-${node.id}`}
                     transform={`translate(${String(pn.x)} ${String(pn.y)})`}
                     opacity={dimmed ? 0.22 : 1}
-                    role={node.open != null ? 'button' : 'group'}
+                    role="button"
                     tabIndex={0}
+                    aria-pressed={node.open == null ? isPinned : undefined}
                     aria-label={node.subtitle != null ? `${node.label} — ${node.subtitle}` : node.label}
                     onMouseEnter={(): void => { setHoveredId(node.id); }}
                     onMouseLeave={(): void => { setHoveredId((cur) => (cur === node.id ? null : cur)); }}
@@ -1043,17 +1072,17 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                     onBlur={(): void => { setHoveredId((cur) => (cur === node.id ? null : cur)); }}
                     onClick={(e): void => {
                       e.stopPropagation();
-                      triggerNodeOpen(node);
+                      handleNodeActivate(node);
                     }}
                     onKeyDown={(e): void => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        triggerNodeOpen(node);
+                        handleNodeActivate(node);
                       }
                     }}
                     className={cn(
-                      'transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-ring',
-                      clickable ? 'cursor-pointer' : 'cursor-default',
+                      'transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                      interactive ? 'cursor-pointer' : 'cursor-default',
                     )}
                   >
                     {isFocus ? (
@@ -1074,20 +1103,20 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                           strokeOpacity={0.85}
                         />
                       </g>
-                    ) : isHub || isHovered || (matchedIds !== null && isSearchMatch) ? (
+                    ) : isHub || isHovered || isPinned || (matchedIds !== null && isSearchMatch) ? (
                       <circle
                         r={pn.radius + 5}
                         fill="none"
-                        stroke={isHovered ? 'var(--primary)' : accentToken}
-                        strokeWidth={isHovered ? 2 : 1.25}
-                        strokeOpacity={isHovered ? 0.9 : 0.45}
+                        stroke={isHovered || isPinned ? 'var(--primary)' : accentToken}
+                        strokeWidth={isHovered || isPinned ? 2 : 1.25}
+                        strokeOpacity={isHovered || isPinned ? 0.9 : 0.45}
                       />
                     ) : null}
                     <circle
                       r={pn.radius}
                       fill="var(--card)"
                       stroke={accentToken}
-                      strokeWidth={isFocus || isHovered ? 2.5 : 1.75}
+                      strokeWidth={isFocus || isHovered || isPinned ? 2.5 : 1.75}
                     />
                     <circle
                       r={Math.max(3.5, round1(pn.radius * 0.28))}
@@ -1147,7 +1176,9 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
               </p>
               {activeHover.node.open != null ? (
                 <p className="text-2xs text-primary">{t('pluginView.graph.openHint')}</p>
-              ) : null}
+              ) : (
+                <p className="text-2xs text-muted-foreground">{t('pluginView.graph.pinHint')}</p>
+              )}
             </div>
           ) : null}
 
@@ -1224,6 +1255,45 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
           place={place}
         />
       )}
+
+      {mode === 'graph' && pinnedNode !== null ? (
+        <div
+          {...part('card')}
+          data-testid="plugin-graph-pinned-node"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <ToneDot tone={pinnedNode.node.tone} />
+            <span className="font-medium break-words text-foreground">{pinnedNode.node.label}</span>
+            {pinnedNode.node.badge != null ? (
+              <Badge tone={pinnedNode.node.badge.tone ?? 'neutral'}>{pinnedNode.node.badge.label}</Badge>
+            ) : null}
+            {pinnedNode.node.subtitle != null ? (
+              <span className="break-all font-mono text-2xs text-muted-foreground">{pinnedNode.node.subtitle}</span>
+            ) : null}
+            {pinnedNode.node.metrics != null ? (
+              <span className="font-mono text-2xs text-foreground tabular-nums">{pinnedNode.node.metrics}</span>
+            ) : null}
+            <span className="text-2xs text-muted-foreground tabular-nums">
+              {t('pluginView.graph.neighbors', {
+                inCount: formatNumber(pinnedNode.inDegree, locale),
+                outCount: formatNumber(pinnedNode.outDegree, locale),
+              })}
+              {pinnedNode.node.group_label != null ? ` · ${pinnedNode.node.group_label}` : ''}
+            </span>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            ariaLabel={t('pluginView.graph.unpinNode')}
+            title={t('pluginView.graph.unpinNode')}
+            testId="plugin-graph-pinned-close"
+            onClick={(): void => { setPinnedNodeId(null); }}
+          >
+            <Icon name="x" className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      ) : null}
 
       <InlineSlot places={nodePlaces} />
 
