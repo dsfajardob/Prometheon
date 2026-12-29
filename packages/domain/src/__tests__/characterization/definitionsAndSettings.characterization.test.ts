@@ -229,14 +229,18 @@ describe('DefinitionRegistry round-trip serialization (agents, flows, bundles, s
     expect(rawCliCount).toBeGreaterThan(0);
   });
 
-  it('round-trips a custom ConfigFile agent preserving env_names, fallbacks, loop_guard, plugins, and output contracts', () => {
+  it('round-trips a custom ConfigFile agent preserving env_names, fallbacks, loop_guard, plugins, and data output_contract fields', () => {
     const registry = createDefinitionRegistry();
-    // Note (D-005 pre-existing bug observed during Phase 3, NOT frozen as invariant):
-    // `cloneOutputContract` in `definitionRegistry.ts` currently drops `output_contract.fields`
-    // on `kind: 'data'` when converting `AgentConfigFile -> AgentProfile -> exportAgentJson`.
-    // We verify `json_schema` round-trip here and separately verify `result.config.output_contract.fields` parsing.
     const richAgent = makeMinimalAgentConfig({
-      output_contract: { kind: 'data', json_schema: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+      output_contract: {
+        kind: 'data',
+        json_schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+        fields: [
+          { name: 'score', field_type: 'number', required: true, description: 'Numeric quality score' },
+          { name: 'summary_note', field_type: 'text', required: false, description: null },
+          { name: 'tags', field_type: 'list' },
+        ],
+      },
       fallbacks: [{ harness_id: 'Codex', model: 'gpt-5.4', effort: 'high' }],
       context_mode: 'fresh',
       loop_guard: { enabled: true, repeat_threshold: 4 },
@@ -248,6 +252,13 @@ describe('DefinitionRegistry round-trip serialization (agents, flows, bundles, s
     const reg = registry.registerAgentJson(JSON.stringify(richAgent), 1_700_000_000_000);
     expect(reg.ok).toBe(true);
     if (!reg.ok) return;
+
+    // agentConfigFileToProfile preserves and deep-clones data output_contract.fields.
+    expect(reg.profile.output_contract).toEqual(richAgent.output_contract);
+    if (reg.config.output_contract.kind === 'data' && reg.profile.output_contract.kind === 'data') {
+      expect(reg.profile.output_contract.fields).not.toBe(reg.config.output_contract.fields);
+      expect(reg.profile.output_contract.fields?.[0]).not.toBe(reg.config.output_contract.fields?.[0]);
+    }
 
     const exported = registry.exportAgentJson(reg.profile);
     expect(exported).not.toBeNull();
@@ -265,17 +276,50 @@ describe('DefinitionRegistry round-trip serialization (agents, flows, bundles, s
     expect(reparsed.config.coordinator_commands).toEqual(['pause_session']);
     expect(reparsed.config.sort_index).toBe(42);
     expect(reparsed.config.output_contract).toEqual(richAgent.output_contract);
+    expect(reparsed.profile.output_contract).toEqual(richAgent.output_contract);
 
-    // Verify `output_contract.fields` parses onto `result.config` cleanly.
-    const withFields = makeMinimalAgentConfig({
-      agent_id: 'agt_with_fields',
-      output_contract: { kind: 'data', json_schema: null, fields: [{ name: 'score', field_type: 'number' }] },
+    // Backward compatibility: legacy data contract without `fields` or with `fields: null` round-trips cleanly.
+    const legacyNoFields = makeMinimalAgentConfig({
+      agent_id: 'agt_legacy_no_fields',
+      output_contract: { kind: 'data', json_schema: null },
     });
-    const parsedFields = parseAndValidateAgentConfigJson(JSON.stringify(withFields));
-    expect(parsedFields.ok).toBe(true);
-    if (parsedFields.ok && parsedFields.config.output_contract.kind === 'data') {
-      expect(parsedFields.config.output_contract.fields).toEqual([{ name: 'score', field_type: 'number' }]);
+    const legacyParsed = registry.registerAgentJson(JSON.stringify(legacyNoFields), 1_700_000_000_000);
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(legacyParsed.profile.output_contract).toEqual({ kind: 'data', json_schema: null });
+      expect('fields' in legacyParsed.profile.output_contract).toBe(false);
+      const legacyExported = registry.exportAgentJson(legacyParsed.profile);
+      expect(legacyExported).not.toBeNull();
+      if (legacyExported !== null) {
+        const legacyReparsed = parseAndValidateAgentConfigJson(legacyExported, 1_700_000_000_000);
+        expect(legacyReparsed.ok).toBe(true);
+        if (legacyReparsed.ok) {
+          expect(legacyReparsed.config.output_contract).toEqual({ kind: 'data', json_schema: null });
+        }
+      }
     }
+
+    const explicitNullFields = makeMinimalAgentConfig({
+      agent_id: 'agt_null_fields',
+      output_contract: { kind: 'data', json_schema: null, fields: null },
+    });
+    const nullParsed = registry.registerAgentJson(JSON.stringify(explicitNullFields), 1_700_000_000_000);
+    expect(nullParsed.ok).toBe(true);
+    if (nullParsed.ok) {
+      expect(nullParsed.profile.output_contract).toEqual({ kind: 'data', json_schema: null, fields: null });
+    }
+
+    // Malformed/invalid `fields` overwrite attempt is refused without corrupting the already-registered valid agent.
+    const badOverwrite = registry.registerAgentJson(
+      JSON.stringify({
+        ...richAgent,
+        output_contract: { kind: 'data', json_schema: null, fields: [{ name: 'BadName', field_type: 'text' }] },
+      }),
+      1_700_000_000_000,
+    );
+    expect(badOverwrite.ok).toBe(false);
+    const preserved = registry.listAgents(1_700_000_000_000).find((a) => a.id === richAgent.agent_id);
+    expect(preserved?.output_contract).toEqual(richAgent.output_contract);
   });
 
   it('round-trips every bundled flow definition with zero structural validation errors and zero-port End nodes', () => {

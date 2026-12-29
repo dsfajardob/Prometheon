@@ -659,9 +659,11 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
   }
 
   const allAgentsProvider: HarnessId = allAgentsPatch.provider ?? harnesses[0]?.descriptor.harness_id ?? 'ClaudeCode';
-  const allAgentsAttached = (allAgentsPatch.items_added ?? []).map((id) => ({
+  const allAgentsAttached: readonly { readonly item: LibraryScannedItem; readonly layer: OverrideLayer }[] = (
+    allAgentsPatch.items_added ?? []
+  ).map((id) => ({
     item: libraryMap.get(id) ?? fallbackLibItem(id),
-    layer: 'project_all_agents' as OverrideLayer,
+    layer: 'project_all_agents',
   }));
 
   return (

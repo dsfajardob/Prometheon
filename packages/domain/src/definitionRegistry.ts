@@ -207,6 +207,19 @@ function cloneOutputContract(contract: OutputContract): OutputContract {
           contract.json_schema !== undefined && contract.json_schema !== null
             ? cloneJsonValue(contract.json_schema)
             : null,
+        ...(contract.fields !== undefined
+          ? {
+              fields:
+                contract.fields !== null
+                  ? contract.fields.map((field) => ({
+                      name: field.name,
+                      field_type: field.field_type,
+                      ...(field.required !== undefined ? { required: field.required } : {}),
+                      ...(field.description !== undefined ? { description: field.description } : {}),
+                    }))
+                  : null,
+            }
+          : {}),
       };
     case 'verdict':
       return { kind: 'verdict' };

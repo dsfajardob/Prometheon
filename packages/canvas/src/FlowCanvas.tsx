@@ -4109,7 +4109,15 @@ export function buildFlowCanvasTopology(
       wirelessData.dataFeedCandidatesByInputId.get(flowNode.id);
 
     const projectedInstances = pipelineProjection.instancesByLogicalNodeId.get(flowNode.id) ?? [];
-    const instanceEntries = projectedInstances.length >= 2 ? projectedInstances : [{ instanceId: flowNode.id, logicalNodeId: flowNode.id, turnId: effectiveTurnByNodeId.get(flowNode.id) ?? null, isPrimary: true, siblingTurnIds: [] as readonly string[], taskOverride: null as string | null, relativePosition: { x: 28, y: 54 } }];
+    const instanceEntries: readonly {
+      readonly instanceId: string;
+      readonly logicalNodeId: NodeId;
+      readonly turnId: string | null;
+      readonly isPrimary: boolean;
+      readonly siblingTurnIds: readonly string[];
+      readonly taskOverride: string | null;
+      readonly relativePosition: NodePosition;
+    }[] = projectedInstances.length >= 2 ? projectedInstances : [{ instanceId: flowNode.id, logicalNodeId: flowNode.id, turnId: effectiveTurnByNodeId.get(flowNode.id) ?? null, isPrimary: true, siblingTurnIds: [], taskOverride: null, relativePosition: { x: 28, y: 54 } }];
     for (const inst of instanceEntries) {
       const instanceTurnId = inst.turnId;
       const matchesTurn = matchesFocusTurn(instanceTurnId);
