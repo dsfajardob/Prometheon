@@ -114,7 +114,7 @@ function parseAsset(v: unknown, f: string): ThemePackAsset {
 function parseManifest(v: unknown, f: string): ThemePackManifest {
   const r = expectRecord(v, f);
   const [description, homepage, license] = [optStr(r, 'description', f), optStr(r, 'homepage', f), optStr(r, 'license', f)];
-  const [icons, vectors, rawCss, preview] = [optStr(r, 'icons', f), optStr(r, 'vectors', f), optStr(r, 'raw_css', f), optStr(r, 'preview', f)];
+  const [icons, vectors, rawCss, preview, appIcon] = [optStr(r, 'icons', f), optStr(r, 'vectors', f), optStr(r, 'raw_css', f), optStr(r, 'preview', f), optStr(r, 'app_icon', f)];
   const assets = optItems(r, 'assets', f, parseAsset);
   return {
     schema_version: num(r, 'schema_version', f), id: str(r, 'id', f), name: str(r, 'name', f),
@@ -123,7 +123,7 @@ function parseManifest(v: unknown, f: string): ThemePackManifest {
     ...(homepage !== null ? { homepage } : {}), ...(license !== null ? { license } : {}),
     core: parseCoreRange(r['core'], `${f}.core`), contract: num(r, 'contract', f), modes: modes(r, 'modes', f), theme: str(r, 'theme', f),
     ...(icons !== null ? { icons } : {}), ...(vectors !== null ? { vectors } : {}), ...(rawCss !== null ? { raw_css: rawCss } : {}),
-    touches: touches(r, 'touches', f), ...(assets.length > 0 ? { assets } : {}), ...(preview !== null ? { preview } : {}),
+    touches: touches(r, 'touches', f), ...(assets.length > 0 ? { assets } : {}), ...(preview !== null ? { preview } : {}), ...(appIcon !== null ? { app_icon: appIcon } : {}),
   };
 }
 
@@ -243,11 +243,12 @@ function parseCompiled(v: unknown, f: string): CompiledThemePack {
   const r = expectRecord(v, f);
   const assets = optItems(r, 'assets', f, parseCompiledAsset);
   const preload = r['preload_fonts'] == null ? [] : expectStringArray(r['preload_fonts'], `${f}.preload_fonts`);
-  const rawCssPath = optStr(r, 'raw_css_path', f);
+  const [rawCssPath, appIconPath] = [optStr(r, 'raw_css_path', f), optStr(r, 'app_icon_path', f)];
   return {
     id: str(r, 'id', f), version: str(r, 'version', f), modes: modes(r, 'modes', f), compiled_hash: str(r, 'compiled_hash', f),
     stylesheet: str(r, 'stylesheet', f), ...(assets.length > 0 ? { assets } : {}), ...(preload.length > 0 ? { preload_fonts: preload } : {}),
     runtime: parseRuntime(r['runtime'], `${f}.runtime`), ...(rawCssPath !== null ? { raw_css_path: rawCssPath } : {}),
+    ...(appIconPath !== null ? { app_icon_path: appIconPath } : {}),
   };
 }
 
@@ -278,11 +279,12 @@ function parseRecord(v: unknown, f: string): ThemePackInstallRecord {
 
 function parseInstalled(v: unknown, f: string): InstalledThemePack {
   const r = expectRecord(v, f);
-  const [compiledHash, previewPath] = [optStr(r, 'compiled_hash', f), optStr(r, 'preview_path', f)];
+  const [compiledHash, previewPath, appIconPath] = [optStr(r, 'compiled_hash', f), optStr(r, 'preview_path', f), optStr(r, 'app_icon_path', f)];
   return {
     manifest: parseManifest(r['manifest'], `${f}.manifest`), compatibility: parseCompatibility(r['compatibility'], `${f}.compatibility`),
     report: parseReport(r['report'], `${f}.report`), record: parseRecord(r['record'], `${f}.record`),
     ...(compiledHash !== null ? { compiled_hash: compiledHash } : {}), ...(previewPath !== null ? { preview_path: previewPath } : {}),
+    ...(appIconPath !== null ? { app_icon_path: appIconPath } : {}),
     ...(r['raw_css'] != null ? { raw_css: parseRawCssNotice(r['raw_css'], `${f}.raw_css`) } : {}),
     ...(r['unusable'] != null ? { unusable: parseRefusal(r['unusable'], `${f}.unusable`) } : {}),
   };

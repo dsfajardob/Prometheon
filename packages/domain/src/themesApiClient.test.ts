@@ -12,6 +12,7 @@ const MANIFEST: ThemePackManifest = {
   raw_css: 'raw.css', touches: ['tokens', 'fonts', 'layout', 'images', 'raw_css'],
   assets: [{ id: 'mono', kind: 'font', file: 'assets/fonts/Mono.woff2', axes: ['wght'] }, { id: 'grid', kind: 'image', file: 'assets/images/grid.webp' }],
   preview: 'grid',
+  app_icon: 'grid',
 };
 const PAIR = { mode: 'dark', color: 'card-foreground', surface: 'card', part: 'stat-value', ratio: 12.4, floor: 3 } as const;
 const REPORT: ThemePackReport = {
@@ -29,11 +30,12 @@ const COMPILED: CompiledThemePack = {
   ],
   preload_fonts: ['mono'],
   runtime: { slots: { 'nav.model': 'dock', 'voice.hero': 'sentence' }, annotations: ['home.live'], terminal: { cursor: 'block' } },
+  app_icon_path: '/api/themes/phosphor/assets/g.webp',
 };
 const INSTALLED: InstalledThemePack = {
   manifest: MANIFEST, compatibility: { status: 'outdated', core: '0.3.0', max: '0.2.0' }, report: REPORT,
   record: { installed_at_utc_ms: 1, confirmed_notice_hash: 'h', content_hash: 'c', origin: 'bundled', confirmed_raw_css_notice_hash: 'r' },
-  compiled_hash: 'c1', preview_path: '/api/themes/phosphor/assets/g.webp', raw_css: { bytes: 17, notice_hash: 'r' },
+  compiled_hash: 'c1', preview_path: '/api/themes/phosphor/assets/g.webp', app_icon_path: '/api/themes/phosphor/assets/g.webp', raw_css: { bytes: 17, notice_hash: 'r' },
 };
 const PREVIEW: ThemePackPreview = {
   manifest: MANIFEST, compatibility: { status: 'compatible' }, report: REPORT,
