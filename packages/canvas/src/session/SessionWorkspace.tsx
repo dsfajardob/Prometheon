@@ -1,7 +1,9 @@
 import {
   Suspense,
   lazy,
+  startTransition,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -157,6 +159,31 @@ export interface SessionWorkspaceProps {
   readonly retentionClient?: RetentionApiClient | undefined;
 }
 
+const sessionViewLoadPromises = new WeakMap<
+  SessionViewPlugin,
+  ReturnType<SessionViewPlugin['loadComponent']>
+>();
+
+function loadSessionViewModule(
+  plugin: SessionViewPlugin,
+): ReturnType<SessionViewPlugin['loadComponent']> {
+  const existing = sessionViewLoadPromises.get(plugin);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const pending = plugin.loadComponent().catch((err: unknown) => {
+    sessionViewLoadPromises.delete(plugin);
+    throw err;
+  });
+  sessionViewLoadPromises.set(plugin, pending);
+  return pending;
+}
+
+/** Preloads a session view plugin's lazy chunk once, sharing the promise with React.lazy. */
+export function preloadSessionView(plugin: SessionViewPlugin): void {
+  void loadSessionViewModule(plugin).catch(() => undefined);
+}
+
 const lazySessionViewCache = new WeakMap<
   SessionViewPlugin,
   LazyExoticComponent<ComponentType<SessionViewProps>>
@@ -169,7 +196,7 @@ function getLazySessionView(
   if (cached !== undefined) {
     return cached;
   }
-  const created = lazy(() => plugin.loadComponent());
+  const created = lazy(() => loadSessionViewModule(plugin));
   lazySessionViewCache.set(plugin, created);
   return created;
 }
@@ -360,6 +387,20 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       visibleViews.find((view) => view.id === activeTab) ?? visibleViews[0],
     [visibleViews, activeTab],
   );
+  // Deferring the rendered lazy view keeps the current tab interactive while an uncached
+  // view chunk loads (<20 ms) instead of committing Suspense fallback for React 19's 300 ms throttle.
+  const deferredActiveView = useDeferredValue(activeView);
+
+  const switchTab = useCallback(
+    (viewId: SessionViewId): void => {
+      const target = visibleViews.find((view) => view.id === viewId);
+      if (target !== undefined) {
+        preloadSessionView(target);
+      }
+      onChangeTab(viewId);
+    },
+    [visibleViews, onChangeTab],
+  );
 
   // Plugin sections go inside the view a surface names; the nine views stay nine.
   const pluginsClient = useMemo(() => defaultPluginsClient(), []);
@@ -388,17 +429,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
   useEffect(() => {
     if (activeView !== undefined && activeView.id !== activeTab) {
-      onChangeTab(activeView.id);
+      switchTab(activeView.id);
     }
-  }, [activeView, activeTab, onChangeTab]);
+  }, [activeView, activeTab, switchTab]);
   // When the open session finishes, its Summary opens: once, on the change to ended.
   const endedBefore = useRef<{ readonly id: SessionId; readonly ended: boolean }>({ id: session.id, ended: isSessionEnded(session.status) });
   useEffect(() => {
     const ended = isSessionEnded(session.status);
     const before = endedBefore.current;
     endedBefore.current = { id: session.id, ended };
-    if (before.id === session.id && !before.ended && ended && activeTab !== 'summary') onChangeTab('summary');
-  }, [session.id, session.status, activeTab, onChangeTab]);
+    if (before.id === session.id && !before.ended && ended && activeTab !== 'summary') switchTab('summary');
+  }, [session.id, session.status, activeTab, switchTab]);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -490,7 +531,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     () => ({ client: resolvedQuestionClient, focusQuestionId, focusQuestion: setFocusQuestionId }),
     [resolvedQuestionClient, focusQuestionId],
   );
-  const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
+  const handleInspectInvocation = useCallback((id: string): void => {
+    const trimmed = id.trim();
+    if (trimmed.length === 0) return;
+    void loadInvocationInspectorDrawer().catch(() => undefined);
+    startTransition(() => {
+      setInspectedInvocation({ sessionId: session.id, invocationId: trimmed });
+    });
+  }, [session.id]);
   const resolvedInvocations = useRunInvocations({
     sessionId: session.id,
     runId: session.linked_run_id ?? null,
@@ -664,10 +712,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const handleOpenView = useCallback(
     (viewId: SessionViewId): void => {
       if (visibleViewIds.includes(viewId)) {
-        onChangeTab(viewId);
+        switchTab(viewId);
       }
     },
-    [visibleViewIds, onChangeTab],
+    [visibleViewIds, switchTab],
   );
 
   // A card's question opens the Board with that card's panel, a turn's the Turn view on its turn.
@@ -1143,9 +1191,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               {...part('tab', { state: { selected: isActive } })}
               data-testid={`session-tab-${view.id}`}
               aria-current={isActive ? 'page' : undefined}
+              onPointerEnter={(): void => {
+                preloadSessionView(view);
+              }}
+              onFocus={(): void => {
+                preloadSessionView(view);
+              }}
               onClick={() => {
                 useSessionStore.getState().closeCardDiff();
-                onChangeTab(view.id);
+                switchTab(view.id);
               }}
               className={
                 isActive
@@ -1163,13 +1217,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       <div className="flex min-h-0 flex-1">
       <AnswerContext value={answerContext}>
       <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
-        {activeView === undefined || diffExpanded ? null : (
+        {deferredActiveView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
-            <ErrorBoundary key={activeView.id} onHome={onBackToHome} testId="session-tab-error-boundary">
-              <Suspense fallback={<SessionViewFallback />}>
-                <SessionViewSlot Component={getLazySessionView(activeView)} viewProps={viewProps} />
-              </Suspense>
-            </ErrorBoundary>
+            <Suspense fallback={<SessionViewFallback />}>
+              <ErrorBoundary key={deferredActiveView.id} onHome={onBackToHome} testId="session-tab-error-boundary">
+                <SessionViewSlot Component={getLazySessionView(deferredActiveView)} viewProps={viewProps} />
+              </ErrorBoundary>
+            </Suspense>
           </CardDetailContext></EstimateClientContext></SessionInvocationContext>
         )}
         {diffCard === undefined ? null : (

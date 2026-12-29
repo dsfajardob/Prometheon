@@ -1,5 +1,5 @@
 import { useContext, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import {
   act,
   cleanup,
@@ -2498,5 +2498,125 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     expect(sockets.map((s) => s.closeCalls)).toEqual([[1000], [1000]]);
     expect(useRunTelemetryStore.getState()).toMatchObject({ liveByInvocationId: {}, liveRunningBySession: {}, liveTextByInvocationId: {}, liveOverflow: 0 });
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('SessionWorkspace Suspense transition and tab preload (PERF-006)', () => {
+  it('preloads lazy view chunks on tab hover/focus once and keeps the active view mounted without fallback flash while switching', async () => {
+    function SummaryStub(): ReactElement {
+      return <div data-testid="perf006-summary-view">Summary Loaded</div>;
+    }
+    function BoardStub(): ReactElement {
+      return <div data-testid="perf006-board-view">Board Loaded</div>;
+    }
+    let resolveBoard: ((mod: { readonly default: ComponentType<SessionViewProps> }) => void) | null = null;
+    const boardPromise = new Promise<{ readonly default: ComponentType<SessionViewProps> }>((resolve) => {
+      resolveBoard = resolve;
+    });
+    const loadSummary = vi.fn(() => Promise.resolve({ default: SummaryStub }));
+    const loadBoard = vi.fn(() => boardPromise);
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: [
+        { id: 'summary', label: 'Summary', isAvailable: () => true, loadComponent: loadSummary },
+        { id: 'board', label: 'Board', isAvailable: () => true, loadComponent: loadBoard },
+      ],
+    });
+    const session = makeSession({ id: 'ses_perf006', status: 'Running', turns: [] });
+
+    function TabTransitionHarness(): ReactElement {
+      const [tab, setTab] = useState<SessionViewTab>('summary');
+      return (
+        <SessionWorkspace
+          session={session}
+          activeTab={tab}
+          agents={[]}
+          flows={[]}
+          invocations={[]}
+          registry={registry}
+          onChangeTab={setTab}
+          onBackToHome={vi.fn()}
+        />
+      );
+    }
+
+    render(<TabTransitionHarness />);
+    expect(await screen.findByTestId('perf006-summary-view')).toBeTruthy();
+    expect(loadBoard).not.toHaveBeenCalled();
+
+    const boardTab = screen.getByTestId('session-tab-board');
+    fireEvent.pointerEnter(boardTab);
+    fireEvent.focus(boardTab);
+    expect(loadBoard).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(boardTab);
+    // Tab bar reflects selection immediately while useDeferredValue keeps the previous view
+    // interactive without committing Suspense fallback (no 300 ms React 19 throttle).
+    expect(boardTab.getAttribute('aria-current')).toBe('page');
+    expect(screen.getByTestId('perf006-summary-view')).toBeTruthy();
+    expect(screen.queryByTestId('session-view-loading')).toBeNull();
+
+    await act(async () => {
+      resolveBoard?.({ default: BoardStub });
+      await boardPromise;
+    });
+    expect(await screen.findByTestId('perf006-board-view')).toBeTruthy();
+    expect(boardTab.getAttribute('aria-current')).toBe('page');
+    expect(loadBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers synchronous external-store activeTab updates so Suspense fallback does not flash while switching views', async () => {
+    function SummaryStub(): ReactElement {
+      return <div data-testid="perf006-sync-summary">Summary</div>;
+    }
+    function GraphStub(): ReactElement {
+      return <div data-testid="perf006-sync-graph">Graph</div>;
+    }
+    let resolveGraph: ((mod: { readonly default: ComponentType<SessionViewProps> }) => void) | null = null;
+    const graphPromise = new Promise<{ readonly default: ComponentType<SessionViewProps> }>((resolve) => {
+      resolveGraph = resolve;
+    });
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: [
+        { id: 'summary', label: 'Summary', isAvailable: () => true, loadComponent: () => Promise.resolve({ default: SummaryStub }) },
+        { id: 'graph', label: 'Graph', isAvailable: () => true, loadComponent: () => graphPromise },
+      ],
+    });
+    const session = makeSession({ id: 'ses_perf006_sync', status: 'Running', turns: [] });
+
+    const { rerender } = render(
+      <SessionWorkspace
+        session={session}
+        activeTab="summary"
+        agents={[]}
+        flows={[]}
+        invocations={[]}
+        registry={registry}
+        onChangeTab={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId('perf006-sync-summary')).toBeTruthy();
+
+    rerender(
+      <SessionWorkspace
+        session={session}
+        activeTab="graph"
+        agents={[]}
+        flows={[]}
+        invocations={[]}
+        registry={registry}
+        onChangeTab={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('session-tab-graph').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByTestId('perf006-sync-summary')).toBeTruthy();
+    expect(screen.queryByTestId('session-view-loading')).toBeNull();
+
+    await act(async () => {
+      resolveGraph?.({ default: GraphStub });
+      await graphPromise;
+    });
+    expect(await screen.findByTestId('perf006-sync-graph')).toBeTruthy();
   });
 });

@@ -2,7 +2,9 @@ import {
   Suspense,
   createElement,
   lazy,
+  startTransition,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -87,19 +89,57 @@ type LazyInspectorComponent = LazyExoticComponent<
   ComponentType<InspectorPanelProps>
 >;
 
-// Module-level cache keyed by InspectorPlugin.id so React.lazy wrappers are
-// created once per plugin and never remounted across re-renders.
-const lazyInspectorCache = new Map<string, LazyInspectorComponent>();
+// Module-level WeakMaps keyed by InspectorPlugin instance so React.lazy wrappers
+// and preloaded module promises are shared once per plugin without cross-test collisions.
+const inspectorLoadPromises = new WeakMap<
+  InspectorPlugin,
+  ReturnType<InspectorPlugin['loadComponent']>
+>();
+
+function loadInspectorModule(
+  plugin: InspectorPlugin,
+): ReturnType<InspectorPlugin['loadComponent']> {
+  const existing = inspectorLoadPromises.get(plugin);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const pending = plugin.loadComponent().catch((err: unknown) => {
+    inspectorLoadPromises.delete(plugin);
+    throw err;
+  });
+  inspectorLoadPromises.set(plugin, pending);
+  return pending;
+}
+
+/** Preloads an inspector plugin's lazy chunk once, sharing the promise with React.lazy. */
+export function preloadInspectorPlugin(plugin: InspectorPlugin): void {
+  void loadInspectorModule(plugin).catch(() => undefined);
+}
+
+/** Preloads all matching inspector plugin chunks for a node on hover/focus. */
+export function preloadInspectorsForNode(
+  registry: PluginRegistry,
+  node: FlowNode,
+): void {
+  if ('Start' in node.kind || 'End' in node.kind) {
+    return;
+  }
+  for (const plugin of registry.getInspectorsForNode(node)) {
+    preloadInspectorPlugin(plugin);
+  }
+}
+
+const lazyInspectorCache = new WeakMap<InspectorPlugin, LazyInspectorComponent>();
 
 function getLazyInspectorComponent(
   plugin: InspectorPlugin,
 ): LazyInspectorComponent {
-  const cached = lazyInspectorCache.get(plugin.id);
+  const cached = lazyInspectorCache.get(plugin);
   if (cached !== undefined) {
     return cached;
   }
-  const next = lazy(() => plugin.loadComponent());
-  lazyInspectorCache.set(plugin.id, next);
+  const next = lazy(() => loadInspectorModule(plugin));
+  lazyInspectorCache.set(plugin, next);
   return next;
 }
 
@@ -224,9 +264,6 @@ export function LazyInspectorHost(
   // so the drawers within stay docked (a trap of their own would leave the tabs out).
   const hostRef = useRef<HTMLDivElement>(null);
   useFocusReturn(hostRef, overlay ? (panel): HTMLElement => panel : null);
-  // Subscribes exclusively to the selected node's runtime snapshot and logs.
-  const runtime = useRunTelemetryStore(selectNodeRuntime(node.id));
-  const logs = useRunTelemetryStore(selectNodeLogs(node.id));
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
@@ -242,6 +279,36 @@ export function LazyInspectorHost(
   const [selectedInspectorId, setSelectedInspectorId] = useState<string | null>(
     null,
   );
+
+  const isBoundaryAnchor = 'Start' in node.kind || 'End' in node.kind;
+  const matchingInspectors = useMemo<readonly InspectorPlugin[]>(
+    () => (isBoundaryAnchor ? [] : registry.getInspectorsForNode(node)),
+    [isBoundaryAnchor, registry, node],
+  );
+  const activeInspector: InspectorPlugin | undefined =
+    (selectedInspectorId !== null
+      ? matchingInspectors.find((plugin) => plugin.id === selectedInspectorId)
+      : undefined) ?? matchingInspectors[0];
+
+  // Keep controlled edits on the same inspector plugin synchronous; only defer across
+  // inspector plugin switches so React keeps the previous inspector interactive instead
+  // of flashing React 19's 300 ms Suspense fallback throttle while the new chunk loads.
+  const currentInspectorPair = useMemo(
+    () => (activeInspector === undefined ? null : { plugin: activeInspector, node }),
+    [activeInspector, node],
+  );
+  const deferredInspectorPair = useDeferredValue(currentInspectorPair);
+  const renderedInspector =
+    deferredInspectorPair !== null &&
+    activeInspector !== undefined &&
+    deferredInspectorPair.plugin === activeInspector
+      ? { plugin: activeInspector, node }
+      : deferredInspectorPair;
+  const renderedNodeId = renderedInspector?.node.id ?? node.id;
+
+  // Subscribes exclusively to the rendered node's runtime snapshot and logs.
+  const runtime = useRunTelemetryStore(selectNodeRuntime(renderedNodeId));
+  const logs = useRunTelemetryStore(selectNodeLogs(renderedNodeId));
 
   const currentStoreGraph = useMemo<FlowGraph>(
     () => ({
@@ -308,7 +375,6 @@ export function LazyInspectorHost(
     onUpdateNode(updated);
   }, [graph, onUpdateNode]);
 
-  const isBoundaryAnchor = 'Start' in node.kind || 'End' in node.kind;
   const isReplaceableNode = !isBoundaryAnchor;
 
   const evaluation = useMemo(
@@ -363,12 +429,6 @@ export function LazyInspectorHost(
 
   const nodePlugin = registry.getNodePlugin(node.kind);
   const ConfigEditor = nodePlugin.ConfigEditorComponent;
-  const matchingInspectors = registry.getInspectorsForNode(node);
-
-  const activeInspector: InspectorPlugin | undefined =
-    (selectedInspectorId !== null
-      ? matchingInspectors.find((plugin) => plugin.id === selectedInspectorId)
-      : undefined) ?? matchingInspectors[0];
 
   const effectiveMode: InspectorHostMode =
     mode === 'config' && ConfigEditor !== undefined
@@ -436,8 +496,23 @@ export function LazyInspectorHost(
             {...part('tab', { state: { selected: effectiveMode === 'inspect' } })}
             aria-selected={effectiveMode === 'inspect'}
             data-testid="inspector-host-tab-inspect"
+            onPointerEnter={(): void => {
+              if (activeInspector !== undefined) {
+                preloadInspectorPlugin(activeInspector);
+              }
+            }}
+            onFocus={(): void => {
+              if (activeInspector !== undefined) {
+                preloadInspectorPlugin(activeInspector);
+              }
+            }}
             onClick={(): void => {
-              setMode('inspect');
+              if (activeInspector !== undefined) {
+                preloadInspectorPlugin(activeInspector);
+              }
+              startTransition(() => {
+                setMode('inspect');
+              });
             }}
             className={
               effectiveMode === 'inspect'
@@ -499,8 +574,25 @@ export function LazyInspectorHost(
               aria-label={t('lazyInspector.plugin')}
               data-testid="inspector-plugin-select"
               value={activeInspector?.id ?? ''}
+              onPointerEnter={(): void => {
+                for (const plugin of matchingInspectors) {
+                  preloadInspectorPlugin(plugin);
+                }
+              }}
+              onFocus={(): void => {
+                for (const plugin of matchingInspectors) {
+                  preloadInspectorPlugin(plugin);
+                }
+              }}
               onChange={(event): void => {
-                setSelectedInspectorId(event.target.value);
+                const nextId = event.target.value;
+                const target = matchingInspectors.find((plugin) => plugin.id === nextId);
+                if (target !== undefined) {
+                  preloadInspectorPlugin(target);
+                }
+                startTransition(() => {
+                  setSelectedInspectorId(nextId);
+                });
               }}
               className="h-7 rounded-md border border-input bg-field px-1.5 text-2xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             >
@@ -615,12 +707,9 @@ export function LazyInspectorHost(
               />
             </FlowStepsProvider>
           </DrawerShell>
-        ) : activeInspector !== undefined ? (
-          // A crashing inspector panel stays inside its own boundary; the graph beside it keeps working.
-          <ErrorBoundary
-            key={`${activeInspector.id}:${node.id}`} title={t('lazyInspector.crashed')} secondary={{ label: t('lazyInspector.closePanel'), onClick: onClose }}
-            onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary"
-          >
+        ) : renderedInspector !== null ? (
+          // Keep Suspense outside the keyed ErrorBoundary so switching inspector plugins/nodes
+          // reuses the existing Suspense boundary during transitions without flashing fallback.
           <Suspense
             fallback={
               <InspectorSuspenseFallback
@@ -630,29 +719,33 @@ export function LazyInspectorHost(
               />
             }
           >
-            {createElement(getLazyInspectorComponent(activeInspector), {
-              node,
-              runtime,
-              logs,
-              apiBaseUrl,
-              onClose,
-              onUpdateNode: handleUpdateNode,
-              graph: resolvedGraph,
-              rosterAgents: resolvedRosterAgents,
-              registry,
-              onReplaceNode: resolvedOnReplaceNode,
-              loadToolCalls: invocationsClient?.listToolCalls ?? null,
-              invocationId: runtime?.invocationId ?? null,
-              loadInvocation: invocationsClient?.getInvocation ?? null,
-              loadPromptParts: promptPartsClient.invocationParts,
-              pluginSwitches: activeSwitches,
-              availableFlows,
-              loadFlowVersions,
-              projectFolders,
-              overlay,
-            })}
+            <ErrorBoundary
+              key={`${renderedInspector.plugin.id}:${renderedInspector.node.id}`} title={t('lazyInspector.crashed')} secondary={{ label: t('lazyInspector.closePanel'), onClick: onClose }}
+              onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary"
+            >
+              {createElement(getLazyInspectorComponent(renderedInspector.plugin), {
+                node: renderedInspector.node,
+                runtime,
+                logs,
+                apiBaseUrl,
+                onClose,
+                onUpdateNode: handleUpdateNode,
+                graph: resolvedGraph,
+                rosterAgents: resolvedRosterAgents,
+                registry,
+                onReplaceNode: resolvedOnReplaceNode,
+                loadToolCalls: invocationsClient?.listToolCalls ?? null,
+                invocationId: runtime?.invocationId ?? null,
+                loadInvocation: invocationsClient?.getInvocation ?? null,
+                loadPromptParts: promptPartsClient.invocationParts,
+                pluginSwitches: activeSwitches,
+                availableFlows,
+                loadFlowVersions,
+                projectFolders,
+                overlay,
+              })}
+            </ErrorBoundary>
           </Suspense>
-          </ErrorBoundary>
         ) : (
           <DrawerShell
             title={resolvedNodeTitle}

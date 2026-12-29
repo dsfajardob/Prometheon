@@ -1,0 +1,207 @@
+import { clearPluginSwitch, setPluginSwitch } from '@prometheon/contracts';
+import type {
+  AgentProfile,
+  AssetKind,
+  CreateSessionRequest,
+  DisabledImpactSeverity,
+  FlowGraph,
+  FolderPreflightStatus,
+  LinkedFolder,
+  NodeId,
+  OutputKind,
+  PluginId,
+  Project,
+  SessionAttachment,
+  SessionNodeOverride,
+  SessionPreflightResponse,
+  SessionTemplateConfigFile,
+  SessionTemplateDocument,
+  TurnOutputRequirement,
+} from '@prometheon/contracts';
+import {
+  computeSessionTemplateHasCardsContract,
+  isYoloOn,
+  useAppSettingsStore,
+} from '@prometheon/domain';
+import type { Spec003ApiClient } from '@prometheon/domain';
+import { getLocale, translate } from '@prometheon/ui';
+import { getOfflineBundledAgents } from '../../offlineDefinitions';
+
+/** What the start checks said: the daemon's answer, or why it refused these choices (a 422). */
+export type CheckOutcome =
+  | { readonly answer: SessionPreflightResponse; readonly refusal: null }
+  | { readonly answer: null; readonly refusal: string };
+
+export interface EditableTurnDraft {
+  readonly key: string;
+  readonly title: string;
+  readonly round: number;
+  readonly requires: string;
+  readonly requirement: TurnOutputRequirement;
+  readonly expectedKind: OutputKind;
+  readonly outputDescription: string;
+  readonly humanGate: boolean;
+  readonly loopLabel: string;
+  readonly agentNames: readonly string[];
+}
+
+export const CUSTOM_PRESET_ID: string = 'custom';
+export const LABEL_CLASS: string = 'text-xs font-medium text-muted-foreground';
+
+/** The launch choices a flow launch adds to the request; title, brief and turns are unused. */
+export const EMPTY_CHOICES: CreateSessionRequest = { title: '', brief: '', yolo_enabled: false, turns: [] };
+
+/** How long the checks wait after the last letter of a typed value before running again. */
+export const GIVEN_RECHECK_DELAY_MS: number = 300;
+
+export const IMPACT_BY_STATUS: Readonly<Record<FolderPreflightStatus, DisabledImpactSeverity>> = {
+  Fail: 'breaks_flow',
+  Warn: 'changes_flow',
+  Pass: 'no_effect',
+};
+
+/** The daemon's limits on the files of one launch. */
+const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+export function setSessionNodeSwitch(
+  req: CreateSessionRequest,
+  nodeId: NodeId,
+  pluginId: PluginId,
+  switchId: string,
+  value: boolean | null,
+): CreateSessionRequest {
+  const others: SessionNodeOverride[] = [];
+  let changes: SessionNodeOverride['changes'] = {};
+  for (const ov of req.node_overrides ?? []) {
+    if (ov.node_id === nodeId) changes = ov.changes;
+    else others.push(ov);
+  }
+  const next = { ...changes };
+  const nextPlugins = value === null
+    ? clearPluginSwitch(next.plugins, pluginId, switchId)
+    : setPluginSwitch(next.plugins, pluginId, switchId, value);
+  if (nextPlugins === undefined) delete next.plugins;
+  else next.plugins = nextPlugins;
+  return {
+    ...req,
+    node_overrides: Object.keys(next).length > 0 ? [...others, { node_id: nodeId, changes: next }] : others,
+  };
+}
+
+/**
+ * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
+ * user's `default_yolo` (read when the form seeds, so the person sees the default before launch).
+ */
+export function seedYoloEnabled(project: boolean | null | undefined, flowDefault: boolean): boolean {
+  return project ?? (flowDefault || isYoloOn(useAppSettingsStore.getState().settings.default_yolo ?? {}));
+}
+
+export function isWritableGitFolder(f: LinkedFolder): boolean {
+  return f.access === 'ReadWrite' && f.is_git_repo !== false && f.link_status !== 'NonGit' && f.link_status !== 'NotFound' && f.link_status !== 'NotWritable';
+}
+
+export function defaultCheckedFolderIds(project: Project | undefined): Set<string> {
+  return new Set((project?.linked_folders ?? []).filter((f) => f.link_status !== 'NotFound').map((f) => f.id));
+}
+
+export function defaultBranchMap(project: Project | undefined): Record<string, string> {
+  // A detached checkout reports "HEAD", which is no branch to deliver into.
+  return Object.fromEntries((project?.linked_folders ?? []).map((f) => [f.id, f.default_target_branch ?? (f.git_branch === 'HEAD' ? null : f.git_branch) ?? '']));
+}
+
+export function attachmentKind(mime: string): AssetKind {
+  if (mime.startsWith('image/')) return 'Image';
+  if (mime.startsWith('video/')) return 'Video';
+  return mime.startsWith('text/') ? 'Text' : 'Binary';
+}
+
+/** Why these files cannot be added to the `held` ones, or null when they can. */
+export function attachmentLimitError(held: number, files: readonly File[]): string | null {
+  if (held + files.length > MAX_ATTACHMENTS) return translate(getLocale(), 'newSession.attachTooMany', { max: MAX_ATTACHMENTS });
+  const big = files.find((f) => f.size > MAX_ATTACHMENT_BYTES);
+  return big !== undefined ? translate(getLocale(), 'newSession.attachTooBig', { name: big.name }) : null;
+}
+
+/** Reads a file as a base64 data URL, the form the daemon stores attachments from. */
+export function readAttachment(file: File): Promise<SessionAttachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (): void => {
+      resolve({ name: file.name, path: typeof reader.result === 'string' ? reader.result : '', kind: attachmentKind(file.type) });
+    };
+    reader.onerror = (): void => {
+      reject(reader.error ?? new Error(`Could not read ${file.name}`));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function buildCustomBlankTurnDraft(): EditableTurnDraft {
+  return {
+    key: 'custom-1',
+    title: 'Turn 1',
+    round: 1,
+    requires: 'Session brief',
+    requirement: 'Optional',
+    expectedKind: 'Text',
+    outputDescription: 'Optional turn output based on what is done',
+    humanGate: false,
+    loopLabel: '',
+    agentNames: [],
+  };
+}
+
+export function enrichTemplateDocument(
+  doc: SessionTemplateDocument,
+  agents: readonly AgentProfile[],
+  flows: readonly FlowGraph[],
+): SessionTemplateDocument {
+  const hasCards =
+    doc.has_cards_contract ||
+    computeSessionTemplateHasCardsContract(doc.config, agents, flows);
+  return hasCards === doc.has_cards_contract
+    ? doc
+    : { ...doc, has_cards_contract: hasCards };
+}
+
+export function mapTemplateConfigToTurnDrafts(
+  config: SessionTemplateConfigFile,
+  agents: readonly AgentProfile[],
+  spec003Client: Spec003ApiClient | undefined,
+): readonly EditableTurnDraft[] {
+  const agentById = new Map<string, AgentProfile>();
+  for (const agent of getOfflineBundledAgents(spec003Client)) {
+    agentById.set(agent.id, agent);
+  }
+  for (const agent of agents) {
+    agentById.set(agent.id, agent);
+  }
+
+  const sortedTurns = [...config.turns].sort(
+    (a, b) => a.order_index - b.order_index,
+  );
+
+  return sortedTurns.map((turn, idx) => {
+    const resolvedAgentNames: string[] = [];
+    for (const agentId of turn.agent_ids ?? []) {
+      const profile = agentById.get(agentId);
+      const name = profile !== undefined ? profile.name : agentId;
+      if (!resolvedAgentNames.includes(name)) {
+        resolvedAgentNames.push(name);
+      }
+    }
+    return {
+      key: `${turn.id}-${String(idx)}`,
+      title: turn.title,
+      round: turn.round,
+      requires: turn.requires,
+      requirement: turn.output_spec.requirement,
+      expectedKind: turn.output_spec.expected_kind ?? 'Text',
+      outputDescription: turn.output_spec.description,
+      humanGate: turn.human_gate,
+      loopLabel: turn.loop_label ?? '',
+      agentNames: resolvedAgentNames,
+    };
+  });
+}

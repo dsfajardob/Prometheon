@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ComponentType, ReactElement } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowGraph, FlowNode, InvocationRecord, ToolCallRecord } from '@prometheon/contracts';
+import { createPluginRegistry } from '@prometheon/contracts';
+import type { FlowGraph, FlowNode, InspectorPanelProps, InspectorPlugin, InvocationRecord, ToolCallRecord } from '@prometheon/contracts';
 import {
   createStarterAgents,
   findBuiltInFlowGraphTemplate,
@@ -8,7 +10,12 @@ import {
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
-import { LazyInspectorHost } from './LazyInspectorHost';
+import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
+import {
+  LazyInspectorHost,
+  preloadInspectorPlugin,
+  preloadInspectorsForNode,
+} from './LazyInspectorHost';
 import { createDefaultPluginRegistry } from './registry';
 
 function findNodeOrThrow(nodes: readonly FlowNode[], id: string): FlowNode {
@@ -385,5 +392,89 @@ describe('LazyInspectorHost below 1280px (ACCESS-03)', () => {
     expect(document.activeElement).toBe(first);
     fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(last);
+  });
+});
+
+describe('LazyInspectorHost Suspense transition and chunk preload (PERF-006)', () => {
+  it('preloads inspector plugin chunks once via preloadInspectorsForNode and shares the promise with React.lazy', async () => {
+    const backendNode = findNodeOrThrow(useFlowGraphStore.getState().nodes, 'agent-backend-dev');
+    function WarmInspector(): ReactElement {
+      return <div data-testid="warm-inspector-body">Warm Inspector</div>;
+    }
+    const loadComponent = vi.fn(
+      (): Promise<{ readonly default: ComponentType<InspectorPanelProps> }> =>
+        Promise.resolve({ default: WarmInspector }),
+    );
+    const plugin: InspectorPlugin = {
+      id: 'insp_warm_test',
+      label: 'Warm Inspector',
+      supports: () => true,
+      loadComponent,
+    };
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, [plugin]);
+
+    preloadInspectorsForNode(registry, backendNode);
+    preloadInspectorPlugin(plugin);
+    expect(loadComponent).toHaveBeenCalledTimes(1);
+
+    render(
+      <LazyInspectorHost
+        node={backendNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+        onUpdateNode={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId('warm-inspector-body')).toBeTruthy();
+    expect(loadComponent).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the previous inspector visible during a pending plugin switch without flashing Suspense fallback, and preloads on hover/focus', async () => {
+    const backendNode = findNodeOrThrow(useFlowGraphStore.getState().nodes, 'agent-backend-dev');
+    function FirstInspector(): ReactElement {
+      return <div data-testid="first-inspector-body">First</div>;
+    }
+    function SecondInspector(): ReactElement {
+      return <div data-testid="second-inspector-body">Second</div>;
+    }
+    let resolveSecond: ((mod: { readonly default: ComponentType<InspectorPanelProps> }) => void) | null = null;
+    const secondPromise = new Promise<{ readonly default: ComponentType<InspectorPanelProps> }>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const loadFirst = vi.fn(() => Promise.resolve({ default: FirstInspector }));
+    const loadSecond = vi.fn(() => secondPromise);
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, [
+      { id: 'insp_first', label: 'First', supports: () => true, loadComponent: loadFirst },
+      { id: 'insp_second', label: 'Second', supports: () => true, loadComponent: loadSecond },
+    ]);
+
+    render(
+      <LazyInspectorHost
+        node={backendNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+        onUpdateNode={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId('first-inspector-body')).toBeTruthy();
+    expect(loadSecond).not.toHaveBeenCalled();
+
+    const select = screen.getByTestId('inspector-plugin-select');
+    fireEvent.pointerEnter(select);
+    expect(loadSecond).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(select, { target: { value: 'insp_second' } });
+    // Previous inspector remains mounted during the transition instead of committing Suspense fallback.
+    expect(screen.getByTestId('first-inspector-body')).toBeTruthy();
+    expect(screen.queryByTestId('inspector-loading-fallback')).toBeNull();
+
+    await act(async () => {
+      resolveSecond?.({ default: SecondInspector });
+      await secondPromise;
+    });
+    expect(await screen.findByTestId('second-inspector-body')).toBeTruthy();
+    expect(loadSecond).toHaveBeenCalledTimes(1);
   });
 });
