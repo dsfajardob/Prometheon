@@ -290,32 +290,43 @@ fn resolve_binary_in_paths(
     None
 }
 
-async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> Vec<u8>
-where
+async fn read_bounded<R>(
+    reader: Option<R>,
+    max_bytes: usize,
+    collected: Arc<std::sync::Mutex<Vec<u8>>>,
+) where
     R: AsyncRead + Unpin,
 {
     let Some(mut reader) = reader else {
-        return Vec::new();
+        return;
     };
-    let mut collected = Vec::new();
     let mut chunk = [0_u8; 1024];
 
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(bytes_read) => {
-                let remaining = max_bytes.saturating_sub(collected.len());
+                let mut slot = match collected.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let remaining = max_bytes.saturating_sub(slot.len());
                 if remaining > 0 {
                     let to_copy = bytes_read.min(remaining);
                     if let Some(slice) = chunk.get(..to_copy) {
-                        collected.extend_from_slice(slice);
+                        slot.extend_from_slice(slice);
                     }
                 }
             }
         }
     }
+}
 
-    collected
+async fn join_reader_slot(slot: &mut Option<tokio::task::JoinHandle<()>>) {
+    if let Some(handle) = slot.as_mut() {
+        let _ = handle.await;
+        *slot = None;
+    }
 }
 
 /// Runs `<resolved_path> <args>` with closed stdin, a strict wall-clock timeout and orphan-free
@@ -349,35 +360,28 @@ async fn run_probe(
     let mut guard = ProcessTreeGuard::attach(&child).ok();
     let stdout_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let stderr_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let stdout_task = tokio::spawn({
-        let pipe = child.stdout.take();
-        let buf = Arc::clone(&stdout_buf);
-        async move {
-            let bytes = read_bounded(pipe, MAX_VERSION_OUTPUT_BYTES).await;
-            match buf.lock() {
-                Ok(mut slot) => *slot = bytes,
-                Err(poisoned) => *poisoned.into_inner() = bytes,
-            }
-        }
-    });
-    let stderr_task = tokio::spawn({
-        let pipe = child.stderr.take();
-        let buf = Arc::clone(&stderr_buf);
-        async move {
-            let bytes = read_bounded(pipe, MAX_VERSION_OUTPUT_BYTES).await;
-            match buf.lock() {
-                Ok(mut slot) => *slot = bytes,
-                Err(poisoned) => *poisoned.into_inner() = bytes,
-            }
-        }
-    });
+    let stdout_task = tokio::spawn(read_bounded(
+        child.stdout.take(),
+        MAX_VERSION_OUTPUT_BYTES,
+        Arc::clone(&stdout_buf),
+    ));
+    let stderr_task = tokio::spawn(read_bounded(
+        child.stderr.take(),
+        MAX_VERSION_OUTPUT_BYTES,
+        Arc::clone(&stderr_buf),
+    ));
     let abort_readers =
         AbortOnDrop::from_handles([stdout_task.abort_handle(), stderr_task.abort_handle()]);
+    let mut stdout_slot = Some(stdout_task);
+    let mut stderr_slot = Some(stderr_task);
 
     match tokio::time::timeout(probe_timeout, child.wait()).await {
         Ok(Ok(status)) => {
             let drained = tokio::time::timeout(POST_EXIT_DRAIN_TIMEOUT, async {
-                let _ = tokio::join!(stdout_task, stderr_task);
+                tokio::join!(
+                    join_reader_slot(&mut stdout_slot),
+                    join_reader_slot(&mut stderr_slot),
+                );
             })
             .await
             .is_ok();
@@ -393,6 +397,15 @@ async fn run_probe(
                 if let Some(ref mut process_guard) = guard {
                     terminate_process_tree(&mut child, process_guard, 0).await;
                 }
+                // Give readers a brief window to flush any already-buffered kernel pipe bytes once
+                // lingering descendants close their write FDs, then abort any stuck reader.
+                let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, async {
+                    tokio::join!(
+                        join_reader_slot(&mut stdout_slot),
+                        join_reader_slot(&mut stderr_slot),
+                    );
+                })
+                .await;
                 abort_readers.abort_all();
             }
             let stdout_bytes = match stdout_buf.lock() {
@@ -436,7 +449,10 @@ async fn run_probe(
             }
             abort_readers.abort_all();
             let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, async {
-                let _ = tokio::join!(stdout_task, stderr_task);
+                tokio::join!(
+                    join_reader_slot(&mut stdout_slot),
+                    join_reader_slot(&mut stderr_slot),
+                );
             })
             .await;
             None
@@ -651,7 +667,17 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "post-exit pipe drain did not bound lingering descendant"
         );
-        assert!(out.is_some());
+        let Some(out) = out else {
+            return Err(
+                "expected probe output to be preserved after lingering-descendant cutoff".into(),
+            );
+        };
+        assert_eq!(out.exit_code, Some(0));
+        assert!(
+            out.stdout.contains("fake 1.2.3"),
+            "expected captured probe stdout to include 'fake 1.2.3', got {:?}",
+            out.stdout
+        );
         if let Ok(raw) = std::fs::read_to_string(&pid_file2)
             && let Ok(gpid) = raw.trim().parse::<u32>()
         {

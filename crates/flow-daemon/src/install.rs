@@ -451,9 +451,11 @@ impl Drop for Staging {
     }
 }
 
-/// Drains a synchronous pipe up to `max_bytes`, discarding any excess to avoid pipe deadlocks.
-fn read_sync_bounded(mut pipe: impl Read, max_bytes: usize) -> Vec<u8> {
+/// Drains a synchronous pipe up to `max_bytes`, discarding any excess to avoid pipe deadlocks,
+/// and reports whether output exceeded `max_bytes`.
+fn read_sync_bounded(mut pipe: impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
     let mut buf = Vec::new();
+    let mut truncated = false;
     let mut chunk = [0_u8; 4096];
     loop {
         match pipe.read(&mut chunk) {
@@ -466,15 +468,29 @@ fn read_sync_bounded(mut pipe: impl Read, max_bytes: usize) -> Vec<u8> {
                 {
                     buf.extend_from_slice(slice);
                 }
+                if read > keep {
+                    truncated = true;
+                }
             }
         }
     }
-    buf
+    (buf, truncated)
 }
 
-/// Runs `tar` with `args` under [`TAR_TIMEOUT`] and bounded stdout/stderr readers, killing and
-/// reaping the process on timeout.
-fn run_tar_bounded(args: &[&OsStr], timeout: Duration) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+struct TarOutput {
+    success: bool,
+    stdout: Vec<u8>,
+    stdout_truncated: bool,
+    stderr: Vec<u8>,
+}
+
+/// Runs `tar` with `args` under `timeout` and bounded stdout/stderr readers, killing and reaping
+/// the process on timeout.
+fn run_tar_bounded(
+    args: &[&OsStr],
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> Result<TarOutput, String> {
     let mut child = std::process::Command::new("tar")
         .args(args)
         .stdin(Stdio::null())
@@ -486,11 +502,11 @@ fn run_tar_bounded(args: &[&OsStr], timeout: Duration) -> Result<(bool, Vec<u8>,
     let stdout_handle = child
         .stdout
         .take()
-        .map(|pipe| std::thread::spawn(move || read_sync_bounded(pipe, MAX_TAR_OUTPUT_BYTES)));
+        .map(|pipe| std::thread::spawn(move || read_sync_bounded(pipe, max_output_bytes)));
     let stderr_handle = child
         .stderr
         .take()
-        .map(|pipe| std::thread::spawn(move || read_sync_bounded(pipe, MAX_TAR_OUTPUT_BYTES)));
+        .map(|pipe| std::thread::spawn(move || read_sync_bounded(pipe, max_output_bytes)));
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -510,10 +526,10 @@ fn run_tar_bounded(args: &[&OsStr], timeout: Duration) -> Result<(bool, Vec<u8>,
         }
     };
 
-    let stdout = stdout_handle
+    let (stdout, stdout_truncated) = stdout_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
-    let stderr = stderr_handle
+    let (stderr, _) = stderr_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
 
@@ -523,7 +539,12 @@ fn run_tar_bounded(args: &[&OsStr], timeout: Duration) -> Result<(bool, Vec<u8>,
             timeout.as_secs()
         ));
     };
-    Ok((status.success(), stdout, stderr))
+    Ok(TarOutput {
+        success: status.success(),
+        stdout,
+        stdout_truncated,
+        stderr,
+    })
 }
 
 /// Validates tar entry names (`tar -tf`) and entry modes (`tar -tvf`) before extraction: refuses
@@ -583,6 +604,14 @@ fn validate_tar_entries(names_listing: &str, verbose_listing: &str) -> Result<()
 /// absolute paths, and links, bounded by [`TAR_TIMEOUT`]. The path is absolute, so GNU tar never
 /// reads a colon in it as `host:file`.
 fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
+    unpack_with_listing_cap(archive, into, MAX_TAR_OUTPUT_BYTES)
+}
+
+fn unpack_with_listing_cap(
+    archive: &Path,
+    into: &Path,
+    max_listing_bytes: usize,
+) -> Result<(), String> {
     let absolute = std::path::absolute(archive).map_err(io("Cannot read the archive's path"))?;
     let fail = |stderr: &[u8]| {
         let said = String::from_utf8_lossy(stderr);
@@ -593,18 +622,38 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
         )
     };
 
-    let (ok_list, names_raw, list_err) =
-        run_tar_bounded(&[OsStr::new("-tf"), absolute.as_os_str()], TAR_TIMEOUT)?;
-    if !ok_list {
-        return Err(fail(&list_err));
+    let list = run_tar_bounded(
+        &[OsStr::new("-tf"), absolute.as_os_str()],
+        TAR_TIMEOUT,
+        max_listing_bytes,
+    )?;
+    if !list.success {
+        return Err(fail(&list.stderr));
     }
-    let (ok_verbose, verbose_raw, verbose_err) =
-        run_tar_bounded(&[OsStr::new("-tvf"), absolute.as_os_str()], TAR_TIMEOUT)?;
-    if !ok_verbose {
-        return Err(fail(&verbose_err));
+    if list.stdout_truncated {
+        return Err(format!(
+            "'{}' refused (archive entry listing exceeded {max_listing_bytes} bytes); nothing was changed.",
+            archive.display()
+        ));
     }
-    let names_str = String::from_utf8_lossy(&names_raw);
-    let verbose_str = String::from_utf8_lossy(&verbose_raw);
+
+    let verbose = run_tar_bounded(
+        &[OsStr::new("-tvf"), absolute.as_os_str()],
+        TAR_TIMEOUT,
+        max_listing_bytes,
+    )?;
+    if !verbose.success {
+        return Err(fail(&verbose.stderr));
+    }
+    if verbose.stdout_truncated {
+        return Err(format!(
+            "'{}' refused (archive verbose listing exceeded {max_listing_bytes} bytes); nothing was changed.",
+            archive.display()
+        ));
+    }
+
+    let names_str = String::from_utf8_lossy(&list.stdout);
+    let verbose_str = String::from_utf8_lossy(&verbose.stdout);
     validate_tar_entries(&names_str, &verbose_str).map_err(|why| {
         format!(
             "'{}' refused ({why}); nothing was changed.",
@@ -612,7 +661,7 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
         )
     })?;
 
-    let (ok_extract, _, extract_err) = run_tar_bounded(
+    let extract = run_tar_bounded(
         &[
             OsStr::new("-xf"),
             absolute.as_os_str(),
@@ -620,11 +669,12 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
             into.as_os_str(),
         ],
         TAR_TIMEOUT,
+        MAX_TAR_OUTPUT_BYTES,
     )?;
-    if ok_extract {
+    if extract.success {
         return Ok(());
     }
-    Err(fail(&extract_err))
+    Err(fail(&extract.stderr))
 }
 
 /// The version `program --version` reports, run with stdin closed and bounded in time.
@@ -680,48 +730,21 @@ fn roll_back(at: &Path, old: &Path) {
     }
 }
 
-/// Guard holding the data folder's writer lock during `update()` when `data_dir` exists so no
-/// daemon can start concurrently mid-swap; removes a freshly created `.writer.lock` if none
-/// existed before `update()`.
-struct UpdateDataLock {
-    lock: Option<DirectoryLock>,
-    remove_lock_file: Option<PathBuf>,
-}
-
-impl UpdateDataLock {
-    fn acquire(data_dir: &Path) -> Result<Self, String> {
-        refuse_in_use(data_dir, "changed")?;
-        if !exists(data_dir) {
-            return Ok(Self {
-                lock: None,
-                remove_lock_file: None,
-            });
-        }
-        let lock_path = data_dir.join(crate::lock::LOCK_FILE_NAME);
-        let had_lock = exists(&lock_path);
-        match acquire_dir_lock(data_dir) {
-            Ok(lock) => Ok(Self {
-                lock: Some(lock),
-                remove_lock_file: (!had_lock).then_some(lock_path),
-            }),
-            Err(DirLockError::AlreadyLocked { .. }) => Err(format!(
-                "Prometheon is running over '{}': quit it or run `prometheon stop` first; nothing was changed.",
-                data_dir.display()
-            )),
-            Err(DirLockError::Io { .. }) => Ok(Self {
-                lock: None,
-                remove_lock_file: None,
-            }),
-        }
+/// Acquires the data folder's writer lock during `update()` when `data_dir` exists so no daemon
+/// can start concurrently mid-swap. Never unlinks `.writer.lock` on release (matching
+/// [`DirectoryLock::release`]) to avoid Unix flock inode split-brain races.
+fn acquire_update_data_lock(data_dir: &Path) -> Result<Option<DirectoryLock>, String> {
+    refuse_in_use(data_dir, "changed")?;
+    if !exists(data_dir) {
+        return Ok(None);
     }
-}
-
-impl Drop for UpdateDataLock {
-    fn drop(&mut self) {
-        drop(self.lock.take());
-        if let Some(path) = self.remove_lock_file.take() {
-            let _ = std::fs::remove_file(path);
-        }
+    match acquire_dir_lock(data_dir) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(DirLockError::AlreadyLocked { .. }) => Err(format!(
+            "Prometheon is running over '{}': quit it or run `prometheon stop` first; nothing was changed.",
+            data_dir.display()
+        )),
+        Err(DirLockError::Io { .. }) => Ok(None),
     }
 }
 
@@ -743,7 +766,7 @@ pub async fn update(archive: &Path, data_dir: &Path) -> Result<String, String> {
                     archive_owned.display()
                 ));
             }
-            let data_lock = UpdateDataLock::acquire(&data_dir_owned)?;
+            let data_lock = acquire_update_data_lock(&data_dir_owned)?;
             let (exe, dir) = installed_binary()?;
             let name = exe
                 .file_name()
@@ -937,6 +960,45 @@ mod tests {
         let err = unpack(&archive, &dest);
         assert!(err.is_err());
         assert!(!dest.join("prometheon").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_refuses_truncated_tar_listing_fail_closed() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (kept, truncated) = read_sync_bounded(std::io::Cursor::new(b"0123456789"), 4);
+        assert_eq!(kept, b"0123");
+        assert!(truncated);
+
+        let (kept_exact, truncated_exact) = read_sync_bounded(std::io::Cursor::new(b"0123"), 4);
+        assert_eq!(kept_exact, b"0123");
+        assert!(!truncated_exact);
+
+        let tmp = tempfile::TempDir::new()?;
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        std::fs::create_dir_all(&src)?;
+        std::fs::create_dir_all(&dest)?;
+        std::fs::write(src.join("long_entry_name_prometheon_binary"), b"ok")?;
+        let archive = tmp.path().join("archive.tar.gz");
+        let status = std::process::Command::new("tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg("long_entry_name_prometheon_binary")
+            .status()?;
+        assert!(status.success());
+
+        // Listing cap smaller than `tar -tf` output must fail closed without extracting anything.
+        let err = unpack_with_listing_cap(&archive, &dest, 8);
+        assert!(
+            err.as_ref()
+                .is_err_and(|msg| msg.contains("listing exceeded 8 bytes")),
+            "expected fail-closed listing truncation error, got {err:?}"
+        );
+        assert!(!dest.join("long_entry_name_prometheon_binary").exists());
         Ok(())
     }
 
