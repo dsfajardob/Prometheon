@@ -221,7 +221,7 @@ async fn remove_blob(
     hash: &str,
     count: &'static str,
 ) -> Result<(), DaemonError> {
-    allow_removal(path);
+    storage_compat::allow_readonly_file_removal(path);
     tokio::fs::remove_file(path).await?;
     sqlx::query("DELETE FROM assets WHERE hash = ?1")
         .bind(hash)
@@ -229,20 +229,6 @@ async fn remove_blob(
         .await?;
     bump(pool, count).await
 }
-
-/// A stored blob is read-only, which Windows keeps from being deleted.
-#[cfg(windows)]
-#[allow(clippy::permissions_set_readonly_false)]
-fn allow_removal(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        perms.set_readonly(false);
-        let _ = std::fs::set_permissions(path, perms);
-    }
-}
-
-#[cfg(not(windows))]
-fn allow_removal(_path: &Path) {}
 
 async fn hashes(pool: &SqlitePool, sql: &'static str) -> Result<BTreeSet<String>, DaemonError> {
     let found: Vec<Option<String>> = sqlx::query_scalar(sql).fetch_all(pool).await?;

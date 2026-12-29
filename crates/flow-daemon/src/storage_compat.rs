@@ -67,6 +67,111 @@ pub fn make_file_private(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Marks a materialized file read-only (`0444` on Unix, read-only attribute on Windows).
+#[cfg(unix)]
+pub(crate) async fn set_readonly_file(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Marks a materialized file read-only (`0444` on Unix, read-only attribute on Windows).
+#[cfg(not(unix))]
+pub(crate) async fn set_readonly_file(path: &Path) -> Result<(), String> {
+    let mut perms = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|e| e.to_string())?
+        .permissions();
+    perms.set_readonly(true);
+    tokio::fs::set_permissions(path, perms)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Marks a materialized directory read-only (`0555` on Unix; no-op on Windows).
+#[cfg(unix)]
+pub(crate) async fn set_readonly_dir(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Marks a materialized directory read-only (`0555` on Unix; no-op on Windows).
+#[cfg(not(unix))]
+pub(crate) async fn set_readonly_dir(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Restores owner write permissions on a single non-symlink entry using already-fetched metadata.
+fn clear_readonly_entry_meta(path: &Path, meta: &std::fs::Metadata) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows requires clearing the read-only attribute before modifying or deleting read-only run/blob entries"
+            )]
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+}
+
+/// Restores owner write permission on a single non-symlink directory so new entries can be added.
+pub(crate) fn clear_readonly_dir_no_links(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    clear_readonly_entry_meta(path, &meta);
+}
+
+/// Recursively restores owner write permissions across `path` without ever following symlinks, so
+/// read-only materialized trees (`runs/<run_id>/art`, `runs/<run_id>/media`) can be removed.
+pub(crate) fn clear_readonly_recursive_no_links(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    clear_readonly_entry_meta(path, &meta);
+    if meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly_recursive_no_links(&entry.path());
+        }
+    }
+}
+
+/// Clears Windows read-only attributes on a stored blob file before deletion (no-op on Unix, where
+/// unlinking depends on parent directory permissions). Never follows symlinks.
+#[cfg(windows)]
+pub(crate) fn allow_readonly_file_removal(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_symlink() {
+        clear_readonly_entry_meta(path, &meta);
+    }
+}
+
+/// Clears Windows read-only attributes on a stored blob file before deletion (no-op on Unix).
+#[cfg(not(windows))]
+pub(crate) fn allow_readonly_file_removal(_path: &Path) {}
+
 /// Best-effort Unix parent-directory fsync after an atomic rename so the directory entry survives
 /// power loss on filesystems that do not order metadata commits automatically.
 pub(crate) fn sync_parent_dir(path: &Path) {
@@ -405,4 +510,91 @@ async fn prune_backups(kept: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn readonly_file_and_dir_helpers_lock_and_clear_recursively_without_following_symlinks()
+    -> TestResult {
+        let tmp = tempfile::TempDir::new()?;
+        let root = tmp.path().join("readonly-tree");
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested)?;
+        let file = nested.join("ref.png");
+        std::fs::write(&file, b"png-bytes")?;
+
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"outside")?;
+        set_readonly_file(&outside)
+            .await
+            .map_err(|e| format!("set_readonly_file outside failed: {e}"))?;
+
+        #[cfg(unix)]
+        {
+            let link = nested.join("outside-link");
+            std::os::unix::fs::symlink(&outside, &link)?;
+        }
+
+        set_readonly_file(&file)
+            .await
+            .map_err(|e| format!("set_readonly_file failed: {e}"))?;
+        set_readonly_dir(&nested)
+            .await
+            .map_err(|e| format!("set_readonly_dir nested failed: {e}"))?;
+        set_readonly_dir(&root)
+            .await
+            .map_err(|e| format!("set_readonly_dir root failed: {e}"))?;
+
+        assert!(std::fs::symlink_metadata(&file)?.permissions().readonly());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::symlink_metadata(&file)?.permissions().mode() & 0o777,
+                0o444
+            );
+            assert_eq!(
+                std::fs::symlink_metadata(&root)?.permissions().mode() & 0o777,
+                0o555
+            );
+        }
+
+        // Single-directory helper unlocks only `root`, leaving nested files read-only.
+        clear_readonly_dir_no_links(&root);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::symlink_metadata(&root)?.permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::symlink_metadata(&file)?.permissions().mode() & 0o777,
+                0o444
+            );
+        }
+
+        // Recursive helper unlocks the entire tree while never following symlinks outside.
+        clear_readonly_recursive_no_links(&root);
+        assert!(!std::fs::symlink_metadata(&file)?.permissions().readonly());
+        assert!(
+            std::fs::symlink_metadata(&outside)?
+                .permissions()
+                .readonly(),
+            "symlink target outside the tree must remain untouched"
+        );
+        std::fs::remove_dir_all(&root)?;
+        assert!(!root.exists());
+
+        // Single-file removal helper allows unlinking a read-only blob cleanly on all OSes.
+        allow_readonly_file_removal(&outside);
+        std::fs::remove_file(&outside)?;
+        assert!(!outside.exists());
+        Ok(())
+    }
 }

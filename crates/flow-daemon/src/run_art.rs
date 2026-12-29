@@ -23,6 +23,7 @@ use crate::{
     agent_executor::PlannedNode,
     error::DaemonError,
     session_storage::{link_below, refuse_links},
+    storage_compat::{clear_readonly_recursive_no_links, set_readonly_dir, set_readonly_file},
 };
 
 /// The project's art direction for a run outside a session, when it says anything. Boxed in its
@@ -197,39 +198,6 @@ pub(crate) async fn sweep_leftover_run_art(paths: &WorkspacePaths, live: &HashSe
     }
 }
 
-#[cfg(unix)]
-async fn set_readonly_file(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(not(unix))]
-async fn set_readonly_file(path: &Path) -> Result<(), String> {
-    let mut perms = tokio::fs::symlink_metadata(path)
-        .await
-        .map_err(|e| e.to_string())?
-        .permissions();
-    perms.set_readonly(true);
-    tokio::fs::set_permissions(path, perms)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(unix)]
-async fn set_readonly_dir(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(not(unix))]
-async fn set_readonly_dir(_path: &Path) -> Result<(), String> {
-    Ok(())
-}
-
 fn remove_art_dir_sync(root: &Path, dir: &Path) {
     if link_below(root, dir) {
         return;
@@ -240,37 +208,6 @@ fn remove_art_dir_sync(root: &Path, dir: &Path) {
     if !meta.file_type().is_dir() {
         return;
     }
-    make_writable_no_links(dir);
+    clear_readonly_recursive_no_links(dir);
     let _ = std::fs::remove_dir_all(dir);
-}
-
-fn make_writable_no_links(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if meta.is_dir() { 0o700 } else { 0o600 };
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-    }
-    #[cfg(not(unix))]
-    {
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-    if meta.is_dir()
-        && let Ok(entries) = std::fs::read_dir(path)
-    {
-        for entry in entries.flatten() {
-            make_writable_no_links(&entry.path());
-        }
-    }
 }
