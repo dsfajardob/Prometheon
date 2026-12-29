@@ -15,6 +15,9 @@
     "dev:sync-extensions:test": "node --test scripts/dev/sync-extensions.test.mjs",
     "test": "pnpm exec vitest run",
     "definitions:check": "node scripts/sync-definitions.mjs --check",
+    "guards:check": "node scripts/check-hardening-guards.mjs",
+    "guards:check:bundle": "node scripts/check-hardening-guards.mjs --bundle",
+    "guards:check:test": "node --test scripts/check-hardening-guards.test.mjs",
     "benchmark:test": "node --test scripts/benchmark-reference.test.mjs",
     "check": "make check",
     "check:timing": "make check-timing"

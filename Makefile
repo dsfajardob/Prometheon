@@ -76,6 +76,8 @@ check: ## Run the full offline verification suite
 	cargo clippy --workspace --all-targets -- -D warnings
 	pnpm run types:verify
 	node scripts/sync-definitions.mjs --check
+	node scripts/theme-lint.mjs --strict
+	node scripts/check-hardening-guards.mjs
 	pnpm exec tsc --build --checkers 4
 	pnpm exec oxlint --type-aware --deny-warnings
 	$(MAKE) --no-print-directory check-design
@@ -83,6 +85,7 @@ check: ## Run the full offline verification suite
 	cargo test --workspace --no-fail-fast
 	pnpm test
 	node --test scripts/benchmark-reference.test.mjs
+	node --test scripts/check-hardening-guards.test.mjs
 
 check-design: ## DESIGN.md §6: no raw neutral colours, hex values or transition-all in UI code
 	@n=$$(grep -rnE '(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all' \

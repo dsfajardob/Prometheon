@@ -372,10 +372,13 @@ fi
 
 # 3. Always-run fast static invariant checks (<1s): theme contract lint (replaces DESIGN.md token grep), HC2 credentials, definitions bundle.
 if [ -f scripts/theme-lint.mjs ]; then
-  node scripts/theme-lint.mjs > "$tmp.themelint" 2>&1 && echo "== $(tail -1 "$tmp.themelint")" || { fail=1; echo "== theme lint FAILED"; tail -40 "$tmp.themelint"; }
+  node scripts/theme-lint.mjs --strict > "$tmp.themelint" 2>&1 && echo "== $(tail -1 "$tmp.themelint")" || { fail=1; echo "== theme lint FAILED"; tail -40 "$tmp.themelint"; }
 else
   n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all" packages/ui/src packages/nodes/src packages/inspectors/src packages/canvas/src --exclude="*.test.ts" --exclude="*.test.tsx" --exclude="styles.css" | wc -l | tr -d ' ')
   [ "$n" = "0" ] && echo "== design token grep ok" || { fail=1; echo "== design token grep: $n matches (must be 0)"; }
+fi
+if [ -f scripts/check-hardening-guards.mjs ]; then
+  node scripts/check-hardening-guards.mjs > "$tmp.guards" 2>&1 && echo "== $(tail -1 "$tmp.guards")" || { fail=1; echo "== hardening guards FAILED"; tail -40 "$tmp.guards"; }
 fi
 
 c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|access[_-]?token|client[_-]?secret" crates/*/src packages/*/src --include="*.rs" --include="*.ts" --include="*.tsx" 2>/dev/null | grep -viE "\.test\.|/tests/|never store|no api key|zero[- ]credential|secret[-_ ]scan|forbidden|SECRET_PATTERN|looks like a secret|redact" | wc -l | tr -d ' ')
