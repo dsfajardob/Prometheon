@@ -6,57 +6,28 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentConfigFile, AgentId, FlowConfigFile, FlowId, HarnessId, TokenUsage,
-    generate_prefixed_ulid, impl_branded_id,
+    AgentConfigFile, AgentId, FlowConfigFile, FlowId, HarnessId, TokenUsage, impl_branded_id,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct BuilderChatId(pub String);
-impl_branded_id!(BuilderChatId);
-
-impl BuilderChatId {
-    #[must_use]
-    pub fn generate() -> Self {
-        Self(generate_prefixed_ulid("bch"))
-    }
-}
+impl_branded_id!(BuilderChatId, "bch");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct BuilderDraftId(pub String);
-impl_branded_id!(BuilderDraftId);
-
-impl BuilderDraftId {
-    #[must_use]
-    pub fn generate() -> Self {
-        Self(generate_prefixed_ulid("bdr"))
-    }
-}
+impl_branded_id!(BuilderDraftId, "bdr");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct BuilderMessageId(pub String);
-impl_branded_id!(BuilderMessageId);
-
-impl BuilderMessageId {
-    #[must_use]
-    pub fn generate() -> Self {
-        Self(generate_prefixed_ulid("bmg"))
-    }
-}
+impl_branded_id!(BuilderMessageId, "bmg");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct BuilderStepId(pub String);
-impl_branded_id!(BuilderStepId);
-
-impl BuilderStepId {
-    #[must_use]
-    pub fn generate() -> Self {
-        Self(generate_prefixed_ulid("bst"))
-    }
-}
+impl_branded_id!(BuilderStepId, "bst");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

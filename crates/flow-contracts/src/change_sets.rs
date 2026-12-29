@@ -245,7 +245,10 @@ mod tests {
             ],
         };
         let wire = round_trip(&entries)?;
-        assert_eq!(wire["change_sets"][0].as_object().map(|o| o.len()), Some(1));
+        assert_eq!(
+            wire["change_sets"][0].as_object().map(serde_json::Map::len),
+            Some(1)
+        );
         assert_eq!(wire["change_sets"][1]["delivery_id"], json!("dlv_1"));
         assert_eq!(wire["change_sets"][1]["taken_back"], json!(true));
         Ok(())
