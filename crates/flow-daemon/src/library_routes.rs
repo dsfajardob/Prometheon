@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! HTTP routes for Library sources, items, local MCP servers, and plugin settings (HC1, HC2, HC8).
 
 use crate::{
@@ -558,6 +551,32 @@ async fn delete_source(
     }
     Ok(StatusCode::NO_CONTENT)
 }
+fn count_agent_library_usage(agents: Vec<AgentProfile>) -> BTreeMap<String, u32> {
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for a in agents {
+        match a.runtime {
+            AgentRuntimeConfig::CliHarness { mut tools, .. } => {
+                tools.library_item_ids.sort_unstable();
+                tools.library_item_ids.dedup();
+                for lid in tools.library_item_ids {
+                    *counts.entry(lid).or_insert(0) += 1;
+                }
+            }
+            AgentRuntimeConfig::CustomProgram {
+                library_item_id: Some(l),
+                ..
+            } => {
+                *counts.entry(l.0).or_insert(0) += 1;
+            }
+            AgentRuntimeConfig::CustomProgram {
+                library_item_id: None,
+                ..
+            } => {}
+        }
+    }
+    counts
+}
+
 async fn collect_items_ro(
     st: &AppState,
     pid: Option<&ProjectId>,
@@ -567,25 +586,13 @@ async fn collect_items_ro(
     let mut p_plug = HashSet::new();
     if pid.is_some()
         && let Some(e) = wss.first()
-        && let Ok(r) = std::fs::read_to_string(WorkspacePaths::of(&e.root_path).settings_file)
+        && let Ok(r) =
+            tokio::fs::read_to_string(WorkspacePaths::of(&e.root_path).settings_file).await
         && let Ok(p) = serde_json::from_str::<ProjectSettingsFile>(&r)
     {
         p_plug.extend(p.enabled_plugins);
     }
-    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for a in agents_ro(st, &wss).await? {
-        if let AgentRuntimeConfig::CliHarness { tools, .. } = a.runtime {
-            for lid in tools.library_item_ids {
-                *counts.entry(lid).or_insert(0) += 1;
-            }
-        } else if let AgentRuntimeConfig::CustomProgram {
-            library_item_id: Some(l),
-            ..
-        } = a.runtime
-        {
-            *counts.entry(l.0).or_insert(0) += 1;
-        }
-    }
+    let counts = count_agent_library_usage(agents_ro(st, &wss).await?);
     let (cfg_mcps, srcs) = merged_srcs(st)?;
     let installed = InstalledPluginExclusions::of(&LibraryConfigStore::new(&st.data_dir).load()?);
     let mut items = Vec::new();
@@ -804,4 +811,57 @@ pub fn library_router() -> Router<AppState> {
         .route("/library/items/{id}", get(get_item))
         .route("/library/local-mcp", get(list_local_mcp).put(put_local_mcp))
         .route(ps, put(put_plugin_settings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cli_agent(id: &str, library_item_ids: Vec<&str>) -> AgentProfile {
+        AgentProfile {
+            id: AgentId::new(id),
+            project_id: None,
+            name: id.to_owned(),
+            role: "builder".to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CliHarness {
+                provider: HarnessId::new("claude"),
+                model: String::new(),
+                effort: None,
+                system_prompt: String::new(),
+                main_prompt: String::new(),
+                tools: ToolPermissions {
+                    read: true,
+                    edit: false,
+                    shell: false,
+                    web: false,
+                    library_item_ids: library_item_ids.into_iter().map(str::to_owned).collect(),
+                },
+                asset_worker: None,
+            },
+            output_contract: OutputContract::Any,
+            budgets: InvocationBudgets {
+                timeout_secs: std::num::NonZeroU32::MIN,
+                max_turns: None,
+                max_consults: None,
+            },
+            ui_meta: None,
+            loop_guard: None,
+            created_at_utc_ms: 0,
+            updated_at_utc_ms: 0,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
+        }
+    }
+
+    #[test]
+    fn duplicate_library_ids_on_one_agent_count_once() {
+        let agents = vec![
+            cli_agent("a1", vec!["src--skill", "src--skill", "src--rule"]),
+            cli_agent("a2", vec!["src--skill"]),
+        ];
+        let counts = count_agent_library_usage(agents);
+        assert_eq!(counts.get("src--skill"), Some(&2));
+        assert_eq!(counts.get("src--rule"), Some(&1));
+    }
 }

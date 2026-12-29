@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Who answers a session chat message (ORCHESTRATOR-04, ORCHESTRATOR-04B): a plain message runs
 //! the flow's default responder or the app's coordinator (with the served commands it declares);
 //! a leading `@mention` runs that flow agent from the session's base workspace as a read-only
@@ -19,7 +12,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -178,7 +171,7 @@ enum Next {
 }
 
 fn lock(replies: &Mutex<Replies>) -> std::sync::MutexGuard<'_, Replies> {
-    replies.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::lock::lock_mutex(replies)
 }
 
 /// Ends its claim when the reply task ends, however it ends (a panic too), so a later

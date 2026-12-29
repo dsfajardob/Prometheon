@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A project's optional art direction in the workspace store (`art_direction`, HC8).
 //!
 //! One singleton row per workspace holds the [`ArtDirection`] JSON, its monotonic `revision`

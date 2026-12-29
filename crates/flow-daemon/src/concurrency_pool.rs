@@ -14,7 +14,7 @@ use std::{
     collections::BTreeMap,
     num::NonZeroU32,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -65,7 +65,7 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.inner)
     }
 
     fn now_ms(&self) -> u64 {

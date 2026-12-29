@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `/api/plugins`: the installed-plugin registry with list, preview, install, enablement and
 //! settings, update, roll back and uninstall (EPC-024). Packages stay where they are: a local
 //! folder is pinned by the hash of its files and a Git plugin by its commit. A Git plugin's files
@@ -1340,9 +1333,7 @@ static COPY_LOCKS: std::sync::LazyLock<std::sync::Mutex<CopyLocks>> =
     std::sync::LazyLock::new(Default::default);
 
 fn copy_lock(root: &Path, id: &PluginId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
-    let mut locks = COPY_LOCKS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut locks = crate::lock::lock_mutex(&COPY_LOCKS);
     let key = (root.to_path_buf(), id.clone());
     std::sync::Arc::clone(locks.entry(key).or_default())
 }

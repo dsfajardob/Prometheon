@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Invocation records in the workspace store (`<workspace>/.prometheon/store.db`, HC8): one row
 //! per invocation with its trace, immutable agent snapshot, >64 KB CAS blob offload refs, and its
 //! tokens per model in `invocation_usage`.

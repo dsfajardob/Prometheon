@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Round Dashboard HTTP routes (nested under `/api`, behind the local boundary middleware):
 //! `GET /api/sessions/{id}/dashboard` (read-only) and `PUT /api/sessions/{id}/pins`.
 

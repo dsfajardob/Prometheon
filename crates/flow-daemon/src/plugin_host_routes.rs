@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `/api/plugins/{id}/actions|data|traces` (PLUGHOST-02, D-078): the host runs a plugin's declared
 //! action on an explicit POST through the bounded runner and logs it, and reads the JSON files its
 //! manifest declares. Every route answers only for a plugin effective in the named project, found

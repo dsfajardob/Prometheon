@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET /api/invocations/{id}` and `GET /api/runs/{id}/invocations`: the invocation records of
 //! every known workspace store, read-only. `GET /api/sessions/{id}/invocations/running`: the
 //! invocations of a session that run now, from the daemon's memory.

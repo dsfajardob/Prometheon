@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! What runs cost (EPC-013 FTR-PRICING), at the edge: a finished run's cost from the harness
 //! files as they are when it ends, frozen on its usage record; a session's billed spend and the
 //! limit a person set for it, in the workspace store (HC8).

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The consultation service behind `ask_agent`: one read-only consult invocation of a peer per
 //! question, along the talk lines of the asker's step. A question takes one message of its
 //! conversation's budget atomically when it is accepted and gives it back when it gets no answer
@@ -17,7 +10,7 @@ use std::{
     num::NonZeroU32,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU32, Ordering},
     },
 };
@@ -124,7 +117,7 @@ fn internal(err: impl std::fmt::Display) -> String {
 
 impl ConsultationService {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.state)
     }
 
     /// Lets the invocation `invocation_id` consult within `scope` until the guard is dropped.

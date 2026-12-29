@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Artifact provenance rows in the workspace store (`<workspace>/.prometheon/store.db`). Text
 //! above 64 KB keeps a prefix in the row and its full bytes in the workspace BLAKE3 CAS (HC8).
 

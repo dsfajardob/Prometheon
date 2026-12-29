@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The pipeline of a session tree (TREE-01D): `GET /api/sessions/{id}/pipeline` answers the
 //! flows the top session froze when it started and, for each session of the tree, where it
 //! stands now: the step it is in, its nodes running and waiting for the person, one line on

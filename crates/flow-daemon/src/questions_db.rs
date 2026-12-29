@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The questions agents ask the person (FTR-QUESTIONS): the `user_questions` table of the
 //! workspace store (`<workspace>/.prometheon/store.db`, HC8). [`record_asking`] is the only
 //! place a question is stored and [`record_answers`] the only place one is answered; each writes

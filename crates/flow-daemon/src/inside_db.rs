@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The inside of a run in the workspace store (`<workspace>/.prometheon/store.db`, HC8): the
 //! sub-agents a CLI started inside one invocation (`sub_runs`), the processes kept below it
 //! (`run_processes`) and four nullable `invocations` columns that say what was recorded.

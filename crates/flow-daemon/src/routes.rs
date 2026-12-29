@@ -649,19 +649,14 @@ impl AppState {
     /// The registered chat responder, if any.
     #[must_use]
     pub fn chat_dispatch_hook(&self) -> Option<Arc<dyn flow_contracts::ChatDispatchHook>> {
-        let slot = self.chat_dispatch.read();
-        let make = slot
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let make = crate::lock::read_rwlock(&self.chat_dispatch).clone();
         make.map(|make| make(self))
     }
 
     /// Whether a chat responder is registered: reads the slot, builds nothing.
     #[must_use]
     pub fn has_chat_dispatch(&self) -> bool {
-        let slot = self.chat_dispatch.read();
-        slot.unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        crate::lock::read_rwlock(&self.chat_dispatch).is_some()
     }
 
     /// Registers `hook` as the chat responder in place of the one before (`None`: nobody); for
@@ -676,8 +671,7 @@ impl AppState {
 
     /// Registers what builds the chat responder from this state (`None`: nobody).
     pub fn set_chat_dispatch_maker(&self, make: Option<ChatDispatchMaker>) {
-        let slot = self.chat_dispatch.write();
-        *slot.unwrap_or_else(std::sync::PoisonError::into_inner) = make;
+        *crate::lock::write_rwlock(&self.chat_dispatch) = make;
     }
 }
 

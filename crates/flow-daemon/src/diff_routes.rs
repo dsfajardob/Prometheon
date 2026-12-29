@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A card's diff for the review screen (DIFF-03): the files of its diff in one linked folder,
 //! a window of a file's lines, a picture's bytes, and the files the user marked viewed.
 //!

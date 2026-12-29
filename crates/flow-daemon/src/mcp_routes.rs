@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `POST /mcp`: the stateless MCP (JSON-RPC 2.0) endpoint through which a running agent calls
 //! the app's tools, authenticated by its run ticket (`Authorization: Bearer <ticket>`). It is
 //! separate from the builder's `POST /api/builder/mcp`. Also `GET /api/invocations/{id}/tool-calls`,

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Recording a change set (CHANGES-04): what one run of a step without a card put on the session
 //! branch in one folder, written once, right after the branch moved, by the session driver.
 //!
@@ -250,7 +243,9 @@ pub(crate) async fn reanchor_and_store(
         ours.iter().partition(|c| c.media_anchor.is_some());
     let mut present = BTreeMap::new();
     for path in media.iter().map(|c| c.path.as_str()) {
-        present.insert(path, blob_exists_at_commit(repo, head, path).await);
+        if !present.contains_key(path) {
+            present.insert(path, blob_exists_at_commit(repo, head, path).await);
+        }
     }
     let paths: BTreeSet<&str> = text.iter().map(|c| c.path.as_str()).collect();
     let mut files = BTreeMap::new();
@@ -614,6 +609,89 @@ mod tests {
             "The diff could not be made. The work is on prometheon/session-0a1b2c3d."
         );
         assert!(!f.kept_file(&row.id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn duplicate_media_comments_on_same_path_reanchor_consistently() -> Res {
+        use flow_contracts::{
+            MediaCommentAnchor, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
+            ReviewCommentSide, ReviewCommentState,
+        };
+
+        let f = fixture().await?;
+        std::fs::create_dir_all(f.repo.join("assets"))?;
+        let c1 = commit(
+            &f.repo,
+            &[("assets/hero.png".to_owned(), "png-bytes".to_owned())],
+        )?;
+        let card_id = CardId::new("crd_media");
+        for idx in 0..2_i64 {
+            let comment = ReviewComment {
+                id: ReviewCommentId::generate(),
+                session_id: f.sid.clone(),
+                card_id: Some(card_id.clone()),
+                turn_id: None,
+                round: None,
+                folder_id: "fld_1".to_owned(),
+                commit_sha: c1.clone(),
+                path: "assets/hero.png".to_owned(),
+                side: ReviewCommentSide::New,
+                start_line: 0,
+                end_line: 0,
+                line_text: String::new(),
+                body: format!("Media note {idx}"),
+                state: ReviewCommentState::Open,
+                developer_answer: None,
+                anchor_status: ReviewCommentAnchorStatus::LineChanged,
+                created_at_ms: 100 + idx,
+                updated_at_ms: 100 + idx,
+                asset_id: None,
+                media_anchor: Some(MediaCommentAnchor::ImagePoint {
+                    x_norm: 0.25,
+                    y_norm: 0.5,
+                }),
+            };
+            f.db.insert_review_comment(&comment).await?;
+        }
+
+        super::reanchor_and_store(
+            &f.db,
+            &f.sid,
+            crate::sessions_db::CommentSubject::Card(&card_id),
+            "fld_1",
+            &f.repo,
+            &c1,
+        )
+        .await?;
+        let anchored = f.db.list_review_comments(&f.sid, &card_id).await?;
+        assert_eq!(anchored.len(), 2);
+        assert!(
+            anchored
+                .iter()
+                .all(|c| c.anchor_status == ReviewCommentAnchorStatus::Anchored)
+        );
+
+        std::fs::remove_file(f.repo.join("assets/hero.png"))?;
+        git(&f.repo, &["add", "-A"])?;
+        git(&f.repo, &["commit", "-q", "-m", "remove asset"])?;
+        let c2 = git(&f.repo, &["rev-parse", "HEAD"])?;
+
+        super::reanchor_and_store(
+            &f.db,
+            &f.sid,
+            crate::sessions_db::CommentSubject::Card(&card_id),
+            "fld_1",
+            &f.repo,
+            &c2,
+        )
+        .await?;
+        let detached = f.db.list_review_comments(&f.sid, &card_id).await?;
+        assert!(
+            detached
+                .iter()
+                .all(|c| c.anchor_status == ReviewCommentAnchorStatus::LineChanged)
+        );
         Ok(())
     }
 }

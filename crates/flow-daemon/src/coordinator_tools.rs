@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `POST /api/orchestrator/mcp`: the tool server of the agent that answers a session's chat
 //! (FTR-ORCHESTRATOR), a stateless MCP endpoint like `/mcp`. Only a coordinator ticket of
 //! [`crate::tool_service::AgentToolService::issue_coordinator`] (in memory only) is accepted,
@@ -16,7 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
@@ -607,7 +600,7 @@ static NEXT_CARDS_RUN_ID: AtomicU64 = AtomicU64::new(1);
 fn lock_cards_runs() -> std::sync::MutexGuard<'static, CardsRunMap> {
     static RUNS: OnceLock<Mutex<CardsRunMap>> = OnceLock::new();
     let m = RUNS.get_or_init(Default::default);
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::lock::lock_mutex(m)
 }
 
 struct CardsStepRunGuard((PathBuf, SessionId), u64);

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Ephemeral in-memory ticket store and `POST /api/builder/mcp` JSON-RPC 2.0 server (HC2, HC8).
 
 use std::{collections::*, path::*, sync::Arc, time::*};

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! HTTP routes for workspace disk usage, single-file BLAKE3 backups, restore preview/execution
 //! (with active-run conflict guard), and opt-in daily backup scheduling (HC2, HC8).
 

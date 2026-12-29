@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `POST /api/plugin-host` (D-093, `docs/PLUGINS.md` §7): the plugin's own door to the host.
 //! It is the same for every plugin: a call names neither the plugin nor the project, its ticket
 //! does.
@@ -20,7 +13,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -91,7 +84,7 @@ impl Drop for TicketGuard {
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::lock::lock_mutex(m)
 }
 
 impl PluginHost {

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A session's chat threads and messages (FTR-CHAT): the `chats` and `chat_messages` tables of
 //! the workspace store (`<workspace>/.prometheon/store.db`, HC8). A message's files are
 //! `attachment` artifacts of its thread whose bytes are in the workspace's content-addressed

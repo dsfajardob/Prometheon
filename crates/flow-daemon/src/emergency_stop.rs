@@ -8,7 +8,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -67,7 +67,7 @@ impl EmergencyStopCoordinator {
         &self,
         hook: impl Fn(&AppState) -> Arc<dyn EmergencyStopHook> + Send + Sync + 'static,
     ) {
-        let mut hooks = self.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut hooks = crate::lock::lock_mutex(&self.hooks);
         hooks.push(Arc::new(hook));
     }
 
@@ -161,11 +161,7 @@ impl EmergencyStopCoordinator {
         }
         drop(writing);
         let deadline = started + STOP_DEADLINE;
-        let hooks = self
-            .hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let hooks = crate::lock::lock_mutex(&self.hooks).clone();
         // Each hook runs in its own task, so one past the deadline keeps stopping on its own.
         let tasks: Vec<_> = (hooks.iter())
             .map(|make| {
@@ -281,7 +277,7 @@ impl Drop for Stopping {
 
 impl LooseClis {
     fn lock(&self) -> std::sync::MutexGuard<'_, LiveClis> {
-        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.live)
     }
 
     /// Registers a CLI about to start; `None` while an emergency stop is under way, and then the

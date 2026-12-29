@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `flow-daemon plugin check <folder> [--smoke]` (PLUGSDK-01): the offline check of a plugin
 //! folder. It runs the checks preview and install make (`plugins_routes::check_package`, the
 //! texts of the third-party notice included) and prints the compatibility, the notice the user

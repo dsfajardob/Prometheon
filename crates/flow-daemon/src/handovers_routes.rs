@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Team handovers over HTTP (HANDOVER-03C). Where a flow is used ("Used by"), read from the
 //! app's index only; what the children of a session handed back and what one child handed back,
 //! read from the workspace store opened read-only. "Write it as text": the agent that answers

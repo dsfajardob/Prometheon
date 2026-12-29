@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     num::NonZeroU32,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use async_trait::async_trait;
@@ -239,11 +239,11 @@ fn holds(
 
 impl HeldBreakpoints {
     fn lock(&self) -> MutexGuard<'_, BTreeMap<BreakpointId, Held>> {
-        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.now)
     }
 
     fn ended(&self) -> MutexGuard<'_, BTreeMap<BreakpointId, Ended>> {
-        self.ended.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.ended)
     }
 
     /// The hold `id` of `all` (the locked holds) whose run ended under it: kept until the

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `/api/languages` (D-092, `docs/LANGUAGES.md` §4) and `flow-daemon language check`.
 //!
 //! A pack is read from the source the user picked (a folder, a single file, or that file sent

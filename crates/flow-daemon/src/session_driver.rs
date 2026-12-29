@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -228,7 +228,7 @@ struct AskQueue {
 
 impl AskQueue {
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Ask>> {
-        self.asks.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.asks)
     }
 
     fn take(&self) -> Vec<Ask> {
@@ -236,17 +236,11 @@ impl AskQueue {
     }
 
     fn rebuilding(&self) -> bool {
-        self.rebuilt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        crate::lock::lock_mutex(&self.rebuilt).is_some()
     }
 
     fn take_rebuilt(&self) -> Option<oneshot::Sender<()>> {
-        self.rebuilt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        crate::lock::lock_mutex(&self.rebuilt).take()
     }
 
     /// Takes back the commands `ids` still waiting (no driver took them); returns how many.
@@ -384,7 +378,7 @@ impl SessionDrivers {
             active.get_mut(&sid).map(|again| {
                 *again = true;
                 let (tx, rx) = oneshot::channel();
-                *queue.rebuilt.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+                *crate::lock::lock_mutex(&queue.rebuilt) = Some(tx);
                 rx
             })
         };
@@ -442,14 +436,14 @@ impl SessionDrivers {
     }
 
     fn queue(&self, sid: &SessionId) -> Arc<AskQueue> {
-        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut asks = crate::lock::lock_mutex(&self.asks);
         Arc::clone(asks.entry(sid.clone()).or_default())
     }
 
     /// Drops the session's queue once its driver (holding `ours`) ends with nothing in it and
     /// no route holds it: a route that took it before keeps it, and a new driver serves it.
     fn forget_queue(&self, sid: &SessionId, ours: &Arc<AskQueue>) {
-        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut asks = crate::lock::lock_mutex(&self.asks);
         let idle = asks.get(sid).is_some_and(|q| {
             Arc::ptr_eq(q, ours) && Arc::strong_count(ours) == 2 && q.lock().is_empty()
         });
@@ -461,7 +455,7 @@ impl SessionDrivers {
     /// Drops the control lock of `sid` once nobody holds or waits for it: the next control
     /// or driver makes a new one.
     fn forget_control(&self, sid: &SessionId) {
-        let mut controls = self.controls.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut controls = crate::lock::lock_mutex(&self.controls);
         if controls.get(sid).is_some_and(|c| Arc::strong_count(c) == 1) {
             controls.remove(sid);
         }
@@ -475,25 +469,22 @@ impl SessionDrivers {
     /// The lock under which a route records a pause or an end and a driver starts a run: no
     /// run starts after either, and a stop misses none.
     pub fn control(&self, sid: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
-        let mut controls = self.controls.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut controls = crate::lock::lock_mutex(&self.controls);
         Arc::clone(controls.entry(sid.clone()).or_default())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, bool>> {
-        self.active.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.active)
     }
 
     fn lock_parked(&self) -> std::sync::MutexGuard<'_, (HashMap<SessionId, Parked>, u64)> {
-        self.parked.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock::lock_mutex(&self.parked)
     }
 
     /// Tells the user once that a plan limit holds the session (`held`), again only after a
     /// pass it was not held in.
     fn tell_limit(&self, sid: &SessionId, held: bool) {
-        let mut told = self
-            .limit_told
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut told = crate::lock::lock_mutex(&self.limit_told);
         if !held {
             told.remove(sid);
         } else if told.insert(sid.clone()) {
@@ -530,7 +521,7 @@ impl SessionDrivers {
         (store, runs): (&Arc<WorkspaceStore>, &Arc<RunManager>),
         at: i64,
     ) {
-        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waits = crate::lock::lock_mutex(&self.waits);
         if (waits.get(sid)).is_some_and(|(due, task)| *due == at && !task.is_finished()) {
             return;
         }

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The flow tree over HTTP (TREE-01C): which flows and templates run which
 //! (`GET /api/flows/use-counts`, read from the definition files and the index only), archiving a
 //! flow that others may run, and a flow exported with every flow it runs and imported again as

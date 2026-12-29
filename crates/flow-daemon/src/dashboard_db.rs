@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Workspace-scoped SQLite persistence for Round Dashboard pins, points, and the 20-round
 //! unpinned KPI retention window (`<workspace>/.prometheon/store.db`, HC8). A point's value is
 //! stored with key-shaped values masked (MASKING).

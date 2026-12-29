@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A plugin's proposals (D-093, `docs/PLUGINS.md` §7.6): one setting of one agent or flow, read
 //! through `definitions.settings`, proposed through `definitions.propose` and settled only by the
 //! user. Accepting writes the definition as a new version of its history (for a shipped or

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Session chat (FTR-CHAT): `GET`/`POST /api/sessions/{id}/chats` list a session's threads and
 //! open one more, `GET`/`POST /api/chats/{id}/messages` list a thread's messages and post one of
 //! the user's. A `GET` opens the workspace store read-only, takes no lock and stores nothing: a

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Persistence, execution, CAS offload, and read-only HTTP routes for linked-folder
 //! `check_command` test results (EPC-008 FTR-RESULTS).
 

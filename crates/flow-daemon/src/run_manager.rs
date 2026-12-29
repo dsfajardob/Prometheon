@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, PoisonError, Weak,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -2818,7 +2818,7 @@ impl RunManager {
             }
         }
         let lanes: Vec<_> = {
-            let mut lanes = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut lanes = crate::lock::lock_mutex(&self.serial);
             let new = || Arc::new(Semaphore::new(1));
             (shared.into_iter())
                 .map(|dir| Arc::clone(lanes.entry(dir).or_insert_with(new)))

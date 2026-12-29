@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The live picture of one running invocation (FTR-LIVE): a pure fold of its CLI's stream, its
 //! adapter's telemetry notes and its agent's `task_progress` calls, sent as a frame at most once
 //! every [`INVOCATION_PROGRESS_MIN_INTERVAL_MS`]. No clock is read and nothing is stored: the

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The one place a work or consult invocation runs: capped tools and budgets, a tool ticket per
 //! attempt, a final output check with one same-session repair, and the trace kept in the
 //! workspace store and CAS (HC8). Failures end as an error class, never as an `Err`. A live

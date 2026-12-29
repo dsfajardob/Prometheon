@@ -88,8 +88,7 @@ impl SubFlowDriver {
 
     /// The sessions inside that the flow steps of the run `run_id` wait for now.
     pub(crate) fn waited_by(&self, run_id: &RunId) -> Vec<Inside> {
-        let waiting = self.waiting.lock();
-        let waiting = waiting.unwrap_or_else(std::sync::PoisonError::into_inner);
+        let waiting = crate::lock::lock_mutex(&self.waiting);
         waiting.get(run_id).cloned().unwrap_or_default()
     }
 }
@@ -104,10 +103,7 @@ impl<'a> Waiting<'a> {
         run: &RunId,
         child: &SessionId,
     ) -> Self {
-        let mut waiting = driver
-            .waiting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waiting = crate::lock::lock_mutex(&driver.waiting);
         let entry = waiting.entry(run.clone()).or_default();
         entry.push((Arc::clone(store), child.clone()));
         Self(driver, run.clone(), child.clone())
@@ -117,10 +113,7 @@ impl<'a> Waiting<'a> {
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         let Self(driver, run, child) = self;
-        let mut waiting = driver
-            .waiting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waiting = crate::lock::lock_mutex(&driver.waiting);
         if let Some(entry) = waiting.get_mut(run) {
             entry.retain(|(_, c)| c != child);
             if entry.is_empty() {

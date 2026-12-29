@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET`/`PUT /api/projects/{id}/art-direction` (ART-03B) and reference picture upload,
 //! promote-from-asset, delete and content streaming routes (ART-03C).
 //!

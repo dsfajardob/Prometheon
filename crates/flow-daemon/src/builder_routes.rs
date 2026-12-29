@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! HTTP/WS routes for Builder chats, drafts, save previews, and atomic definition saves.
 
 use std::{collections::*, path::PathBuf, sync::Arc};

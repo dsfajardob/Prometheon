@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A run's read-only copies of session catalog images reviewed by vision-capable downstream
 //! nodes in `.prometheon/runs/<run_id>/media/` (MEDIA-03D), plus shared model vision lookup.
 //! Removed when the run ends, and swept on workspace write-open and orphan reap; never read,
@@ -13,7 +6,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
+    sync::{Arc, LazyLock, Mutex, Weak},
 };
 
 use flow_contracts::{
@@ -349,7 +342,7 @@ async fn copy_into_run_media<K: Ord>(
 fn media_dir_turn(dest: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static TURNS: LazyLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> =
         LazyLock::new(Mutex::default);
-    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut turns = crate::lock::lock_mutex(&TURNS);
     if let Some(turn) = turns.get(dest).and_then(Weak::upgrade) {
         return turn;
     }

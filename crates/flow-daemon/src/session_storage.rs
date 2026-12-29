@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 //! A session's private documents in `.prometheon/sessions/<id>/` (DOCUMENTS-04), synced with
 //! the repository only when the project turns it on. Never read or written through a link.
 

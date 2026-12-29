@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Extracts and persists Round Dashboard pin snapshots and unpinned KPIs when a round completes.
 
 use std::collections::HashMap;

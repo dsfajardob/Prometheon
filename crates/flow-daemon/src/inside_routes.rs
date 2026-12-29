@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET /api/invocations/{id}/inside` and `GET /api/sub-runs/{id}`: the inside of one run (its
 //! sub-agents and kept processes) and one sub-agent in full, read from the workspace stores the
 //! daemon knows. Both only read: a store is opened as `lookup` opens it (read-only, no folder

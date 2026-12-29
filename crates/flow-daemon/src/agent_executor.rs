@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The daemon's executor of agent nodes. It keeps the engine's work around a node (worktree,
 //! fan-in merge, inputs, checkpoint, captured files) and hands the CLI run itself to the
 //! [`InvocationRunner`], so every node run has its budgets and its record in the workspace store.

@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! A scene an agent wrote (ASSET-04E): a page and what it loads, opened in its own browser tab.
 //!
 //! A path is served only when it equals an entry of the scene's stored list (ASSETPATH-04F), from

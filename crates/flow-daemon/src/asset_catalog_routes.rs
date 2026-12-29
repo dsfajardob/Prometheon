@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The files a session collected (ASSETPATH-04F), read only: a page of the list, one file with
 //! its earlier versions, and its kept bytes. The session id finds its workspace's store, opened
 //! read-only; nothing here takes a lock, starts a process or writes. Whether the folder still

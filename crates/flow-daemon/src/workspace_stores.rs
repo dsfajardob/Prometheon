@@ -33,8 +33,7 @@ pub(crate) fn warn_due(key: &str) -> bool {
     use std::{collections::HashMap, sync, time};
     static WARNED: sync::OnceLock<sync::Mutex<HashMap<String, time::Instant>>> =
         sync::OnceLock::new();
-    let mut warned = (WARNED.get_or_init(sync::Mutex::default).lock())
-        .unwrap_or_else(sync::PoisonError::into_inner);
+    let mut warned = crate::lock::lock_mutex(WARNED.get_or_init(sync::Mutex::default));
     let now = time::Instant::now();
     let every = time::Duration::from_secs(60);
     let due = (warned.get(key)).is_none_or(|at| now.duration_since(*at) >= every);
@@ -255,10 +254,7 @@ pub struct ActiveWorkspaceRunGuard {
 
 impl Drop for ActiveWorkspaceRunGuard {
     fn drop(&mut self) {
-        self.active_runs
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.run_id);
+        crate::lock::write_rwlock(&self.active_runs).remove(&self.run_id);
     }
 }
 
@@ -480,17 +476,13 @@ impl WorkspaceStores {
     }
 
     pub(crate) fn has_active_runs(&self, workspace_root: &Path) -> bool {
-        self.active_runs
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::lock::read_rwlock(&self.active_runs)
             .values()
             .any(|root| root == workspace_root)
     }
 
     pub(crate) fn active_run_ids(&self) -> HashSet<RunId> {
-        self.active_runs
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::lock::read_rwlock(&self.active_runs)
             .keys()
             .cloned()
             .collect()
@@ -501,10 +493,7 @@ impl WorkspaceStores {
         run_id: RunId,
         workspace_root: PathBuf,
     ) -> ActiveWorkspaceRunGuard {
-        self.active_runs
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(run_id.clone(), workspace_root);
+        crate::lock::write_rwlock(&self.active_runs).insert(run_id.clone(), workspace_root);
         ActiveWorkspaceRunGuard {
             active_runs: Arc::clone(&self.active_runs),
             run_id,

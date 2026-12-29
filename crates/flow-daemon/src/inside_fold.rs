@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The live inside of one running invocation (FTR-INSIDE): folds [`SubAgentStreamEvent`]s per
 //! attempt through [`SubRunFold`], throttles `inside.changed` ephemeral frames to at most once
 //! every [`INVOCATION_PROGRESS_MIN_INTERVAL_MS`] when the live picture differs, feeds sub-agent
@@ -16,7 +9,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, RwLock},
 };
 
 use flow_contracts::{
@@ -74,7 +67,7 @@ impl Default for DaemonProcessWatchPolicy {
 
 impl ProcessWatchPolicy for DaemonProcessWatchPolicy {
     fn settings(&self) -> ProcessWatchSettings {
-        clamp_process_watch(*self.settings.read().unwrap_or_else(PoisonError::into_inner))
+        clamp_process_watch(*crate::lock::read_rwlock(&self.settings))
     }
 
     fn describe(

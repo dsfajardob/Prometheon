@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Inline diff review comments under a session's card (COMMENT-02): list, create draft, edit body
 //! or toggle Open/Resolved, and delete. A comment is moved to where its lines stand when the
 //! card's work changes and its diff is made (`diff_routes`, CHANGES-06), so the list reads only

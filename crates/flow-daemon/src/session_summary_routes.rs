@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The session summary and its shareable report (EPC-012 FTR-SUMMARY).
 //!
 //! `GET /api/sessions/{id}/summary` computes the summary from stored records only (a GET never

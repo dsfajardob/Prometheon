@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The asset tools an asset worker's run calls, answered for the tool service. `list_templates`
 //! and `fill_template` make a file from a template; `make_picture` opens a try at a picture the
 //! agent's own CLI makes; `save_asset` takes the files the agent made; `ask_for_picture` asks

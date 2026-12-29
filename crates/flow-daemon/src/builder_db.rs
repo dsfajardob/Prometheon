@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Workspace-scoped SQLite persistence (`<workspace>/.prometheon/store.db`) for Builder chats,
 //! messages, and draft snapshots (HC8: zero chat/runtime tables in `state.db`).
 //!

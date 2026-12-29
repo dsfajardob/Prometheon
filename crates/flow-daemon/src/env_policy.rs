@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The run environment at the daemon (FTR-ENVIRONMENT): the catalog in effect and the start
 //! warnings, both read once at start, and the project policy, start preview and health routes;
 //! and which variables each process the daemon starts for a run or a check inherits

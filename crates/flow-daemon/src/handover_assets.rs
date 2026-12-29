@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The files a child session's tree collected, handed to its parent (STUDIO-02B): the newest
 //! catalog row of each folder and path across the tree, as a [`HandoverAssetManifest`]. A file
 //! in a folder whose branch the child delivers travels on that branch; any other is copied out

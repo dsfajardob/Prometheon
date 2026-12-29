@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Read-only agent performance card endpoints (`GET /api/agents/cards` and `GET /api/agents/{id}/card`).
 
 use std::collections::{HashMap, HashSet};

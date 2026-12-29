@@ -72,7 +72,7 @@ pub(crate) fn map_preview_refusal(r: PreviewRefusal) -> Spec002ApiError {
     field_err(st, f, code, msg)
 }
 fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock::lock_mutex(m)
 }
 fn io_err(e: impl std::fmt::Display) -> Spec002ApiError {
     Spec002ApiError::internal(e.to_string())

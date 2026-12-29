@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! Talk-line conversations in the workspace store (HC8): the message budget of each
 //! conversation, reserved and refunded atomically, its messages, and the output an invocation
 //! handed in with the decisions read back from it.

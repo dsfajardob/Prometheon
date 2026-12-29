@@ -25,9 +25,7 @@ const PLUGIN_MANIFEST_FILE: &str = "prometheon-plugin.json";
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn write_lock() -> MutexGuard<'static, ()> {
-    WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock::lock_mutex(&WRITE_LOCK)
 }
 
 /// Installed plugins (EPC-024) belong to the enablement resolver alone: the generic library scan

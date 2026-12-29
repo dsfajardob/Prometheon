@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! `GET /api/conversations?session_id=&turn_id=&card_id=`: a session's talk-line conversations
 //! and their messages, read-only from every known workspace store.
 

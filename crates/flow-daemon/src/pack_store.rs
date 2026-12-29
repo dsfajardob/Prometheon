@@ -1,10 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::wildcard_enum_match_arm
-)]
-
 //! The installed data packs of one kind (D-091) and the reads of a pack's source. It knows no
 //! kind: the caller names the kind's folder in the app's data folder (`languages`, next
 //! `themes`), checks the pack's id and decides which files a pack holds.
@@ -34,7 +27,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard},
 };
 
 use flow_contracts::{PACK_INSTALL_RECORD_FILE, PackInstallRecord};
@@ -338,6 +331,7 @@ impl Folder {
     ///
     /// # Errors
     /// The [`ReadProblem`]; a path with unsafe segments is unreadable.
+    #[cfg(test)]
     pub fn read_rel(&self, rel: &str, max: usize) -> Result<Vec<u8>, ReadProblem> {
         let parts = tree_components(rel).ok_or_else(|| unreadable("it is not a safe path"))?;
         let (file, dirs) = parts
@@ -687,7 +681,7 @@ impl PackStore {
     /// never arrived (else deleted). Hold the lock across a look at what is installed and the
     /// write that depends on it. The daemon also takes it once at start.
     pub fn writing(&self) -> MutexGuard<'static, ()> {
-        let guard = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = crate::lock::lock_mutex(&WRITES);
         if let Err(err) = self.recover() {
             let root = self.root.display();
             tracing::warn!(error = %err, %root, "an unfinished pack write was not put back");
