@@ -84,7 +84,18 @@ function Note(props: { readonly note: PluginMatrixNote }): ReactElement {
 export function MatrixView(props: { readonly data: MatrixData; readonly place: string }): ReactElement {
   const { data, place } = props;
   const { t } = useI18n();
-  const byPair = useMemo(() => new Map(data.cells.map((c) => [JSON.stringify([c.row, c.column]), c])), [data.cells]);
+  const byRowAndColumn = useMemo((): ReadonlyMap<string, ReadonlyMap<string, PluginMatrixCell>> => {
+    const rows = new Map<string, Map<string, PluginMatrixCell>>();
+    for (const cell of data.cells) {
+      let cols = rows.get(cell.row);
+      if (cols === undefined) {
+        cols = new Map<string, PluginMatrixCell>();
+        rows.set(cell.row, cols);
+      }
+      cols.set(cell.column, cell);
+    }
+    return rows;
+  }, [data.cells]);
   if (data.rows.length === 0 || data.columns.length === 0) {
     return <p className="text-sm text-muted-foreground" data-testid="plugin-view-matrix">{data.empty_text ?? t('pluginView.empty')}</p>;
   }
@@ -111,7 +122,9 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
             </tr>
           </thead>
           <tbody>
-            {data.rows.flatMap((r) => [
+            {data.rows.flatMap((r) => {
+              const rowCells = byRowAndColumn.get(r.id);
+              return [
               <tr key={r.id} {...part('table-row')} className="border-t border-border align-top">
                 <th scope="row" {...part('table-cell', { variant: 'head' })} className="min-w-40 px-2 py-2 text-left font-medium text-foreground">
                   <p className="break-words">{r.label}</p>
@@ -119,7 +132,7 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
                   <div className="mt-1"><CallBar calls={r.actions} place={`${place}/row:${r.id}`} title={r.label} /></div>
                 </th>
                 {data.columns.map((c) => {
-                  const cell = byPair.get(JSON.stringify([r.id, c.id]));
+                  const cell = rowCells?.get(c.id);
                   return (
                     <td key={c.id} {...part('matrix-cell', cell?.status?.tone != null ? { tone: cell.status.tone } : undefined)} className="px-2 py-2">
                       {cell !== undefined ? (
@@ -135,7 +148,8 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
                 <tr key={`${r.id}-note-${String(i)}`} {...part('table-row')}><td colSpan={span} {...part('table-cell', { variant: 'body' })} className="px-2 pb-2"><Note note={note} /></td></tr>
               )),
               <InlineSlot key={`${r.id}-answer`} colSpan={span} places={[`${place}/row:${r.id}`, ...data.columns.map((c) => `${place}/cell:${r.id}/${c.id}`)]} />,
-            ])}
+              ];
+            })}
           </tbody>
         </table>
       </div>

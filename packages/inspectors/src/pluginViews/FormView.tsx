@@ -16,7 +16,53 @@ type Row = { readonly [key: string]: Value };
 // ── The form's rules: pure, checked before anything is sent (docs/PLUGINS.md §8.3) ───────
 
 const isRow = (v: Value | undefined): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v);
-const sameJson = (a: Value | undefined, b: Value): boolean => JSON.stringify(a ?? null) === JSON.stringify(b);
+
+function sameRecord(a: object, b: object): boolean {
+  let aCount = 0;
+  for (const key of Object.keys(a)) {
+    const av: unknown = Reflect.get(a, key);
+    if (av === undefined) continue;
+    aCount += 1;
+    if (!Object.hasOwn(b, key)) return false;
+    if (!sameStructural(av, Reflect.get(b, key))) return false;
+  }
+  let bCount = 0;
+  for (const key of Object.keys(b)) {
+    if (Reflect.get(b, key) !== undefined) bCount += 1;
+  }
+  return aCount === bCount;
+}
+
+/** Deep structural equality matching JSON semantics without `JSON.stringify` allocations. */
+function sameStructural(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameStructural(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  return sameRecord(a, b);
+}
+
+const sameJson = (a: Value | undefined, b: Value): boolean => sameStructural(a ?? null, b);
+
+interface FormSeed {
+  readonly fields: readonly PluginFormField[];
+  readonly values: Values | null;
+}
+
+function sameFormSeed(a: FormSeed, b: FormSeed): boolean {
+  return (
+    (a.fields === b.fields || sameStructural(a.fields, b.fields)) &&
+    (a.values === b.values || sameStructural(a.values, b.values))
+  );
+}
 /**
  * A field's value by its key, own keys only: a field keyed `constructor` or `toString` starts
  * empty, not with `Object.prototype`'s function.
@@ -262,6 +308,12 @@ interface FieldProps {
   readonly readOnly: boolean;
 }
 
+interface EncodedChoice {
+  readonly key: string;
+  readonly value: Value;
+  readonly text: string;
+}
+
 function Picker(props: FieldProps & { readonly request: PluginChoiceRequest; readonly id: string; readonly invalid: boolean }): ReactElement {
   const { t } = useI18n();
   const { request } = props;
@@ -270,17 +322,44 @@ function Picker(props: FieldProps & { readonly request: PluginChoiceRequest; rea
     request.kind === 'agent' ? request.cliOnly : request.kind === 'definition_setting' ? request.promptsOnly : false,
     request.kind === 'invocation' ? request.agentId : null,
   );
+  const encoded = useMemo((): {
+    readonly items: readonly EncodedChoice[];
+    readonly byKey: ReadonlyMap<string, Value>;
+  } => {
+    if (choices === null || choices.length === 0) {
+      return { items: [], byKey: new Map() };
+    }
+    const items: EncodedChoice[] = [];
+    const byKey = new Map<string, Value>();
+    for (const choice of choices) {
+      const key = JSON.stringify(choice.value);
+      items.push({
+        key,
+        value: choice.value,
+        text: choice.detail != null ? `${choice.label} · ${choice.detail}` : choice.label,
+      });
+      if (!byKey.has(key)) {
+        byKey.set(key, choice.value);
+      }
+    }
+    return { items, byKey };
+  }, [choices]);
   if (choices === null) return <p className="text-xs text-muted-foreground">{t('ui.common.loading')}</p>;
-  if (choices.length === 0) return <p className="text-xs text-muted-foreground" data-testid={`plugin-form-field-${props.path}`}>{t('pluginView.form.noChoices')}</p>;
-  const current = JSON.stringify(props.value);
-  const chosen = choices.some((c) => JSON.stringify(c.value) === current) ? current : '';
+  if (encoded.items.length === 0) return <p className="text-xs text-muted-foreground" data-testid={`plugin-form-field-${props.path}`}>{t('pluginView.form.noChoices')}</p>;
+  const chosen = encoded.items.find((item) => sameJson(props.value, item.value))?.key ?? '';
   return (
     <Select
       id={props.id} value={chosen} disabled={props.readOnly} ariaInvalid={props.invalid} testId={`plugin-form-field-${props.path}`} className="w-full"
-      onValueChange={(next): void => { if (!props.readOnly) props.onChange(props.field.key, choices.find((c) => JSON.stringify(c.value) === next)?.value ?? null); }}
+      onValueChange={(next): void => {
+        if (!props.readOnly) {
+          props.onChange(props.field.key, encoded.byKey.get(next) ?? null);
+        }
+      }}
     >
       <SelectItem value="">{t('pluginView.form.choose')}</SelectItem>
-      {choices.map((c) => <SelectItem key={JSON.stringify(c.value)} value={JSON.stringify(c.value)}>{c.detail != null ? `${c.label} · ${c.detail}` : c.label}</SelectItem>)}
+      {encoded.items.map((item) => (
+        <SelectItem key={item.key} value={item.key}>{item.text}</SelectItem>
+      ))}
     </Select>
   );
 }
@@ -481,16 +560,23 @@ export function FormView(props: { readonly data: FormData; readonly place: strin
   const ctx = usePluginViewActions();
   const { t } = useI18n();
   const idPrefix = useId();
-  const seed = useMemo(() => JSON.stringify([data.fields, data.values ?? null]), [data]);
+  const seed = useMemo<FormSeed>(
+    () => ({ fields: data.fields, values: data.values ?? null }),
+    [data.fields, data.values],
+  );
   const [state, setState] = useState(() => ({ seed, values: pluginFormStart(data) }));
   const [problems, setProblems] = useState<ReadonlyMap<string, FormProblem>>(() => new Map());
   const [checked, setChecked] = useState(false);
   const [checking, setChecking] = useState(false);
   // New data from the plugin (another form, or the same one with other values) starts the form again.
   if (state.seed !== seed) {
-    setState({ seed, values: pluginFormStart(data) });
-    setProblems(new Map());
-    setChecked(false);
+    if (sameFormSeed(state.seed, seed)) {
+      setState((prev) => ({ ...prev, seed }));
+    } else {
+      setState({ seed, values: pluginFormStart(data) });
+      setProblems(new Map());
+      setChecked(false);
+    }
   }
   const values = state.values;
   const change = (key: string, next: Value): void => {

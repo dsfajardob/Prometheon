@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PluginActionDef, PluginChoiceRequest, PluginFormField, PluginSurfaceDef, PluginToolResult, PluginViewData, Value } from '@prometheon/contracts';
 import { PluginViewRenderer } from './PluginViewRenderer';
-import { createPatternChecker } from './FormView';
+import { FormView, createPatternChecker } from './FormView';
 import type { PatternWorker } from './FormView';
+import { MatrixView } from './MatrixView';
 import type { PatternChecker } from './viewParts';
 
 const surface = (view: PluginSurfaceDef['view']): PluginSurfaceDef => ({ id: 's', title: 'Surface', slot: 'app_page', view, data_file: 's.json' });
@@ -379,5 +380,111 @@ describe('declared plugin views (1440x900)', () => {
     expect(container.querySelector('a, img, strong, b, script, iframe')).toBeNull();
     expect(container.querySelector('[style*="red"], [style*="ff0000"], [href]')).toBeNull();
     expect(container.textContent).toContain('**bold**');
+  });
+
+  it('FormView pre-encodes non-string picker choices once and avoids JSON.stringify on rapid changes (PERF-013)', async () => {
+    const objectChoiceA: Value = { kind: 'agent_model', agent_id: 'ag_1', layer: 1 };
+    const objectChoiceB: Value = { kind: 'agent_model', agent_id: 'ag_2', enabled: true };
+    const listChoices = vi.fn(() => Promise.resolve([
+      { value: objectChoiceA, label: 'Agent 1 model' },
+      { value: objectChoiceB, label: 'Agent 2 model' },
+      { value: 42, label: 'Numeric option' },
+      { value: true, label: 'Boolean option' },
+    ]));
+    const form: PluginViewData = {
+      kind: 'form',
+      submit: { action: 'save' },
+      values: { note: 'initial', setting: objectChoiceA },
+      fields: [
+        field('note', { type: 'text' }),
+        field('setting', { type: 'definition_setting' }),
+      ],
+    };
+
+    const { runAction } = draw(form, { listChoices });
+    expect(await screen.findByText('Agent 1 model')).toBeTruthy();
+
+    const select = screen.getByTestId<HTMLSelectElement>('plugin-form-field-setting');
+    expect(select.value).toBe(JSON.stringify(objectChoiceA));
+
+    // After choices load, rapid typing and picker changes perform 0 JSON.stringify calls.
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const noteInput = screen.getByTestId('plugin-form-field-note');
+    for (let i = 0; i < 10; i += 1) {
+      fireEvent.change(noteInput, { target: { value: `typed-${String(i)}` } });
+    }
+    const targetOptionValue = Array.from(select.options).find((o) => o.textContent === 'Agent 2 model')?.value ?? '';
+    expect(targetOptionValue).not.toBe('');
+    fireEvent.change(select, { target: { value: targetOptionValue } });
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('plugin-form-submit'));
+    await waitFor(() => {
+      expect(runAction).toHaveBeenCalledWith('save', {
+        note: 'typed-9',
+        setting: objectChoiceB,
+      });
+    });
+  });
+
+  it('FormView preserves edits on structurally identical data updates and resets on changed values without JSON.stringify (PERF-013)', () => {
+    const makeFormData = (initialNote: string): Extract<PluginViewData, { kind: 'form' }> => ({
+      kind: 'form',
+      submit: { action: 'save' },
+      values: { note: initialNote },
+      fields: [field('note', { type: 'text' })],
+    });
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const { rerender } = render(<FormView data={makeFormData('start')} place="view" />);
+    const input = screen.getByTestId<HTMLInputElement>('plugin-form-field-note');
+    fireEvent.change(input, { target: { value: 'edited by user' } });
+    expect(input.value).toBe('edited by user');
+
+    // New object reference with identical fields & values keeps in-progress edits.
+    rerender(<FormView data={makeFormData('start')} place="view" />);
+    expect(screen.getByTestId<HTMLInputElement>('plugin-form-field-note').value).toBe('edited by user');
+
+    // Structurally different values resets the form cleanly.
+    rerender(<FormView data={makeFormData('server-updated')} place="view" />);
+    expect(screen.getByTestId<HTMLInputElement>('plugin-form-field-note').value).toBe('server-updated');
+
+    expect(stringifySpy).not.toHaveBeenCalled();
+  });
+
+  it('MatrixView indexes cells via nested Map without JSON.stringify or delimiter collisions (PERF-013)', () => {
+    const data: Extract<PluginViewData, { kind: 'matrix' }> = {
+      kind: 'matrix',
+      empty_cell_text: 'Empty',
+      rows: [
+        { id: 'a,b', label: 'Row a,b' },
+        { id: 'a', label: 'Row a' },
+        { id: 'x\0y', label: 'Row x\\0y' },
+        { id: 'x', label: 'Row x' },
+      ],
+      columns: [
+        { id: 'c', label: 'Col c' },
+        { id: 'b,c', label: 'Col b,c' },
+        { id: 'z', label: 'Col z' },
+        { id: 'y\0z', label: 'Col y\\0z' },
+      ],
+      cells: [
+        { row: 'a,b', column: 'c', text: 'cell-ab-c' },
+        { row: 'a', column: 'b,c', text: 'cell-a-bc' },
+        { row: 'x\0y', column: 'z', text: 'cell-xy-z' },
+        { row: 'x', column: 'y\0z', text: 'cell-x-yz' },
+      ],
+    };
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const { rerender } = render(<MatrixView data={data} place="matrix" />);
+    rerender(<MatrixView data={{ ...data }} place="matrix" />);
+
+    expect(stringifySpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('plugin-matrix-cell-a,b-c').textContent).toBe('cell-ab-c');
+    expect(screen.getByTestId('plugin-matrix-cell-a-b,c').textContent).toBe('cell-a-bc');
+    expect(screen.getByTestId('plugin-matrix-cell-x\0y-z').textContent).toBe('cell-xy-z');
+    expect(screen.getByTestId('plugin-matrix-cell-x-y\0z').textContent).toBe('cell-x-yz');
+    expect(screen.getAllByText('Empty')).toHaveLength(12);
   });
 });
