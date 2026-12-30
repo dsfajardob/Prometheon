@@ -215,6 +215,8 @@ macro_rules! invocation_select_sql {
             i.prompt_parts_json, i.output_validation_json, i.error_class, i.error_message,
             i.stuck_json, i.meant_harness_id, i.meant_model, i.moved_reason, i.agent_snapshot_json,
             i.kind, i.session_id, i.turn_id, i.card_id, i.sub_agent_count,
+            (SELECT COUNT(*) FROM sub_runs AS s WHERE s.invocation_id = i.id
+                AND s.state = 'failed') AS sub_agents_failed,
             u.invocation_id AS usage_id, u.input_tokens AS reported_input,
             u.output_tokens AS reported_output, u.cached_tokens AS reported_cached
          FROM invocations AS i LEFT JOIN usage_records AS u ON u.invocation_id = i.id ",
@@ -336,6 +338,9 @@ async fn hydrate_invocations(
             card_id: opt_str("card_id")?.map(CardId::new),
             sub_agent_count: (row.try_get::<Option<i64>, _>("sub_agent_count")?)
                 .and_then(|n| u32::try_from(n).ok()),
+            sub_agents_failed: (row.try_get::<Option<i64>, _>("sub_agents_failed")?)
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0),
         });
     }
     Ok(out)

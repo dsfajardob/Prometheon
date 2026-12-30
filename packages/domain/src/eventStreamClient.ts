@@ -151,15 +151,21 @@ const parseSubRunLive = (value: unknown, field: string): SubRunLive[] => {
   const rec = expectRecord(value, field), state = parseWorkerState(rec['state'], `${field}.state`);
   if (state === null) return [];
   const lastAction = rec['last_action'];
+  // What names it in the frame itself (newer daemons): kept only when given.
+  const label = rec['label'], task = rec['task'], started = rec['started_at_utc_ms'], calls = rec['tool_calls'];
   return [{
     sub_run_id: expectString(rec['sub_run_id'], `${field}.sub_run_id`), state,
     ...(lastAction !== undefined ? { last_action: expectNullableString(lastAction, `${field}.last_action`) } : {}),
+    ...(label !== undefined && label !== null ? { label: expectString(label, `${field}.label`) } : {}),
+    ...(task !== undefined && task !== null ? { task: expectString(task, `${field}.task`) } : {}),
+    ...(started !== undefined && started !== null ? { started_at_utc_ms: expectNumber(started, `${field}.started_at_utc_ms`) } : {}),
+    ...(calls !== undefined && calls !== null ? { tool_calls: expectNumber(calls, `${field}.tool_calls`) } : {}),
   }];
 };
 
 /** The `inside_changed` frame: the count of sub-agents at work and, when given, the working ones. */
 const parseInsideChangedPayload = (rec: Record<string, unknown>, field: string): EphemeralPayload => {
-  const working = rec['working'], kept = rec['processes_kept'];
+  const working = rec['working'], kept = rec['processes_kept'], total = rec['total_subagents'], failed = rec['failed_subagents'];
   return {
     type: 'inside_changed',
     active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`),
@@ -167,6 +173,8 @@ const parseInsideChangedPayload = (rec: Record<string, unknown>, field: string):
       ? { working: expectArray(working, `${field}.working`).flatMap((w, i) => parseSubRunLive(w, `${field}.working[${String(i)}]`)) }
       : {}),
     ...(kept !== undefined && kept !== null ? { processes_kept: expectNumber(kept, `${field}.processes_kept`) } : {}),
+    ...(total !== undefined && total !== null ? { total_subagents: expectNumber(total, `${field}.total_subagents`) } : {}),
+    ...(failed !== undefined && failed !== null ? { failed_subagents: expectNumber(failed, `${field}.failed_subagents`) } : {}),
   };
 };
 

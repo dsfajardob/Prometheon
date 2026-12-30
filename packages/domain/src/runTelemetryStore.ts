@@ -1013,7 +1013,11 @@ function receiveLiveEphemeral(sessionId: SessionId, event: EphemeralEvent): void
   }
   if (payload.type === 'inside_changed') {
     const kept = payload.processes_kept ?? 0;
-    setLiveInside(invocationId, { active_subagents: payload.active_subagents, working: payload.working ?? [], ...(kept > 0 ? { processes_kept: kept } : {}) });
+    setLiveInside(invocationId, {
+      active_subagents: payload.active_subagents, working: payload.working ?? [], ...(kept > 0 ? { processes_kept: kept } : {}),
+      ...(payload.total_subagents != null ? { total_subagents: payload.total_subagents } : {}),
+      ...(payload.failed_subagents != null ? { failed_subagents: payload.failed_subagents } : {}),
+    });
     // A process kept since the inside was read: a watched inside is read again (its rows are stored first).
     const inside = insideWatches.get(invocationId), read = useRunTelemetryStore.getState().insideByInvocationId[invocationId];
     const held = read?.status === 'ready' ? (read.inside.processes ?? []).length : 0;
