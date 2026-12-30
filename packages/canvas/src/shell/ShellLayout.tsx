@@ -1,6 +1,6 @@
 import { createContext, useState } from 'react';
 import type { Context, ReactElement, ReactNode } from 'react';
-import { Backdrop, IconContext, SlotArt, cn, useThemeSlot } from '@prometheon/ui';
+import { Backdrop, DRAWER_HOST_CLASS, DrawerHostContext, IconContext, SlotArt, cn, useThemeSlot } from '@prometheon/ui';
 
 /** DOM host inside `ShellLayout`'s `footer` region where `command.model: line` portals the command line. */
 export const CommandLinePortalContext: Context<HTMLElement | null> = createContext<HTMLElement | null>(null);
@@ -60,6 +60,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
   const inspectorSide = useThemeSlot('inspector.side');
   const commandModel = useThemeSlot('command.model');
   const [commandLineHost, setCommandLineHost] = useState<HTMLElement | null>(null);
+  const [drawerHost, setDrawerHost] = useState<HTMLElement | null>(null);
 
   const navInTop = navModel === 'topbar' && nav != null;
   const navInFloatBottom = navModel === 'dock' && floatBottom == null && nav != null;
@@ -157,7 +158,15 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
             slot="page.banner"
             className="pointer-events-none h-20 w-full shrink-0 [&_[data-fx-sprite]]:h-full [&_[data-fx-sprite]]:w-full"
           />
-          {main}
+          <DrawerHostContext value={drawerHost}>{main}</DrawerHostContext>
+          {/* Side drawers of a page: under the top bar, above the dock, over the page's right edge. */}
+          <div
+            ref={setDrawerHost}
+            data-shell-region="drawers"
+            data-side={inspectorSide}
+            {...(hasDockClearance ? { style: { bottom: 'var(--dock-clearance)' } } : {})}
+            className={cn(DRAWER_HOST_CLASS, 'absolute top-0 z-40', hasDockClearance ? undefined : 'bottom-0', inspectorSide === 'left' ? 'left-0' : 'right-0')}
+          />
         </main>
       </div>
 

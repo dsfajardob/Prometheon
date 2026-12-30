@@ -48,6 +48,8 @@ export type {
 
 export { DrawerShell } from './DrawerShell';
 export type { DrawerShellProps } from './DrawerShell';
+export { DRAWER_HOST_CLASS, DrawerHostContext, DrawerLayer } from './DrawerLayer';
+export type { DrawerLayerProps } from './DrawerLayer';
 
 export { LiveAnnouncer, announce, useAnnounceTransition } from './LiveAnnouncer';
 export { SkipToContentLink, MAIN_CONTENT_ID } from './SkipToContentLink';
