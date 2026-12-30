@@ -123,7 +123,10 @@ mod claude {
             .collect();
         let general = "Some(\"general-purpose\") Some(Background)";
         let want = [
+            // The call itself starts each one; `task_started` then fills in its kind.
+            "2 notes started None Some(Background) Some(\"Read first line of notes\")".to_owned(),
             format!("4 notes started {general} Some(\"Read first line of notes\")"),
+            "6 count started None Some(Background) Some(\"Count files in folder\")".to_owned(),
             format!("8 count started {general} Some(\"Count files in folder\")"),
             "12 notes call Read Some(\"toolu_01N4F9inJGbD3FniMvhEKJPE\")".to_owned(),
             "14 notes result true Some(\"toolu_01N4F9inJGbD3FniMvhEKJPE\")".to_owned(),
@@ -316,9 +319,9 @@ mod claude {
         let events = sub_agents_of(&all);
         assert_eq!(events, sub_agents_of(&without));
         let before = sub_agents_of(&all[..10]);
-        assert_eq!(before.len(), 2);
+        assert_eq!(before.len(), 4);
         assert!(before.iter().all(|e| e.contains(" started ")));
-        assert_eq!(events.len(), 10);
+        assert_eq!(events.len(), 12);
         // The run as a whole stays healthy: the line names no limit to its summary.
         let mut summary = StreamSummary::default();
         for (_, l) in &all {
@@ -558,6 +561,149 @@ mod claude {
             "{ended:?}"
         );
         assert!(!line(LIMITS, 13).contains("summary_is_report"));
+    }
+
+    /// UIFIX-SUBAGENTS: the call and its result are witnesses of their own. A build that prints
+    /// no `task_*` line still starts each sub-agent from its call (with its task, prompt and
+    /// mode), keeps its work under it, and ends the one its starter waited for from the call's
+    /// result; a background call's result (`async_launched`) ends nothing.
+    #[test]
+    fn the_call_and_its_result_start_and_end_a_sub_agent_without_task_lines() {
+        let no_task_lines = |stream: &'static str| {
+            stream
+                .lines()
+                .filter(|l| !l.starts_with("{\"type\":\"system\""))
+                .flat_map(sub_events)
+                .collect::<Vec<_>>()
+        };
+        // claude-limits: one sub-agent its starter waited for (call 2, result 14).
+        let limits = no_task_lines(LIMITS);
+        let agent = "toolu_01QnM2A2bHCyqwyUXdfwPC4Y";
+        assert!(
+            matches!(
+                limits.first(),
+                Some(SubAgentStreamEvent::Started(SubAgentStart { cli_ref, kind: Some(kind), task: Some(task), prompt: Some(_), mode: Some(SubRunMode::Sync), .. }))
+                    if cli_ref == agent && kind == "general-purpose" && task == "Test tool limits"
+            ),
+            "{limits:?}"
+        );
+        let ends: Vec<&SubAgentEnd> = (limits.iter())
+            .filter_map(|ev| match ev {
+                SubAgentStreamEvent::Ended(end) => Some(end),
+                SubAgentStreamEvent::Started(_) | SubAgentStreamEvent::Activity { .. } => None,
+            })
+            .collect();
+        let [end] = ends.as_slice() else {
+            panic!("one end expected: {limits:?}")
+        };
+        assert_eq!((end.cli_ref.as_str(), end.ok), (agent, Some(true)));
+        assert_eq!(end.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert!(
+            end.result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("**Tools I have:**")),
+            "{end:?}"
+        );
+        // Its work stays its own: two writes, the refused one failed.
+        let calls = (limits.iter())
+            .filter(|ev| matches!(ev, SubAgentStreamEvent::Activity { cli_ref, event: HarnessStreamEvent::ToolCall { .. } } if cli_ref == agent))
+            .count();
+        assert_eq!(calls, 2);
+        // claude-first: two background sub-agents; their results only say they were launched.
+        let first = no_task_lines(FIRST);
+        assert!(
+            !first
+                .iter()
+                .any(|ev| matches!(ev, SubAgentStreamEvent::Ended(_))),
+            "{first:?}"
+        );
+        assert!(sub_events(line(FIRST, 5)).is_empty() && sub_events(line(FIRST, 9)).is_empty());
+        let started: Vec<&str> = (first.iter())
+            .filter_map(|ev| match ev {
+                SubAgentStreamEvent::Started(s) if s.mode == Some(SubRunMode::Background) => {
+                    Some(s.cli_ref.as_str())
+                }
+                SubAgentStreamEvent::Started(_)
+                | SubAgentStreamEvent::Activity { .. }
+                | SubAgentStreamEvent::Ended(_) => None,
+            })
+            .collect();
+        assert_eq!(started, [NOTES, COUNT]);
+        // Another tool's call or result is no sub-agent: the ten-second command (10, 28).
+        assert!(sub_events(line(FIRST, 10)).is_empty() && sub_events(line(FIRST, 28)).is_empty());
+        // A failed wait ends it as failed.
+        let failed =
+            line(LIMITS, 14).replacen("\"status\":\"completed\"", "\"status\":\"failed\"", 1);
+        assert!(matches!(
+            &sub_events(&failed)[..],
+            [SubAgentStreamEvent::Ended(SubAgentEnd {
+                ok: Some(false),
+                ..
+            })]
+        ));
+        // A call a sub-agent makes starts one below it.
+        let nested = line(FIRST, 2).replacen(
+            "\"parent_tool_use_id\":null",
+            &format!("\"parent_tool_use_id\":\"{COUNT}\""),
+            1,
+        );
+        assert!(nested.contains(COUNT), "{nested}");
+        assert!(sub_events(&nested).iter().any(|ev| matches!(
+            ev,
+            SubAgentStreamEvent::Started(SubAgentStart { cli_ref, parent_cli_ref: Some(parent), .. }) if cli_ref == NOTES && parent == COUNT
+        )));
+    }
+
+    /// The fake run the fake CLIs and the screen captures play
+    /// (`tests/fixtures/streams/claude-sub-agents.script.jsonl`, shaped as the recordings): held
+    /// at its marker, one sub-agent is done, one failed and one is still at work.
+    #[test]
+    fn the_fake_run_held_at_its_marker_has_one_done_one_failed_and_one_at_work() {
+        use flow_contracts::{SubRunId, SubRunState};
+        use flow_engine::SubRunFold;
+        const SCRIPT: &str =
+            include_str!("../../../tests/fixtures/streams/claude-sub-agents.script.jsonl");
+        let held: Vec<&str> = SCRIPT
+            .lines()
+            .take_while(|l| !l.contains("\"hold_here\""))
+            .collect();
+        assert!(held.len() < SCRIPT.lines().count());
+        let mut fold = SubRunFold::new("inv_fake");
+        let mut n = 0;
+        let mut new_id = || {
+            n += 1;
+            SubRunId::new(format!("sub_{n}"))
+        };
+        for event in held.iter().flat_map(|l| sub_events(l)) {
+            let _ = fold.observe(event, 0, &mut new_id);
+        }
+        let states: Vec<(Option<&str>, SubRunState, Option<u32>)> = (fold.records().iter())
+            .map(|r| (r.task.as_deref(), r.state, r.tool_calls))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (Some("Map the level files"), SubRunState::Done, Some(3)),
+                (Some("Check the sprite sizes"), SubRunState::Failed, Some(3)),
+                (Some("List the sound cues"), SubRunState::Working, Some(4)),
+            ]
+        );
+        let live = fold.live();
+        assert_eq!(
+            (
+                live.active_subagents,
+                live.total_subagents,
+                live.failed_subagents
+            ),
+            (1, Some(3), Some(1))
+        );
+        assert!(
+            live.working.first().is_some_and(|w| w
+                .last_action
+                .as_deref()
+                .is_some_and(|a| a.contains("level.rs"))),
+            "{live:?}"
+        );
     }
 
     #[test]
