@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { holdsSecretMark } from '@prometheon/contracts';
 import type {
-  AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, PromptPartOrigin, PromptPartRecord,
+  AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, LogLineEntry, PromptPartOrigin, PromptPartRecord,
   PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
-import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, StatusIndicator, TokenChip, cn, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams, StatusShape } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
-import { LiveActivitySection } from './LiveActivitySection';
 import type { LiveActivityView } from './LiveActivitySection';
 import { InsideTabPanel } from './InsideTabPanel';
 import { PromptPartsBreakdown, promptOriginLabel, usePromptParts } from './PromptSourcesPanel';
 import type { InsideTabSource } from './InsideTabPanel';
+import { AnswerText, InspectorDisclosure, InspectorSection, ProblemBlock, ToolCallList } from './inspectorSections';
+import type { ProblemView, ToolCallRowView } from './inspectorSections';
+import { editedFiles, nowSentence, toolKeyArgument } from './inspectWords';
+import { describeRunFailure } from './outputs/RunFailureSummary';
 
 export type InspectorTab = 'run' | 'inside';
 
@@ -28,12 +31,20 @@ export interface InvocationInspectorDrawerProps {
   readonly live?: LiveActivityView | null | undefined;
   /** Whether this run asked the person something: it ends as a cancelled run and is shown as "Asked a question", never as failed or stopped. */
   readonly asked?: boolean | undefined;
-  /** What the Inside tab reads and its two loaders; without it the drawer shows the run alone, with no tabs. */
+  /** What "Inside the run" reads and its two loaders; without it that section is left out. */
   readonly inside?: InsideTabSource | undefined;
-  /** The tab it opens on (a link's `?tab=inside`); another run always opens on "Run". */
+  /** `inside`: "Inside the run" starts open (a link's `?tab=inside`); otherwise it starts closed. */
   readonly initialTab?: InspectorTab | undefined;
   /** Reads the invocation's prompt parts with their tokens by source; without it the view is left out. */
   readonly loadPromptParts?: ((invocationId: string) => Promise<InvocationPromptPartsResponse>) | null | undefined;
+  /** The step, role and model the host knows, for the header. */
+  readonly context?: InvocationContextView | null | undefined;
+  /** The "Helpers (sub-agents)" section's content (the host's sub-agent panel); absent: the section is left out. */
+  readonly helpers?: ReactNode | undefined;
+  /** The failure in the host's words (a failure record); absent: said from the record's class and message. */
+  readonly problem?: ProblemView | null | undefined;
+  /** The drawer takes focus when it opens (and gives it back on close), without trapping it. */
+  readonly autoFocus?: boolean | undefined;
   readonly onClose: () => void;
 }
 
@@ -73,7 +84,6 @@ type BlobPreviewState =
 
 const formatDuration = (ms: number): string =>
   !Number.isFinite(ms) || ms < 0 ? '0 ms' : ms < 1000 ? `${String(Math.round(ms))} ms` : `${formatNumber(ms / 1000, getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
-const prettyJson = (raw: string): string => { try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; } };
 const resolveName = (id: string, names?: Readonly<Record<AgentId, string>>): string => names?.[id] ?? id;
 const makeHashBlob = (hash: string | null | undefined, sizeBytes: number, truncated: boolean): InspectableBlobRef | null =>
   hash == null ? null : { blake3_hash: hash, size_bytes: sizeBytes, mime: 'text/plain', truncated, download_url: `/api/assets/${encodeURIComponent(hash)}` };
@@ -264,9 +274,92 @@ function BlobPayloadNotice(props: {
   );
 }
 
-/** Lazy per-invocation inspector drawer displaying snapshot, prompt origins, tools, validation, and CAS blobs. */
+/** The header's words for the agent and where it ran, from the host (a session knows its turns). */
+export interface InvocationContextView {
+  /** The step (turn) it ran in. */
+  readonly stepName?: string | null | undefined;
+  /** The agent's role, when the record does not carry it. */
+  readonly role?: string | null | undefined;
+  /** The agent's model as the session shows it, while there is no record. */
+  readonly modelLabel?: string | null | undefined;
+  /** The agent's name, while there is no record and the live picture has none. */
+  readonly agentName?: string | null | undefined;
+}
+
+const LazyXtermLogViewer = lazy(() => import('./XtermLogViewer').then((m) => ({ default: m.XtermLogViewer })));
+
+type LogLoad = { readonly kind: 'loading' } | { readonly kind: 'ready'; readonly text: string } | { readonly kind: 'failed'; readonly message: string };
+
+/** The run's log in the terminal viewer: read when the section opens, never before. */
+function RunLog(props: {
+  readonly blob: InspectableBlobRef; readonly nodeId: string; readonly startedAtMs: number; readonly apiBaseUrl: string;
+  readonly onLoadBlobText?: ((blob: InspectableBlobRef) => Promise<string>) | undefined;
+  readonly onShownMarkChange: (testId: string, shown: boolean) => void;
+}): ReactElement {
+  const { blob, nodeId, startedAtMs, apiBaseUrl, onLoadBlobText, onShownMarkChange } = props;
+  const { t } = useI18n();
+  const [load, setLoad] = useState<LogLoad>({ kind: 'loading' });
+  const href = resolveBlobDownloadUrl(apiBaseUrl, blob.download_url);
+  useEffect(() => {
+    const controller = new AbortController();
+    const read = onLoadBlobText !== undefined ? onLoadBlobText(blob) : fetchBlobText(href, controller.signal);
+    void read.then(
+      (text) => { if (!controller.signal.aborted) setLoad({ kind: 'ready', text }); },
+      (err: unknown) => { if (!controller.signal.aborted && !isAbortError(err)) setLoad({ kind: 'failed', message: err instanceof Error ? err.message : String(err) }); },
+    );
+    return (): void => { controller.abort(); };
+  }, [blob, href, onLoadBlobText]);
+  const marked = load.kind === 'ready' && holdsSecretMark(load.text);
+  useEffect(() => {
+    onShownMarkChange('invocation-log', marked);
+    return (): void => { onShownMarkChange('invocation-log', false); };
+  }, [marked, onShownMarkChange]);
+  if (load.kind === 'loading') return <p data-testid="invocation-log-loading" className="text-xs text-muted-foreground">{t('inspect.logLoading')}</p>;
+  if (load.kind === 'failed') return <p data-testid="invocation-log-error" className="text-xs text-status-error">{load.message}</p>;
+  const lines = load.text.split(/\r?\n/).map((text): LogLineEntry => ({ stream: 'Stdout', text, timestampUnixMs: startedAtMs }));
+  return (
+    <div data-testid="invocation-log-view" data-log-text={load.text.length > 0 ? 'true' : 'false'}>
+      <Suspense fallback={<p className="text-xs text-muted-foreground">{t('inspect.logLoading')}</p>}>
+        <LazyXtermLogViewer nodeId={nodeId} logs={lines} testId="invocation-log-terminal" />
+      </Suspense>
+    </div>
+  );
+}
+
+/** "This step failed, so Prometheon stopped it; run it again." → what happened, and what to do. */
+function splitFailureSentence(sentence: string): readonly [string, string | null] {
+  const at = sentence.indexOf('; ');
+  if (at < 0) return [sentence, null];
+  const rest = sentence.slice(at + 2).trim();
+  return [`${sentence.slice(0, at)}.`, rest.length === 0 ? null : `${rest.charAt(0).toLocaleUpperCase(getLocale())}${rest.slice(1)}`];
+}
+
+/** The failure in three parts from what the record holds: its class, its stuck reason and its message. */
+function problemOf(detail: InvocationDetailResponse): ProblemView {
+  const sentence = describeRunFailure({
+    status: 'Failed', error: detail.error_message ?? null, errorClass: detail.error_class ?? null,
+    breakReason: null, quotaStatus: 'Healthy', stuckReason: detail.stuck?.reason ?? null,
+  }, detail.started_at_utc_ms + detail.duration_ms);
+  const [summary, whatToDo] = splitFailureSentence(sentence ?? tr('invocation.failed'));
+  return { summary, why: detail.error_message ?? null, whatToDo };
+}
+
+const SEP = <span aria-hidden="true" className="text-muted-foreground/60">·</span>;
+
+/** Facts joined by a quiet middle dot, each its own element (so a reader can find each one). */
+function joinFacts(items: readonly (ReactElement | null)[]): ReactElement[] {
+  return items.flatMap((item, at) => (item === null ? [] : [<Fragment key={`f${String(at)}`}>{item}</Fragment>]))
+    .flatMap((item, at) => (at === 0 ? [item] : [<Fragment key={`s${String(at)}`}>{SEP}</Fragment>, item]));
+}
+
+/**
+ * The inspect drawer of one agent run: a header that says who, where, how it stands, how long and
+ * how many tokens; then, in plain words, what it does now (or what went wrong), its answer, its
+ * tool calls, the files it changed and its helpers; the reasoning, the prompt, the details and the
+ * log open on demand.
+ */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, loadPromptParts, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, loadPromptParts, context, helpers, problem: givenProblem, autoFocus, onClose } = props;
   const running = liveActivity != null;
   const { locale, t } = useI18n();
   const targetId = invocationId ?? givenDetail?.id ?? null;
@@ -287,11 +380,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   // A run that just ended has a record now: forget the answer read while it ran and read it again.
   const [wasRunning, setWasRunning] = useState<boolean>(running);
   if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
-  // The tab is kept while the drawer stays on the same run; another run opens on "Run".
-  const [tabOf, setTabOf] = useState<{ readonly forId: string | null; readonly tab: InspectorTab }>({ forId: targetId, tab: initialTab ?? 'run' });
   const promptByLoad = usePromptParts(loadPromptParts, targetId, running);
   const showInside = inside !== undefined && targetId !== null;
-  const tab: InspectorTab = showInside && tabOf.forId === targetId ? tabOf.tab : 'run';
 
   useEffect(() => {
     if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined || running) return undefined;
@@ -310,13 +400,69 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
   const askedRun = detail !== null && !detail.succeeded && asked === true;
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
-  const agentName = detail === null ? (liveActivity?.agentName ?? t('invocation.untitled')) : (snap?.name ?? resolveName(detail.agent_id, names));
+  const agentName = detail === null ? (liveActivity?.agentName ?? context?.agentName ?? t('invocation.untitled')) : (snap?.name ?? resolveName(detail.agent_id, names));
   const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
-  const subtitle = detail === null ? (targetId ?? undefined) : (snap?.role ? `${snap.role} · ${detail.id}` : detail.id);
   const promptParts = detail === null ? [] : resolvePromptParts(detail);
   const toolCalls = detail?.tool_calls ?? [], messages = detail?.consultation_messages ?? [];
+  const reportedCalls = detail?.reported_tool_calls ?? [];
   const validations = detail?.output_validation ?? [], artifacts = detail?.artifacts ?? [];
   const showSecretNotice = detail !== null && (detailHoldsSecretMark(detail, promptParts) || Object.keys(openMarkedBlobs).length > 0);
+
+  // The header: who, where, how it stands, how long, how many tokens and on what.
+  const role = snap?.role ?? context?.role ?? null;
+  const step = context?.stepName ?? null;
+  const whoWhere = [role, step === null ? null : t('inspect.step', { step })].filter((v): v is string => v !== null && v.trim().length > 0).join(' · ');
+  const harness = detail === null ? null : (snap?.harness_id ?? detail.harness_id ?? null);
+  const model = detail === null ? (context?.modelLabel ?? null) : (snap?.model ?? detail.model ?? null);
+  const onWhat = [harness, model].filter((v): v is string => v !== null && v.length > 0).join(' · ');
+  const shape: StatusShape = running ? 'running' : detail === null ? 'idle' : detail.succeeded ? 'done' : askedRun ? 'waiting' : 'failed';
+  const statusFact = running ? (
+    <span data-testid="live-activity-state" className="font-medium text-foreground">{liveActivity.stateLabel ?? t('inspect.agentRunning')}</span>
+  ) : detail !== null ? (
+    <span data-testid="invocation-status-badge" className={cn('font-medium', detail.succeeded ? 'text-status-success' : askedRun ? 'text-muted-foreground' : 'text-status-error')}>
+      {t(detail.succeeded ? 'invocation.succeeded' : askedRun ? 'invocation.asked' : 'invocation.failed')}
+    </span>
+  ) : null;
+  const timeFact = running
+    ? <span data-testid="live-activity-elapsed" className="tabular-nums">{liveActivity.elapsedLabel}</span>
+    : detail !== null ? <span data-testid="invocation-header-duration" className="tabular-nums">{formatDuration(detail.duration_ms)}</span> : null;
+  const liveTokens = liveActivity?.tokens ?? null;
+  const tokenFact = running
+    ? liveTokens !== null
+      ? <span data-testid="live-activity-tokens" title={`${formatNumber(liveTokens.input_tokens, locale)} in · ${formatNumber(liveTokens.output_tokens, locale)} out`} className="tabular-nums">{t('inspect.tokens', { n: formatNumber(liveTokens.input_tokens + liveTokens.output_tokens, locale) })}</span>
+      : <span data-testid="live-activity-tokens-unreported">{t('insideRun.tokensNotReported')}</span>
+    : detail !== null && tokensReported
+      ? <span data-testid="invocation-header-tokens" title={`${formatNumber(detail.input_tokens, locale)} in · ${formatNumber(detail.output_tokens, locale)} out`} className="tabular-nums">{t('inspect.tokens', { n: formatNumber(detail.input_tokens + detail.output_tokens, locale) })}</span>
+      : null;
+  const modelFact = onWhat.length > 0 ? <span data-testid="invocation-header-model" title={onWhat} className="min-w-0 truncate font-mono">{onWhat}</span> : null;
+  const meta = (
+    <>
+      {whoWhere.length > 0 ? <span data-testid="invocation-header-who" className="basis-full truncate text-foreground/80">{whoWhere}</span> : null}
+      {joinFacts([statusFact, timeFact, tokenFact, modelFact])}
+      {running && liveActivity.incomplete ? <Badge tone="warning" testId="live-activity-incomplete">{t('liveActivity.incomplete')}</Badge> : null}
+      {detail !== null && detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title={t(askedRun ? 'invocation.incompleteAsked' : 'invocation.incompleteStopped')} testId="invocation-incomplete-badge">{t('invocation.incomplete')}</Badge> : null}
+    </>
+  );
+  const headerActions = detail !== null ? (
+    <>
+      {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">{t('invocation.consult')}</Badge> : null}
+      {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
+    </>
+  ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined;
+
+  const insideSection = showInside ? (
+    <InspectorDisclosure title={t('inspect.inside')} hint={t('inspect.insideHint')} testId="invocation-inside" lazy defaultOpen={initialTab === 'inside'}>
+      {(): ReactNode => (
+        <InsideTabPanel
+          key={targetId} invocationId={targetId} source={inside} agentName={detail === null ? null : agentName}
+          runTokens={tokensReported ? detail.input_tokens + detail.output_tokens : null} running={running} onInspectInvocation={onInspectInvocation}
+          runSpan={detail === null || running ? null : { startedAtMs: detail.started_at_utc_ms, endedAtMs: detail.started_at_utc_ms + detail.duration_ms }}
+        />
+      )}
+    </InspectorDisclosure>
+  ) : null;
+  // UIFIX-SUBAGENTS: the host hands the sub-agent panel in as `helpers`; it is drawn here, above "Inside the run".
+  const helpersSection = helpers != null ? <InspectorSection title={t('inspect.helpers')} testId="invocation-helpers">{helpers}</InspectorSection> : null;
 
   const renderSectionParts = (section: PromptSection, heading: string): ReactElement => {
     const items = promptParts.filter((p) => p.section === section);
@@ -328,7 +474,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
           const partId = `invocation-prompt-${section}-${String(idx)}`;
           const partBlob = makeHashBlob(item.blob_hash, item.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, item.truncated === true || (item.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
           return (
-            <div {...part('well')} key={partId} data-testid={partId} className="space-y-1.5 rounded-md bg-muted/40 p-2.5">
+            <div key={partId} data-testid={partId} className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge tone={originTone} testId={`${partId}-origin`}>{originLabel}</Badge>
                 {sourceLabel !== null ? <Badge tone="neutral" testId={`${partId}-source`}>{sourceLabel}</Badge> : null}
@@ -343,153 +489,206 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
     );
   };
 
+  const liveBody = (live: LiveActivityView): ReactElement => {
+    const calls = live.toolCalls;
+    const newest = calls.at(-1);
+    const onTool = live.state?.kind === 'tool_call';
+    const current = newest === undefined ? null : { name: newest.name, input: newest.summary ?? null };
+    const now = nowSentence(live.state, onTool ? current : null, live.stateLabel);
+    const rows = calls.map((call): ToolCallRowView => ({
+      key: String(call.seq), testId: `live-tool-call-${String(call.seq)}`, seq: call.seq, name: call.name,
+      arg: toolKeyArgument(call.summary), durationMs: null, input: call.summary ?? null,
+      state: call.ok === true ? 'ok' : call.ok === false ? 'error' : onTool && call === newest ? 'running' : 'unknown',
+    }));
+    const edited = editedFiles(calls.map((call) => ({ name: call.name, input: call.summary ?? null })));
+    return (
+      <div data-testid="live-activity-section" className="space-y-5">
+        {liveHoldsSecretMark(live) ? <SecretRemovedNotice /> : null}
+        <InspectorSection title={t('inspect.now')} testId="inspect-now-section">
+          <p data-testid="inspect-now" className="flex items-start gap-2 text-sm leading-6 text-foreground">
+            <StatusIndicator shape={live.state?.kind === 'stuck' ? 'stuck' : 'running'} className="mt-1.5" />
+            <span className="min-w-0 break-words">{now ?? t('inspect.agentRunning')}</span>
+          </p>
+          {!onTool && live.lastAction !== null ? (
+            <p data-testid="live-activity-last-action" title={live.lastAction} className="truncate pl-4 text-xs text-muted-foreground">{live.lastAction}</p>
+          ) : null}
+        </InspectorSection>
+        <InspectorSection title={t('inspect.answerSoFar')} testId="inspect-answer-section">
+          {live.text.length > 0
+            ? <AnswerText text={live.text} apiBaseUrl={apiBaseUrl} testId="live-activity-text" />
+            : <p className="text-xs text-muted-foreground">{t('inspect.noAnswerYet')}</p>}
+        </InspectorSection>
+        {rows.length > 0 ? (
+          <InspectorSection title={t('inspect.toolCalls')} count={live.toolCallsTotal} countTestId="live-activity-tool-total" testId="inspect-tool-calls-section">
+            <ToolCallList rows={rows} tail testId="live-activity-tool-calls" />
+          </InspectorSection>
+        ) : null}
+        {edited.length > 0 ? (
+          <InspectorSection title={t('inspect.files')} count={edited.length} testId="inspect-files-section">
+            <ul className="space-y-0.5">{edited.map((path) => <li key={path} title={path} className="truncate font-mono text-xs text-muted-foreground">{path}</li>)}</ul>
+          </InspectorSection>
+        ) : null}
+        {helpersSection}
+        {insideSection !== null || live.reasoning.length > 0 ? (
+          <div className="space-y-0.5 border-t border-border pt-2">
+            {insideSection}
+            {live.reasoning.length > 0 ? (
+              <InspectorDisclosure title={t('inspect.reasoning')} testId="inspect-reasoning">
+                <p data-testid="live-activity-reasoning" className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">{live.reasoning}</p>
+              </InspectorDisclosure>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const doneBody = (record: InvocationDetailResponse): ReactElement => {
+    const failed = !record.succeeded && !askedRun;
+    const shownProblem = failed ? (givenProblem ?? problemOf(record)) : null;
+    const rows = [
+      ...toolCalls.map((call): ToolCallRowView => {
+        const resBlob = call.result_blob ?? makeHashBlob(call.result_blob_hash, INLINE_TRUNCATION_THRESHOLD_BYTES + 1, true);
+        const hasExtra = call.args_blob != null || resBlob !== null || (call.consult_invocation_id != null && call.consult_invocation_id.length > 0);
+        return {
+          key: call.id, testId: `invocation-tool-call-${call.id}`, seq: call.seq,
+          name: call.module_tool ?? call.plugin_tool ?? call.coordinator_command ?? call.tool,
+          arg: toolKeyArgument(call.args_json), state: call.is_error ? 'error' : 'ok', durationMs: call.duration_ms,
+          input: call.args_json, output: call.result_preview,
+          extra: hasExtra ? (
+            <div className="space-y-1.5">
+              {call.args_blob != null ? <BlobPayloadNotice blob={call.args_blob} label={t('invocation.toolArgs')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-args-blob-${call.id}`} /> : null}
+              {resBlob !== null ? <BlobPayloadNotice blob={resBlob} label={t('invocation.toolResult')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-result-blob-${call.id}`} /> : null}
+              {call.consult_invocation_id != null && call.consult_invocation_id.length > 0 ? <Button variant="secondary" size="xs" disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(call.consult_invocation_id ?? ''); }} testId={`tool-call-consult-${call.id}`}>{t('inspect.openAnswer')}</Button> : null}
+            </div>
+          ) : undefined,
+        };
+      }),
+      ...reportedCalls.map((call, at): ToolCallRowView => ({
+        key: `reported-${String(at)}`, testId: `invocation-reported-call-${String(at)}`, seq: toolCalls.length + at + 1, name: call.name,
+        arg: call.summary == null ? null : toolKeyArgument(call.summary), state: 'unknown', durationMs: call.duration_ms ?? null,
+      })),
+    ];
+    return (
+      <div className="space-y-5">
+        {showSecretNotice ? <SecretRemovedNotice /> : null}
+        {shownProblem !== null ? <ProblemBlock problem={shownProblem} testId="invocation-problem" whyTestId="invocation-error-banner" /> : null}
+        <InspectorSection title={t('inspect.answer')} testId="invocation-output-panel">
+          {record.output_text != null && record.output_text.length > 0
+            ? <AnswerText text={record.output_text} apiBaseUrl={apiBaseUrl} testId="invocation-output-text" />
+            : record.output_blob == null ? <p className="text-xs text-muted-foreground">{t('inspect.noAnswer')}</p> : null}
+          {record.output_blob != null ? <BlobPayloadNotice blob={record.output_blob} label={t('outputEditor.title')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-output-blob" /> : null}
+          {validations.length > 0 ? (
+            <div data-testid="invocation-output-validation" className="space-y-1.5 pt-1">
+              <h4 className="text-xs font-medium text-muted-foreground">{t('inspect.outputCheck')}</h4>
+              {validations.map((val, idx) => (
+                <div key={`val-${String(val.attempt)}-${String(idx)}`} data-testid={`output-validation-${String(idx)}`} className="space-y-0.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5"><Badge tone={val.passed ? 'success' : 'danger'}>{t(val.passed ? 'invocation.passed' : 'invocation.checkFailed')}</Badge><span className="tabular-nums text-muted-foreground">{t('invocation.attempt', { n: val.attempt })}</span><span className="font-mono text-muted-foreground">{`${val.expected_kind} → ${val.delivered_kind ?? t('invocation.noneLower')}`}</span></div>
+                  {val.errors.map((f, fIdx) => <p key={`finding-${String(fIdx)}`} className={cn('text-2xs', f.severity === 'error' ? 'text-status-error' : 'text-status-warning')}>{f.path != null ? `${f.path}: ${f.message}` : f.message}</p>)}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </InspectorSection>
+        {rows.length > 0 || messages.length > 0 ? (
+          <InspectorSection title={t('inspect.toolCalls')} count={rows.length} testId="invocation-tool-calls-panel">
+            {rows.length > 0 ? <ToolCallList rows={rows} testId="invocation-tool-calls" /> : null}
+            {messages.length > 0 ? (
+              <div data-testid="invocation-consultations" className="space-y-2 pt-1">
+                <h4 className="text-xs font-medium text-muted-foreground">{t('inspect.questions')}</h4>
+                {messages.map((msg) => (
+                  <div key={msg.id} data-testid={`consultation-msg-${msg.id}`} className="space-y-0.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5"><Badge tone={msg.kind === 'question' ? 'accent' : 'success'}>{msg.kind}</Badge><span className="font-medium text-foreground">{`${resolveName(msg.sender, names)} → ${resolveName(msg.recipient, names)}`}</span></div>
+                    <p className="whitespace-pre-wrap text-muted-foreground">{msg.content}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </InspectorSection>
+        ) : null}
+        {artifacts.length > 0 ? (
+          <InspectorSection title={t('inspect.files')} count={artifacts.length} testId="invocation-artifacts-panel">
+            <ul className="space-y-1">
+              {artifacts.map((art) => (
+                <li key={art.id} data-testid={`invocation-artifact-${art.id}`} className="flex min-w-0 items-center gap-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-1.5"><span className="truncate font-medium text-foreground">{art.name}</span><span className="shrink-0 tabular-nums text-muted-foreground">{formatBytes(art.size_bytes)}</span></div>
+                    <p title={art.relative_path} className="truncate font-mono text-2xs text-muted-foreground">{art.relative_path}</p>
+                  </div>
+                  <a {...part('button', { variant: 'secondary', size: 'xs' })} href={buildAssetUrl(apiBaseUrl, art.blake3_hash)} download={art.name} data-testid={`invocation-artifact-download-${art.id}`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
+                </li>
+              ))}
+            </ul>
+          </InspectorSection>
+        ) : null}
+        {helpersSection}
+        <div className="space-y-0.5 border-t border-border pt-2">
+          {insideSection}
+          {(record.reasoning_text != null && record.reasoning_text.length > 0) || record.reasoning_blob != null ? (
+            <InspectorDisclosure title={t('inspect.reasoning')} testId="inspect-reasoning">
+              <div className="space-y-2">
+                {record.reasoning_text != null && record.reasoning_text.length > 0 ? <p data-testid="invocation-reasoning-text" className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">{record.reasoning_text}</p> : null}
+                {record.reasoning_blob != null ? <BlobPayloadNotice blob={record.reasoning_blob} label={t('trialMetrics.reasoning')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-reasoning-blob" /> : null}
+              </div>
+            </InspectorDisclosure>
+          ) : null}
+          <InspectorDisclosure title={t('inspect.prompt')} testId="invocation-prompt-parts-panel">
+            <div className="space-y-4">
+              {renderSectionParts('system', t('promptSources.systemPrompt'))}
+              {renderSectionParts('main', t('promptSources.mainPrompt'))}
+              {record.prompt_blob != null ? <BlobPayloadNotice blob={record.prompt_blob} label={t('invocation.fullPrompt')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-prompt-blob" /> : null}
+              {loadPromptParts != null ? <PromptPartsBreakdown response={promptByLoad} /> : null}
+            </div>
+          </InspectorDisclosure>
+          <InspectorDisclosure title={t('inspect.details')} testId="invocation-snapshot-panel">
+            <div className="space-y-3 text-xs">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                <dt className="text-muted-foreground">CLI</dt><dd data-testid="invocation-snapshot-cli" className="font-mono text-foreground">{snap?.harness_id ?? record.harness_id ?? t('invocation.notReported')}</dd>
+                <dt className="text-muted-foreground">{t('invocation.model')}</dt><dd data-testid="invocation-snapshot-model" className="font-mono text-foreground">{snap?.model ?? record.model ?? t('inspector.default')}</dd>
+                <dt className="text-muted-foreground">{t('invocation.effort')}</dt><dd data-testid="invocation-snapshot-effort" className="font-mono text-foreground">{snap?.effort ?? record.effort ?? t('invocation.defaultLower')}</dd>
+                <dt className="text-muted-foreground">{t('inspect.invocationId')}</dt><dd className="truncate font-mono text-muted-foreground">{record.id}</dd>
+              </dl>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="info" className="tabular-nums" testId="invocation-iteration">{t('inspector.iteration', { n: record.iteration })}</Badge>
+                <span data-testid="invocation-duration" className="tabular-nums text-muted-foreground">{formatDuration(record.duration_ms)}</span>
+                {tokensReported ? <TokenChip inputTokens={record.input_tokens} outputTokens={record.output_tokens} testId="invocation-tokens" /> : <span data-testid="invocation-tokens-unreported" className="text-muted-foreground">{t('invocation.tokensUnreported')}</span>}
+                {record.cost_usd != null ? <span className="tabular-nums text-muted-foreground">{formatNumber(record.cost_usd, locale, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 })}</span> : null}
+              </div>
+              {record.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{t('invocation.fallback', { from: record.moved.meant_model || record.moved.meant_harness_id, to: record.moved.model || record.moved.harness_id })}</p> : null}
+              {record.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(record.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">{t('invocation.parent')}</Button> : null}
+              {record.env_audit != null ? <EnvironmentAuditPanel audit={record.env_audit} /> : null}
+            </div>
+          </InspectorDisclosure>
+          {record.log_blob != null ? (
+            <InspectorDisclosure
+              title={t('inspect.log')} hint={formatBytes(record.log_blob.size_bytes)} testId="invocation-log" lazy
+              actions={<a {...part('button', { variant: 'ghost', size: 'xs' })} href={resolveBlobDownloadUrl(apiBaseUrl, record.log_blob.download_url)} download data-testid="invocation-log-blob-download" className={DOWNLOAD_LINK}>{t('invocation.download')}</a>}
+            >
+              {(): ReactNode => record.log_blob == null ? null : (
+                <RunLog blob={record.log_blob} nodeId={record.node_id} startedAtMs={record.started_at_utc_ms} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} />
+              )}
+            </InspectorDisclosure>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <DrawerShell
-      title={agentName} subtitle={subtitle} onClose={onClose} defaultWidth={520} maxWidth={720}
+      title={agentName} onClose={onClose} defaultWidth={520} maxWidth={720} autoFocus={autoFocus}
       storageKey="prometheon.invocationInspector.width" testId="invocation-inspector-drawer"
-      headerActions={detail !== null ? (
-        <>
-          {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">{t('invocation.consult')}</Badge> : null}
-          {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
-          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title={t(askedRun ? 'invocation.incompleteAsked' : 'invocation.incompleteStopped')} testId="invocation-incomplete-badge">{t('invocation.incomplete')}</Badge> : null}
-          <Badge tone={detail.succeeded ? 'success' : askedRun ? 'neutral' : 'danger'} testId="invocation-status-badge">{t(detail.succeeded ? 'invocation.succeeded' : askedRun ? 'invocation.asked' : 'invocation.failed')}</Badge>
-        </>
-      ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
+      leading={<StatusIndicator shape={shape} testId="invocation-header-status" />}
+      meta={meta}
+      headerActions={headerActions}
     >
-      <Tabs value={tab} onValueChange={(next): void => { setTabOf({ forId: targetId, tab: next === 'inside' ? 'inside' : 'run' }); }}>
-      {showInside ? (
-        <TabsList ariaLabel={t('invocation.views')} className="self-start" testId="invocation-inspector-tabs">
-          <TabsTrigger value="run" testId="invocation-tab-run">{t('invocation.tab.run')}</TabsTrigger>
-          <TabsTrigger value="inside" testId="invocation-tab-inside">{t('invocation.tab.inside')}</TabsTrigger>
-        </TabsList>
-      ) : null}
-      {showInside ? (
-        <TabsContent value="inside">
-          <InsideTabPanel
-            key={targetId} invocationId={targetId} source={inside} agentName={detail === null ? null : agentName}
-            runTokens={tokensReported ? detail.input_tokens + detail.output_tokens : null} running={running} onInspectInvocation={onInspectInvocation}
-            runSpan={detail === null || running ? null : { startedAtMs: detail.started_at_utc_ms, endedAtMs: detail.started_at_utc_ms + detail.duration_ms }}
-          />
-        </TabsContent>
-      ) : null}
-      <TabsContent value="run">
-      {liveActivity != null ? (
-        liveHoldsSecretMark(liveActivity) ? (
-          <div className="space-y-4">
-            <SecretRemovedNotice />
-            <LiveActivitySection live={liveActivity} />
-          </div>
-        ) : <LiveActivitySection live={liveActivity} />
-      )
-        : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">{t('invocation.loading')}</p>
-        : loadError !== null ? <ErrorBanner title={t('invocation.loadFailed')} messages={[loadError]} testId="invocation-inspector-error" />
-          : detail === null ? <p className="text-xs text-muted-foreground">{t('invocation.noneSelected')}</p> : (
-            <div className="space-y-4">
-              {showSecretNotice ? <SecretRemovedNotice /> : null}
-              <Panel title={t('invocation.snapshot')} testId="invocation-snapshot-panel">
-                <div className="space-y-2.5 text-xs">
-                  <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-                    <dt className="text-muted-foreground">CLI</dt><dd data-testid="invocation-snapshot-cli" className="font-mono text-foreground">{snap?.harness_id ?? detail.harness_id ?? t('invocation.notReported')}</dd>
-                    <dt className="text-muted-foreground">{t('invocation.model')}</dt><dd data-testid="invocation-snapshot-model" className="font-mono text-foreground">{snap?.model ?? detail.model ?? t('inspector.default')}</dd>
-                    <dt className="text-muted-foreground">{t('invocation.effort')}</dt><dd data-testid="invocation-snapshot-effort" className="font-mono text-foreground">{snap?.effort ?? detail.effort ?? t('invocation.defaultLower')}</dd>
-                  </dl>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="info" className="tabular-nums" testId="invocation-iteration">{t('inspector.iteration', { n: detail.iteration })}</Badge>
-                    <span data-testid="invocation-duration" className="font-mono tabular-nums text-muted-foreground">{formatDuration(detail.duration_ms)}</span>
-                    {tokensReported ? <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" /> : <span data-testid="invocation-tokens-unreported" className="text-muted-foreground">{t('invocation.tokensUnreported')}</span>}
-                    {detail.cost_usd != null ? <span className="font-mono tabular-nums text-muted-foreground">{formatNumber(detail.cost_usd, locale, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 })}</span> : null}
-                  </div>
-                  {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{t('invocation.fallback', { from: detail.moved.meant_model || detail.moved.meant_harness_id, to: detail.moved.model || detail.moved.harness_id })}</p> : null}
-                  {detail.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(detail.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">{t('invocation.parent')}</Button> : null}
-                  {!askedRun && detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title={t('invocation.error')} messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
-                </div>
-              </Panel>
-              <Panel title={t('invocation.promptParts')} testId="invocation-prompt-parts-panel">
-                <div className="space-y-4">
-                  {renderSectionParts('system', t('promptSources.systemPrompt'))}
-                  {renderSectionParts('main', t('promptSources.mainPrompt'))}
-                  {detail.prompt_blob != null ? <BlobPayloadNotice blob={detail.prompt_blob} label={t('invocation.fullPrompt')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-prompt-blob" /> : null}
-                </div>
-              </Panel>
-              {loadPromptParts != null ? <PromptPartsBreakdown response={promptByLoad} /> : null}
-              <Panel title={t('invocation.toolCalls', { count: toolCalls.length })} className="tabular-nums" testId="invocation-tool-calls-panel">
-                {toolCalls.length === 0 ? <p className="text-xs text-muted-foreground">{t('invocation.noToolCalls')}</p> : (
-                  <ol className="space-y-3">
-                    {toolCalls.map((call) => {
-                      const resBlob = call.result_blob ?? makeHashBlob(call.result_blob_hash, INLINE_TRUNCATION_THRESHOLD_BYTES + 1, true);
-                      return (
-                        <li key={call.id} data-testid={`invocation-tool-call-${call.id}`} className={cn('space-y-1.5 border-l-2 pl-3 text-xs', call.is_error ? 'border-status-error' : 'border-border')}>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono tabular-nums text-muted-foreground">{`#${String(call.seq)}`}</span>
-                            <span className="font-mono font-medium text-foreground">{call.tool}</span>
-                            {call.is_error ? <Badge tone="danger">{t('invocation.errorBadge')}</Badge> : null}
-                            {call.consult_invocation_id != null && call.consult_invocation_id.length > 0 ? <Button variant="secondary" size="xs" disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(call.consult_invocation_id ?? ''); }} testId={`tool-call-consult-${call.id}`}>{t('invocation.inspectConsult')}</Button> : null}
-                            <span className="ml-auto font-mono tabular-nums text-muted-foreground">{formatDuration(call.duration_ms)}</span>
-                          </div>
-                          <pre className={cn(CODE_WELL, 'max-h-36 break-all')}>{prettyJson(call.args_json)}</pre>
-                          {call.args_blob != null ? <BlobPayloadNotice blob={call.args_blob} label={t('invocation.toolArgs')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-args-blob-${call.id}`} /> : null}
-                          <p className={cn('whitespace-pre-wrap break-all', call.is_error ? 'text-status-error' : 'text-muted-foreground')}>{call.result_preview}</p>
-                          {resBlob !== null ? <BlobPayloadNotice blob={resBlob} label={t('invocation.toolResult')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-result-blob-${call.id}`} /> : null}
-                        </li>
-                      );
-                    })}
-                  </ol>
-                )}
-                {messages.length > 0 ? (
-                  <div data-testid="invocation-consultations" className="mt-4 space-y-2 border-t border-border pt-3">
-                    <h4 className="text-xs font-medium text-muted-foreground">{t('invocation.consultMessages')}</h4>
-                    {messages.map((msg) => (
-                      <div {...part('well')} key={msg.id} data-testid={`consultation-msg-${msg.id}`} className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
-                        <div className="flex flex-wrap items-center gap-1.5"><Badge tone={msg.kind === 'question' ? 'accent' : 'success'}>{msg.kind}</Badge><span className="font-medium text-foreground">{`${resolveName(msg.sender, names)} → ${resolveName(msg.recipient, names)}`}</span></div>
-                        <p className="whitespace-pre-wrap text-muted-foreground">{msg.content}</p>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </Panel>
-              <Panel title={t('invocation.reasoningOutput')} testId="invocation-output-panel">
-                <div className="space-y-3 text-xs">
-                  {detail.reasoning_text != null && detail.reasoning_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">{t('trialMetrics.reasoning')}</h4><pre data-testid="invocation-reasoning-text" className={CODE_WELL}>{detail.reasoning_text}</pre></div> : null}
-                  {detail.reasoning_blob != null ? <BlobPayloadNotice blob={detail.reasoning_blob} label={t('trialMetrics.reasoning')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-reasoning-blob" /> : null}
-                  {detail.output_text != null && detail.output_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">{t('outputEditor.title')}</h4><pre data-testid="invocation-output-text" className={CODE_WELL}>{detail.output_text}</pre></div> : null}
-                  {detail.output_blob != null ? <BlobPayloadNotice blob={detail.output_blob} label={t('outputEditor.title')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-output-blob" /> : null}
-                  {validations.length > 0 ? (
-                    <div data-testid="invocation-output-validation" className="space-y-2 border-t border-border pt-2.5">
-                      <h4 className="font-medium text-muted-foreground">{t('invocation.validation')}</h4>
-                      {validations.map((val, idx) => (
-                        <div {...part('well')} key={`val-${String(val.attempt)}-${String(idx)}`} data-testid={`output-validation-${String(idx)}`} className="space-y-1 rounded-md bg-muted/40 p-2">
-                          <div className="flex flex-wrap items-center gap-1.5"><Badge tone={val.passed ? 'success' : 'danger'}>{t(val.passed ? 'invocation.passed' : 'invocation.checkFailed')}</Badge><span className="font-mono tabular-nums text-muted-foreground">{t('invocation.attempt', { n: val.attempt })}</span><span className="font-mono text-foreground">{`${val.expected_kind} → ${val.delivered_kind ?? t('invocation.noneLower')}`}</span></div>
-                          {val.errors.map((f, fIdx) => <p key={`finding-${String(fIdx)}`} className={cn('text-2xs', f.severity === 'error' ? 'text-status-error' : 'text-status-warning')}>{f.path != null ? `${f.path}: ${f.message}` : f.message}</p>)}
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {detail.reasoning_text == null && detail.output_text == null && detail.reasoning_blob == null && detail.output_blob == null && validations.length === 0 ? <p className="text-muted-foreground">{t('invocation.noOutput')}</p> : null}
-                </div>
-              </Panel>
-              <Panel title={t('invocation.logs')} testId="invocation-artifacts-panel">
-                <div className="space-y-2.5 text-xs">
-                  {detail.log_blob != null ? <BlobPayloadNotice blob={detail.log_blob} label={t('invocation.rawLog')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} alwaysShow testId="invocation-log-blob" /> : null}
-                  {artifacts.length > 0 ? (
-                    <ul className="space-y-1.5">
-                      {artifacts.map((art) => (
-                        <li {...part('well')} key={art.id} data-testid={`invocation-artifact-${art.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5"><span className="truncate font-mono font-medium text-foreground">{art.name}</span><Badge tone="neutral">{art.type}</Badge><span className="font-mono tabular-nums text-muted-foreground">{formatBytes(art.size_bytes)}</span></div>
-                            <p className="truncate font-mono text-2xs text-muted-foreground">{art.relative_path}</p>
-                          </div>
-                          <a {...part('button', { variant: 'secondary', size: 'xs' })} href={buildAssetUrl(apiBaseUrl, art.blake3_hash)} download={art.name} data-testid={`invocation-artifact-download-${art.id}`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : detail.log_blob == null ? <p className="text-muted-foreground">{t('invocation.noLogs')}</p> : null}
-                </div>
-              </Panel>
-              {detail.env_audit != null ? <EnvironmentAuditPanel audit={detail.env_audit} /> : null}
-            </div>
-          )}
-      </TabsContent>
-      </Tabs>
+      {/* Keyed on the run: another run opens with every section as it starts. */}
+      <div key={targetId ?? ''} className="min-w-0">
+        {liveActivity != null ? liveBody(liveActivity)
+          : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">{t('invocation.loading')}</p>
+            : loadError !== null ? <ErrorBanner title={t('invocation.loadFailed')} messages={[loadError]} testId="invocation-inspector-error" />
+              : detail === null ? <p className="text-xs text-muted-foreground">{t('invocation.noneSelected')}</p> : doneBody(detail)}
+      </div>
     </DrawerShell>
   );
 }
@@ -501,15 +700,16 @@ function EnvironmentAuditPanel(props: { readonly audit: EnvAudit }): ReactElemen
   const [open, setOpen] = useState<boolean>(false);
   const billing = new Set(audit.billing_passed ?? []);
   return (
-    <Panel
-      title={t('invocation.env')} testId="invocation-env-panel"
-      headerRight={<Button variant="secondary" size="xs" onClick={(): void => { setOpen(!open); }} testId="invocation-env-toggle">{t(open ? 'invocation.env.hide' : 'invocation.env.show')}</Button>}
-    >
+    <div data-testid="invocation-env-panel" className="space-y-1.5 border-t border-border pt-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="text-xs font-medium text-muted-foreground">{t('invocation.env')}</h4>
+        <Button variant="ghost" size="xs" onClick={(): void => { setOpen(!open); }} testId="invocation-env-toggle">{t(open ? 'invocation.env.hide' : 'invocation.env.show')}</Button>
+      </div>
       <p data-testid="invocation-env-counts" className="text-xs tabular-nums text-muted-foreground">
         {t(audit.strict_mode ? 'invocation.env.countsStrict' : 'invocation.env.counts', { passed: audit.passed.length, held: audit.held_back.length })}
       </p>
       {open ? (
-        <div className="mt-2.5 grid grid-cols-2 gap-4 text-xs">
+        <div className="grid grid-cols-2 gap-4 text-xs">
           <div className="space-y-1">
             <h4 className="font-medium text-muted-foreground">{t('invocation.env.passed')}</h4>
             <ul data-testid="invocation-env-passed" className="space-y-0.5">
@@ -524,7 +724,7 @@ function EnvironmentAuditPanel(props: { readonly audit: EnvAudit }): ReactElemen
           </div>
         </div>
       ) : null}
-    </Panel>
+    </div>
   );
 }
 

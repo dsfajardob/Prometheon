@@ -108,7 +108,7 @@ function useLiveActivity(
   if (view === undefined || entry === undefined) return undefined;
   const cardId = view.activeCardId ?? entry.cardId;
   return {
-    stateLabel: view.state === null ? null : formatLiveStateLabel(view.state),
+    stateLabel: view.state === null ? null : formatLiveStateLabel(view.state), state: view.state,
     elapsedLabel: formatLiveElapsed(liveElapsedMs(view, nowMs)),
     tokens: view.tokens, lastAction: view.lastAction === null ? null : formatLastAction(view.lastAction), text: texts?.text ?? '', reasoning: texts?.reasoning ?? '',
     toolCalls: view.toolCalls, toolCallsTotal: view.toolCallsTotal, incomplete: view.telemetry === 'incomplete',
