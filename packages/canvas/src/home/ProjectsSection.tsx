@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
-import type { IdentityOverview, Project, ProjectId, Session } from '@prometheon/contracts';
+import type { ChosenBranch, IdentityOverview, Project, ProjectId, Session } from '@prometheon/contracts';
+import type { RetentionApiClient } from '@prometheon/domain';
 import { ActionMenu, Button, DropdownMenuItem, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
 import { formatSessionStand } from '../session/sessionFormatters';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
+import { ProjectRemoveDialog } from '../workspace/ProjectRemoveDialog';
 import { getPrimaryFolder } from '../workspace/shared';
 import { ProjectIdentityNote } from './CommitIdentityChip';
 import { findLatestSessionForProject } from './homeFormat';
@@ -12,15 +15,15 @@ export interface ProjectRowProps {
   /** Its top session changed last, told under its folder; its description when it has none. */
   readonly latestSession: Session | null;
   readonly active: boolean;
-  readonly deleting: boolean;
   readonly identity: IdentityOverview | undefined;
   readonly onOpenProject: (projectId: ProjectId) => void | Promise<void>;
-  readonly onDeleteProject: (projectId: ProjectId) => void | Promise<void>;
+  /** Asks first: opens the removal dialog for this project. */
+  readonly onRemoveProject: (project: Project) => void;
 }
 
 /** One project: its name opens it, then its branch, its folder, its latest session and its menu. */
 export function ProjectRow(props: ProjectRowProps): ReactElement {
-  const { project, latestSession, active: isActive, deleting: isDeleting, identity, onOpenProject, onDeleteProject } = props;
+  const { project, latestSession, active: isActive, identity, onOpenProject, onRemoveProject } = props;
   const { t } = useI18n();
   const primaryFolder = getPrimaryFolder(project);
   const gitBranch = primaryFolder?.git_branch ?? null;
@@ -82,13 +85,12 @@ export function ProjectRow(props: ProjectRowProps): ReactElement {
         >
           <DropdownMenuItem
             destructive
-            disabled={isDeleting}
             testId={`remove-project-${project.id}`}
             onSelect={(): void => {
-              void onDeleteProject(project.id);
+              onRemoveProject(project);
             }}
           >
-            <span>{t(isDeleting ? 'home.projects.removing' : 'home.projects.remove')}</span>
+            <span>{t('home.projects.remove')}</span>
             <span className="text-2xs text-muted-foreground">
               {t('home.projects.filesStay')}
             </span>
@@ -134,16 +136,18 @@ export interface ProjectsSectionProps {
   readonly identityByProject: Readonly<Record<string, IdentityOverview>>;
   /** Opens the folder explorer to add or open a project. */
   readonly onAddProject: () => void;
-  /** The project being removed, whose menu item waits. */
-  readonly deletingProjectId: ProjectId | null;
   readonly onOpenProject: (projectId: ProjectId) => void | Promise<void>;
-  readonly onDeleteProject: (projectId: ProjectId) => void | Promise<void>;
+  /** Removes a project once its dialog is confirmed; `false` when the daemon refused (the reason is in the project store). */
+  readonly onDeleteProject: (projectId: ProjectId, deleteBranches?: readonly ChosenBranch[]) => Promise<boolean | void> | void;
+  /** Reads what a removal takes and puts a removed project back; the daemon's own when left out. */
+  readonly retentionClient?: RetentionApiClient | null | undefined;
 }
 
 /** "Projects": "Open project", then the projects, or a quiet line while there are none. */
 export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
-  const { projects, sessions, activeProjectId, loading, identityByProject, onAddProject, deletingProjectId, onOpenProject, onDeleteProject } = props;
+  const { projects, sessions, activeProjectId, loading, identityByProject, onAddProject, onOpenProject, onDeleteProject, retentionClient } = props;
   const { t } = useI18n();
+  const [removing, setRemoving] = useState<Project | null>(null);
   return (
     <section
       data-testid="home-section-projects"
@@ -191,14 +195,19 @@ export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
               project={project}
               latestSession={findLatestSessionForProject(project, sessions)}
               active={activeProjectId === project.id}
-              deleting={deletingProjectId === project.id}
               identity={identityByProject[project.id]}
               onOpenProject={onOpenProject}
-              onDeleteProject={onDeleteProject}
+              onRemoveProject={setRemoving}
             />
           ))}
         </div>
       )}
+      <ProjectRemoveDialog
+        project={removing}
+        retention={retentionClient}
+        onClose={(): void => { setRemoving(null); }}
+        onRemove={async (branches): Promise<boolean | void> => (removing === null ? undefined : onDeleteProject(removing.id, branches))}
+      />
     </section>
   );
 }

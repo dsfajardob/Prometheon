@@ -4,6 +4,7 @@ import type {
   AgentProfile,
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
+  ChosenBranch,
   CreateProjectRequest,
   FlowGraph,
   FlowId,
@@ -101,6 +102,7 @@ export interface HomeOverviewPageProps {
   ) => Promise<Project | null | void>;
   readonly onDeleteProject: (
     projectId: ProjectId,
+    deleteBranches?: readonly ChosenBranch[],
   ) => Promise<boolean | void> | void;
   readonly onClearProjectErrors?: (() => void) | undefined;
   readonly onBrowseDirectory?:
@@ -324,9 +326,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           loading={loadingProjects}
           identityByProject={home.identity.byProject}
           onAddProject={onAddProject ?? projectEditor.openExplorer}
-          deletingProjectId={projectEditor.deletingProjectId}
           onOpenProject={onOpenProject}
-          onDeleteProject={projectEditor.deleteProject}
+          onDeleteProject={onDeleteProject}
         />
 
         {/* 5. Flows and templates */}
