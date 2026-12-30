@@ -377,7 +377,7 @@ export function AppDock(props: AppSidebarProps): ReactElement {
                   <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-warning ring-2 ring-popover" />
                 ) : null}
               </button>
-              <DropdownMenuContent testId="dock-more-menu" align="end" className="bottom-full! top-auto! mb-2! mt-0! min-w-44">
+              <DropdownMenuContent testId="dock-more-menu" side="above" align="end" className="min-w-44">
                 <div
                   role="menu"
                   aria-label={t('shell.nav.moreLabel')}

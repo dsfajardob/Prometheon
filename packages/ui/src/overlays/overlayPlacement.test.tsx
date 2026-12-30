@@ -1,8 +1,9 @@
-import { StrictMode } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode, useState } from 'react';
+import type { ReactElement } from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fixedPosition } from '../floating';
-import { ActionMenu, DropdownMenuItem } from '../ShadcnOverlays';
+import { ActionMenu, Dialog, DialogContent, DialogTitle, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger } from '../ShadcnOverlays';
 
 // A stand-in for layout: the trigger sits where the session header puts it, and a `fixed` box is
 // drawn where its own style says, so a placement that counts an offset twice shows up as a number.
@@ -52,5 +53,68 @@ describe('floating overlays land beside their trigger', () => {
     expect(fixedPosition({ top: 100, left: 968 }, { top: 0, left: 40 }, { top: '', left: '' })).toEqual({ top: 100, left: 928 });
     // Measured again where it already is: nothing changes, however often that happens.
     expect(fixedPosition({ top: 100, left: 968 }, { top: 100, left: 968 }, { top: '100px', left: '968px' })).toEqual({ top: 100, left: 968 });
+  });
+});
+
+describe('Escape and outside clicks belong to the newest overlay', () => {
+  afterEach(() => { cleanup(); });
+
+  it('Escape closes a menu open inside a dialog first, then the dialog, and the focus goes back to the menu trigger', () => {
+    function Harness(): ReactElement {
+      const [open, setOpen] = useState(true);
+      return (
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogContent testId="dialog">
+            <DialogTitle>Settings</DialogTitle>
+            <ActionMenu ariaLabel="More" testId="trigger" contentTestId="menu">
+              <DropdownMenuItem>Rename</DropdownMenuItem>
+            </ActionMenu>
+          </DialogContent>
+        </Dialog>
+      );
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByTestId('trigger'));
+    expect(screen.getByTestId('menu')).toBeTruthy();
+    act(() => { screen.getByRole('menuitem').focus(); });
+
+    fireEvent.keyDown(screen.getByRole('menuitem'), { key: 'Escape' });
+    expect(screen.queryByTestId('menu')).toBeNull();
+    expect(screen.getByTestId('dialog')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId('trigger'));
+
+    fireEvent.keyDown(screen.getByTestId('trigger'), { key: 'Escape' });
+    expect(screen.queryByTestId('dialog')).toBeNull();
+  });
+
+  it('a click inside a dialog opened from a popover is not a click outside the popover', () => {
+    function Harness(): ReactElement {
+      const [dialogOpen, setDialogOpen] = useState(false);
+      return (
+        <Popover>
+          <PopoverTrigger testId="trigger">Delivery</PopoverTrigger>
+          <PopoverContent testId="popover">
+            <button type="button" onClick={() => { setDialogOpen(true); }}>Copy to project</button>
+            <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+              <DialogContent testId="dialog">
+                <DialogTitle>Copy</DialogTitle>
+                <input aria-label="Folder" />
+              </DialogContent>
+            </Dialog>
+          </PopoverContent>
+        </Popover>
+      );
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByTestId('trigger'));
+    fireEvent.click(screen.getByText('Copy to project'));
+    fireEvent.mouseDown(screen.getByLabelText('Folder'));
+    expect(screen.getByTestId('dialog')).toBeTruthy();
+    expect(screen.getByTestId('popover')).toBeTruthy();
+    // With the dialog gone, a click elsewhere closes the popover as before.
+    fireEvent.keyDown(screen.getByLabelText('Folder'), { key: 'Escape' });
+    expect(screen.queryByTestId('dialog')).toBeNull();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('popover')).toBeNull();
   });
 });

@@ -158,7 +158,8 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     const moreTrigger = screen.getByTestId('dock-more-trigger');
     fireEvent.click(moreTrigger);
     const moreMenu = screen.getByTestId('dock-more-menu');
-    expect(moreMenu.className).toContain('bottom-full!');
+    // Floats above the dock, out of its clipping, kept inside the window.
+    expect(moreMenu.style.position).toBe('fixed');
     const pluginItem = within(moreMenu).getByTestId('nav-item-plugin-acme_notes-board');
     fireEvent.click(pluginItem);
     expect(screen.queryByTestId('dock-more-menu')).toBeNull();

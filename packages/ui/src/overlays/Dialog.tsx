@@ -8,6 +8,7 @@ import { useI18n } from '../i18n';
 import { Protected, slotFollowsTheme, useProtectedLevel } from '../theming/Protected';
 import { part } from '../theming/part';
 import { useThemeSlot } from '../theming/runtime';
+import { useOverlayLayer } from './layers';
 
 interface DialogContextValue {
   readonly open: boolean;
@@ -51,12 +52,14 @@ export function Dialog(props: DialogProps): ReactElement | null {
     [descriptionCount, descriptionId, onOpenChange, open, registerDescription, titleId],
   );
 
+  const layer = useOverlayLayer(open);
   useEffect(() => {
     if (!open) {
       return undefined;
     }
     function handleKeyDown(event: globalThis.KeyboardEvent): void {
-      if (event.key === 'Escape') {
+      // A menu or a hint open inside the dialog closes first; the next Escape closes the dialog.
+      if (event.key === 'Escape' && layer.ownsKeys()) {
         event.preventDefault();
         event.stopPropagation();
         onOpenChange(false);
@@ -66,7 +69,7 @@ export function Dialog(props: DialogProps): ReactElement | null {
     return (): void => {
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [onOpenChange, open]);
+  }, [onOpenChange, open, layer]);
 
   if (!open) {
     return null;
