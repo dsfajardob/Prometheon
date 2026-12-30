@@ -24,6 +24,7 @@ import {
 } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
 import { ShellLayout } from './shell/ShellLayout';
+import { AppContextBar } from './shell/nav/AppContextBar';
 import { AppTopbar } from './shell/nav/AppTopbar';
 import { NavBrand } from './shell/nav/NavBrand';
 
@@ -206,12 +207,13 @@ describe('ShellLayout backdrop and art slots (FX-02)', () => {
     const root = screen.getByTestId('flow-workbench');
     expect(root.querySelector('[data-fx-backdrop]')).toBeNull();
     expect(root.querySelector('[data-fx-art]')).toBeNull();
-    expect(screen.getByTestId('r-nav').parentElement?.getAttribute('data-shell-region')).toBe('nav');
+    expect(screen.getByTestId('r-nav').parentElement?.getAttribute('data-shell-region')).toBe('float-bottom');
   });
 
   it('mounts backdrop.app, backdrop.canvas, backdrop.nav, nav.footer and page.banner in their shell regions', () => {
     setActiveThemePack(
       makeThemePack({
+        slots: { 'nav.model': 'sidebar' },
         art: {
           'backdrop.app': { image: 'smoke', opacity: 0.4, dim: 0.2 },
           'backdrop.canvas': { image: 'canvas_bg', opacity: 0.5 },
@@ -318,10 +320,13 @@ describe('ShellLayout backdrop and art slots (FX-02)', () => {
 });
 
 describe('NavBrand brand.mark slot across navigations (FX-02)', () => {
-  it('shows the built-in workflow icon mark under base and replaces it with brand.mark in sidebar and topbar', () => {
+  it('shows the built-in flame icon mark under base and replaces it with brand.mark in sidebar, topbar, and context bar', () => {
     const { container, rerender } = render(<NavBrand orientation="vertical" compact={false} />);
     expect(container.querySelector('[data-fx-art="brand.mark"]')).toBeNull();
-    expect(container.querySelector('svg')).not.toBeNull();
+    const defaultSvg = container.querySelector('[data-testid="brand-mark-default"] svg');
+    expect(defaultSvg).not.toBeNull();
+    expect(defaultSvg?.getAttribute('data-brand-flame')).toBe('prometheon');
+    expect(defaultSvg?.getAttribute('class') ?? '').not.toContain('lucide-workflow');
     expect(container.textContent).toContain('Prometheon');
 
     act(() => {
@@ -345,7 +350,7 @@ describe('NavBrand brand.mark slot across navigations (FX-02)', () => {
     expect(container.querySelector('[data-fx-art="brand.mark"]')).not.toBeNull();
     expect(container.textContent).toBe('');
 
-    // Vector brand.mark renders inside both AppSidebar and AppTopbar without breaking capture testids.
+    // Vector brand.mark renders inside AppSidebar, AppTopbar, and dock AppContextBar without breaking capture testids.
     act(() => {
       setActiveThemePack(
         makeThemePack({
@@ -362,12 +367,15 @@ describe('NavBrand brand.mark slot across navigations (FX-02)', () => {
       <>
         <AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />
         <AppTopbar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />
+        <AppContextBar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />
       </>,
     );
     const sidebar = screen.getByTestId('app-sidebar');
     const topbar = screen.getByTestId('app-topbar');
+    const contextBar = screen.getByTestId('app-context-bar');
     expect(sidebar.querySelector('[data-fx-art="brand.mark"]')?.getAttribute('data-fx-art-kind')).toBe('vector');
     expect(topbar.querySelector('[data-fx-art="brand.mark"]')?.getAttribute('data-fx-art-kind')).toBe('vector');
+    expect(contextBar.querySelector('[data-fx-art="brand.mark"]')?.getAttribute('data-fx-art-kind')).toBe('vector');
     expect(sidebar.querySelector('[data-testid="nav-item-settings"]')).not.toBeNull();
   });
 

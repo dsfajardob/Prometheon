@@ -1,8 +1,226 @@
 //! Plan windows as a CLI prints them on its own (FTR-METER), read passively: never a probe,
 //! never an internal endpoint, never a guessed share. A share outside 0..100 is clamped.
 
-use flow_contracts::{HarnessStreamEvent, PlanWindowSample};
+use flow_contracts::{
+    HarnessReportSection, HarnessStreamEvent, PlanWindowSample, ReportMeter, ReportTone,
+};
 use serde_json::{Map, Value};
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Parses an RFC 3339 timestamp with either `Z`/`z` or a numeric `±HH:MM` offset into Unix UTC
+/// milliseconds.
+pub(super) fn parse_rfc3339_utc_ms(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let (body, offset_secs) = if let Some(b) = trimmed
+        .strip_suffix('Z')
+        .or_else(|| trimmed.strip_suffix('z'))
+    {
+        (b, 0_i64)
+    } else {
+        let split_at = trimmed.len().checked_sub(6)?;
+        let (head, tz) = trimmed.split_at(split_at);
+        let mut tz_bytes = tz.bytes();
+        let sign = match tz_bytes.next()? {
+            b'+' => 1_i64,
+            b'-' => -1_i64,
+            _ => return None,
+        };
+        let (hh_str, mm_str) = tz.get(1..)?.split_once(':')?;
+        let tz_h: i64 = hh_str.parse().ok()?;
+        let tz_m: i64 = mm_str.parse().ok()?;
+        if tz_h > 23 || tz_m > 59 {
+            return None;
+        }
+        (head, sign * (tz_h * 3_600 + tz_m * 60))
+    };
+
+    let (date_part, time_part) = body.split_once('T').or_else(|| body.split_once('t'))?;
+    let mut date_it = date_part.splitn(3, '-');
+    let year: i64 = date_it.next()?.parse().ok()?;
+    let month: u32 = date_it.next()?.parse().ok()?;
+    let day: u32 = date_it.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+
+    let (hms_part, frac_ms) = match time_part.split_once('.') {
+        Some((hms, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let padded = format!("{frac:0<3}");
+            let ms: i64 = padded.get(..3)?.parse().ok()?;
+            (hms, ms)
+        }
+        None => (time_part, 0),
+    };
+
+    let mut time_it = hms_part.splitn(3, ':');
+    let hour: u32 = time_it.next()?.parse().ok()?;
+    let minute: u32 = time_it.next()?.parse().ok()?;
+    let second: u32 = time_it.next()?.parse().ok()?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    let local_secs = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?;
+    let utc_secs = local_secs.checked_sub(offset_secs)?;
+    utc_secs.checked_mul(1_000)?.checked_add(frac_ms)
+}
+
+/// Converts normalized [`PlanWindowSample`] entries into a [`HarnessReportSection::Meters`] block
+/// for `/usage` command reports.
+pub(crate) fn report_meters_from_windows(
+    title: &str,
+    windows: &[PlanWindowSample],
+) -> Vec<HarnessReportSection> {
+    let meters: Vec<ReportMeter> = windows
+        .iter()
+        .filter_map(|w| {
+            let used = w.used_percent?.round().clamp(0.0, 100.0) as u8;
+            let tone = if used >= 95 {
+                ReportTone::Critical
+            } else if used >= 80 {
+                ReportTone::Warning
+            } else {
+                ReportTone::Good
+            };
+            Some(ReportMeter {
+                label: w.label.clone(),
+                used_percent: used,
+                resets_at_utc_ms: w.resets_at_utc_ms,
+                note: None,
+                tone,
+            })
+        })
+        .collect();
+    if meters.is_empty() {
+        return Vec::new();
+    }
+    vec![HarnessReportSection::Meters {
+        title: title.to_owned(),
+        meters,
+    }]
+}
+
+/// Parses Claude Code's `control_request: get_usage` `rate_limits` object into normalized plan
+/// window samples (`five_hour` and `seven_day` windows). Percentages in `get_usage` are already
+/// on the `0..=100` scale.
+pub(crate) fn claude_usage_windows(rate_limits: &Map<String, Value>) -> Vec<PlanWindowSample> {
+    let mut out: Vec<PlanWindowSample> = Vec::new();
+    let mut push_slot = |key: &str, obj: &Map<String, Value>| {
+        if out.iter().any(|w| w.window_key == key) {
+            return;
+        }
+        let used = percent(
+            obj.get("utilization_precise")
+                .or_else(|| obj.get("utilization"))
+                .or_else(|| obj.get("percent_precise"))
+                .or_else(|| obj.get("percent")),
+            1.0,
+        );
+        let resets = obj
+            .get("resets_at")
+            .or_else(|| obj.get("resetsAt"))
+            .and_then(|v| {
+                v.as_str()
+                    .and_then(parse_rfc3339_utc_ms)
+                    .or_else(|| reset_ms(Some(v)))
+            });
+        if used.is_some() || resets.is_some() {
+            out.push(PlanWindowSample {
+                window_key: key.to_owned(),
+                label: claude_label(key),
+                used_percent: used,
+                resets_at_utc_ms: resets,
+            });
+        }
+    };
+
+    for key in ["five_hour", "seven_day"] {
+        if let Some(obj) = rate_limits.get(key).and_then(Value::as_object) {
+            push_slot(key, obj);
+        }
+    }
+
+    // Supplement from `limits[]` if `five_hour` or `seven_day` was absent from the named fields.
+    if let Some(limits) = rate_limits.get("limits").and_then(Value::as_array) {
+        for item in limits.iter().filter_map(Value::as_object) {
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or_default();
+            let key = match kind {
+                "five_hour" | "five_hour_all" | "session" => "five_hour",
+                "weekly_all" | "seven_day" => "seven_day",
+                _ => continue,
+            };
+            push_slot(key, item);
+        }
+    }
+
+    out
+}
+
+/// Parses Codex `app-server` `account/rateLimits/read` `rateLimits` object (`primary` and
+/// `secondary`, camelCase fields `usedPercent`, `windowDurationMins`, `resetsAt`) into the same
+/// normalized window keys as [`codex_windows`].
+pub(crate) fn codex_rate_limits_windows(rate_limits: &Map<String, Value>) -> Vec<PlanWindowSample> {
+    let mut keys: Vec<String> = Vec::new();
+    ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|slot| {
+            let w = rate_limits.get(slot)?.as_object()?;
+            let minutes = w
+                .get("windowDurationMins")
+                .or_else(|| w.get("window_minutes"))
+                .and_then(Value::as_u64);
+            let (key, label) = match minutes {
+                Some(300) => ("5h".to_owned(), "5 hours".to_owned()),
+                Some(10_080) => ("weekly".to_owned(), "7 days".to_owned()),
+                Some(m) => (format!("{m}m"), span_label(m)),
+                None => (slot.to_owned(), slot.to_owned()),
+            };
+            let key = if keys.contains(&key) {
+                format!("{key}_{slot}")
+            } else {
+                key
+            };
+            keys.push(key.clone());
+            let used = percent(w.get("usedPercent").or_else(|| w.get("used_percent")), 1.0);
+            let resets = reset_ms(w.get("resetsAt").or_else(|| w.get("resets_at")));
+            Some(PlanWindowSample {
+                window_key: key,
+                label,
+                used_percent: used,
+                resets_at_utc_ms: resets,
+            })
+        })
+        .collect()
+}
 
 /// A share in percent, kept to 0..100; `None` for a value that is not a number.
 fn percent(value: Option<&Value>, scale: f64) -> Option<f64> {

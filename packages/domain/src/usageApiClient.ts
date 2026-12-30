@@ -10,8 +10,8 @@ import { parseMoney } from './wireParsers';
 /** `GET /api/sessions/{id}/usage`: a session's usage, summed in SQL by the daemon. */
 export interface UsageApiClient {
   readonly sessionUsage: (sessionId: string) => Promise<SessionUsageReport>;
-  /** `GET /api/usage`: the totals of every known project since a time. */
-  readonly usageTotals?: ((sinceUtcMs: number) => Promise<UsageTotals>) | undefined;
+  /** `GET /api/usage`: the totals of every known project since a time (or scoped to one project). */
+  readonly usageTotals?: ((sinceUtcMs: number, projectId?: string) => Promise<UsageTotals>) | undefined;
 }
 
 /** How a count no CLI reported reads: never as 0. */
@@ -148,9 +148,15 @@ export function createUsageApiClient(baseUrl: string): UsageApiClient {
     sessionUsage: (sessionId) => fetchJson(
       `${root}/sessions/${encodeURIComponent(sessionId)}/usage`, { method: 'GET' }, (raw) => parseSessionUsageReport(raw),
     ),
-    usageTotals: (sinceUtcMs) => fetchJson(
-      `${root}/usage?since_utc_ms=${String(sinceUtcMs)}`, { method: 'GET' },
-      (raw) => parseTotals(expectRecord(raw, 'usage')['totals'], 'usage.totals'),
-    ),
+    usageTotals: (sinceUtcMs, projectId) => {
+      const qs = new URLSearchParams({ since_utc_ms: String(sinceUtcMs) });
+      if (projectId !== undefined && projectId.length > 0) {
+        qs.set('project_id', projectId);
+      }
+      return fetchJson(
+        `${root}/usage?${qs.toString()}`, { method: 'GET' },
+        (raw) => parseTotals(expectRecord(raw, 'usage')['totals'], 'usage.totals'),
+      );
+    },
   };
 }

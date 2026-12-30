@@ -781,7 +781,7 @@ export const THEME_PART_FLAGS: Readonly<Record<ThemePartName, readonly ThemeFlag
 
 /** The value of each slot. */
 export interface ThemeSlotValues {
-  readonly 'nav.model': 'sidebar' | 'rail' | 'topbar' | 'dock';
+  readonly 'nav.model': 'dock' | 'sidebar' | 'rail' | 'topbar';
   readonly 'nav.side': 'left' | 'right';
   readonly 'dock.labels': 'always' | 'current' | 'none';
   readonly 'node.card': 'standard' | 'banner';
@@ -791,7 +791,7 @@ export interface ThemeSlotValues {
   readonly 'palette.side': 'left' | 'right';
   readonly 'hud.position': 'bottom' | 'top';
   readonly 'hud.align': 'center' | 'start' | 'end';
-  readonly 'toast.corner': 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left' | 'bottom-center';
+  readonly 'toast.corner': 'bottom-center' | 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
   readonly 'inspector.side': 'right' | 'left';
   readonly 'dialog.placement': 'center' | 'top';
   readonly 'page.width': 'column' | 'wide' | 'full';
@@ -837,7 +837,7 @@ export const THEME_SLOT_NAMES: readonly ThemeSlotName[] = [
 
 /** The built-in value of each slot. */
 export const THEME_SLOT_DEFAULTS: ThemeSlotValues = {
-  'nav.model': 'sidebar',
+  'nav.model': 'dock',
   'nav.side': 'left',
   'dock.labels': 'always',
   'node.card': 'standard',
@@ -847,7 +847,7 @@ export const THEME_SLOT_DEFAULTS: ThemeSlotValues = {
   'palette.side': 'left',
   'hud.position': 'bottom',
   'hud.align': 'center',
-  'toast.corner': 'bottom-right',
+  'toast.corner': 'bottom-center',
   'inspector.side': 'right',
   'dialog.placement': 'center',
   'page.width': 'column',
@@ -889,7 +889,7 @@ export type ThemeChoiceSlotName =
 
 /** The values of each choice slot, the built-in one first. */
 export const THEME_SLOT_CHOICES: { readonly [S in ThemeChoiceSlotName]: readonly ThemeSlotValues[S][] } = {
-  'nav.model': ['sidebar', 'rail', 'topbar', 'dock'],
+  'nav.model': ['dock', 'sidebar', 'rail', 'topbar'],
   'nav.side': ['left', 'right'],
   'dock.labels': ['always', 'current', 'none'],
   'node.card': ['standard', 'banner'],
@@ -899,7 +899,7 @@ export const THEME_SLOT_CHOICES: { readonly [S in ThemeChoiceSlotName]: readonly
   'palette.side': ['left', 'right'],
   'hud.position': ['bottom', 'top'],
   'hud.align': ['center', 'start', 'end'],
-  'toast.corner': ['bottom-right', 'bottom-left', 'top-right', 'top-left', 'bottom-center'],
+  'toast.corner': ['bottom-center', 'bottom-right', 'bottom-left', 'top-right', 'top-left'],
   'inspector.side': ['right', 'left'],
   'dialog.placement': ['center', 'top'],
   'page.width': ['column', 'wide', 'full'],

@@ -97,6 +97,7 @@ import {
   defaultBranchMap,
   defaultCheckedFolderIds,
   enrichTemplateDocument,
+  isUsableTargetBranch,
   isWritableGitFolder,
   mapTemplateConfigToTurnDrafts,
   readAttachment,
@@ -224,6 +225,8 @@ function NewSessionModalBody(
   const storeFolderBranches = useProjectStore((s) => s.folderBranchesById);
   const [checkedFolderIds, setCheckedFolderIds] = useState<ReadonlySet<string>>(() => defaultCheckedFolderIds(initialMatchedProject));
   const [targetBranchByFolderId, setTargetBranchByFolderId] = useState<Readonly<Record<string, string>>>(() => defaultBranchMap(initialMatchedProject));
+  const [userEditedBranchIds, setUserEditedBranchIds] = useState<ReadonlySet<string>>(() => new Set());
+  const userEditedBranchIdsRef = useRef<Set<string>>(new Set());
   const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   // "Where the work goes": the launch's own timing (none keeps the project's).
   const [timingOverride, setTimingOverride] = useState<DeliveryPolicy | null>(null);
@@ -231,6 +234,7 @@ function NewSessionModalBody(
   const [appetite, setAppetite] = useState<AppetiteChoice>('auto');
   const [branchErrorByFolderId, setBranchErrorByFolderId] = useState<Readonly<Record<string, string>>>({});
   const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
+  const seededFolderCountRef = useRef<number>(initialMatchedProject?.linked_folders.length ?? 0);
   const [flowLaunch, setFlowLaunch] = useState<boolean>(false);
   const [choices, setChoices] = useState<CreateSessionRequest>(EMPTY_CHOICES);
   const [attachments, setAttachments] = useState<readonly SessionAttachment[]>([]);
@@ -392,9 +396,32 @@ function NewSessionModalBody(
         if (isCancelled()) return;
         setLocalBranchesByFolderId((p) => ({ ...p, [folderId]: b }));
         setBranchErrorByFolderId(({ [folderId]: _cleared, ...rest }) => rest);
+        setTargetBranchByFolderId((prev) => {
+          if (userEditedBranchIdsRef.current.has(folderId)) return prev;
+          const current = (prev[folderId] ?? '').trim();
+          if (current.length > 0 && !isUsableTargetBranch(current, b)) {
+            return { ...prev, [folderId]: '' };
+          }
+          return prev;
+        });
       })
       .catch((err: unknown) => { if (!isCancelled()) setBranchErrorByFolderId((p) => ({ ...p, [folderId]: branchReadError(err) })); });
   }, [chosenProject, listFolderBranches, identityClient]);
+
+  useEffect(() => {
+    if (chosenProject === undefined) return;
+    if (
+      seededProjectIdRef.current === chosenProject.id &&
+      seededFolderCountRef.current === 0 &&
+      chosenProject.linked_folders.length > 0
+    ) {
+      seededFolderCountRef.current = chosenProject.linked_folders.length;
+      userEditedBranchIdsRef.current = new Set();
+      setCheckedFolderIds(defaultCheckedFolderIds(chosenProject));
+      setTargetBranchByFolderId(defaultBranchMap(chosenProject));
+      setUserEditedBranchIds(new Set());
+    }
+  }, [chosenProject]);
 
   useEffect(() => {
     if (chosenProject === undefined) return undefined;
@@ -503,17 +530,27 @@ function NewSessionModalBody(
     const resolvedCommitAuthorMode: CommitAuthorMode | null =
       project.settings?.commit_author_mode ?? selectedTemplateDoc?.config.commit_author_mode ?? null;
 
-    const defaults = defaultBranchMap(project);
+    const defaults = defaultBranchMap(project, localBranchesByFolderId);
     const folderBindings: SessionFolderBinding[] = project.linked_folders
       .filter((f) => checkedFolderIds.has(f.id))
       .map((f) => {
-        const branch = (defaults[f.id] ?? '').trim();
+        const rawSelected = (targetBranchByFolderId[f.id] ?? '').trim();
+        const loadedBranches = localBranchesByFolderId[f.id];
+        const branch = !folderHasGit(f)
+          ? ''
+          : userEditedBranchIds.has(f.id)
+            ? rawSelected
+            : isUsableTargetBranch(rawSelected, loadedBranches)
+              ? rawSelected
+              : '';
         return { folder_id: f.id, target_branch: branch.length > 0 ? branch : null, session_branch: null };
       });
     const chosenTargets: Record<string, string> = {};
-    for (const f of project.linked_folders) {
-      const branch = (targetBranchByFolderId[f.id] ?? '').trim();
-      if (checkedFolderIds.has(f.id) && folderHasGit(f) && branch.length > 0 && branch !== (defaults[f.id] ?? '').trim()) chosenTargets[f.id] = branch;
+    for (const binding of folderBindings) {
+      const branch = binding.target_branch ?? '';
+      if (branch.length > 0 && branch !== (defaults[binding.folder_id] ?? '').trim()) {
+        chosenTargets[binding.folder_id] = branch;
+      }
     }
     const { title: _title, brief: _brief, yolo_enabled: _yolo, turns: _turns, ...launchChoices } = choices;
 
@@ -717,8 +754,12 @@ function NewSessionModalBody(
                         const matched = projects.find((p) => p.id === nextId && p.available !== false);
                         if (matched !== undefined && seededProjectIdRef.current !== matched.id) {
                           seededProjectIdRef.current = matched.id;
+                          seededFolderCountRef.current = matched.linked_folders.length;
+                          userEditedBranchIdsRef.current = new Set();
                           setCheckedFolderIds(defaultCheckedFolderIds(matched));
                           setTargetBranchByFolderId(defaultBranchMap(matched));
+                          setUserEditedBranchIds(new Set());
+                          setLocalBranchesByFolderId({});
                         }
                         if (!userToggledYoloRef.current && matched?.settings?.yolo_defaults !== undefined && matched.settings.yolo_defaults !== null) {
                           setYoloEnabled(matched.settings.yolo_defaults);
@@ -911,6 +952,13 @@ function NewSessionModalBody(
               }}
               onChangeTiming={setTimingOverride}
               onChangeTargetBranch={(folderId, branch): void => {
+                userEditedBranchIdsRef.current.add(folderId);
+                setUserEditedBranchIds((prev) => {
+                  if (prev.has(folderId)) return prev;
+                  const next = new Set(prev);
+                  next.add(folderId);
+                  return next;
+                });
                 setTargetBranchByFolderId((prev) => ({ ...prev, [folderId]: branch }));
               }}
               onRetryFolderBranches={(folderId): void => {
@@ -933,7 +981,29 @@ function NewSessionModalBody(
             {launchError !== null ? (
               <Alert variant="destructive" testId="new-session-launch-error">
                 <AlertDescription>
-                  {launchError}
+                  <span>{launchError}</span>
+                  {(() => {
+                    const seen = new Set<string>([launchError.trim()]);
+                    const details: string[] = [];
+                    for (const field of launchFields) {
+                      if (isRepeatField(field.field)) continue;
+                      const msg = field.message.trim();
+                      if (msg.length > 0 && !seen.has(msg)) {
+                        seen.add(msg);
+                        details.push(msg);
+                      }
+                    }
+                    return details.length > 0 ? (
+                      <ul
+                        className="mt-1 list-disc space-y-0.5 pl-4"
+                        data-testid="new-session-launch-error-fields"
+                      >
+                        {details.map((msg) => (
+                          <li key={msg}>{msg}</li>
+                        ))}
+                      </ul>
+                    ) : null;
+                  })()}
                   {launchIdentityBlockers.length > 0 ? <IdentityBlockerList blockers={launchIdentityBlockers} testId="new-session-launch-identity" /> : null}
                 </AlertDescription>
               </Alert>

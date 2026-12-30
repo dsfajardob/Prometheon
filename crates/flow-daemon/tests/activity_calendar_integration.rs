@@ -16,7 +16,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_contracts::{ActivityCalendarResponse, ActivityDayDetail, now_utc_ms};
+use flow_contracts::{ActivityCalendarResponse, ActivityDayDetail, HomeStripResponse, now_utc_ms};
 use flow_daemon::{DaemonConfig, RunningDaemon};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -178,5 +178,165 @@ async fn calendar_days_reconcile_with_their_drill_down() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}
+
+#[tokio::test]
+async fn home_strip_and_activity_calendar_scope_to_project_id() -> TestResult {
+    let (data, ws_a, ws_b) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+
+    let mut pids = Vec::new();
+    for (name, root) in [("Alpha", ws_a.path()), ("Beta", ws_b.path())] {
+        let project = ok(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({"name": name, "description": "", "root_path": root}),
+        )
+        .await?;
+        pids.push(project["id"].as_str().ok_or("no project id")?.to_owned());
+    }
+    let (pid_a, pid_b) = (pids[0].as_str(), pids[1].as_str());
+    let today = (now_utc_ms().div_euclid(DAY_MS) * DAY_MS + DAY_MS / 2).min(now_utc_ms());
+    let today_iso = iso(today);
+
+    for (pid, root, title, inv_id, tokens, duration_ms, cards) in [
+        (
+            pid_a,
+            ws_a.path(),
+            "Alpha Session",
+            "inv_a",
+            120_i64,
+            1_000_i64,
+            2_usize,
+        ),
+        (
+            pid_b,
+            ws_b.path(),
+            "Beta Session",
+            "inv_b",
+            480_i64,
+            3_000_i64,
+            1_usize,
+        ),
+    ] {
+        let s = ok(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            json!({"project_id": pid, "title": title, "brief": "b", "yolo_enabled": false, "turns": []}),
+        )
+        .await?;
+        let sid = s["id"].as_str().ok_or("no session id")?.to_owned();
+        let store = d.state().workspaces.open(root).await?;
+        let pool = store.db().pool();
+        sqlx::query("UPDATE sessions SET created_at_utc_ms = ?2 WHERE id = ?1")
+            .bind(&sid)
+            .bind(today)
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, session_id,
+                input_tokens, output_tokens, duration_ms)
+             VALUES (?1, 'run_x', 'node_x', 'agt_x', ?2, ?3, ?4, 0, ?5)",
+        )
+        .bind(inv_id)
+        .bind(today)
+        .bind(&sid)
+        .bind(tokens)
+        .bind(duration_ms)
+        .execute(pool)
+        .await?;
+        let card_list: Vec<String> = (0..cards).map(|i| format!("card_{i}")).collect();
+        sqlx::query(
+            "INSERT INTO deliveries (delivery_id, session_id, folder_id, delivered_at_utc_ms, record_json)
+             VALUES (?1, ?2, NULL, ?3, ?4)",
+        )
+        .bind(format!("dlv_{inv_id}"))
+        .bind(&sid)
+        .bind(today)
+        .bind(json!({"cards": card_list}).to_string())
+        .execute(pool)
+        .await?;
+        ok(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/finish"),
+            Value::Null,
+        )
+        .await?;
+    }
+
+    // 1. Home strip: unscoped sums both, project_id scopes strictly to one project.
+    let strip_all: HomeStripResponse = serde_json::from_value(
+        ok(&d, Method::GET, "/api/dashboard/home-strip", Value::Null).await?,
+    )?;
+    assert_eq!(
+        (strip_all.sessions, strip_all.tokens, strip_all.duration_ms),
+        (2, 600, 4_000)
+    );
+
+    let strip_a: HomeStripResponse = serde_json::from_value(
+        ok(
+            &d,
+            Method::GET,
+            &format!("/api/dashboard/home-strip?project_id={pid_a}"),
+            Value::Null,
+        )
+        .await?,
+    )?;
+    assert_eq!(
+        (strip_a.sessions, strip_a.tokens, strip_a.duration_ms),
+        (1, 120, 1_000)
+    );
+
+    let strip_b: HomeStripResponse = serde_json::from_value(
+        ok(
+            &d,
+            Method::GET,
+            &format!("/api/dashboard/home-strip?project_id={pid_b}"),
+            Value::Null,
+        )
+        .await?,
+    )?;
+    assert_eq!(
+        (strip_b.sessions, strip_b.tokens, strip_b.duration_ms),
+        (1, 480, 3_000)
+    );
+
+    // 2. Activity calendar & day drill-down: project_id scopes both consistently.
+    let cal_a: ActivityCalendarResponse = serde_json::from_value(
+        ok(
+            &d,
+            Method::GET,
+            &format!("/api/activity/calendar?months=1&project_id={pid_a}"),
+            Value::Null,
+        )
+        .await?,
+    )?;
+    let day_a = cal_a
+        .days
+        .iter()
+        .find(|x| x.day_iso == today_iso)
+        .ok_or("today missing for Alpha")?;
+    assert_eq!(
+        (day_a.sessions, day_a.delivered_cards, day_a.tokens),
+        (1, 2, 120)
+    );
+
+    let detail_a: ActivityDayDetail = serde_json::from_value(
+        ok(
+            &d,
+            Method::GET,
+            &format!("/api/activity/calendar/{today_iso}?project_id={pid_a}"),
+            Value::Null,
+        )
+        .await?,
+    )?;
+    assert_eq!(detail_a.day, *day_a);
+    assert_eq!(detail_a.sessions.len(), 1);
+    assert_eq!(detail_a.sessions[0].title, "Alpha Session");
+    assert_eq!(detail_a.sessions[0].project_name, "Alpha");
     Ok(())
 }

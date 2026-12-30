@@ -32,7 +32,7 @@ import type {
   ContextFileRecord,
   UpdateContextFileRequest,
 } from '@prometheon/contracts';
-import { mapApiErrorsToFields } from './agentFormRules';
+import { formatApiDetailWithUnkeyedFields, mapApiErrorsToFields } from './agentFormRules';
 import { ART_DIRECTION_CONFLICT_MESSAGE } from './artDirectionApiClient';
 import type { ArtDirectionApiClient } from './artDirectionApiClient';
 import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
@@ -44,6 +44,7 @@ import type {
 } from './spec002ApiClient';
 
 export type ProjectWorkspaceTab =
+  | 'overview'
   | 'sessions'
   | 'dashboard'
   | 'triggers'
@@ -56,6 +57,7 @@ export type ProjectWorkspaceTab =
   | 'settings';
 
 export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
+  'overview',
   'sessions',
   'dashboard',
   'triggers',
@@ -192,7 +194,7 @@ interface ExtractedError {
 function extractError(err: unknown): ExtractedError {
   if (err instanceof Spec002ApiError) {
     return {
-      errorMessage: err.detail,
+      errorMessage: formatApiDetailWithUnkeyedFields(err.detail, err.fields),
       fieldErrors: mapApiErrorsToFields(err.fields),
     };
   }
@@ -212,7 +214,7 @@ function createInitialData(): ProjectStoreData {
   return {
     projects: [],
     activeProjectId: null,
-    activeTab: 'flows',
+    activeTab: 'overview',
     focusedTriggerId: null,
     specs: [],
     includeArchivedSpecs: false,
@@ -424,7 +426,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
         set((state) => ({
           projects: upsertProject(state.projects, created, true),
           activeProjectId: created.id,
-          activeTab: 'flows',
+          activeTab: 'overview',
           specs: [],
           activeSpecDetail: null,
           projectFlows: [],

@@ -10,8 +10,8 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{
-    SessionEvent, SessionId, SessionStatus, SessionUsageReport, UsageGroupBy, UsageResponse,
-    UsageTotals, now_utc_ms,
+    ProjectId, SessionEvent, SessionId, SessionStatus, SessionUsageReport, UsageGroupBy,
+    UsageResponse, UsageTotals, now_utc_ms,
 };
 use flow_engine::usage_rules::{add_totals, column_durations, gate_waits, reported_sum};
 use serde::Deserialize;
@@ -36,6 +36,7 @@ pub fn usage_router() -> Router<AppState> {
 
 #[derive(Debug, Default, Deserialize)]
 struct UsageQuery {
+    project_id: Option<String>,
     session_id: Option<String>,
     flow_id: Option<String>,
     group_by: Option<String>,
@@ -100,6 +101,12 @@ async fn get_usage(
             ))
         })?),
     };
+    let project_id = q
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ProjectId::from);
     let filter = UsageFilter {
         session_id: q.session_id.filter(|s| !s.is_empty()).map(SessionId::new),
         flow_id: q.flow_id.filter(|f| !f.is_empty()),
@@ -112,6 +119,9 @@ async fn get_usage(
     let mut groups: BTreeMap<Option<String>, UsageTotals> = BTreeMap::new();
     let mut left_out = 0_u32;
     for entry in state.db.list_workspaces().await? {
+        if project_id.as_ref().is_some_and(|pid| pid != &entry.id) {
+            continue;
+        }
         // A store not made yet has no records; an older or unavailable one is counted as left
         // out, as is one whose read fails (the others still answer).
         let store = match state.workspaces.lookup(&entry.root_path).await? {

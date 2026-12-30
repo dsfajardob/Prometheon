@@ -7,6 +7,7 @@ import type {
   HarnessOverview,
   Project,
   ProjectFlowView,
+  ProjectId,
   ProjectSpecDetail,
   ProjectSpecSummary,
   Session,
@@ -29,7 +30,19 @@ import type {
   Spec003ApiClient,
   RetentionApiClient,
 } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, Icon, part, useI18n } from '@prometheon/ui';
+import {
+  ActionMenu,
+  Badge,
+  Button,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  Icon,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  part,
+  useI18n,
+} from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { RenameField } from '../settings/RenameField';
@@ -41,6 +54,7 @@ import type { InstructionTabProps } from './InstructionTab';
 import type { SpecsTabProps } from './SpecsTab';
 import { getPrimaryFolder } from './shared';
 
+const loadProjectOverviewTab = () => import('../projects/ProjectOverviewTab').then((m) => ({ default: m.ProjectOverviewTab }));
 const loadProjectSessionsTab = () => import('./ProjectSessionsTab').then((m) => ({ default: m.ProjectSessionsTab }));
 const loadProjectDashboardTab = () => import('./ProjectDashboardTab').then((m) => ({ default: m.ProjectDashboardTab }));
 const loadTriggersTab = () => import('./TriggersTab').then((m) => ({ default: m.TriggersTab }));
@@ -53,6 +67,7 @@ const loadArtDirectionTab = () => import('./ArtDirectionTab').then((m) => ({ def
 const loadFoldersTab = () => import('./FoldersTab').then((m) => ({ default: m.FoldersTab }));
 const loadProjectSettingsTab = () => import('./ProjectSettingsTab').then((m) => ({ default: m.ProjectSettingsTab }));
 
+const LazyProjectOverviewTab = lazy(loadProjectOverviewTab);
 const LazyProjectSessionsTab = lazy(loadProjectSessionsTab);
 const LazyProjectDashboardTab = lazy(loadProjectDashboardTab);
 const LazyTriggersTab = lazy(loadTriggersTab);
@@ -67,6 +82,7 @@ const LazyProjectSettingsTab = lazy(loadProjectSettingsTab);
 
 function preloadWorkspaceTab(tab: ProjectWorkspaceTab): void {
   switch (tab) {
+    case 'overview': void loadProjectOverviewTab().catch((): void => undefined); return;
     case 'sessions': void loadProjectSessionsTab().catch((): void => undefined); return;
     case 'dashboard': void loadProjectDashboardTab().catch((): void => undefined); return;
     case 'triggers': void loadTriggersTab().catch((): void => undefined); return;
@@ -86,9 +102,17 @@ function preloadWorkspaceTab(tab: ProjectWorkspaceTab): void {
 
 export interface ProjectWorkspaceViewProps {
   readonly project: Project;
+  /** All known projects, enabling the header's quick project switcher when provided. */
+  readonly projects?: readonly Project[] | undefined;
   readonly activeTab?: ProjectWorkspaceTab | undefined;
   readonly onSelectTab?: ((tab: ProjectWorkspaceTab) => void) | undefined;
+  /** Optional label for the back button (e.g. "All projects"); defaults to "Back to Home". */
+  readonly backLabel?: string | undefined;
   readonly onBackToProjects: () => void;
+  /** Switches directly to another project from the center-panel header switcher. */
+  readonly onSwitchProject?: ((projectId: ProjectId) => void) | undefined;
+  /** Opens the folder explorer to add/open another project from the header. */
+  readonly onAddProject?: (() => void) | undefined;
   /**
    * Removes the project from the app (its files stay on disk), as Home's project menu does, with
    * the undelivered branches the person ticked; `false` when the daemon refused.
@@ -158,6 +182,12 @@ export interface ProjectWorkspaceViewProps {
 
 function getWorkspaceTabIcon(tab: ProjectWorkspaceTab): { readonly icon: ReactElement } {
   switch (tab) {
+    case 'overview':
+      return {
+        icon: (
+          <Icon name="layout-grid" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        ),
+      };
     case 'sessions':
       return {
         icon: (
@@ -212,9 +242,13 @@ export function ProjectWorkspaceView(
 ): ReactElement {
   const {
     project,
+    projects: allProjects,
     activeTab: controlledTab,
     onSelectTab,
+    backLabel,
     onBackToProjects,
+    onSwitchProject,
+    onAddProject,
     onRemoveProject,
     projectFlows,
     agents,
@@ -270,15 +304,20 @@ export function ProjectWorkspaceView(
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
-    useState<ProjectWorkspaceTab>('flows');
+    useState<ProjectWorkspaceTab>('overview');
   const { t } = useI18n();
   const [renaming, setRenaming] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
+  const [switcherOpen, setSwitcherOpen] = useState<boolean>(false);
   // Tied to the project: the next project shown starts from its own mark.
   const [archivedFlip, setArchivedFlip] = useState<{ readonly id: string; readonly archived: boolean } | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
   const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(resolveApiBaseUrl()), [retentionClient]);
   const archived = archivedFlip?.id === project.id ? archivedFlip.archived : project.archived_at_utc_ms != null;
+  const switchableProjects = useMemo(
+    () => (allProjects ?? []).filter((p) => p.deleted_at_utc_ms == null && p.archived_at_utc_ms == null),
+    [allProjects],
+  );
 
   const renameProject = async (name: string): Promise<string | null> => {
     if (onUpdateProject === undefined) return null;
@@ -312,6 +351,20 @@ export function ProjectWorkspaceView(
 
   function renderActiveTabContent(tab: ProjectWorkspaceTab): ReactElement {
     switch (tab) {
+      case 'overview':
+        return (
+          <LazyProjectOverviewTab
+            project={project}
+            sessions={sessions ?? []}
+            agents={agents}
+            harnesses={harnesses}
+            projectFlows={projectFlows}
+            flows={flows}
+            onSelectTab={handleTabChange}
+            onOpenSession={onOpenSession}
+            onStartSession={onOpenNewSessionModal}
+          />
+        );
       case 'sessions':
         return (
           <LazyProjectSessionsTab
@@ -347,6 +400,7 @@ export function ProjectWorkspaceView(
           <LazyFlowsTab
             project={project}
             projectFlows={projectFlows}
+            sessions={sessions}
             agents={agents}
             harnesses={harnesses}
             specs={specs}
@@ -496,7 +550,7 @@ export function ProjectWorkspaceView(
               className="-ml-2.5"
             >
               <Icon name="arrow-left" className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t('project.backHome')}</span>
+              <span>{backLabel ?? t('project.backHome')}</span>
             </Button>
 
             {renaming ? (
@@ -509,6 +563,45 @@ export function ProjectWorkspaceView(
                 {project.name}
               </h1>
             )}
+            {switchableProjects.length > 1 && onSwitchProject !== undefined ? (
+              <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
+                <PopoverTrigger
+                  variant="ghost"
+                  testId="project-header-switcher-trigger"
+                  ariaLabel={t('project.switchProject')}
+                >
+                  <Icon name="chevron-down" className="h-3.5 w-3.5" aria-hidden="true" />
+                </PopoverTrigger>
+                <PopoverContent align="start" testId="project-header-switcher-panel" className="w-64 p-1.5">
+                  <div role="menu" aria-label={t('project.switchProject')} className="flex flex-col gap-0.5">
+                    {switchableProjects.map((item) => {
+                      const isCurrent = item.id === project.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          {...part('menu-item', { tone: 'neutral', state: isCurrent ? 'checked' : undefined })}
+                          data-testid={`project-header-switch-${item.id}`}
+                          onClick={(): void => {
+                            setSwitcherOpen(false);
+                            onSwitchProject(item.id);
+                          }}
+                          className={
+                            isCurrent
+                              ? 'flex w-full cursor-pointer items-center gap-2 rounded-sm bg-primary/14 px-2 py-1.5 text-left text-xs font-medium text-foreground'
+                              : 'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
+                          }
+                        >
+                          <Icon name="folder-git-2" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </PopoverContent>
+              </Popover>
+            ) : null}
             {archived ? <Badge tone="warning" testId="workspace-project-archived">{t('project.archivedBadge')}</Badge> : null}
 
             <span
@@ -541,7 +634,32 @@ export function ProjectWorkspaceView(
               )}
             </span>
 
-            <ActionMenu ariaLabel={t('project.moreActions', { name: project.name })} testId="workspace-project-menu" className="ml-auto">
+            <div className="ml-auto flex items-center gap-1.5">
+              {onAddProject !== undefined ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  testId="project-header-new-project"
+                  onClick={onAddProject}
+                >
+                  <Icon name="folder-plus" className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('projectsPage.newProject')}</span>
+                </Button>
+              ) : null}
+              {onOpenNewSessionModal !== undefined ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  testId="project-header-new-session"
+                  onClick={onOpenNewSessionModal}
+                >
+                  <Icon name="plus" className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('palette.newSession')}</span>
+                </Button>
+              ) : null}
+              <ActionMenu ariaLabel={t('project.moreActions', { name: project.name })} testId="workspace-project-menu">
               {onUpdateProject !== undefined ? (
                 <DropdownMenuItem testId="workspace-rename-project" onSelect={(): void => { setRenaming(true); }}>{t('retention.rename')}</DropdownMenuItem>
               ) : null}
@@ -556,6 +674,7 @@ export function ProjectWorkspaceView(
                 </>
               ) : null}
             </ActionMenu>
+            </div>
             {menuError !== null ? <p role="alert" className="w-full text-xs text-status-error">{menuError}</p> : null}
             <DeleteImpactDialog
               target={deleting ? { kind: 'project', id: project.id, name: project.name, folder: project.root_path } : null}

@@ -1703,7 +1703,7 @@
     "reduced": "Turns off blur, glow, drift, sprite play and every animation, and holds a backdrop to assets.backdrop.reduced_max. ?theme=safe implies it."
   },
   "slots": {
-    "nav.model": { "values": ["sidebar", "rail", "topbar", "dock"] },
+    "nav.model": { "values": ["dock", "sidebar", "rail", "topbar"] },
     "nav.side": { "values": ["left", "right"], "param_of": "nav.model", "when": ["sidebar", "rail"] },
     "dock.labels": { "values": ["always", "current", "none"], "param_of": "nav.model", "when": ["dock"] },
     "node.card": { "values": ["standard", "banner"] },
@@ -1713,7 +1713,7 @@
     "palette.side": { "values": ["left", "right"], "param_of": "palette.model", "when": ["column", "floating"] },
     "hud.position": { "values": ["bottom", "top"] },
     "hud.align": { "values": ["center", "start", "end"], "param_of": "hud.position" },
-    "toast.corner": { "values": ["bottom-right", "bottom-left", "top-right", "top-left", "bottom-center"] },
+    "toast.corner": { "values": ["bottom-center", "bottom-right", "bottom-left", "top-right", "top-left"] },
     "inspector.side": { "values": ["right", "left"] },
     "dialog.placement": { "values": ["center", "top"] },
     "page.width": {

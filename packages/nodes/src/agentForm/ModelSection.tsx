@@ -23,6 +23,7 @@ import {
   parseEffortId,
   parseHarnessId,
   pickDefaultHarnessModel,
+  resolveCliDefaultModelLabel,
   resolveProviderDisplayName,
 } from '../agentHelpers';
 import { CUSTOM_MODEL_SENTINEL } from './helpers';
@@ -135,8 +136,20 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     values.provider !== ''
       ? getCatalogModelsForProvider(harnesses, values.provider)
       : [];
+  const cliDefaultModelLabel =
+    values.provider !== ''
+      ? resolveCliDefaultModelLabel(harnesses, values.provider)
+      : null;
+  const cliDefaultOptionLabel =
+    cliDefaultModelLabel !== null
+      ? t('modelControl.cliDefaultNamed', { model: cliDefaultModelLabel })
+      : t('modelControl.cliDefault');
 
   const modelOptions: readonly NativeSelectOption[] = [
+    {
+      value: '',
+      label: cliDefaultOptionLabel,
+    },
     ...catalogModels.map((model) => ({
       value: model.id,
       label:
@@ -212,9 +225,9 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
       return {
         ...prev,
         provider: nextProvider,
-        isCustomModel: firstModel === undefined,
+        isCustomModel: false,
         catalogModelId: firstModel !== undefined ? firstModel.id : '',
-        customModel: firstModel !== undefined ? '' : prev.customModel,
+        customModel: '',
         effort: nextEffort,
       };
     });
@@ -334,7 +347,6 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
             id="agent-model"
             name="runtime.model"
             label={t('settings.entry.orchestrator-model')}
-            required
             disabled={submitting || values.provider === ''}
             value={modelSelectValue}
             options={modelOptions}

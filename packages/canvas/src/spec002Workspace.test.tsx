@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
@@ -13,6 +14,7 @@ import type {
   AgentId,
   AgentProfile,
   CancelRunResponse,
+  CompiledThemePack,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
@@ -49,6 +51,7 @@ import type {
 import {
   CORE_INSTRUCTION_WARN_CHARS,
   Spec002ApiError,
+  createSpec003ApiClient,
   findBuiltInFlowGraphTemplate,
   useAgentRosterStore,
   useFlowGraphStore,
@@ -61,7 +64,9 @@ import type {
   HarnessConfigApiClient,
   RunEventHandlers,
   Spec002ApiClient,
+  Spec003ApiClient,
 } from '@prometheon/domain';
+import { clearActiveThemePack, setActiveThemePack } from '@prometheon/ui';
 import { FlowWorkbench } from './index';
 
 const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'flw_single_agent';
@@ -1044,7 +1049,17 @@ function assertZeroCredentialInputs(container: HTMLElement): void {
   }
 }
 
+const SIDEBAR_THEME_PACK: CompiledThemePack = {
+  id: 'test-sidebar',
+  version: '1.0.0',
+  modes: ['light', 'dark'],
+  compiled_hash: 'h_sidebar',
+  stylesheet: '',
+  runtime: { slots: { 'nav.model': 'sidebar' } },
+};
+
 beforeEach(() => {
+  setActiveThemePack(SIDEBAR_THEME_PACK);
   useNavigationStore.getState().resetNavigation();
   useFlowGraphStore
     .getState()
@@ -1056,6 +1071,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearActiveThemePack();
   vi.restoreAllMocks();
 });
 
@@ -1087,12 +1103,37 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     const spec002 = createStatefulMockSpec002Client({
       initialProjects: [existingNonGit],
     });
+    const spec003: Spec003ApiClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      browseDirectory: vi.fn(async () => ({
+        current_path: '/Users/dev',
+        parent_path: '/Users',
+        is_writable_on_disk: true,
+        git_branch: null,
+        shortcuts: [{ label: 'Dev', path: '/Users/dev' }],
+        entries: [
+          {
+            name: 'prometheon-core',
+            path: '/Users/dev/prometheon-core',
+            is_writable_on_disk: true,
+            git_branch: 'feat/002-projects-flows-agents',
+            is_hidden: false,
+          },
+        ],
+      })),
+      checkDirectory: vi.fn(async (path: string) => ({
+        canonical_path: path,
+        is_writable_on_disk: true,
+        git_branch: 'feat/002-projects-flows-agents',
+      })),
+    };
 
     const { container } = render(
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={flowApi.client}
         spec002Client={spec002.client}
+        spec003Client={spec003}
         harnessClient={spec002.harnessClient}
       />,
     );
@@ -1111,12 +1152,18 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
         .textContent,
     ).toContain('Non-Git');
 
-    // Navigate to Home -> HomeOverviewPage renders & "+ Open project" reveals project creation form
+    // Navigate to Home -> "Open project" launches FolderPickerModal first, then opens Create Project dialog
     fireEvent.click(screen.getByTestId('nav-item-home'));
     expect(screen.getByTestId('page-home')).toBeTruthy();
     expect(screen.getByTestId('home-overview-page')).toBeTruthy();
     fireEvent.click(screen.getByTestId('home-open-project-button'));
-    expect(screen.getByTestId('new-project-form')).toBeTruthy();
+    const pickerModal = await screen.findByTestId('folder-picker-modal');
+    await waitFor(() => {
+      expect(within(pickerModal).getByText('prometheon-core')).toBeTruthy();
+    });
+    fireEvent.click(within(pickerModal).getByText('prometheon-core'));
+    fireEvent.click(within(pickerModal).getByTestId('folder-picker-confirm'));
+    expect(await screen.findByTestId('new-project-form')).toBeTruthy();
 
     // Attempt creation on read-only folder -> 422 inline field error on root_path
     fireEvent.change(screen.getByLabelText(/Project Name/i), {
@@ -1158,7 +1205,8 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
       'feat/002-projects-flows-agents',
     );
 
-    // All 5 focused tabs exist
+    // Focused tabs exist (including Overview)
+    expect(screen.getByTestId('workspace-tab-overview')).toBeTruthy();
     expect(screen.getByTestId('workspace-tab-flows')).toBeTruthy();
     expect(screen.getByTestId('workspace-tab-agents')).toBeTruthy();
     expect(screen.getByTestId('workspace-tab-specs')).toBeTruthy();
@@ -1180,7 +1228,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
 
       fireEvent.click(screen.getByTestId('back-to-projects-button'));
       await waitFor(() => {
-        expect(screen.getByTestId('home-overview-page')).toBeTruthy();
+        expect(screen.getByTestId('projects-directory')).toBeTruthy();
       });
 
       fireEvent.click(
@@ -1391,10 +1439,14 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
       ).toBeTruthy();
     });
 
-    // Open project workspace -> defaults to Flows tab
+    // Open project workspace -> defaults to Overview tab; switch to Flows tab
     fireEvent.click(
       screen.getByTestId(`workspace-switcher-item-${project.id}`),
     );
+    await waitFor(() => {
+      expect(screen.getByTestId('project-workspace-view')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('workspace-tab-flows'));
     await waitFor(() => {
       expect(screen.getByTestId('flows-tab')).toBeTruthy();
       expect(

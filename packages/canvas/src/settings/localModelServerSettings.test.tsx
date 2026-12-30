@@ -85,7 +85,7 @@ describe('Settings > Local model server (1440x900)', () => {
     );
     await waitFor(() => { expect(optionTexts('agent-model')).toContain('qwen-coder · local (local/qwen-coder)'); });
     fireEvent.change(document.querySelector('#agent-provider') ?? document.body, { target: { value: 'Plain' } });
-    await waitFor(() => { expect(optionTexts('agent-model')).toEqual(['Plain model (Plain-m)', 'Custom model...']); });
+    await waitFor(() => { expect(optionTexts('agent-model')).toEqual(['CLI default (Plain model)', 'Plain model (Plain-m)', 'Custom model...']); });
 
     rerender(
       <LocalChatModelsProvider models={['qwen-coder']}>

@@ -36,6 +36,7 @@ import { SpecProgressPanel } from './SpecProgressPanel';
 import {
   buildInputClassName,
   extractSubmissionError,
+  formatSubmissionErrorWithFields,
   formatUtcTimestamp,
   getSpecStatusMeta,
   mergeFieldErrors,
@@ -548,7 +549,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
       handleOpenLinkedSession(created.id);
     } catch (err: unknown) {
       if (useDisclaimerStore.getState().promptIfRequired(err)) return;
-      setLocalErrorMessage(extractSubmissionError(err).errorMessage);
+      setLocalErrorMessage(formatSubmissionErrorWithFields(err));
     } finally { setStartingSession(false); }
   }
 

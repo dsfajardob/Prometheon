@@ -9,12 +9,14 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    CliHarnessBackend, CliProviderDetector, HarnessCommandOutput, HarnessDescriptor,
-    HarnessDetection, HarnessRegistry, LoginState, PlatformServices,
+    CliHarnessBackend, CliProviderDetector, DiscoveredModels, EnvChanges, HarnessCommandLine,
+    HarnessCommandOutput, HarnessDescriptor, HarnessDetection, HarnessId, HarnessRegistry,
+    LoginState, PlanWindowSample, PlatformServices, ProviderProbeBatch, now_utc_ms,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
+    sync::Notify,
     task::JoinSet,
 };
 
@@ -31,7 +33,10 @@ pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_millis(DEFAULT_PROBE_
 /// Per-CLI sign-in probe timeout (some CLIs start a private server to answer).
 pub const LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const MAX_VERSION_OUTPUT_BYTES: usize = 16 * 1024;
+/// Per-CLI read-only model catalog / plan quota probe timeout.
+pub const CATALOG_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+
+const MAX_PROBE_OUTPUT_BYTES: usize = 256 * 1024;
 const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(100);
 const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -168,12 +173,195 @@ impl HostCliProviderDetector {
             })
             .collect()
     }
+    async fn probe_all_full(&self) -> ProviderProbeBatch {
+        let dirs = self.effective_search_paths();
+        let probe_timeout = self.probe_timeout;
+        let descriptors = self.registry.descriptors();
+        let total = descriptors.len();
+
+        let mut join_set = JoinSet::new();
+        for (index, desc) in descriptors.iter().cloned().enumerate() {
+            let dirs_for_task = dirs.clone();
+            let backend = self.registry.get(&desc.harness_id);
+            let platform = Arc::clone(&self.platform);
+            join_set.spawn(async move {
+                let probe = Probe {
+                    platform: &*platform,
+                    timeout: probe_timeout,
+                };
+                let outcome =
+                    probe_single_harness_full(&desc, backend, &dirs_for_task, probe).await;
+                (index, outcome)
+            });
+        }
+
+        let mut indexed: BTreeMap<usize, SingleProbeFull> = BTreeMap::new();
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok((index, outcome)) => {
+                    indexed.insert(index, outcome);
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "CLI harness full probe task failed");
+                }
+            }
+        }
+
+        let mut detections = Vec::with_capacity(total);
+        let mut discovered_models = BTreeMap::new();
+        let mut plan_windows = Vec::new();
+        for (index, desc) in descriptors.iter().enumerate() {
+            if let Some(outcome) = indexed.remove(&index) {
+                if !outcome.discovered_models.models.is_empty() {
+                    discovered_models.insert(
+                        outcome.detection.harness_id.clone(),
+                        outcome.discovered_models,
+                    );
+                }
+                plan_windows.extend(outcome.plan_windows);
+                detections.push(outcome.detection);
+            } else {
+                detections.push(missing_detection(desc));
+            }
+        }
+
+        ProviderProbeBatch {
+            detections,
+            discovered_models,
+            plan_windows,
+        }
+    }
+
+    async fn probe_installed_quotas(
+        &self,
+        detections: &[HarnessDetection],
+    ) -> Vec<(HarnessId, PlanWindowSample, i64)> {
+        let mut join_set = JoinSet::new();
+        for det in detections {
+            if !det.installed {
+                continue;
+            }
+            let Some(resolved_path) = det.resolved_path.clone().filter(|p| p.is_absolute()) else {
+                continue;
+            };
+            let Some(backend) = self.registry.get(&det.harness_id) else {
+                continue;
+            };
+            if backend.quota_probe().is_none() {
+                continue;
+            }
+            let harness_id = det.harness_id.clone();
+            let platform = Arc::clone(&self.platform);
+            join_set.spawn(async move {
+                let samples = probe_quota(&*platform, &*backend, &resolved_path).await;
+                let read_at = now_utc_ms();
+                samples
+                    .into_iter()
+                    .map(|sample| (harness_id.clone(), sample, read_at))
+                    .collect::<Vec<_>>()
+            });
+        }
+
+        let mut out = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(entries) => out.extend(entries),
+                Err(err) => {
+                    tracing::warn!(error = %err, "CLI harness quota probe task failed");
+                }
+            }
+        }
+        out
+    }
 }
 
 #[async_trait]
 impl CliProviderDetector for HostCliProviderDetector {
     async fn detect(&self) -> Vec<HarnessDetection> {
         self.probe_all().await
+    }
+
+    async fn detect_full(&self) -> ProviderProbeBatch {
+        self.probe_all_full().await
+    }
+
+    async fn probe_quotas(
+        &self,
+        detections: &[HarnessDetection],
+    ) -> Vec<(HarnessId, PlanWindowSample, i64)> {
+        self.probe_installed_quotas(detections).await
+    }
+}
+
+struct SingleProbeFull {
+    detection: HarnessDetection,
+    discovered_models: DiscoveredModels,
+    plan_windows: Vec<(HarnessId, PlanWindowSample, i64)>,
+}
+
+async fn probe_single_harness_full(
+    desc: &HarnessDescriptor,
+    backend: Option<Arc<dyn CliHarnessBackend>>,
+    dirs: &[PathBuf],
+    probe: Probe<'_>,
+) -> SingleProbeFull {
+    let Some(resolved_path) = resolve_binary_in_paths(probe.platform, &desc.binary_name, dirs)
+    else {
+        return SingleProbeFull {
+            detection: missing_detection(desc),
+            discovered_models: DiscoveredModels::default(),
+            plan_windows: Vec::new(),
+        };
+    };
+
+    let version_args = ["--version".to_owned()];
+    let Some(output) = run_probe(probe, &resolved_path, &version_args).await else {
+        return SingleProbeFull {
+            detection: missing_detection(desc),
+            discovered_models: DiscoveredModels::default(),
+            plan_windows: Vec::new(),
+        };
+    };
+    if output.exit_code != Some(0) {
+        tracing::debug!(
+            path = %resolved_path.display(),
+            exit_code = ?output.exit_code,
+            "CLI version probe exited with non-zero status"
+        );
+        return SingleProbeFull {
+            detection: missing_detection(desc),
+            discovered_models: DiscoveredModels::default(),
+            plan_windows: Vec::new(),
+        };
+    }
+
+    let (login, discovered_models, quota_samples) = match backend.as_deref() {
+        Some(backend) => {
+            tokio::join!(
+                probe_login(probe.platform, backend, &resolved_path),
+                probe_models(probe.platform, backend, &resolved_path),
+                probe_quota(probe.platform, backend, &resolved_path),
+            )
+        }
+        None => (LoginState::Unknown, DiscoveredModels::default(), Vec::new()),
+    };
+    let read_at = now_utc_ms();
+    let plan_windows = quota_samples
+        .into_iter()
+        .map(|sample| (desc.harness_id.clone(), sample, read_at))
+        .collect();
+    SingleProbeFull {
+        detection: HarnessDetection {
+            harness_id: desc.harness_id.clone(),
+            installed: true,
+            version: extract_version_line(output.stdout.as_bytes(), output.stderr.as_bytes()),
+            resolved_path: Some(resolved_path),
+            login,
+            checked_versions: None,
+            checked_version_notice: None,
+        },
+        discovered_models,
+        plan_windows,
     }
 }
 
@@ -254,6 +442,66 @@ async fn probe_login(
     }
 }
 
+async fn probe_models(
+    platform: &dyn PlatformServices,
+    backend: &dyn CliHarnessBackend,
+    resolved_path: &Path,
+) -> DiscoveredModels {
+    let Some(command) = backend.models_probe() else {
+        return DiscoveredModels::default();
+    };
+    let probe = Probe {
+        platform,
+        timeout: CATALOG_PROBE_TIMEOUT,
+    };
+    let clean_env = backend.clean_run_env();
+    let stop_predicate = |stdout: &str| {
+        let partial = HarnessCommandOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        };
+        !backend.parse_models_probe(&partial).models.is_empty()
+    };
+    let stop_when: Option<&(dyn Fn(&str) -> bool + Send + Sync)> =
+        command.stdin.as_ref().map(|_| &stop_predicate as _);
+    match run_probe_command(probe, resolved_path, &command, &clean_env, stop_when).await {
+        Some(output) => backend.parse_models_probe(&output),
+        None => DiscoveredModels::default(),
+    }
+}
+
+async fn probe_quota(
+    platform: &dyn PlatformServices,
+    backend: &dyn CliHarnessBackend,
+    resolved_path: &Path,
+) -> Vec<PlanWindowSample> {
+    let Some(command) = backend.quota_probe() else {
+        return Vec::new();
+    };
+    let probe = Probe {
+        platform,
+        timeout: CATALOG_PROBE_TIMEOUT,
+    };
+    let clean_env = backend.clean_run_env();
+    let stop_predicate = |stdout: &str| {
+        let partial = HarnessCommandOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        };
+        !backend.parse_quota_probe(&partial).is_empty()
+    };
+    let stop_when: Option<&(dyn Fn(&str) -> bool + Send + Sync)> =
+        command.stdin.as_ref().map(|_| &stop_predicate as _);
+    match run_probe_command(probe, resolved_path, &command, &clean_env, stop_when).await {
+        Some(output) => backend.parse_quota_probe(&output),
+        None => Vec::new(),
+    }
+}
+
 /// Returns candidate filenames for `binary_name` on the given OS family.
 #[must_use]
 fn candidate_filenames(binary_name: &str, is_windows: bool) -> Vec<String> {
@@ -294,13 +542,14 @@ async fn read_bounded<R>(
     reader: Option<R>,
     max_bytes: usize,
     collected: Arc<std::sync::Mutex<Vec<u8>>>,
+    notify: Option<Arc<Notify>>,
 ) where
     R: AsyncRead + Unpin,
 {
     let Some(mut reader) = reader else {
         return;
     };
-    let mut chunk = [0_u8; 1024];
+    let mut chunk = [0_u8; 4096];
 
     loop {
         match reader.read(&mut chunk).await {
@@ -317,7 +566,24 @@ async fn read_bounded<R>(
                         slot.extend_from_slice(slice);
                     }
                 }
+                drop(slot);
+                if let Some(ref wake) = notify {
+                    wake.notify_one();
+                }
             }
+        }
+    }
+}
+
+fn apply_probe_env(cmd: &mut Command, changes: &EnvChanges) {
+    for key in &changes.remove {
+        if !key.is_empty() && !key.contains('=') && !key.contains('\0') {
+            cmd.env_remove(key);
+        }
+    }
+    for (key, value) in &changes.set {
+        if !key.is_empty() && !key.contains('=') && !key.contains('\0') {
+            cmd.env(key, value);
         }
     }
 }
@@ -336,13 +602,45 @@ async fn run_probe(
     resolved_path: &Path,
     args: &[String],
 ) -> Option<HarnessCommandOutput> {
+    let cmd_line = HarnessCommandLine {
+        program: resolved_path.to_string_lossy().into_owned(),
+        args: args.to_vec(),
+        ..HarnessCommandLine::default()
+    };
+    run_probe_command(
+        probe,
+        resolved_path,
+        &cmd_line,
+        &EnvChanges::default(),
+        None,
+    )
+    .await
+}
+
+/// Runs a read-only probe command with optional piped stdin (for stdio JSON-RPC / stream-json
+/// handshakes), early-stop predicate, bounded output capture, strict wall-clock timeout, and
+/// orphan-free process-tree teardown.
+async fn run_probe_command(
+    probe: Probe<'_>,
+    resolved_path: &Path,
+    cmd_line: &HarnessCommandLine,
+    clean_env: &EnvChanges,
+    stop_when: Option<&(dyn Fn(&str) -> bool + Send + Sync)>,
+) -> Option<HarnessCommandOutput> {
     let probe_timeout = probe.timeout;
     let mut cmd = Command::new(resolved_path);
-    cmd.args(args)
-        .stdin(Stdio::null())
+    cmd.args(&cmd_line.args)
+        .current_dir(std::env::temp_dir())
+        .stdin(if cmd_line.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    apply_probe_env(&mut cmd, clean_env);
+    apply_probe_env(&mut cmd, &cmd_line.env);
     probe.platform.isolate(cmd.as_std_mut());
 
     let mut child = match cmd.spawn() {
@@ -358,25 +656,95 @@ async fn run_probe(
     };
 
     let mut guard = ProcessTreeGuard::attach(&child).ok();
+    let mut stdin_pipe = child.stdin.take();
+    if let (Some(payload), Some(pipe)) = (cmd_line.stdin.as_deref(), stdin_pipe.as_mut()) {
+        let _ = pipe.write_all(payload.as_bytes()).await;
+        let _ = pipe.flush().await;
+    }
+
     let stdout_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let stderr_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stdout_notify = stop_when.map(|_| Arc::new(Notify::new()));
     let stdout_task = tokio::spawn(read_bounded(
         child.stdout.take(),
-        MAX_VERSION_OUTPUT_BYTES,
+        MAX_PROBE_OUTPUT_BYTES,
         Arc::clone(&stdout_buf),
+        stdout_notify.clone(),
     ));
     let stderr_task = tokio::spawn(read_bounded(
         child.stderr.take(),
-        MAX_VERSION_OUTPUT_BYTES,
+        MAX_PROBE_OUTPUT_BYTES,
         Arc::clone(&stderr_buf),
+        None,
     ));
     let abort_readers =
         AbortOnDrop::from_handles([stdout_task.abort_handle(), stderr_task.abort_handle()]);
     let mut stdout_slot = Some(stdout_task);
     let mut stderr_slot = Some(stderr_task);
 
-    match tokio::time::timeout(probe_timeout, child.wait()).await {
-        Ok(Ok(status)) => {
+    enum WaitResult {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        EarlyStopped,
+    }
+
+    let wait_outcome = tokio::time::timeout(probe_timeout, async {
+        match (stop_when, stdout_notify.as_ref()) {
+            (Some(predicate), Some(notify)) => loop {
+                let matched = {
+                    let bytes = match stdout_buf.lock() {
+                        Ok(slot) => slot.clone(),
+                        Err(poisoned) => poisoned.into_inner().clone(),
+                    };
+                    let text = String::from_utf8_lossy(&bytes);
+                    predicate(&text)
+                };
+                if matched {
+                    return WaitResult::EarlyStopped;
+                }
+                tokio::select! {
+                    status = child.wait() => return WaitResult::Exited(status),
+                    () = notify.notified() => {}
+                }
+            },
+            _ => WaitResult::Exited(child.wait().await),
+        }
+    })
+    .await;
+
+    drop(stdin_pipe);
+
+    match wait_outcome {
+        Ok(WaitResult::EarlyStopped) => {
+            if let Some(ref mut process_guard) = guard {
+                terminate_process_tree(&mut child, process_guard, 0).await;
+            } else {
+                let _ = child.kill().await;
+                let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, child.wait()).await;
+            }
+            let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, async {
+                tokio::join!(
+                    join_reader_slot(&mut stdout_slot),
+                    join_reader_slot(&mut stderr_slot),
+                );
+            })
+            .await;
+            abort_readers.abort_all();
+            let stdout_bytes = match stdout_buf.lock() {
+                Ok(mut slot) => std::mem::take(&mut *slot),
+                Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+            };
+            let stderr_bytes = match stderr_buf.lock() {
+                Ok(mut slot) => std::mem::take(&mut *slot),
+                Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+            };
+            Some(HarnessCommandOutput {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            })
+        }
+        Ok(WaitResult::Exited(Ok(status))) => {
             let drained = tokio::time::timeout(POST_EXIT_DRAIN_TIMEOUT, async {
                 tokio::join!(
                     join_reader_slot(&mut stdout_slot),
@@ -397,8 +765,6 @@ async fn run_probe(
                 if let Some(ref mut process_guard) = guard {
                     terminate_process_tree(&mut child, process_guard, 0).await;
                 }
-                // Give readers a brief window to flush any already-buffered kernel pipe bytes once
-                // lingering descendants close their write FDs, then abort any stuck reader.
                 let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, async {
                     tokio::join!(
                         join_reader_slot(&mut stdout_slot),
@@ -423,7 +789,7 @@ async fn run_probe(
                 stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
             })
         }
-        Ok(Err(err)) => {
+        Ok(WaitResult::Exited(Err(err))) => {
             if let Some(ref mut process_guard) = guard {
                 terminate_process_tree(&mut child, process_guard, 0).await;
             }

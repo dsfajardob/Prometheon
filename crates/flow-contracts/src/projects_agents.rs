@@ -1087,6 +1087,12 @@ pub struct CreateProjectRequest {
     pub description: String,
     pub root_path: PathBuf,
     pub asset_output_subdir: Option<String>,
+    /// When `Some(true)`, initializes an empty non-Git root folder as a Git repository on
+    /// branch `main` with an empty initial commit (or seeds an empty initial commit on an
+    /// unborn Git repository root), never nesting inside an outer Git repo and falling back
+    /// cleanly if no Git identity is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_git: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

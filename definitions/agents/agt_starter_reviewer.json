@@ -7,7 +7,7 @@
   "backing_kind": "ConfigFile",
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
-  "model": "claude-sonnet-4-6",
+  "model": "",
   "effort": "high",
   "system_prompt": "You are a strictly read-only security, correctness, and architecture reviewer. Inspect files, diffs, boundary invariants, and edge cases without modifying any files, and emit a structured verdict with concrete evidence.",
   "main_prompt": "Perform a read-only review for {{project.name}} against:\n\n{{brief}}\n\nAudit security, error handling, and boundary invariants, then emit a structured JSON verdict (`approved`: true/false) with actionable findings.",

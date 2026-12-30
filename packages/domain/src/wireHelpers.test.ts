@@ -20,17 +20,22 @@ describe('parseHarnessModelDef', () => {
     );
   });
 
-  it('carries every shipped model vision flag through the bundle', () => {
-    let declared = 0;
+  it('carries every shipped and live-discovered model vision flag cleanly', () => {
     for (const entry of BUNDLED_HARNESS_DEFINITION_FILES) {
       const file = expectRecord(JSON.parse(entry.rawJson), entry.fileName);
       for (const raw of expectArray(file['models'], `${entry.fileName}.models`)) {
         const model = expectRecord(raw, 'model');
         const parsed = parseHarnessModelDef(model, 'model');
         expect(parsed.supports_vision).toBe(model['supports_vision']);
-        declared += typeof model['supports_vision'] === 'boolean' ? 1 : 0;
       }
     }
-    expect(declared).toBeGreaterThan(0);
+    const wireModels = [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', efforts: ['low', 'high'], supports_vision: true },
+      { id: 'opencode/big-pickle', label: 'opencode/big-pickle', efforts: [], supports_vision: false },
+    ];
+    expect(wireModels.map((m) => parseHarnessModelDef(m, 'model').supports_vision)).toStrictEqual([
+      true,
+      false,
+    ]);
   });
 });

@@ -233,6 +233,7 @@ describe('ProjectHomePage', () => {
         description: 'Generated deliverables',
         root_path: '/Users/dev/greenfield',
         asset_output_subdir: 'artifacts',
+        init_git: true,
       });
     });
 
@@ -1759,7 +1760,7 @@ describe('Target delivery settings (DELIVERY-06)', () => {
     await waitFor(() => { expect(onCreated).toHaveBeenCalledTimes(1); });
     expect(createSpy.mock.calls[0]?.[0]).toMatchObject({
       delivery_policy: 'Manual',
-      folder_bindings: [{ folder_id: 'fld_app', target_branch: 'main', session_branch: null }],
+      folder_bindings: [{ folder_id: 'fld_app', target_branch: 'release/v2', session_branch: null }],
       folder_target_branches: { fld_app: 'release/v2' },
     });
     expect(onCreated.mock.calls[0]?.[0]?.folder_bindings?.[0]?.target_branch).toBe('release/v2');
@@ -1869,6 +1870,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     render(<Harness />);
 
     expect(PROJECT_WORKSPACE_TABS).toEqual([
+      'overview',
       'sessions',
       'dashboard',
       'triggers',
@@ -1884,6 +1886,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     const tablist = screen.getByTestId('project-workspace-tablist');
     const tabs = within(tablist).getAllByRole('tab');
     expect(tabs.map((el) => el.textContent)).toEqual([
+      'Overview',
       'Sessions',
       'Dashboard',
       'Triggers',

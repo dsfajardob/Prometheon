@@ -237,6 +237,8 @@ export function pastWholeMonths(nowUtcMs: number, count: number): readonly { rea
 /** The daemon's plan-window routes: the overview over the known workspaces and the thresholds. */
 export interface PlanMeterClient {
   readonly plans: () => Promise<PlansOverviewResponse>;
+  /** Refreshes live CLI quota probes (`POST /api/plans/refresh`); optional for older mocks. */
+  readonly refreshPlans?: (() => Promise<PlansOverviewResponse>) | undefined;
   /** The daemon refuses anything but 0 < warning < critical <= 100. */
   readonly savePlanThresholds: (thresholds: PlanMeterThresholds) => Promise<PlanMeterThresholds>;
 }
@@ -318,6 +320,7 @@ export function createPlanMeterClient(baseUrl: string): PlanMeterClient {
   const root = `${normalizeBaseUrl(baseUrl)}/api/plans`;
   return {
     plans: () => fetchJson(root, { method: 'GET' }, parsePlansOverview),
+    refreshPlans: () => fetchJson(`${root}/refresh`, { method: 'POST' }, parsePlansOverview),
     savePlanThresholds: (thresholds) => fetchJson(`${root}/thresholds`, json('PUT', thresholds), (raw) => parseThresholds(raw, 'thresholds')),
   };
 }
@@ -336,8 +339,11 @@ export const PLANS_READ_JOIN_MS = 750;
 export interface PlanMeterStoreState {
   readonly overview: PlansOverviewResponse | null;
   readonly error: string | null;
+  readonly refreshing: boolean;
   /** Reads the overview again. */
   readonly load: (client: PlanMeterClient) => Promise<void>;
+  /** Triggers live CLI quota refresh (`POST /api/plans/refresh`), falling back to `plans()` if unavailable. */
+  readonly refreshPlans: (client: PlanMeterClient) => Promise<void>;
   /**
    * Reads it now, again whenever the daemon says readings or a hit were saved (bursts joined
    * into one read) and when the global socket comes back. Returns the stop.
@@ -349,11 +355,33 @@ export interface PlanMeterStoreState {
 export const usePlanMeterStore: UseBoundStore<StoreApi<PlanMeterStoreState>> = create<PlanMeterStoreState>()((set, get) => ({
   overview: null,
   error: null,
+  refreshing: false,
   async load(client: PlanMeterClient): Promise<void> {
     try {
       set({ overview: await client.plans(), error: null });
     } catch (err: unknown) {
       set({ error: err instanceof Error ? err.message : 'The plan windows could not be read.' });
+    }
+  },
+  async refreshPlans(client: PlanMeterClient): Promise<void> {
+    set({ refreshing: true });
+    try {
+      const overview =
+        client.refreshPlans !== undefined ? await client.refreshPlans() : await client.plans();
+      set({ overview, error: null, refreshing: false });
+    } catch (err: unknown) {
+      if (client.refreshPlans !== undefined) {
+        try {
+          set({ overview: await client.plans(), error: null, refreshing: false });
+          return;
+        } catch {
+          // Fall through to report the refresh error.
+        }
+      }
+      set({
+        error: err instanceof Error ? err.message : 'The plan windows could not be refreshed.',
+        refreshing: false,
+      });
     }
   },
   watch(client: PlanMeterClient, stream: Pick<EventStreamClient, 'subscribeGlobal'> | null): () => void {

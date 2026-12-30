@@ -324,7 +324,8 @@ describe('validateAgentDraft and mapApiErrorsToFields', () => {
     expect(errors['name']).toBeDefined();
     expect(errors['role']).toBeDefined();
     expect(errors['runtime.provider']).toContain('not installed');
-    expect(errors['runtime.model']).toBeDefined();
+    // An empty model is valid ("CLI default").
+    expect(errors['runtime.model']).toBeUndefined();
     expect(errors['budgets.timeout_secs']).toBeDefined();
     expect(errors['budgets.max_turns']).toBeDefined();
     expect(errors['budgets.max_consults']).toBeDefined();

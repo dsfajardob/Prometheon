@@ -18,16 +18,19 @@ const SETTINGS_LINK = { page: 'settings', label: 'shell.page.settings', testId: 
 
 export interface SidebarFooterProps {
   readonly compact: boolean;
+  /** Direction the Help menu prefers to open: `'above'` in bottom-anchored sidebars, `'below'` in top bars. */
+  readonly menuSide?: 'above' | 'below' | undefined;
   /** Drawn first: the sidebar's Stop everything. */
   readonly children?: ReactNode;
 }
 
 /** The sidebar's last row: the local server's state, Plans, the Help menu, the theme and Settings. */
 export function SidebarFooter(props: SidebarFooterProps): ReactElement {
-  const { compact, children } = props;
+  const { compact, menuSide = 'above', children } = props;
   const activePage = useNavigationStore((state) => state.activePage);
   const reach = useConnectionStore((state) => state.reach);
   const { t } = useI18n();
+  const serverStatusLabel = t(REACH[reach].label);
   const link = (item: typeof PLANS_LINK | typeof SETTINGS_LINK): ReactElement => (
     <button
       key={item.page} type="button"
@@ -50,12 +53,23 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
       className={compact ? 'flex shrink-0 flex-col items-center justify-center gap-1 p-2' : 'flex shrink-0 items-center gap-px px-1.5 py-2'}
     >
       {children}
-      <span
-        role="img" data-testid="sidebar-server-status" data-reach={reach} aria-label={t(REACH[reach].label)} title={t(REACH[reach].label)}
-        className="inline-flex size-5 shrink-0 items-center justify-center"
+      <button
+        type="button"
+        {...part('nav-item', { variant: 'sidebar', state: { current: activePage === 'diagnostics' } })}
+        data-testid="sidebar-server-status"
+        data-reach={reach}
+        aria-label={serverStatusLabel}
+        title={t('shell.server.openDiagnostics', { status: serverStatusLabel })}
+        {...(activePage === 'diagnostics' ? { 'aria-current': 'page' as const } : {})}
+        onPointerEnter={(): void => { preloadForAppPage('diagnostics'); }}
+        onFocus={(): void => { preloadForAppPage('diagnostics'); }}
+        onClick={(): void => { useNavigationStore.getState().setActivePage('diagnostics'); }}
+        className={activePage === 'diagnostics'
+          ? 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md bg-primary/14 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
+          : 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'}
       >
         <StatusIndicator shape={REACH[reach].shape} />
-      </span>
+      </button>
       {compact ? null : <span className="flex-1" />}
       {link(PLANS_LINK)}
       {/* Help: the Glossary, the execution disclaimer and the keyboard shortcuts. */}
@@ -66,7 +80,7 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
         >
           <Icon name="help-circle" className="h-4 w-4" aria-hidden="true" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent testId="nav-help-menu-content" className="top-auto! bottom-full mt-0! mb-1.5">
+        <DropdownMenuContent testId="nav-help-menu-content" side={menuSide} align="end">
           <div role="menu" aria-label={t('shell.help')} className="flex flex-col gap-0.5">
             <DropdownMenuItem testId="help-menu-glossary" onSelect={(): void => { useNavigationStore.getState().openGlossary(null); }}>{t('shell.page.glossary')}</DropdownMenuItem>
             <DropdownMenuItem testId="help-menu-disclaimer" onSelect={(): void => { useDisclaimerStore.getState().openPrompt(); }}>{t('shell.help.disclaimer')}</DropdownMenuItem>

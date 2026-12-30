@@ -607,15 +607,33 @@ fn whole(value: f64) -> u64 {
     }
 }
 
-/// The last 30 days across every known workspace that can be read now, from the stored numbers
-/// of the sessions that finished in them (never totals the client made up).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HomeStripQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+/// The last 30 days across every known workspace that can be read now (or a single project when
+/// `project_id` is given), from the stored numbers of the sessions that finished in them (never
+/// totals the client made up).
 async fn get_home_strip(
     State(state): State<AppState>,
+    Query(query): Query<HomeStripQuery>,
 ) -> Result<Json<HomeStripResponse>, Spec002ApiError> {
+    let project_id = query
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ProjectId::from);
     let to = now_utc_ms();
     let first_day = (to - (HOME_STRIP_DAYS - 1) * DAY_MS).div_euclid(DAY_MS) * DAY_MS;
     let mut records = Vec::new();
     for entry in state.db.list_workspaces().await? {
+        if project_id.as_ref().is_some_and(|pid| pid != &entry.id) {
+            continue;
+        }
         if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
             let filter = ProjectDashboardFilter::default();
             records.extend(
@@ -700,6 +718,8 @@ struct CalendarQuery {
     months: Option<u32>,
     #[serde(default)]
     offset_minutes: Option<i32>,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 impl CalendarQuery {
@@ -707,6 +727,14 @@ impl CalendarQuery {
         self.offset_minutes
             .unwrap_or(0)
             .clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES)
+    }
+
+    fn project_id(&self) -> Option<ProjectId> {
+        self.project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ProjectId::from)
     }
 }
 
@@ -772,10 +800,12 @@ async fn workspace_facts(
     Ok(facts)
 }
 
-/// The facts of every known workspace that can be read now (none is opened for writing).
+/// The facts of every known workspace that can be read now (or one project when `project_id`
+/// is given); none is opened for writing.
 async fn all_facts(
     state: &AppState,
     since_utc_ms: i64,
+    project_id: Option<&ProjectId>,
 ) -> Result<
     Vec<(
         crate::projects_db::WorkspaceListEntry,
@@ -786,6 +816,9 @@ async fn all_facts(
 > {
     let mut out = Vec::new();
     for entry in state.db.list_workspaces().await? {
+        if project_id.is_some_and(|pid| pid != &entry.id) {
+            continue;
+        }
         if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
             let facts = workspace_facts(&store, since_utc_ms).await?;
             out.push((entry, store, facts));
@@ -805,7 +838,13 @@ async fn get_activity_calendar(
     Query(query): Query<CalendarQuery>,
 ) -> Result<Json<ActivityCalendarResponse>, Spec002ApiError> {
     let (now, months, offset) = (now_utc_ms(), query.months.unwrap_or(6), query.offset());
-    let facts: Vec<ActivityFact> = (all_facts(&state, window_since(now, months, offset)).await?)
+    let project_id = query.project_id();
+    let facts: Vec<ActivityFact> = (all_facts(
+        &state,
+        window_since(now, months, offset),
+        project_id.as_ref(),
+    )
+    .await?)
         .into_iter()
         .flat_map(|(_, _, f)| f)
         .collect();
@@ -825,7 +864,13 @@ async fn get_activity_day(
         ));
     };
     let (now, months, offset) = (now_utc_ms(), MAX_CALENDAR_MONTHS, query.offset());
-    let workspaces = all_facts(&state, window_since(now, months, offset)).await?;
+    let project_id = query.project_id();
+    let workspaces = all_facts(
+        &state,
+        window_since(now, months, offset),
+        project_id.as_ref(),
+    )
+    .await?;
     let facts: Vec<ActivityFact> = workspaces
         .iter()
         .flat_map(|(_, _, f)| f.iter().cloned())

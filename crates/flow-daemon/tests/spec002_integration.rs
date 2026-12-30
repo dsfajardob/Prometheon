@@ -336,6 +336,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
             description: "Backed by a git repo".to_owned(),
             root_path: git_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -403,6 +404,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
             description: String::new(),
             root_path: git_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -428,6 +430,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
             description: "Non-git folder".to_owned(),
             root_path: non_git_dir.clone(),
             asset_output_subdir: Some("outputs".to_owned()),
+            init_git: None,
         })?),
     )
     .await?;
@@ -455,6 +458,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
             description: String::new(),
             root_path: tmp.path().join("missing-dir"),
             asset_output_subdir: Some("../escape".to_owned()),
+            init_git: None,
         })?),
     )
     .await?;
@@ -490,6 +494,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                 description: String::new(),
                 root_path: ro_dir.clone(),
                 asset_output_subdir: None,
+                init_git: None,
             })?),
         )
         .await;
@@ -707,6 +712,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
             description: String::new(),
             root_path: project_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -939,6 +945,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
             description: "Primary code workspace".to_owned(),
             root_path: project_dir.clone(),
             asset_output_subdir: Some("outputs".to_owned()),
+            init_git: None,
         })?),
     )
     .await?;
@@ -1095,6 +1102,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
             description: String::new(),
             root_path: asset_project_dir.clone(),
             asset_output_subdir: Some("generated-assets".to_owned()),
+            init_git: None,
         })?),
     )
     .await?;
@@ -1209,6 +1217,27 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
     tokio::fs::create_dir_all(&project_dir).await?;
 
     // Only `claude` is installed; `codex` and others are missing.
+    // Seed a catalog model whose efforts omit "max" so effort validation is exercised without
+    // relying on hardcoded shipped model lists.
+    tokio::fs::create_dir_all(data_dir.join("harnesses")).await?;
+    tokio::fs::write(
+        data_dir.join("harnesses").join("ClaudeCode.json"),
+        r#"{
+          "models": [
+            {
+              "id": "claude-sonnet-4-6",
+              "label": "Claude Sonnet 4.6",
+              "efforts": ["low", "medium", "high"]
+            },
+            {
+              "id": "claude-opus-4-6",
+              "label": "Claude Opus 4.6",
+              "efforts": ["low", "medium", "high", "max"]
+            }
+          ]
+        }"#,
+    )
+    .await?;
     install_fake_cli_shim(&bin_dir, "claude", &[])?;
     let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
 
@@ -1430,6 +1459,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
             description: String::new(),
             root_path: project_dir,
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -1557,6 +1587,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             description: String::new(),
             root_path: project_dir,
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -1971,6 +2002,7 @@ async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResul
             description: String::new(),
             root_path: project_dir,
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -2075,6 +2107,7 @@ async fn setup_binding_fixture_daemon(
             description: String::new(),
             root_path: project_dir,
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -2196,6 +2229,7 @@ async fn project_agent_stays_only_in_its_project_after_restart() -> TestResult {
                 description: String::new(),
                 root_path: root,
                 asset_output_subdir: None,
+                init_git: None,
             })?),
         )
         .await?;
@@ -2274,6 +2308,7 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
             description: String::new(),
             root_path: project_dir,
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -2601,6 +2636,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
             description: String::new(),
             root_path: project_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -2868,6 +2904,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
             description: "EPC-003 verification".to_owned(),
             root_path: ws_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -3300,6 +3337,7 @@ async fn folder_links_crud_git_init_branches_preflight_and_missing_dirs() -> Tes
             description: String::new(),
             root_path: root_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -3625,6 +3663,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             description: String::new(),
             root_path: project_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -3639,6 +3678,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             description: String::new(),
             root_path: other_project_dir,
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;

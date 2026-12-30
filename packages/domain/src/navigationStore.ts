@@ -7,6 +7,7 @@ import type { SidebarPrefs } from './sidebarPrefs';
 
 export type AppPage =
   | 'home'
+  | 'projects'
   | 'search'
   | 'dashboard'
   | 'watch'
@@ -26,6 +27,7 @@ export type AppPage =
 
 export const APP_PAGES: readonly AppPage[] = [
   'home',
+  'projects',
   'search',
   'dashboard',
   'watch',

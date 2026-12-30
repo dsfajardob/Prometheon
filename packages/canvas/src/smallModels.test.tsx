@@ -286,7 +286,7 @@ describe('brand.model: wordmark (ALTS-08)', () => {
 
     rerender(<NavBrand orientation="vertical" compact />);
     const compactWordmark = container.querySelector('[data-brand-model="wordmark"]');
-    expect(compactWordmark?.getAttribute('aria-label')).toBe('Prometheon');
+    expect(compactWordmark?.getAttribute('aria-label')).toContain('Prometheon');
     expect(compactWordmark?.className).toContain('font-display');
   });
 

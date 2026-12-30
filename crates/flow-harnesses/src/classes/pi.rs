@@ -1,17 +1,17 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource, TelemetryReportingState,
-    ToolPermissions, UsageScope, WorkspacePaths,
+    AgentInvocation, CliHarnessBackend, DiscoveredModels, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessModelDef, HarnessReportSection,
+    HarnessStreamEvent, McpServerSpec, ReportFact, ReportTone, ScratchFile, StreamSource,
+    TelemetryReportingState, ToolPermissions, UsageScope, WorkspacePaths,
 };
 use serde_json::{Map, Value};
 
 use super::{
     UsageFields, build_usage_event, effective_stdin_prompt, ev_reasoning, ev_text_delta,
-    ev_unknown_event, impl_cli_harness_backend, is_fork_requested, parse_structured_or_text_line,
-    push_optional_flags, resolve_resume_id, trimmed_effort,
+    ev_unknown_event, impl_cli_harness_backend, is_fork_requested, is_safe_model_id,
+    parse_structured_or_text_line, push_optional_flags, resolve_resume_id, trimmed_effort,
 };
 use crate::parser::{detect_quota_in_text, first_non_empty_str, parse_generic_json_events};
 
@@ -253,6 +253,39 @@ impl_cli_harness_backend! {
                 ..HarnessCommandLine::default()
             })
         }
+
+        fn models_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["--list-models".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        fn parse_models_probe(&self, output: &HarnessCommandOutput) -> DiscoveredModels {
+            if output.timed_out || output.exit_code != Some(0) {
+                return DiscoveredModels::default();
+            }
+            let mut seen = BTreeSet::new();
+            let models = parse_pi_model_ids(&output.stdout)
+                .into_iter()
+                .filter(|id| is_safe_model_id(id) && seen.insert(id.clone()))
+                .map(|id| HarnessModelDef {
+                    label: id.clone(),
+                    id,
+                    efforts: Vec::new(),
+                    default_effort: None,
+                    price_per_mtok: None,
+                    supports_vision: None,
+                    local: None,
+                    tokenizer: None,
+                })
+                .collect();
+            DiscoveredModels {
+                models,
+                default_model: None,
+            }
+        }
     }
 }
 
@@ -456,11 +489,8 @@ fn pi_assistant_message_end(
     events
 }
 
-/// One model id per row as `--model` takes it (`provider/id`), from `pi --list-models`. Only
-/// rows after the `provider model` header count, so a notice such as "No models available" is
-/// never taken for a model.
-fn parse_pi_model_list(stdout: &str) -> Vec<HarnessReportSection> {
-    let rows: Vec<Vec<String>> = stdout
+fn parse_pi_model_ids(stdout: &str) -> Vec<String> {
+    stdout
         .lines()
         .skip_while(|line| {
             !line
@@ -472,8 +502,18 @@ fn parse_pi_model_list(stdout: &str) -> Vec<HarnessReportSection> {
         .filter_map(|line| {
             let mut cols = line.split_whitespace();
             let (provider, model) = (cols.next()?, cols.next()?);
-            Some(vec![format!("{provider}/{model}")])
+            Some(format!("{provider}/{model}"))
         })
+        .collect()
+}
+
+/// One model id per row as `--model` takes it (`provider/id`), from `pi --list-models`. Only
+/// rows after the `provider model` header count, so a notice such as "No models available" is
+/// never taken for a model.
+fn parse_pi_model_list(stdout: &str) -> Vec<HarnessReportSection> {
+    let rows: Vec<Vec<String>> = parse_pi_model_ids(stdout)
+        .into_iter()
+        .map(|id| vec![id])
         .collect();
     if rows.is_empty() {
         return Vec::new();

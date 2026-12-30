@@ -1037,6 +1037,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
                 description: String::new(),
                 root_path: initial_snap.repo_root.clone(),
                 asset_output_subdir: None,
+                init_git: None,
             },
         )?),
     )
@@ -2083,6 +2084,7 @@ async fn asset_routes_resolve_blobs_lazily_across_workspace_list() -> TestResult
                 description: String::new(),
                 root_path: root.clone(),
                 asset_output_subdir: None,
+                init_git: None,
             })?),
         )
         .await?;
@@ -2638,6 +2640,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             description: "Alpha desc".to_owned(),
             root_path: snap_a.repo_root.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -2650,6 +2653,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             description: String::new(),
             root_path: ws_b.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -2879,6 +2883,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             description: String::new(),
             root_path: snap_a.repo_root.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -3035,6 +3040,7 @@ async fn locked_workspace_is_reported_unavailable_without_failing_other_projects
                 description: String::new(),
                 root_path: root.clone(),
                 asset_output_subdir: None,
+                init_git: None,
             })?),
         )
         .await?;
@@ -3219,6 +3225,7 @@ async fn delete_project_during_active_run_returns_409_and_lets_run_finish() -> T
             description: String::new(),
             root_path: snap.repo_root.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -4030,6 +4037,7 @@ async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do
             description: String::new(),
             root_path: repo_dir.clone(),
             asset_output_subdir: Some("gen-assets".to_owned()),
+            init_git: None,
         })?),
     )
     .await?;
@@ -4347,6 +4355,7 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
                 description: String::new(),
                 root_path: monorepo.join(sub),
                 asset_output_subdir: None,
+                init_git: None,
             })?),
         )
         .await?;
@@ -5661,6 +5670,7 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
             description: String::new(),
             root_path: ws_dir,
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -6381,6 +6391,64 @@ async fn app_page_and_tauri_fallback_enforce_content_security_policy() -> TestRe
                 );
             }
         }
+    }
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn static_dir_serves_favicon_and_apple_touch_icons_as_images() -> TestResult {
+    let tmp = TempDir::new()?;
+    let static_dir = tmp.path().join("static-dist");
+    tokio::fs::create_dir_all(&static_dir).await?;
+    tokio::fs::write(
+        static_dir.join("index.html"),
+        "<!doctype html><html><body>Prometheon SPA</body></html>",
+    )
+    .await?;
+
+    let public_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/canvas/public");
+    let expected_icons = [
+        ("favicon.svg", "image/svg+xml"),
+        ("favicon.ico", "image/"),
+        ("favicon-16x16.png", "image/png"),
+        ("favicon-32x32.png", "image/png"),
+        ("apple-touch-icon.png", "image/png"),
+    ];
+    for (filename, _) in expected_icons {
+        let bytes = tokio::fs::read(public_dir.join(filename)).await?;
+        tokio::fs::write(static_dir.join(filename), bytes).await?;
+    }
+
+    let daemon = start_test_daemon(&tmp.path().join("data"), Some(static_dir)).await?;
+    let host = daemon.addr().to_string();
+
+    for (filename, expected_mime_prefix) in expected_icons {
+        let expected_bytes = tokio::fs::read(public_dir.join(filename)).await?;
+        let (status, headers, body) = send_request(
+            &daemon,
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/{filename}"))
+                .header(header::HOST, &host)
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "icon {filename}");
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            content_type.starts_with(expected_mime_prefix),
+            "expected {filename} Content-Type starting with {expected_mime_prefix}, got {content_type:?}"
+        );
+        assert_eq!(
+            body.as_slice(),
+            expected_bytes.as_slice(),
+            "icon {filename} bytes"
+        );
     }
 
     daemon.shutdown().await;

@@ -981,6 +981,7 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 description: String::new(),
                 root_path: ws_dir.path().to_path_buf(),
                 asset_output_subdir: None,
+                init_git: None,
             },
         )?),
     )

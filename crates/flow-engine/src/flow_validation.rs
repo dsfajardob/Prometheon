@@ -869,17 +869,16 @@ impl V<'_> {
                         n,
                     );
                 }
-                let Some(mid) = res.model.as_deref() else {
-                    self.err_node("missing_agent_model", "No model", n);
-                    return;
-                };
-                if let Some(cat) = desc.models.iter().find(|m| m.id == mid)
+                // An empty model (`None`) means "use the CLI's own live default model".
+                if let Some(mid) = res.model.as_deref()
+                    && let Some(cat) = desc.models.iter().find(|m| m.id == mid)
                     && let Some(ef) = &res.effort
                     && (cat.efforts.is_empty() || !cat.efforts.contains(ef))
                 {
                     self.err_node("unsupported_effort", format!("Unsupported '{ef}'"), n);
                 }
-                if model_supports_vision(mid, None, Some(&desc.models)) == Some(false)
+                if let Some(mid) = res.model.as_deref().or(desc.default_model.as_deref())
+                    && model_supports_vision(mid, None, Some(&desc.models)) == Some(false)
                     && self.node_needs_vision(n, prof)
                 {
                     let node_name = non_empty_str(Some(n.label.as_str())).unwrap_or(n.id.as_str());

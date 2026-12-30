@@ -9,8 +9,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use flow_contracts::{
-    FieldValidationError, FolderAccessMode, FolderAssetRules, FolderPreflightReport, LinkedFolder,
-    LinkedFolderInput, generate_linked_folder_id,
+    APP_BRANCH_PREFIX, FieldValidationError, FolderAccessMode, FolderAssetRules,
+    FolderPreflightReport, LinkedFolder, LinkedFolderInput, generate_linked_folder_id,
 };
 use flow_engine::{
     asset_paths::validate_folder_asset_rules, evaluate_folder_preflight,
@@ -537,9 +537,11 @@ pub(super) async fn list_folder_branches(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<String>>, Spec002ApiError> {
-    Ok(Json(list_branches_readonly(
-        &find_folder_readonly(&state, &id).await?.path,
-    )))
+    let branches = list_branches_readonly(&find_folder_readonly(&state, &id).await?.path)
+        .into_iter()
+        .filter(|b| !b.starts_with(APP_BRANCH_PREFIX))
+        .collect();
+    Ok(Json(branches))
 }
 
 pub(super) async fn get_folder_preflight(

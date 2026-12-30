@@ -95,10 +95,10 @@ describe('Talk-line settings (1440x900)', () => {
     );
     const canvas = screen.getByTestId('flow-canvas');
     fireEvent.click(within(canvas).getAllByTestId('node-can-talk-trigger-a')[0] ?? canvas);
-    const popover = within(canvas).getAllByTestId('node-can-talk-popover-a')[0] ?? canvas;
+    const popover = screen.getAllByTestId('node-can-talk-popover-a')[0] ?? canvas;
     const settingsButton = within(popover).getAllByTestId(/^node-can-talk-settings-a-/)[0] ?? popover;
     fireEvent.click(settingsButton);
-    const panel = within(canvas).getByTestId('talk-line-settings-a-b');
+    const panel = screen.getByTestId('talk-line-settings-a-b');
     expectTokenCompliant(panel);
 
     fireEvent.click(within(panel).getByTestId('talk-line-settings-a-b-enabled'));

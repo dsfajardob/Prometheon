@@ -137,7 +137,7 @@ export function useOpenProject(
     void useProjectStore
       .getState()
       .selectProject(resolvedSpec002Client, projectId);
-    useNavigationStore.getState().setActivePage('home');
+    useNavigationStore.getState().setActivePage(projectId === null ? 'home' : 'projects');
   };
 }
 
@@ -226,6 +226,8 @@ export interface NavProjectsProps extends NavSectionProps {
   readonly triggers: Readonly<Record<string, readonly TriggerConfig[]>>;
   /** With null: Open folder, the projects on Home. */
   readonly onOpenProject: (projectId: ProjectId | null) => void;
+  /** Opens the folder explorer (native OS dialog or FolderPickerModal) to create or open a project. */
+  readonly onAddProject?: (() => void) | undefined;
   /** Compact form only: the one key, which asks the navigation to show the whole list. */
   readonly onExpand: () => void;
 }
@@ -236,7 +238,7 @@ export interface NavProjectsProps extends NavSectionProps {
  * in a panel; in compact form, one key that asks for it.
  */
 export function NavProjects(props: NavProjectsProps): ReactElement {
-  const { orientation, compact, query, onQueryChange, flowCount, triggers, onOpenProject, onExpand } = props;
+  const { orientation, compact, query, onQueryChange, flowCount, triggers, onOpenProject, onAddProject, onExpand } = props;
   const { t } = useI18n();
   const activePage = useNavigationStore((state) => state.activePage);
   const projects = useProjectStore((state) => state.projects);
@@ -284,6 +286,10 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
           data-testid="sidebar-all-workspaces-button"
           title={t('shell.sidebar.openFolderTitle')}
           onClick={(): void => {
+            if (onAddProject !== undefined) {
+              onAddProject();
+              return;
+            }
             onOpenProject(null);
           }}
           aria-label={t('shell.sidebar.openFolderLabel')}
@@ -317,6 +323,10 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
           {...part('nav-item', { variant: 'sidebar' })}
           data-testid="sidebar-open-folder-button"
           onClick={(): void => {
+            if (onAddProject !== undefined) {
+              onAddProject();
+              return;
+            }
             onOpenProject(null);
           }}
           className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-mid text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
@@ -331,7 +341,7 @@ export function NavProjects(props: NavProjectsProps): ReactElement {
         const hasGitBranch =
           gitBranch !== null && gitBranch.trim().length > 0;
         const isWorkspaceActive =
-          activePage === 'home' &&
+          (activePage === 'projects' || activePage === 'home') &&
           activeProjectId === workspaceProject.id;
         const expanded = expandedProjectIds.includes(workspaceProject.id);
 

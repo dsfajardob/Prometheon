@@ -27,13 +27,16 @@ import {
   translate,
   useI18n,
 } from '@prometheon/ui';
+import type { CreateFolderOptions } from '@prometheon/ui';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
 import {
   buildInputClassName,
   extractSubmissionError,
   getFolderAccessMeta,
   getPrimaryFolder,
+  isProjectRootErrorKey,
   mergeFieldErrors,
+  resolveProjectFormErrors,
   sortProjectsByRecency,
 } from './shared';
 
@@ -62,7 +65,11 @@ export interface ProjectHomePageProps {
     | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateDirectory?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
     | undefined;
 }
 
@@ -114,35 +121,42 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
     [fieldErrors, localFieldErrors],
   );
 
-  const hasCreateFieldError =
-    mergedFieldErrors['name'] !== undefined ||
-    mergedFieldErrors['root_path'] !== undefined ||
-    mergedFieldErrors['description'] !== undefined ||
-    mergedFieldErrors['asset_output_subdir'] !== undefined;
-
-  const isCreateFormVisible = showCreateForm || hasCreateFieldError;
-
   const resolvedErrorMessage =
     localErrorMessage ??
     (errorMessage !== undefined && errorMessage !== null && errorMessage.trim().length > 0
       ? errorMessage
       : null);
 
-  const errorBannerMessages =
-    resolvedErrorMessage !== null ? [resolvedErrorMessage] : [];
+  const {
+    nameError,
+    rootPathError,
+    descriptionError,
+    subdirError,
+    bannerMessages: errorBannerMessages,
+  } = resolveProjectFormErrors(resolvedErrorMessage, mergedFieldErrors);
+
+  const hasCreateFieldError =
+    nameError !== undefined ||
+    rootPathError !== undefined ||
+    descriptionError !== undefined ||
+    subdirError !== undefined;
+
+  const isCreateFormVisible = showCreateForm || hasCreateFieldError;
 
   function clearLocalFieldError(field: string): void {
     setLocalFieldErrors((prev) => {
-      if (prev[field] === undefined) {
-        return prev;
-      }
+      let changed = false;
       const next: Record<string, string> = {};
       for (const [key, value] of Object.entries(prev)) {
-        if (key !== field) {
+        const matches =
+          key === field || (field === 'root_path' && isProjectRootErrorKey(key));
+        if (matches) {
+          changed = true;
+        } else {
           next[key] = value;
         }
       }
-      return next;
+      return changed ? next : prev;
     });
   }
 
@@ -182,6 +196,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
       description: trimmedDescription,
       root_path: trimmedRootPath,
       asset_output_subdir: trimmedSubdir.length > 0 ? trimmedSubdir : '.',
+      init_git: true,
     };
 
     try {
@@ -231,11 +246,6 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
     }
   }
 
-  const nameError = mergedFieldErrors['name'];
-  const rootPathError = mergedFieldErrors['root_path'];
-  const descriptionError = mergedFieldErrors['description'];
-  const subdirError = mergedFieldErrors['asset_output_subdir'];
-
   const browseHandler = useMemo(
     () =>
       onBrowseDirectory ??
@@ -244,18 +254,6 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
           new Error(translate(getLocale(), 'home.newProject.noDaemon')),
         )),
     [onBrowseDirectory],
-  );
-
-  const createFolderHandler = useMemo(
-    () =>
-      onCreateDirectory !== undefined
-        ? (
-            parentPath: string,
-            folderName: string,
-          ): Promise<BrowseDirectoryResponse> =>
-            onCreateDirectory(parentPath, folderName)
-        : undefined,
-    [onCreateDirectory],
   );
 
   return (
@@ -708,9 +706,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
         title={t('home.newProject.pickRoot')}
         initialPath={rootPath.trim().length > 0 ? rootPath.trim() : undefined}
         requireWritable={true}
+        initGitOnCreate={true}
         onBrowse={browseHandler}
         onCheckFolder={onCheckDirectory}
-        onCreateFolder={createFolderHandler}
+        onCreateFolder={onCreateDirectory}
         onSelect={(selectedPath, suggestedName): void => {
           setRootPath(selectedPath);
           clearLocalFieldError('root_path');

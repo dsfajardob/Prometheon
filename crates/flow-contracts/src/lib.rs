@@ -147,11 +147,12 @@ pub use flow_schema::{
 pub use flow_tree::*;
 pub use handovers::*;
 pub use harness::{
-    AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationPreview,
-    InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
-    RunHarnessCommandRequest, ScratchFile, StreamSource, UnreportedTokens, UsageScope,
+    AgentInvocation, ConversationMode, DiscoveredModels, EnvChanges, HarnessCapabilities,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor,
+    HarnessDetection, HarnessId, HarnessOverview, HarnessReportSection, HarnessStreamEvent,
+    InvocationPreview, InvocationPreviewRequest, LoginState, McpServerSpec, ProviderProbeBatch,
+    ReportFact, ReportMeter, ReportTone, RunHarnessCommandRequest, ScratchFile, StreamSource,
+    UnreportedTokens, UsageScope,
 };
 pub use inside::*;
 pub use invocations::*;

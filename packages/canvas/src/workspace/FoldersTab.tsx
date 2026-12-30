@@ -31,7 +31,12 @@ import {
   translate,
   useI18n,
 } from '@prometheon/ui';
-import type { MessageKey, MessageParams, NativeSelectOption } from '@prometheon/ui';
+import type {
+  CreateFolderOptions,
+  MessageKey,
+  MessageParams,
+  NativeSelectOption,
+} from '@prometheon/ui';
 import { FolderAssetRulesFields } from './FolderAssetRulesFields';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
 import { FolderCommitsCell, useProjectIdentity } from '../home/CommitIdentityChip';
@@ -66,7 +71,11 @@ export interface FoldersTabProps {
     | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateDirectory?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly apiClient?: Spec002ApiClient | undefined;
   /** Reads who Git commits as in each folder and lists its branches; without one nothing is read. */
@@ -564,18 +573,6 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           ),
         )),
     [onBrowseDirectory],
-  );
-
-  const createFolderHandler = useMemo(
-    () =>
-      onCreateDirectory !== undefined
-        ? (
-            parentPath: string,
-            folderName: string,
-          ): Promise<BrowseDirectoryResponse> =>
-            onCreateDirectory(parentPath, folderName)
-        : undefined,
-    [onCreateDirectory],
   );
 
   return (
@@ -1337,9 +1334,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               : project.root_path
         }
         requireWritable={(pickerTarget === 'dialog' ? dialogDraft.access : newAccess) === 'ReadWrite'}
+        initGitOnCreate={true}
         onBrowse={browseHandler}
         onCheckFolder={onCheckDirectory}
-        onCreateFolder={createFolderHandler}
+        onCreateFolder={onCreateDirectory}
         onSelect={(selectedPath, suggestedName): void => {
           if (pickerTarget === 'dialog') {
             setDialogDraft((p) => ({ ...p, path: selectedPath, label: p.label.trim().length === 0 && suggestedName.trim().length > 0 ? suggestedName : p.label }));

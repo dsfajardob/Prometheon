@@ -52,10 +52,10 @@ void describe('PLUGVIEW-03 CLI args and theme run-list resolution', () => {
     assert.equal(parsed.autoExtreme, true);
   });
 
-  void it('defaults to base plus all three extreme fixtures covering all four nav models and banner cards', () => {
+  void it('defaults to base plus all three extreme fixtures covering banner cards and multiple nav models', () => {
     const list = resolveThemeRunList({ requestedThemes: [], fixturesThemesDir: FIXTURES_THEMES });
     assert.deepEqual(list.map((t) => t.id), ['base', 'extreme-topbar', 'extreme-dock', 'extreme-rail']);
-    assert.deepEqual(list.map((t) => t.navModel), ['sidebar', 'topbar', 'dock', 'rail']);
+    assert.deepEqual(list.map((t) => t.navModel), ['dock', 'topbar', 'dock', 'rail']);
     assert.equal(list.some((t) => t.nodeCard === 'banner'), true);
   });
 
@@ -70,10 +70,10 @@ void describe('PLUGVIEW-03 CLI args and theme run-list resolution', () => {
 
   void it('does not add auto-extreme when given themes already pick alt nav.model and banner node.card', () => {
     const list = resolveThemeRunList({
-      requestedThemes: [join(FIXTURES_THEMES, 'extreme-dock')],
+      requestedThemes: [join(FIXTURES_THEMES, 'extreme-rail')],
       fixturesThemesDir: FIXTURES_THEMES,
     });
-    assert.deepEqual(list.map((t) => t.id), ['base', 'extreme-dock']);
+    assert.deepEqual(list.map((t) => t.id), ['base', 'extreme-rail']);
   });
 
   void it('resolves view-gallery manifest across all five plugin slots', () => {

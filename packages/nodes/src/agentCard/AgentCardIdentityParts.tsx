@@ -22,6 +22,7 @@ import type { UseI18nResult } from '@prometheon/ui';
 import {
   getAgentIconColorMeta,
   getOutputKindBadgeStyle,
+  resolveCliDefaultModelLabel,
   resolveProviderDisplayName,
 } from '../agentHelpers';
 
@@ -48,7 +49,12 @@ export function formatRuntimePill(
       const providerName = resolveProviderDisplayName(harnesses, runtime.provider);
       const model = runtime.model.trim();
       const parts: string[] = [providerName];
-      if (model.length > 0) parts.push(model);
+      if (model.length > 0) {
+        parts.push(model);
+      } else {
+        const cliDefault = resolveCliDefaultModelLabel(harnesses, runtime.provider);
+        parts.push(cliDefault ?? t('modelControl.cliDefault'));
+      }
       if (runtime.effort !== undefined && runtime.effort !== null) parts.push(runtime.effort);
       return parts.join(' · ');
     }

@@ -5,6 +5,7 @@ import { useNavigationStore } from '@prometheon/domain';
 import { Button, SettingRow, useI18n } from '@prometheon/ui';
 import { useSetupWizardStore } from '../onboarding/setupWizardStore';
 import { resolveApiBaseUrl } from '../origin';
+import { BrandMark } from '../shell/nav/NavBrand';
 import { SettingsClientsContext } from './settingsClientsContext';
 
 /** About: the product, the daemon's version and where the app talks to it. */
@@ -22,9 +23,12 @@ export default function AboutSection(props: SettingsSectionProps): ReactElement 
 
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-about">
-      <div className="py-3" data-testid="settings-about-product">
-        <p className="text-sm font-medium text-foreground">Prometheon</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">{t('settings.about.tagline')}</p>
+      <div className="flex items-center gap-3 py-3" data-testid="settings-about-product">
+        <BrandMark size="md" />
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-foreground">Prometheon</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t('settings.about.tagline')}</p>
+        </div>
       </div>
       <SettingRow label={t('settings.entry.about-version')} source="app_default" testId="settings-about-version" focused={focusedEntryId === 'about-version'}>
         <span className="text-sm text-foreground tabular-nums" data-testid="settings-about-version-value">{version ?? '…'}</span>

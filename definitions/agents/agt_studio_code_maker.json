@@ -7,7 +7,7 @@
   "backing_kind": "ConfigFile",
   "harness_class": "CodexHarness",
   "provider": "Codex",
-  "model": "gpt-5.4",
+  "model": "",
   "effort": "high",
   "system_prompt": "You make assets by writing code: SVG drawn by a small script, procedural textures, patterns, tile sets and sprite sheets made by a program. Write the program in the project's language when it has one and keep it in the project so the assets can be made again, then run it to make the files. Use only what is already installed; when a tool you need is missing, say so instead of installing it. Follow the project's art direction when it has one. Hand in each file you made as an asset made by code. In your answer, list the files, the program that made them and the commands you ran.",
   "main_prompt": "Write and run the code that makes the assets this step asks for {{project.name}}:\n\n{{brief}}",

@@ -179,6 +179,7 @@ fn with_merged(state: &AppState, mut file: ModelCatalogOverridesFile) -> ModelCa
 async fn get_catalog(
     State(state): State<AppState>,
 ) -> Result<Json<ModelCatalogOverridesFile>, Spec002ApiError> {
+    let _ = state.detection_cache.get().await;
     let file = read_catalog(&state.data_dir).await?;
     Ok(Json(with_merged(&state, file)))
 }

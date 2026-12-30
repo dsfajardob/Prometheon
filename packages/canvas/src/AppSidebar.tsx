@@ -25,6 +25,12 @@ export interface AppSidebarProps {
   readonly activeFlowId: FlowId;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onSelectWorkspaceProject?: (projectId: ProjectId | null) => void;
+  /** Opens the folder explorer (native OS dialog or FolderPickerModal) to create or open a project. */
+  readonly onAddProject?: (() => void) | undefined;
+  /** Opens the shell-level New Session modal (used by `AppDock` quick-create). */
+  readonly onNewSession?: (() => void) | undefined;
+  /** Navigates to Agents and opens the create-agent editor (used by `AppDock` quick-create). */
+  readonly onNewAgent?: (() => void) | undefined;
   readonly onOpenAgentLibrary?: () => void;
   readonly spec002Client?: Spec002ApiClient | undefined;
   /** Where Stop everything goes; by default the session store's client, else the daemon here. */
@@ -58,6 +64,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     activeFlowId,
     onSelectFlow,
     onSelectWorkspaceProject,
+    onAddProject,
     onOpenAgentLibrary,
     spec002Client,
     recoveryClient,
@@ -88,7 +95,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const listLayout = { orientation: 'vertical', compact: false } as const;
   const projectList = {
     orientation: 'vertical', query: searchQuery, onQueryChange: setSearchQuery, flowCount: savedFlows.length,
-    triggers: projectTriggers, onOpenProject: openProject,
+    triggers: projectTriggers, onOpenProject: openProject, onAddProject,
     onExpand: (): void => { useNavigationStore.getState().setSidebarCollapsed(false); },
   } as const;
 

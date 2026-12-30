@@ -41,6 +41,7 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcut[] = [
   { id: 'safe-theme', scope: 'everywhere', keys: ['Mod', 'Alt', '⇧', '0'], description: 'Show the built-in theme at once, even while typing', singleKey: false, action: { kind: 'safe-theme' } },
   { id: 'close', scope: 'everywhere', keys: ['Esc'], description: 'Close a dialog or a drawer', singleKey: false },
   goTo('H', 'home', 'Home'),
+  goTo('P', 'projects', 'Projects'),
   goTo('F', 'flows', 'Flows'),
   goTo('W', 'watch', 'Watch'),
   goTo('A', 'agents', 'Agents'),

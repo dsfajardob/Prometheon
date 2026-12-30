@@ -155,7 +155,7 @@
   --radius-xl: 6px;
   --radius-xs: 6px;
   --command-line-height: 36px;
-  --dock-clearance: 88px;
+  --dock-clearance: 80px;
   --nav-bar-height: 48px;
   --nav-rail-width: 88px;
   --term-scheme: follow;
@@ -347,7 +347,7 @@
   --radius-xl: 6px;
   --radius-xs: 6px;
   --command-line-height: 36px;
-  --dock-clearance: 88px;
+  --dock-clearance: 80px;
   --nav-bar-height: 48px;
   --nav-rail-width: 88px;
   --term-scheme: follow;
@@ -490,7 +490,7 @@
   --duration-fast: 150ms;
   --duration-slow: 300ms;
   --command-line-height: 36px;
-  --dock-clearance: 88px;
+  --dock-clearance: 80px;
   --nav-bar-height: 48px;
   --nav-rail-width: 88px;
   --term-scheme: follow;
@@ -582,7 +582,7 @@
   --duration-fast: 150ms;
   --duration-slow: 300ms;
   --command-line-height: 36px;
-  --dock-clearance: 88px;
+  --dock-clearance: 80px;
   --nav-bar-height: 48px;
   --nav-rail-width: 88px;
   --term-scheme: follow;

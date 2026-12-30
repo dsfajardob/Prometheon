@@ -4,9 +4,8 @@
   "harness_class": "OpenCodeHarness",
   "display_name": "OpenCode",
   "binary_name": "opencode",
-  "checked_versions": "2.6.5",
+  "checked_versions": "2.6.7",
   "sub_agent_token_accounting": "added_separately",
-  "default_model": "qwen3.5-4b-agentic-coder-v4-mlx",
   "sort_index": 60,
   "estimate_defaults": {
     "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
@@ -33,7 +32,9 @@
     {
       "command": "/models",
       "label": "Available Models",
-      "description": "List OpenCode local and host-configured models"
+      "description": "List OpenCode local and host-configured models",
+      "args": ["models", "--standalone"],
+      "output_parser": "models"
     },
     {
       "command": "/sessions",
@@ -46,23 +47,5 @@
       "description": "Preview or export local OpenCode session summary"
     }
   ],
-  "models": [
-    {
-      "id": "qwen3.5-4b-agentic-coder-v4-mlx",
-      "label": "qwen3.5-4b-agentic-coder-v4-mlx",
-      "efforts": [],
-      "supports_vision": false,
-      "local": true
-    },
-    {
-      "id": "opencode-default",
-      "label": "OpenCode Default",
-      "efforts": []
-    },
-    {
-      "id": "opencode-fast",
-      "label": "OpenCode Fast",
-      "efforts": []
-    }
-  ]
+  "models": []
 }

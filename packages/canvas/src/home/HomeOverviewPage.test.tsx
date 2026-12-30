@@ -373,7 +373,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     expect(screen.getByLabelText('30-day daily activity sparkline')).toBeTruthy();
   });
 
-  it('opens FolderPickerModal from Home New Project form, selects a folder, and auto-fills root_path and Project Name', async () => {
+  it('opens FolderPickerModal directly from Home Open project button, selects a folder, and opens Create Project dialog pre-filled', async () => {
     const browseMock = makeBrowseMock();
     const createdProject = makeProject({
       id: 'prj_neon',
@@ -397,12 +397,8 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
       />,
     );
 
-    // Open New Project form
+    // Clicking "Open project" launches FolderPickerModal directly (explorer-first, no off-screen inline form)
     fireEvent.click(screen.getByTestId('home-open-project-button'));
-    expect(screen.getByTestId('new-project-form')).toBeTruthy();
-
-    // Open FolderPickerModal via Browse...
-    fireEvent.click(screen.getByTestId('browse-root-folder-button'));
     const modal = await screen.findByTestId('folder-picker-modal');
 
     // Navigate into neon-studio and select it
@@ -416,6 +412,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     fireEvent.click(within(modal).getByTestId('folder-picker-confirm'));
 
     expect(screen.queryByTestId('folder-picker-modal')).toBeNull();
+    expect(await screen.findByTestId('new-project-form')).toBeTruthy();
 
     const nameInput = screen.getByLabelText(/Project Name/i);
     const rootInput = screen.getByLabelText(/Workspace Root Folder/i);
@@ -425,10 +422,35 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     expect(rootInput instanceof HTMLInputElement ? rootInput.value : '').toBe(
       '/Users/dev/neon-studio',
     );
+
+    // Browse... inside the Create Project dialog also re-opens FolderPickerModal
+    fireEvent.click(screen.getByTestId('browse-root-folder-button'));
+    expect(await screen.findByTestId('folder-picker-modal')).toBeTruthy();
   });
 
-  it('integrates FolderPickerModal in ProjectHomePage and FoldersTab', async () => {
+  it('integrates FolderPickerModal in ProjectHomePage and FoldersTab and passes initGit on folder creation', async () => {
     const browseMock = makeBrowseMock();
+    const onCreateDirectory = vi.fn(
+      async (
+        parentPath: string,
+        name: string,
+      ): Promise<BrowseDirectoryResponse> => ({
+        current_path: parentPath,
+        parent_path: '/Users',
+        is_writable_on_disk: true,
+        git_branch: null,
+        shortcuts: [{ label: 'Home', path: '/Users/dev' }],
+        entries: [
+          {
+            name,
+            path: `${parentPath}/${name}`,
+            is_writable_on_disk: true,
+            git_branch: 'main',
+            is_hidden: false,
+          },
+        ],
+      }),
+    );
     const project = makeProject();
 
     function Harness(): ReactElement {
@@ -441,6 +463,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
             onCreateProject={vi.fn().mockResolvedValue(currentProject)}
             onDeleteProject={vi.fn().mockResolvedValue(true)}
             onBrowseDirectory={browseMock}
+            onCreateDirectory={onCreateDirectory}
           />
           <FoldersTab
             project={currentProject}
@@ -454,6 +477,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
               return Promise.resolve(updated);
             }}
             onBrowseDirectory={browseMock}
+            onCreateDirectory={onCreateDirectory}
           />
         </div>
       );
@@ -461,38 +485,52 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
 
     render(<Harness />);
 
-    // ProjectHomePage Browse... button opens FolderPickerModal
+    // ProjectHomePage Browse... button opens FolderPickerModal and requests initGit on new folder
     fireEvent.click(screen.getByTestId('project-home-browse-folder'));
     const modal1 = await screen.findByTestId('folder-picker-modal');
     await waitFor(() => {
       expect(within(modal1).getByText('neon-studio')).toBeTruthy();
     });
-    fireEvent.click(within(modal1).getByText('neon-studio'));
+    fireEvent.click(within(modal1).getByTestId('folder-picker-new-folder-toggle'));
+    fireEvent.change(within(modal1).getByTestId('folder-picker-new-folder-input'), {
+      target: { value: 'fresh-project' },
+    });
+    fireEvent.click(within(modal1).getByTestId('folder-picker-create-folder'));
+    await waitFor(() => {
+      expect(onCreateDirectory).toHaveBeenCalledWith('/Users/dev', 'fresh-project', { initGit: true });
+    });
     fireEvent.click(within(modal1).getByTestId('folder-picker-confirm'));
     expect(screen.queryByTestId('folder-picker-modal')).toBeNull();
 
     const homeRootInput = screen.getByLabelText(/Workspace Root Folder/i);
     expect(
       homeRootInput instanceof HTMLInputElement ? homeRootInput.value : '',
-    ).toBe('/Users/dev/neon-studio');
+    ).toBe('/Users/dev/fresh-project');
 
-    // FoldersTab Browse... button opens FolderPickerModal and fills path + label
+    // FoldersTab Browse... button opens FolderPickerModal, requests initGit on new folder, and fills path + label
     fireEvent.click(screen.getByTestId('link-folder-browse-button'));
     const modal2 = await screen.findByTestId('folder-picker-modal');
     await waitFor(() => {
       expect(within(modal2).getByText('neon-studio')).toBeTruthy();
     });
-    fireEvent.click(within(modal2).getByText('neon-studio'));
+    fireEvent.click(within(modal2).getByTestId('folder-picker-new-folder-toggle'));
+    fireEvent.change(within(modal2).getByTestId('folder-picker-new-folder-input'), {
+      target: { value: 'linked-repo' },
+    });
+    fireEvent.click(within(modal2).getByTestId('folder-picker-create-folder'));
+    await waitFor(() => {
+      expect(onCreateDirectory).toHaveBeenCalledWith('/Users/dev', 'linked-repo', { initGit: true });
+    });
     fireEvent.click(within(modal2).getByTestId('folder-picker-confirm'));
 
     const linkPathInput = screen.getByLabelText(/Folder Path/i);
     const linkLabelInput = screen.getByLabelText(/^Label/i);
     expect(
       linkPathInput instanceof HTMLInputElement ? linkPathInput.value : '',
-    ).toBe('/Users/dev/neon-studio');
+    ).toBe('/Users/dev/linked-repo');
     expect(
       linkLabelInput instanceof HTMLInputElement ? linkLabelInput.value : '',
-    ).toBe('neon-studio');
+    ).toBe('linked-repo');
   });
 
   it('wires Needs you attention pill on Home nav item, renders SessionWorkspace slot when openSession is called, and shows Starter Packs on Library without legacy template buttons', async () => {

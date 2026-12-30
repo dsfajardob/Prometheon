@@ -95,14 +95,11 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
   const lower = (mode: ThemePreference): string => name(mode).toLocaleLowerCase(locale);
 
   if (compact) {
-    const nextOrder: Record<ThemePreference, ThemePreference> = {
-      light: 'dark',
-      dark: 'system',
-      system: 'light',
-    };
-    const nextPref = nextOrder[preference];
+    // Direct toggle between light and dark based on the active resolved appearance so every click
+    // visibly changes the theme (3-way Light / Dark / System remains in Settings → Appearance).
+    const nextPref: ThemePreference = resolvedTheme === 'dark' ? 'light' : 'dark';
     const lockedByPack = activeForcedMode !== null;
-    const shownMode: ThemePreference = activeForcedMode ?? preference;
+    const shownMode: ThemePreference = activeForcedMode ?? resolvedTheme;
     return (
       <button
         type="button"
@@ -118,7 +115,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
           }
         }}
         className={cn(
-          'inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45',
+          'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45',
           className,
         )}
       >

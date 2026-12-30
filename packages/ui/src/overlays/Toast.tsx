@@ -176,15 +176,29 @@ export function Toaster(): ReactElement | null {
   const { t } = useI18n();
   const corner = useThemeSlot('toast.corner');
   const navModel = useThemeSlot('nav.model');
+  const commandModel = useThemeSlot('command.model');
 
   if (entries.length === 0) {
     return null;
   }
 
+  const isBottomCorner =
+    corner === 'bottom-center' ||
+    corner === 'bottom-left' ||
+    corner === 'bottom-right';
+  const hasDockBelow = corner === 'bottom-center' && navModel === 'dock';
+  const hasLineBelow = isBottomCorner && commandModel === 'line';
   const dockOffsetStyle =
-    corner === 'bottom-center' && navModel === 'dock'
-      ? { bottom: 'calc(var(--dock-clearance) + 1rem)' }
-      : undefined;
+    hasDockBelow && hasLineBelow
+      ? {
+          bottom:
+            'calc(var(--dock-clearance) + var(--command-line-height) + 1rem)',
+        }
+      : hasDockBelow
+        ? { bottom: 'calc(var(--dock-clearance) + 1rem)' }
+        : hasLineBelow
+          ? { bottom: 'calc(var(--command-line-height) + 1rem)' }
+          : undefined;
 
   return (
     <div

@@ -11,8 +11,9 @@ use flow_contracts::{
 };
 use thiserror::Error;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
+    sync::Notify,
 };
 
 use crate::{
@@ -161,8 +162,12 @@ fn take_stream_capture(capture: &Mutex<StreamCapture>) -> StreamCapture {
     }
 }
 
-async fn read_bounded<R>(reader: Option<R>, capture: Arc<Mutex<StreamCapture>>, max_bytes: usize)
-where
+async fn read_bounded<R>(
+    reader: Option<R>,
+    capture: Arc<Mutex<StreamCapture>>,
+    max_bytes: usize,
+    notify: Option<Arc<Notify>>,
+) where
     R: AsyncRead + Unpin,
 {
     let Some(mut reader) = reader else {
@@ -186,6 +191,10 @@ where
                 }
                 if bytes_read > keep {
                     guard.truncated = true;
+                }
+                drop(guard);
+                if let Some(ref wake) = notify {
+                    wake.notify_one();
                 }
             }
         }
@@ -252,10 +261,15 @@ pub async fn run_harness_command(
         }
     };
 
+    let has_stdin = cmd_line.stdin.is_some();
     let mut cmd = Command::new(bin_path);
     cmd.args(&cmd_line.args)
         .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
+        .stdin(if has_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -269,26 +283,72 @@ pub async fn run_harness_command(
     let mut guard = ProcessTreeGuard::attach(&child)
         .map_err(|err| RunHarnessCommandError::Execution(err.to_string()))?;
 
+    let mut stdin_pipe = child.stdin.take();
+    if let (Some(payload), Some(pipe)) = (cmd_line.stdin.as_deref(), stdin_pipe.as_mut()) {
+        let _ = pipe.write_all(payload.as_bytes()).await;
+        let _ = pipe.flush().await;
+    }
+
     let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
     let stderr_capture = Arc::new(Mutex::new(StreamCapture::default()));
+    let stdout_notify = has_stdin.then(|| Arc::new(Notify::new()));
     let stdout_task = tokio::spawn(read_bounded(
         child.stdout.take(),
         Arc::clone(&stdout_capture),
         MAX_COMMAND_STREAM_BYTES,
+        stdout_notify.clone(),
     ));
     let stderr_task = tokio::spawn(read_bounded(
         child.stderr.take(),
         Arc::clone(&stderr_capture),
         MAX_COMMAND_STREAM_BYTES,
+        None,
     ));
     let _abort_readers =
         AbortOnDrop::from_handles([stdout_task.abort_handle(), stderr_task.abort_handle()]);
 
-    let wait_outcome = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => Ok((status.code(), false)),
-        Ok(Err(err)) => Err(RunHarnessCommandError::Execution(err.to_string())),
+    let wait_outcome = match tokio::time::timeout(timeout, async {
+        if let Some(ref notify) = stdout_notify {
+            loop {
+                let parsed_ready = {
+                    let bytes = match stdout_capture.lock() {
+                        Ok(slot) => slot.bytes.clone(),
+                        Err(poisoned) => poisoned.into_inner().bytes.clone(),
+                    };
+                    let partial = HarnessCommandOutput {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        stdout: String::from_utf8_lossy(&bytes).into_owned(),
+                        stderr: String::new(),
+                    };
+                    !backend.parse_command_output(spec, &partial).is_empty()
+                };
+                if parsed_ready {
+                    return Ok((Some(0), false));
+                }
+                tokio::select! {
+                    status = child.wait() => {
+                        return match status {
+                            Ok(s) => Ok((s.code(), false)),
+                            Err(err) => Err(RunHarnessCommandError::Execution(err.to_string())),
+                        };
+                    }
+                    () = notify.notified() => {}
+                }
+            }
+        }
+        match child.wait().await {
+            Ok(status) => Ok((status.code(), false)),
+            Err(err) => Err(RunHarnessCommandError::Execution(err.to_string())),
+        }
+    })
+    .await
+    {
+        Ok(res) => res,
         Err(_) => Ok((None, true)),
     };
+
+    drop(stdin_pipe);
 
     let _ = cleanup_process_group_and_drain(
         &mut child,
@@ -337,6 +397,7 @@ mod tests {
             Some(reader),
             Arc::clone(&capture),
             MAX_COMMAND_STREAM_BYTES,
+            None,
         ));
 
         writer.write_all(b"partial before cutoff\n").await?;

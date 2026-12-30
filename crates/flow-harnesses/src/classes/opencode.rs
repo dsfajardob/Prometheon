@@ -1,18 +1,23 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, ScratchFile, StreamSource,
-    SubAgentEnd, SubAgentStart, SubAgentStreamEvent, SubRunMode, SubRunTokens,
-    TelemetryReportingState, UsageScope,
+    AgentInvocation, CliHarnessBackend, DiscoveredModels, EnvChanges, HarnessCapabilities,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessModelDef,
+    HarnessReportSection, HarnessStreamEvent, LoginState, ScratchFile, StreamSource, SubAgentEnd,
+    SubAgentStart, SubAgentStreamEvent, SubRunMode, SubRunTokens, TelemetryReportingState,
+    UsageScope,
 };
 use serde_json::{Map, Value, json};
 
 use super::{
     UsageFields, build_usage_event, collect_tool_permission_labels, combine_system_and_task,
     ev_reasoning, ev_result_and_final, ev_session_started, ev_text, ev_unknown_event,
-    finalize_result_events, first_u64, impl_cli_harness_backend, parse_structured_or_text_line,
-    parse_sub_agent_object, push_optional_flags,
+    finalize_result_events, first_u64, impl_cli_harness_backend, is_safe_model_id,
+    models_table_section, parse_structured_or_text_line, parse_sub_agent_object,
+    push_optional_flags,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
@@ -66,6 +71,7 @@ impl_cli_harness_backend! {
             // edit, bash and task but not web fetch, merged with the user's own config.
             HarnessCapabilities {
                 structured_stream: true,
+                list_models: true,
                 cost_reporting: true,
                 permission_rules: true,
                 local_model_server: true,
@@ -233,6 +239,42 @@ impl_cli_harness_backend! {
             })
         }
 
+        fn output_parsers(&self) -> &'static [&'static str] {
+            &["models"]
+        }
+
+        fn parse_command_output(
+            &self,
+            spec: &HarnessCommandSpec,
+            output: &HarnessCommandOutput,
+        ) -> Vec<HarnessReportSection> {
+            if output.timed_out
+                || output.exit_code != Some(0)
+                || spec.output_parser.as_deref() != Some("models")
+            {
+                return Vec::new();
+            }
+            models_table_section(&parse_opencode_models(&output.stdout))
+        }
+
+        fn models_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["models".to_owned(), "--standalone".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        fn parse_models_probe(&self, output: &HarnessCommandOutput) -> DiscoveredModels {
+            if output.timed_out || output.exit_code != Some(0) {
+                return DiscoveredModels::default();
+            }
+            DiscoveredModels {
+                models: parse_opencode_models(&output.stdout),
+                default_model: None,
+            }
+        }
+
         fn login_probe(&self) -> Option<HarnessCommandLine> {
             let args = ["auth", "list", "--standalone", "--format", "json"];
             Some(HarnessCommandLine {
@@ -268,6 +310,28 @@ impl_cli_harness_backend! {
 
 const OPENCODE_CONFIG_FILE: &str = "opencode.json";
 const SUBAGENT_PROMPT_PREAMBLE: &str = "You are a subagent spawned by another session.\n";
+
+fn parse_opencode_models(stdout: &str) -> Vec<HarnessModelDef> {
+    let mut seen = BTreeSet::new();
+    let mut models = Vec::new();
+    for raw_line in stdout.lines() {
+        let id = raw_line.trim();
+        if !is_safe_model_id(id) || !id.contains('/') || !seen.insert(id.to_owned()) {
+            continue;
+        }
+        models.push(HarnessModelDef {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            efforts: Vec::new(),
+            default_effort: None,
+            price_per_mtok: None,
+            supports_vision: None,
+            local: None,
+            tokenizer: None,
+        });
+    }
+    models
+}
 
 /// Validates an OpenCode `<session>` id for `opencode session export <session>` (D-058).
 #[must_use]
@@ -708,7 +772,22 @@ mod tests {
         assert_caps_match(
             &OpenCodeHarness,
             include_str!("../../../../tests/fixtures/streams/opencode.jsonl"),
-            &[],
+            &[("models", "opencode/big-pickle\nopencode/flint-v1.1-free\n")],
+        );
+    }
+
+    #[test]
+    fn opencode_models_probe_parses_provider_slash_ids_and_ignores_noise() {
+        let out = flow_contracts::HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: "opencode/big-pickle\nopencode/deepseek-v4.1-flash-free\n-bad\nnot a model\nopencode/big-pickle\n".to_owned(),
+            ..flow_contracts::HarnessCommandOutput::default()
+        };
+        let discovered = OpenCodeHarness.parse_models_probe(&out);
+        let ids: Vec<&str> = discovered.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]
         );
     }
 

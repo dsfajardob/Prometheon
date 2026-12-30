@@ -43,6 +43,7 @@ import {
   useI18n,
   useThemeSlot,
 } from '@prometheon/ui';
+import type { CreateFolderOptions } from '@prometheon/ui';
 const LazyPictureRequestDialog = lazy(() =>
   import('../session/PictureRequestDialog').then((mod) => ({ default: mod.PictureRequestDialog })),
 );
@@ -59,7 +60,7 @@ import { ContinueSection } from './ContinueSection';
 import { FlowsSection } from './FlowsSection';
 import { HomeHero } from './HomeHero';
 import { Last30DaysSection } from './Last30DaysSection';
-import { NewProjectFormPanel, ProjectRootPicker, useProjectEditor } from './NewProjectForm';
+import { AddProjectModalHost, useProjectEditor } from './NewProjectForm';
 import { ProjectsSection } from './ProjectsSection';
 import { useHomeOverview } from './useHomeOverview';
 
@@ -93,6 +94,8 @@ export interface HomeOverviewPageProps {
       ) => void | Promise<void>)
     | undefined;
   readonly onOpenProject: (projectId: ProjectId) => void | Promise<void>;
+  /** Shell-level explorer trigger for opening/creating a project; standalone Home falls back to its local host. */
+  readonly onAddProject?: (() => void) | undefined;
   readonly onCreateProject: (
     req: CreateProjectRequest,
   ) => Promise<Project | null | void>;
@@ -110,7 +113,11 @@ export interface HomeOverviewPageProps {
     | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateDirectory?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly templates?: readonly FlowGraph[] | undefined;
   /** The flows the daemon lists, with their run counts; none listed without it. */
@@ -156,6 +163,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onOpenSession,
     onResolveAttention,
     onOpenProject,
+    onAddProject,
     onCreateProject,
     onDeleteProject,
     onClearProjectErrors,
@@ -194,7 +202,18 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   };
 
   const home = useHomeOverview({ sessions, agents, projects, flows, templates, identityClient, definitionUpdatesClient });
-  const projectEditor = useProjectEditor({ projectErrorMessage, projectFieldErrors, onCreateProject, onDeleteProject, onClearProjectErrors });
+  const projectEditor = useProjectEditor({
+    projects,
+    projectErrorMessage,
+    projectFieldErrors,
+    onOpenProject,
+    onCreateProject,
+    onDeleteProject,
+    onClearProjectErrors,
+    onBrowseDirectory,
+    onCheckDirectory,
+    onCreateDirectory,
+  });
   const homeLayout = useThemeSlot('home.layout');
 
   return (
@@ -238,7 +257,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
         {homeLayout === 'hero' ? <HomeHero sessions={sessions} /> : null}
 
-        {projectEditor.errorMessage !== null ? (
+        {projectEditor.errorMessage !== null && !projectEditor.visible ? (
           <ErrorBanner
             title={t('home.projectError')}
             messages={[projectEditor.errorMessage]}
@@ -248,7 +267,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         ) : null}
 
         <BuilderStarter activeProjectId={activeProjectId} builderClient={builderClient} onOpenBuilder={onOpenBuilder} />
-        <NewProjectFormPanel editor={projectEditor} />
 
         {platformClient !== undefined ? <BrowserOnlyNotificationsNotice client={platformClient} /> : null}
         {/* 1. Needs you, then what happened */}
@@ -305,8 +323,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           activeProjectId={activeProjectId}
           loading={loadingProjects}
           identityByProject={home.identity.byProject}
-          formOpen={projectEditor.visible}
-          onToggleForm={projectEditor.toggle}
+          onAddProject={onAddProject ?? projectEditor.openExplorer}
           deletingProjectId={projectEditor.deletingProjectId}
           onOpenProject={onOpenProject}
           onDeleteProject={projectEditor.deleteProject}
@@ -328,12 +345,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         <WhatHappenedSection onOpenSession={onOpenSession} />
       </PageContainer>
 
-      <ProjectRootPicker
-        editor={projectEditor}
-        onBrowseDirectory={onBrowseDirectory}
-        onCheckDirectory={onCheckDirectory}
-        onCreateDirectory={onCreateDirectory}
-      />
+      {onAddProject === undefined ? (
+        <AddProjectModalHost
+          editor={projectEditor}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
+        />
+      ) : null}
     </div>
   );
 }

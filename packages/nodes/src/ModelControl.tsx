@@ -6,6 +6,7 @@ import { Badge, Button, Icon, getLocale, part, translate, useI18n, joinClassName
 import {
   formatEffortLabel, getAvailableEffortsForProvider, getCatalogModelsForProvider,
   getSupportedEffortsForModel, matchSupportedEffort, parseEffortId, pickDefaultHarnessModel,
+  resolveCliDefaultModelLabel,
 } from './agentHelpers';
 
 export interface ModelControlChange {
@@ -53,6 +54,11 @@ export function ModelControl(props: ModelControlProps): ReactElement {
 
   const currentModel = model ?? '';
   const catalogModels = getCatalogModelsForProvider(harnesses, provider);
+  const cliDefaultModelLabel = resolveCliDefaultModelLabel(harnesses, provider);
+  const cliDefaultOptionLabel =
+    cliDefaultModelLabel !== null
+      ? t('modelControl.cliDefaultNamed', { model: cliDefaultModelLabel })
+      : t('modelControl.cliDefault');
   const currentModelInCatalog =
     currentModel.trim().length > 0 && catalogModels.some((item) => item.id === currentModel);
   const supportedEfforts = getSupportedEffortsForModel(harnesses, provider, currentModel);
@@ -151,9 +157,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
             modelInherited ? 'text-muted-foreground' : 'text-foreground',
           )}
         >
-          {catalogModels.length === 0 && currentModel.trim().length === 0 ? (
-            <option value="">{t('settings.entry.default-model')}</option>
-          ) : null}
+          <option value="">{cliDefaultOptionLabel}</option>
           {catalogModels.map((entry) => (
             <option key={entry.id} value={entry.id}>{entry.label}</option>
           ))}

@@ -416,3 +416,158 @@ async fn six_hundred_sessions_cap_the_rows_and_series_and_scope_the_running_runs
     assert_eq!(running(&json(&d, &at("project", "")).await?), 3.0);
     Ok(())
 }
+
+async fn post_json(d: &RunningDaemon, uri: &str, body: Value) -> TestResult<Value> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let resp = d.router().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await?;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{uri}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[tokio::test]
+async fn cut_by_agent_resolves_global_and_project_agent_display_names_with_id_fallback()
+-> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+
+    let created = post_json(
+        &d,
+        "/api/projects",
+        json!({"name": "Roster", "description": "", "root_path": ws.path()}),
+    )
+    .await?;
+    let pid = created["id"].as_str().ok_or("no project id")?.to_owned();
+
+    // Pick a seeded global agent and create one project-scoped agent.
+    let global_agents = json(&d, "/api/agents").await?;
+    let first_global = global_agents
+        .as_array()
+        .and_then(|arr| arr.first())
+        .ok_or("expected seeded global agent")?;
+    let global_id = first_global["id"]
+        .as_str()
+        .ok_or("no global agent id")?
+        .to_owned();
+    let global_name = first_global["name"]
+        .as_str()
+        .ok_or("no global agent name")?
+        .to_owned();
+
+    let now = now_utc_ms();
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let project_agent_id = "agt_proj_builder";
+    store
+        .db()
+        .create_agent(&flow_contracts::AgentProfile {
+            id: flow_contracts::AgentId::new(project_agent_id),
+            project_id: Some(flow_contracts::ProjectId::new(&pid)),
+            name: "Project Builder".to_owned(),
+            role: "Implements project features".to_owned(),
+            avatar_cas_hash: None,
+            runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
+                provider: flow_contracts::HarnessId::new("ClaudeCode"),
+                model: "claude-sonnet-4-6".to_owned(),
+                effort: Some(flow_contracts::EffortId::new("medium")),
+                system_prompt: String::new(),
+                main_prompt: String::new(),
+                tools: flow_contracts::ToolPermissions {
+                    read: true,
+                    edit: true,
+                    shell: true,
+                    web: false,
+                    library_item_ids: Vec::new(),
+                },
+                asset_worker: None,
+            },
+            output_contract: flow_contracts::OutputContract::Code {
+                check_command: None,
+            },
+            budgets: flow_contracts::InvocationBudgets {
+                timeout_secs: std::num::NonZeroU32::new(300).ok_or("non-zero timeout")?,
+                max_turns: std::num::NonZeroU32::new(6),
+                max_consults: Some(2),
+            },
+            ui_meta: None,
+            created_at_utc_ms: now,
+            updated_at_utc_ms: now,
+            loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
+        })
+        .await?;
+
+    for (inv, agt, tokens) in [
+        ("inv_global", global_id.as_str(), 500_i64),
+        ("inv_project", project_agent_id, 300_i64),
+        ("inv_removed", "agt_removed_01", 100_i64),
+    ] {
+        sqlx::query(
+            "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id,
+                model, input_tokens, output_tokens, started_at_utc_ms, finished_at_utc_ms, is_demo)
+             VALUES (?1, 'run_1', 'node_1', ?2, 'ClaudeCode', 'claude-sonnet-4-6', ?3, 50, ?4, ?5, 0)",
+        )
+        .bind(inv)
+        .bind(agt)
+        .bind(tokens)
+        .bind(now - 60_000)
+        .bind(now - 1_000)
+        .execute(store.db().pool())
+        .await?;
+    }
+
+    let uri = format!("/api/dashboard?level=project&project_id={pid}&preset=last7_days&cut=agent");
+    let v = json(&d, &uri).await?;
+    let labels_by_key: std::collections::BTreeMap<&str, &str> = v["rows"]
+        .as_array()
+        .ok_or("rows")?
+        .iter()
+        .filter_map(|row| Some((row["key"].as_str()?, row["label"].as_str()?)))
+        .collect();
+    assert_eq!(
+        labels_by_key.get(global_id.as_str()).copied(),
+        Some(global_name.as_str()),
+        "global agent id must resolve to display name: {labels_by_key:?}"
+    );
+    assert_eq!(
+        labels_by_key.get(project_agent_id).copied(),
+        Some("Project Builder"),
+        "project agent id must resolve to display name: {labels_by_key:?}"
+    );
+    assert_eq!(
+        labels_by_key.get("agt_removed_01").copied(),
+        Some("agt_removed_01"),
+        "deleted agent id must fall back cleanly to raw id: {labels_by_key:?}"
+    );
+
+    let chart_labels: std::collections::BTreeMap<&str, &str> = v["chart"]
+        .as_array()
+        .ok_or("chart")?
+        .iter()
+        .flat_map(|b| b["parts"].as_array().into_iter().flatten())
+        .filter_map(|part| Some((part["key"].as_str()?, part["label"].as_str()?)))
+        .collect();
+    assert_eq!(
+        chart_labels.get(project_agent_id).copied(),
+        Some("Project Builder")
+    );
+    Ok(())
+}

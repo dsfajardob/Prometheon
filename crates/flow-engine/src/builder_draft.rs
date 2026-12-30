@@ -1296,8 +1296,9 @@ mod tests {
             disabled_nodes: &disabled_nodes,
         };
 
-        let mut incomplete = sample_agent_config("agt_incomplete", "Missing Model");
+        let mut incomplete = sample_agent_config("agt_incomplete", "Missing Role");
         incomplete.model = String::new();
+        incomplete.role = String::new();
         let mut uninstalled = sample_agent_config("agt_uninstalled", "Missing CLI");
         uninstalled.provider = HarnessId::new("Codex");
         let mut invalid_flow = sample_flow_config("flw_bad", "Broken Flow", Some("agt_incomplete"));
@@ -1330,7 +1331,9 @@ mod tests {
         let res = validate_builder_draft(&snapshot, &ctx);
         assert!(!res.valid);
         let codes: Vec<&str> = res.errors.iter().map(|e| e.code.as_str()).collect();
-        assert!(codes.contains(&"missing_agent_model"));
+        // Empty model ("CLI default") is allowed; missing role is still rejected.
+        assert!(!codes.contains(&"missing_agent_model"));
+        assert!(codes.contains(&"required"));
         assert!(codes.contains(&"unknown_harness"));
         assert!(codes.contains(&"unknown_turn"));
     }
@@ -1623,7 +1626,7 @@ mod tests {
         ));
 
         let mut bad_draft = draft;
-        bad_draft.current.agents[0].config.model.clear();
+        bad_draft.current.agents[0].config.role.clear();
         assert!(matches!(
             build_atomic_save_plan(
                 &bad_draft,

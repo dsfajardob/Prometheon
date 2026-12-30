@@ -1,11 +1,13 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::{Arc, RwLock},
 };
 
 use flow_contracts::{
-    CliHarnessBackend, HarnessCommandDef, HarnessCommandSpec, HarnessDefinitionFile,
-    HarnessDescriptor, HarnessEnvFacts, HarnessId, HarnessRegistry, ModelPrice,
+    CliHarnessBackend, DiscoveredModels, HarnessCommandDef, HarnessCommandSpec,
+    HarnessDefinitionFile, HarnessDescriptor, HarnessEnvFacts, HarnessId, HarnessRegistry,
+    ModelPrice,
 };
 
 use crate::classes::{
@@ -80,12 +82,15 @@ impl RegisteredHarness {
     }
 }
 
-/// Immutable [`HarnessRegistry`] built once at daemon start from the concrete
-/// [`CliHarnessBackend`] classes and their loaded [`HarnessDefinitionFile`] entries.
+/// [`HarnessRegistry`] built at daemon start from the concrete [`CliHarnessBackend`] classes
+/// and their loaded [`HarnessDefinitionFile`] entries, overlaying live CLI-discovered models
+/// and user-saved model prices as they arrive.
 pub struct DefaultHarnessRegistry {
     entries: Vec<RegisteredHarness>,
     /// Model prices the user saved since start (FTR-PRICING): they are served at once.
     saved_prices: RwLock<Vec<(HarnessId, String, ModelPrice)>>,
+    /// Live models discovered from installed CLIs at boot warm-up or `POST /api/harnesses/refresh`.
+    discovered_models: RwLock<BTreeMap<HarnessId, DiscoveredModels>>,
 }
 
 impl fmt::Debug for DefaultHarnessRegistry {
@@ -231,6 +236,7 @@ impl DefaultHarnessRegistry {
         Self {
             entries,
             saved_prices: RwLock::new(Vec::new()),
+            discovered_models: RwLock::new(BTreeMap::new()),
         }
     }
 }
@@ -254,6 +260,43 @@ impl HarnessRegistry for DefaultHarnessRegistry {
         let mut descriptor = (self.entries.iter())
             .find(|entry| entry.descriptor.harness_id == *id)
             .map(|entry| entry.descriptor.clone())?;
+        if let Ok(discovered_map) = self.discovered_models.read()
+            && let Some(discovered) = discovered_map.get(id)
+            && !discovered.models.is_empty()
+        {
+            let static_by_id: BTreeMap<String, flow_contracts::HarnessModelDef> = descriptor
+                .models
+                .iter()
+                .map(|m| (m.id.clone(), m.clone()))
+                .collect();
+            descriptor.models = discovered
+                .models
+                .iter()
+                .cloned()
+                .map(|mut live| {
+                    if let Some(prev) = static_by_id.get(&live.id) {
+                        if live.price_per_mtok.is_none() {
+                            live.price_per_mtok = prev.price_per_mtok;
+                        }
+                        if live.local.is_none() {
+                            live.local = prev.local;
+                        }
+                        if live.tokenizer.is_none() {
+                            live.tokenizer.clone_from(&prev.tokenizer);
+                        }
+                        if live.supports_vision.is_none() {
+                            live.supports_vision = prev.supports_vision;
+                        }
+                    }
+                    live
+                })
+                .collect();
+            descriptor.default_model = discovered.default_model.clone().or_else(|| {
+                descriptor
+                    .default_model
+                    .filter(|d| descriptor.models.iter().any(|m| &m.id == d))
+            });
+        }
         if let Ok(saved) = self.saved_prices.read() {
             for (_, model, price) in saved.iter().filter(|(h, _, _)| h == id) {
                 if let Some(m) = descriptor.models.iter_mut().find(|m| &m.id == model) {
@@ -268,6 +311,12 @@ impl HarnessRegistry for DefaultHarnessRegistry {
         if let Ok(mut saved) = self.saved_prices.write() {
             saved.retain(|(h, m, _)| !(h == id && m == model));
             saved.push((id.clone(), model.to_owned(), price));
+        }
+    }
+
+    fn set_discovered_models(&self, discovered: BTreeMap<HarnessId, DiscoveredModels>) {
+        if let Ok(mut slot) = self.discovered_models.write() {
+            *slot = discovered;
         }
     }
 
@@ -578,6 +627,7 @@ mod tests {
             HarnessCapabilities {
                 structured_stream: true,
                 plan_windows: true,
+                list_models: true,
                 asset_generation: true,
                 ..HarnessCapabilities::default()
             }

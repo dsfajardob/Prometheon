@@ -137,7 +137,7 @@ describe('AppTopbar (1440x900)', () => {
     render(<AppTopbar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />);
 
     expect(screen.getByTestId('nav-item-home')).toBeTruthy();
-    expect(screen.getByTestId('nav-item-dashboard')).toBeTruthy();
+    expect(screen.getByTestId('nav-item-search')).toBeTruthy();
     expect(screen.queryByTestId('nav-item-flows')).toBeNull();
 
     const moreTrigger = screen.getByTestId('topbar-more-trigger');
@@ -150,11 +150,11 @@ describe('AppTopbar (1440x900)', () => {
     // Menu supports ArrowDown/ArrowUp/Home/End roving focus.
     const menuEl = within(moreMenu).getByRole('menu');
     fireEvent.keyDown(menuEl, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-watch'));
+    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-dashboard'));
     fireEvent.keyDown(menuEl, { key: 'End' });
     expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-plugin-acme_notes-board'));
     fireEvent.keyDown(menuEl, { key: 'Home' });
-    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-watch'));
+    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-dashboard'));
 
     fireEvent.click(within(moreMenu).getByTestId('nav-item-flows'));
     expect(useNavigationStore.getState().activePage).toBe('flows');
@@ -268,14 +268,25 @@ describe('AppTopbar (1440x900)', () => {
 });
 
 describe('AppContextBar', () => {
-  it('shows screen title, project switcher, saved flows, agent library, plan meter and Stop everything', () => {
+  it('shows brand mark, screen title, live quota strip and Stop everything without redundant nav controls', () => {
     useProjectStore.setState({ projects: [makeProject('prj_a', 'Hop')], activeProjectId: 'prj_a' });
-    const onSelectFlow = vi.fn();
-    const onOpenLibrary = vi.fn();
+    const nowMs = Date.now();
+    usePlanMeterStore.setState({
+      overview: {
+        limit_events: [],
+        thresholds: { warn_percent: 80, critical_percent: 95 },
+        clis: [{ harness_id: 'ClaudeCode', login: 'signed_in', active_sessions: [], active_agents: [], at_limit_until_utc_ms: null, last_limit_at_utc_ms: null }],
+        windows: [{ harness_id: 'ClaudeCode', read_at_utc_ms: nowMs, level: 'ok', sample: { window_key: '5h', label: '5h', used_percent: 42, resets_at_utc_ms: nowMs + 3_600_000 } }],
+      },
+    });
 
-    render(<AppContextBar savedFlows={[makeFlow('flow_1', 'Deploy check')]} activeFlowId="flow_1" onSelectFlow={onSelectFlow} onOpenAgentLibrary={onOpenLibrary} />);
+    render(<AppContextBar savedFlows={[makeFlow('flow_1', 'Deploy check')]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onOpenAgentLibrary={vi.fn()} />);
 
     expect(screen.getByTestId('app-context-bar').getAttribute('data-part')).toBe('context-bar');
+    expect(screen.getByTestId('app-context-bar').querySelector('[data-testid="brand-mark-default"] svg')?.getAttribute('data-brand-flame')).toBe('prometheon');
+    expect(screen.getByTestId('context-bar-title').textContent).toBe('Home');
+
+    act(() => { useNavigationStore.getState().setActivePage('projects'); });
     expect(screen.getByTestId('context-bar-title').textContent).toBe('Hop');
 
     act(() => { useNavigationStore.getState().setActivePage('flows'); });
@@ -287,25 +298,35 @@ describe('AppContextBar', () => {
     });
     expect(screen.getByTestId('context-bar-title').textContent).toBe('Hop physics');
 
-    fireEvent.click(screen.getByTestId('context-bar-project-trigger'));
-    expect(screen.getByTestId('workspace-switcher-item-prj_a')).toBeTruthy();
+    expect(screen.queryByTestId('context-bar-project-trigger')).toBeNull();
+    expect(screen.queryByTestId('context-bar-flows-trigger')).toBeNull();
+    expect(screen.queryByTestId('sidebar-global-agent-library')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('context-bar-flows-trigger'));
-    fireEvent.click(screen.getByTestId('sidebar-flow-flow_1'));
-    expect(onSelectFlow).toHaveBeenCalledWith('flow_1');
+    expect(screen.getByTestId('context-bar-quota-strip')).toBeTruthy();
+    expect(screen.getByTestId('quota-pill-value-claude').textContent).toBe('42%');
+    expect(screen.getByTestId('quota-pill-antigravity')).toBeTruthy();
+    expect(screen.getByTestId('quota-pill-value-codex').textContent).toBe('—');
 
-    fireEvent.click(screen.getByTestId('sidebar-global-agent-library'));
-    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('quota-pill-claude'));
+    const popover = screen.getByTestId('quota-popover-claude');
+    expect(popover.textContent).toContain('42% used');
+    expect(popover.textContent).toContain('58% left');
+    fireEvent.click(within(popover).getByTestId('quota-popover-open-plans'));
+    expect(useNavigationStore.getState().activePage).toBe('plans');
+
     expect(screen.getByTestId('sidebar-stop-everything').closest('[data-protected="guarded"]')).not.toBeNull();
   });
 
-  it('omits Stop everything when hideStop is set for rail pairing and offers a Flows link when savedFlows is empty', () => {
+  it('omits Stop everything and brand mark when hideStop is set for rail pairing while keeping quota strip and footer', () => {
     render(<AppContextBar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} hideStop />);
     expect(screen.queryByTestId('sidebar-stop-everything')).toBeNull();
+    expect(screen.getByTestId('app-context-bar').querySelector('[data-testid="brand-mark-default"]')).toBeNull();
+    expect(screen.getByTestId('context-bar-quota-strip')).toBeTruthy();
     expect(screen.getByTestId('nav-item-settings')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('context-bar-flows-trigger'));
-    fireEvent.click(within(screen.getByTestId('context-bar-flows-panel')).getByRole('button', { name: 'Flows' }));
-    expect(useNavigationStore.getState().activePage).toBe('flows');
+
+    fireEvent.click(screen.getByTestId('quota-pill-codex'));
+    fireEvent.click(within(screen.getByTestId('quota-popover-codex')).getByTestId('quota-popover-open-plans'));
+    expect(useNavigationStore.getState().activePage).toBe('plans');
   });
 });
 
@@ -315,14 +336,19 @@ describe('AppNav and ShellLayout across all four nav.model values', () => {
     return <ShellLayout {...regions} main={<div data-testid="main-content">Page</div>} />;
   }
 
-  it('keeps sidebar unchanged by default and switches to topbar in ShellLayout top region', () => {
+  it('uses dock by default under base theme and switches cleanly to sidebar and topbar regions', () => {
     render(<ShellHarness />);
     const root = screen.getByTestId('flow-workbench');
+    expect(root.getAttribute('data-nav-model')).toBe('dock');
+    expect(screen.getByTestId('app-context-bar').closest('[data-shell-region="top"]')).not.toBeNull();
+    expect(screen.getByTestId('app-dock').closest('[data-shell-region="float-bottom"]')).not.toBeNull();
+    expect(screen.getByRole('main').getAttribute('data-dock-clearance')).toBe('true');
+
+    // Switching to sidebar mounts AppSidebar in the nav column and `[` folds it.
+    act(() => { setActiveThemePack(packWithSlots({ 'nav.model': 'sidebar' })); });
     expect(root.getAttribute('data-nav-model')).toBe('sidebar');
     expect(screen.getByTestId('app-sidebar').closest('[data-shell-region="nav"]')).not.toBeNull();
     expect(screen.getByRole('main').getAttribute('data-dock-clearance')).toBeNull();
-
-    // `[` under sidebar folds the sidebar and focuses its toggle button.
     act(() => { triggerNavFromKeyboard(); });
     expect(useNavigationStore.getState().sidebarCollapsed).toBe(true);
     expect(document.activeElement).toBe(screen.getByTestId('sidebar-toggle'));

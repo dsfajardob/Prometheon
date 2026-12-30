@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use flow_contracts::{
-    AgentInvocation, ConversationMode, EffortId, HarnessCommandLine, HarnessStreamEvent,
-    McpServerSpec, ScratchFile, StreamSource, TokenUsage, ToolPermissions, UnreportedTokens,
-    UsageScope,
+    AgentInvocation, ConversationMode, EffortId, HarnessCommandLine, HarnessModelDef,
+    HarnessReportSection, HarnessStreamEvent, McpServerSpec, ScratchFile, StreamSource, TokenUsage,
+    ToolPermissions, UnreportedTokens, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -35,6 +35,37 @@ fn safe_cli_id<'a>(kind: &'static str, raw: Option<&'a str>) -> Option<&'a str> 
         return None;
     }
     Some(trimmed)
+}
+
+/// Validates a model id reported by a CLI before exposing it: non-empty, no leading `-`, no
+/// whitespace (D-058).
+pub(crate) fn is_safe_model_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('-') && !id.chars().any(char::is_whitespace)
+}
+
+/// Converts discovered models into a `/models` command report table with model id in column 0
+/// (the contract `MODEL_LIST_OUTPUT_PARSER` expects).
+pub(crate) fn models_table_section(models: &[HarnessModelDef]) -> Vec<HarnessReportSection> {
+    if models.is_empty() {
+        return Vec::new();
+    }
+    let has_labels = models.iter().any(|m| m.label != m.id);
+    if has_labels {
+        vec![HarnessReportSection::Table {
+            title: "Models".to_owned(),
+            columns: vec!["Model".to_owned(), "Name".to_owned()],
+            rows: models
+                .iter()
+                .map(|m| vec![m.id.clone(), m.label.clone()])
+                .collect(),
+        }]
+    } else {
+        vec![HarnessReportSection::Table {
+            title: "Models".to_owned(),
+            columns: vec!["Model".to_owned()],
+            rows: models.iter().map(|m| vec![m.id.clone()]).collect(),
+        }]
+    }
 }
 
 pub(crate) fn trimmed_model(invocation: &AgentInvocation) -> Option<&str> {

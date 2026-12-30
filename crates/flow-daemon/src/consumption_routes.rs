@@ -14,10 +14,10 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{
-    BigNumberDelta, DashboardBucketPoint, DashboardChartMetric, DashboardKpi, DashboardLevel,
-    DashboardQueryParams, DashboardResponse, DashboardRow, DashboardRowKind, DashboardSeriesValue,
-    DashboardTimePreset, OmittedRunReason, OmittedRunSummary, ProjectId, RecentConsumptionSummary,
-    RunId, now_utc_ms,
+    BigNumberDelta, DashboardBucketPoint, DashboardChartMetric, DashboardCut, DashboardKpi,
+    DashboardLevel, DashboardQueryParams, DashboardResponse, DashboardRow, DashboardRowKind,
+    DashboardSeriesValue, DashboardTimePreset, OmittedRunReason, OmittedRunSummary, ProjectId,
+    RecentConsumptionSummary, RunId, now_utc_ms,
 };
 use flow_engine::activity_calendar::{day_iso, day_of, parse_day_iso};
 use flow_engine::consumption::{
@@ -135,11 +135,14 @@ fn row_of(
     (project, name): (&ProjectId, &str),
     folders: &BTreeMap<String, String>,
     flows: &BTreeMap<String, String>,
+    agents: &BTreeMap<String, String>,
 ) -> (DashboardRowKind, String, String, Option<DashboardLevel>) {
-    if p.cut.is_some() {
-        let label = match g.key.as_str() {
-            "" => "Not reported".to_owned(),
-            k => flows.get(k).cloned().unwrap_or_else(|| k.to_owned()),
+    if let Some(cut) = p.cut {
+        let label = match (cut, g.key.as_str()) {
+            (_, "") => "Not reported".to_owned(),
+            (DashboardCut::Flow, k) => flows.get(k).cloned().unwrap_or_else(|| k.to_owned()),
+            (DashboardCut::Agent, k) => agents.get(k).cloned().unwrap_or_else(|| k.to_owned()),
+            (DashboardCut::Model | DashboardCut::Cli, k) => k.to_owned(),
         };
         return (DashboardRowKind::Cut, g.key.clone(), label, None);
     }
@@ -427,6 +430,19 @@ async fn build(
     let flows: BTreeMap<String, String> = (state.db.list_flows().await?.into_iter())
         .map(|f| (f.id.as_str().to_owned(), f.name))
         .collect();
+    let mut agents: BTreeMap<String, String> = BTreeMap::new();
+    if p.cut == Some(DashboardCut::Agent) {
+        for agent in state.db.list_agents().await? {
+            agents.insert(agent.id.as_str().to_owned(), agent.name);
+        }
+        for (entry, store) in &stores {
+            if let Ok(project_agents) = store.db().list_project_agents(&entry.id).await {
+                for agent in project_agents {
+                    agents.insert(agent.id.as_str().to_owned(), agent.name);
+                }
+            }
+        }
+    }
     let (mut rows, mut bars) = (BTreeMap::<(u8, String), RowSum>::new(), BTreeMap::new());
     let (mut now_t, mut prior_t) = (Totals::default(), Totals::default());
     let (mut waits, mut kpis, mut active, mut truncated) =
@@ -454,7 +470,7 @@ async fn build(
                 unpriced.0 += g.money.unpriced_runs;
                 unreported.0 += g.tokens_not_reported;
             }
-            let (kind, key, label, opens) = row_of(p, g, project, &read.folders, &flows);
+            let (kind, key, label, opens) = row_of(p, g, project, &read.folders, &flows, &agents);
             if p.level == DashboardLevel::Session {
                 let bar = bars
                     .entry((g.bar, String::from("session")))

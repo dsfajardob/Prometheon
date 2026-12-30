@@ -13,6 +13,7 @@ import type {
   BrowseDirectoryResponse,
   CancelRunResponse,
   CheckDirectoryResponse,
+  CompiledThemePack,
   FlowGraph,
   FlowSummary,
   Project,
@@ -21,6 +22,7 @@ import type {
   StartRunRequest,
   StartRunResponse,
 } from '@prometheon/contracts';
+import { clearActiveThemePack, setActiveThemePack } from '@prometheon/ui';
 import {
   FLOW_WORKSPACES_STORAGE_KEY,
   FlowApiError,
@@ -181,10 +183,20 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearActiveThemePack();
   useAgentRosterStore.getState().reset();
   vi.restoreAllMocks();
   Reflect.deleteProperty(globalThis, '__PROMETHEON_DAEMON_ORIGIN__');
 });
+
+const SIDEBAR_THEME_PACK: CompiledThemePack = {
+  id: 'test-sidebar',
+  version: '1.0.0',
+  modes: ['light', 'dark'],
+  compiled_hash: 'h_sidebar',
+  stylesheet: '',
+  runtime: { slots: { 'nav.model': 'sidebar' } },
+};
 
 describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
   it('1) renders FlowWorkbench at 1440x900 with toolbar, starter nodes, Valid status, and zero credential fields', async () => {
@@ -673,7 +685,8 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(resolveApiBaseUrl()).toBe('http://127.0.0.1:48123');
   });
 
-  it('7) renders left sidebar with all 6 navigation items, routes across all workspace pages, returns to Flows, and toggles collapse/expand', async () => {
+  it('7) renders left sidebar with primary navigation items, routes across all workspace pages, returns to Flows, and toggles collapse/expand', async () => {
+    setActiveThemePack(SIDEBAR_THEME_PACK);
     const mockApi = createMockApiClient();
     const { container } = render(
       <FlowWorkbench
@@ -688,9 +701,10 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     const sidebar = screen.getByTestId('app-sidebar');
     expect(sidebar.getAttribute('data-collapsed')).toBe('false');
 
-    // All 6 primary navigation items render in exact order
+    // Primary navigation items render in exact order (including Projects)
     const navItems = [
       { testId: 'nav-item-home', label: 'Home', pageTestId: 'page-home' },
+      { testId: 'nav-item-projects', label: 'Projects', pageTestId: 'page-projects' },
       {
         testId: 'nav-item-dashboard',
         label: 'Dashboard',
@@ -746,6 +760,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
   });
 
   it('8) the sidebar lists the daemon projects once (no second Projects list or add form) and a row opens its project', async () => {
+    setActiveThemePack(SIDEBAR_THEME_PACK);
     const mockApi = createMockApiClient();
     const project: Project = {
       id: 'prj_1', name: 'Alpha Service', description: '', root_path: '/workspace/alpha-service', asset_output_subdir: 'outputs',

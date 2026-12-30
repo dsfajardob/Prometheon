@@ -132,9 +132,8 @@ export interface ProjectsSectionProps {
   readonly loading: boolean;
   /** Each project's commit identity, by project id (`useHomeOverview().identity.byProject`). */
   readonly identityByProject: Readonly<Record<string, IdentityOverview>>;
-  /** Whether the new project form shows; "Open project" is pressed while it does. */
-  readonly formOpen: boolean;
-  readonly onToggleForm: () => void;
+  /** Opens the folder explorer to add or open a project. */
+  readonly onAddProject: () => void;
   /** The project being removed, whose menu item waits. */
   readonly deletingProjectId: ProjectId | null;
   readonly onOpenProject: (projectId: ProjectId) => void | Promise<void>;
@@ -143,7 +142,7 @@ export interface ProjectsSectionProps {
 
 /** "Projects": "Open project", then the projects, or a quiet line while there are none. */
 export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
-  const { projects, sessions, activeProjectId, loading, identityByProject, formOpen, onToggleForm, deletingProjectId, onOpenProject, onDeleteProject } = props;
+  const { projects, sessions, activeProjectId, loading, identityByProject, onAddProject, deletingProjectId, onOpenProject, onDeleteProject } = props;
   const { t } = useI18n();
   return (
     <section
@@ -159,9 +158,8 @@ export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
           <Button
             variant="ghost"
             size="sm"
-            ariaPressed={formOpen}
             onClick={(): void => {
-              onToggleForm();
+              onAddProject();
             }}
             testId="home-open-project-button"
           >

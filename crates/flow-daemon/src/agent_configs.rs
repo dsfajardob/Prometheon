@@ -390,14 +390,8 @@ pub(crate) fn agent_profile_from_owned_config_file(
             known.join(", ")
         ));
     };
-    // An empty model means the CLI's own default, for a harness that ships no model list.
-    let ships_models = registry
-        .descriptor(&cfg.provider)
-        .is_none_or(|desc| !desc.models.is_empty());
+    // An empty model always means "use the CLI's own default model".
     let trimmed_model = cfg.model.trim().to_owned();
-    if trimmed_model.is_empty() && ships_models {
-        return Err("agent config 'model' must not be empty".to_owned());
-    }
 
     let expected_harness_class = backend.class_name();
     if cfg.harness_class != expected_harness_class {
@@ -1305,16 +1299,26 @@ pub(crate) fn build_harness_overviews(
 }
 
 async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessOverview>> {
-    let descriptors = state.harness_registry.descriptors();
     let cached = state.detection_cache.get().await;
+    let descriptors = state.harness_registry.descriptors();
     Json(build_harness_overviews(descriptors, cached))
 }
 
 async fn refresh_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessOverview>> {
-    let detected = state.provider_detector.detect().await;
-    state.detection_cache.set(detected.clone());
+    let batch = state.provider_detector.detect_full().await;
+    state
+        .harness_registry
+        .set_discovered_models(batch.discovered_models);
+    if state
+        .detection_cache
+        .quota_cache()
+        .merge(batch.plan_windows)
+    {
+        state.limit_holds.plans_changed();
+    }
+    state.detection_cache.set(batch.detections.clone());
     let descriptors = state.harness_registry.descriptors();
-    Json(build_harness_overviews(descriptors, detected))
+    Json(build_harness_overviews(descriptors, batch.detections))
 }
 
 async fn seed_default_agents(

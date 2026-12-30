@@ -1,10 +1,11 @@
-import { Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type {
   AgentProfile,
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
+  CreateProjectRequest,
   EdgeInteraction,
   EdgeKind,
   FlowConfigFile,
@@ -92,7 +93,7 @@ import {
   AgentAvatarUrlsContext, ErrorBoundary, GlossaryNavigationProvider, I18nProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
   TooltipProvider, glossaryTerms, translate, useAnnounceTransition, useI18n, useThemeSlot,
 } from '@prometheon/ui';
-import type { GlossaryTermId } from '@prometheon/ui';
+import type { CreateFolderOptions, GlossaryTermId } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { connectionErrorText } from './connectionErrorText';
 import { validationErrorText } from './flows/validationWords';
@@ -103,7 +104,6 @@ import { SafeThemeBanner } from './settings/SafeThemeBanner';
 import { ThemeKeepBar } from './settings/ThemeKeepBar';
 import { useThemesClient } from './settings/ThemePackProvider';
 import { enterSafeTheme } from './settings/themeRuntimeHost';
-import { FirstRunSetupWizard } from './onboarding/FirstRunSetupWizard';
 import { shouldAutoOpenSetupWizard, useSetupWizardStore } from './onboarding/setupWizardStore';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
 import { triggerNavFromKeyboard, useAppNavRegions } from './shell/nav/AppNav';
@@ -113,12 +113,14 @@ import type { FlowsOverviewPageProps } from './flows/FlowsOverviewPage';
 import type { FlowsStartWith } from './flows/FlowRunFacts';
 import {
   LazyDedicatedFlowGraphView,
+  LazyFirstRunSetupWizard,
   LazyFlowsOverviewPage,
   LazyGlobalCommandPalette,
   LazyNewSessionModal,
   LazySessionWorkspace,
 } from './lazyRoutes';
 import { resolveApiBaseUrl } from './origin';
+import { AddProjectModalHost, useProjectEditor } from './home/NewProjectForm';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createShellPluginRegistry } from './shellRegistry';
 import type { GlobalCommandPaletteProps, PaletteEntry } from './search/GlobalCommandPalette';
@@ -480,6 +482,90 @@ function ConnectedNewSessionModal(
   return <OpenNewSessionModal {...rest} />;
 }
 
+interface ConnectedAddProjectHostProps {
+  readonly openExplorerRef: { current: (() => void) | null };
+  readonly spec002Client: Spec002ApiClient;
+  readonly onOpenProject: (projectId: ProjectId) => void;
+  readonly onBrowseDirectory: (
+    path?: string,
+    includeHidden?: boolean,
+  ) => Promise<BrowseDirectoryResponse>;
+  readonly onCheckDirectory: (path: string) => Promise<CheckDirectoryResponse>;
+  readonly onCreateDirectory: (
+    parentPath: string,
+    name: string,
+    options?: CreateFolderOptions,
+  ) => Promise<BrowseDirectoryResponse>;
+}
+
+/** Isolates shell-level Add/Open Project explorer and dialog state from root FlowWorkbench renders. */
+function ConnectedAddProjectHost(
+  props: ConnectedAddProjectHostProps,
+): ReactElement {
+  const {
+    openExplorerRef,
+    spec002Client,
+    onOpenProject,
+    onBrowseDirectory,
+    onCheckDirectory,
+    onCreateDirectory,
+  } = props;
+  const projectErrorMessage = useProjectStore((state) => state.errorMessage);
+  const projectFieldErrors = useProjectStore((state) => state.fieldErrors);
+
+  const handleCreateProject = useCallback(
+    async (req: CreateProjectRequest): Promise<Project | null> => {
+      const created = await useProjectStore
+        .getState()
+        .createProject(spec002Client, req);
+      if (created !== null) {
+        onOpenProject(created.id);
+      }
+      return created;
+    },
+    [onOpenProject, spec002Client],
+  );
+
+  const handleClearErrors = useCallback((): void => {
+    useProjectStore.getState().clearErrors();
+  }, []);
+
+  const handleDeleteNoop = useCallback(
+    (): Promise<boolean> => Promise.resolve(false),
+    [],
+  );
+
+  const editor = useProjectEditor({
+    projectErrorMessage,
+    projectFieldErrors,
+    onOpenProject,
+    onCreateProject: handleCreateProject,
+    onDeleteProject: handleDeleteNoop,
+    onClearProjectErrors: handleClearErrors,
+    onBrowseDirectory,
+    onCheckDirectory,
+    onCreateDirectory,
+  });
+
+  useLayoutEffect(() => {
+    openExplorerRef.current = editor.openExplorer;
+    return (): void => {
+      if (openExplorerRef.current === editor.openExplorer) {
+        openExplorerRef.current = null;
+      }
+    };
+  }, [editor.openExplorer, openExplorerRef]);
+
+  return (
+    <AddProjectModalHost
+      editor={editor}
+      onBrowseDirectory={onBrowseDirectory}
+      onCheckDirectory={onCheckDirectory}
+      onCreateDirectory={onCreateDirectory}
+    />
+  );
+}
+
 interface ConnectedSessionWorkspaceProps
   extends Omit<
     SessionWorkspaceProps,
@@ -627,15 +713,17 @@ function SetupWizardHost(props: {
   if (!isOpen) return null;
 
   return (
-    <FirstRunSetupWizard
-      open={isOpen}
-      onClose={(): void => { useSetupWizardStore.getState().close(); }}
-      workerClient={workerClient}
-      themesClient={themesClient}
-      harnessClient={harnessClient}
-      settingsApiClient={resolvedSettingsApiClient}
-      languagesClient={resolvedLanguagesClient}
-    />
+    <Suspense fallback={null}>
+      <LazyFirstRunSetupWizard
+        open={isOpen}
+        onClose={(): void => { useSetupWizardStore.getState().close(); }}
+        workerClient={workerClient}
+        themesClient={themesClient}
+        harnessClient={harnessClient}
+        settingsApiClient={resolvedSettingsApiClient}
+        languagesClient={resolvedLanguagesClient}
+      />
+    </Suspense>
   );
 }
 
@@ -760,6 +848,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     useState<boolean>(false);
 
   const unsubscribeStreamRef = useRef<(() => void) | null>(null);
+  const openProjectExplorerRef = useRef<(() => void) | null>(null);
   const lastWorkspaceLoadRef = useRef<{
     readonly client: Spec002ApiClient;
     readonly projectId: ProjectId;
@@ -802,11 +891,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const [flowsStartWith, setFlowsStartWith] = useState<FlowsStartWith | null>(null);
+  const [createAgentRequestSeq, setCreateAgentRequestSeq] = useState<number>(0);
   useEffect(() => {
     return useNavigationStore.subscribe((state, prevState) => {
       if (prevState.activePage === 'flows' && state.activePage !== 'flows') {
         setFlowsSubView('directory');
         setFlowsStartWith(null);
+      }
+      if (prevState.activePage === 'agents' && state.activePage !== 'agents') {
+        setCreateAgentRequestSeq(0);
       }
     });
   }, []);
@@ -1100,23 +1193,39 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const handleSelectSavedFlow = useCallback(
     (targetFlowId: FlowId): void => {
-      setFlowsSubView('graph');
-      setActivePage('flows');
-      setApiErrors([]);
-      void resolvedApiClient
-        .getFlow(targetFlowId)
-        .then((graph) => {
-          disconnectRunStream();
-          useRunTelemetryStore.getState().reset();
-          setActiveTurnFilter(null);
-          loadFlow(
-            normalizeLoadedFlowLayout(graph),
-            resolvedApiClient.getFlowRevision?.(graph.id) ?? null,
-          );
+      const open = (): void => {
+        setActivePage('flows');
+        if (useNavigationStore.getState().activePage !== 'flows') {
+          return;
+        }
+        setFlowsSubView('graph');
+        setApiErrors([]);
+        void resolvedApiClient
+          .getFlow(targetFlowId)
+          .then((graph) => {
+            disconnectRunStream();
+            useRunTelemetryStore.getState().reset();
+            setActiveTurnFilter(null);
+            loadFlow(
+              normalizeLoadedFlowLayout(graph),
+              resolvedApiClient.getFlowRevision?.(graph.id) ?? null,
+            );
+          })
+          .catch((err: unknown) => {
+            setApiErrors(formatApiErrorMessages(err, 'Failed to load flow.'));
+          });
+      };
+      const { beforeLeaveGuard } = useNavigationStore.getState();
+      if (
+        beforeLeaveGuard !== null &&
+        !beforeLeaveGuard(() => {
+          useNavigationStore.getState().setBeforeLeaveGuard(null);
+          open();
         })
-        .catch((err: unknown) => {
-          setApiErrors(formatApiErrorMessages(err, 'Failed to load flow.'));
-        });
+      ) {
+        return;
+      }
+      open();
     },
     [disconnectRunStream, loadFlow, resolvedApiClient, setActivePage],
   );
@@ -1378,6 +1487,22 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     setActivePage('agents');
   }, [setActivePage]);
 
+  const handleBackToProjectsDirectory = useCallback((): void => {
+    useNavigationStore.getState().closeSession();
+    const hadActiveProject = useProjectStore.getState().activeProjectId !== null;
+    lastWorkspaceLoadRef.current = null;
+    void useProjectStore.getState().selectProject(resolvedSpec002Client, null);
+    if (hadActiveProject) {
+      void useAgentRosterStore
+        .getState()
+        .loadAgents(resolvedSpec002Client)
+        .catch((): void => {
+          // Silent fallback if daemon is unavailable.
+        });
+    }
+    setActivePage('projects');
+  }, [resolvedSpec002Client, setActivePage]);
+
   const handleSelectWorkspaceProject = useCallback(
     (projectId: ProjectId | null): void => {
       useNavigationStore.getState().closeSession();
@@ -1404,7 +1529,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         client: resolvedSpec002Client,
         projectId,
       };
-      setActivePage('home');
+      setActivePage('projects');
       void useProjectStore
         .getState()
         .selectProject(resolvedSpec002Client, projectId);
@@ -1414,6 +1539,17 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     },
     [resolvedSpec002Client, setActivePage],
   );
+
+  const handleOpenProjectExplorer = useCallback((): void => {
+    openProjectExplorerRef.current?.();
+  }, []);
+
+  const handleOpenNewAgent = useCallback((): void => {
+    useNavigationStore.getState().setActivePage('agents');
+    if (useNavigationStore.getState().activePage === 'agents') {
+      setCreateAgentRequestSeq((seq) => seq + 1);
+    }
+  }, []);
 
   const handleBrowseDirectory = useCallback(
     (
@@ -1431,10 +1567,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const handleCreateDirectory = useCallback(
-    (parentPath: string, dirName: string): Promise<BrowseDirectoryResponse> =>
+    (
+      parentPath: string,
+      dirName: string,
+      options?: CreateFolderOptions,
+    ): Promise<BrowseDirectoryResponse> =>
       resolvedSpec003Client.createDirectory({
         parent_path: parentPath,
         name: dirName,
+        ...(options?.initGit === true ? { init_git: true } : {}),
       }),
     [resolvedSpec003Client],
   );
@@ -1713,6 +1854,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     activeFlowId: flowId,
     onSelectFlow: handleSelectSavedFlow,
     onSelectWorkspaceProject: handleSelectWorkspaceProject,
+    onAddProject: handleOpenProjectExplorer,
+    onNewSession: effectiveOpenNewSessionModal,
+    onNewAgent: handleOpenNewAgent,
     onOpenAgentLibrary: handleOpenAgentLibrary,
     spec002Client: resolvedSpec002Client,
   });
@@ -1831,12 +1975,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onOpenWatch={handleOpenWatch}
                 onSelectFlow={handleSelectSavedFlow}
                 onSelectWorkspaceProject={handleSelectWorkspaceProject}
+                onBackToProjectsDirectory={handleBackToProjectsDirectory}
+                onAddProject={handleOpenProjectExplorer}
                 onRunSingleAgentFlow={handleRunSingleAgentFlow}
                 onBrowseDirectory={handleBrowseDirectory}
                 onCheckDirectory={handleCheckDirectory}
                 onCreateDirectory={handleCreateDirectory}
                 renderSessionWorkspace={effectiveRenderSessionWorkspace}
                 onOpenNewSessionModal={effectiveOpenNewSessionModal}
+                createAgentRequestSeq={createAgentRequestSeq}
                 watchSecondScreen={chromeless}
                 onWatchSecondScreenChange={setWatchSecondScreen}
               />
@@ -1846,6 +1993,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           }
           overlays={
             <>
+              <ConnectedAddProjectHost
+                openExplorerRef={openProjectExplorerRef}
+                spec002Client={resolvedSpec002Client}
+                onOpenProject={handleSelectWorkspaceProject}
+                onBrowseDirectory={handleBrowseDirectory}
+                onCheckDirectory={handleCheckDirectory}
+                onCreateDirectory={handleCreateDirectory}
+              />
               <ConnectedNewSessionModal
             isOpen={isNewSessionModalOpen}
             defaultProjectId={activeBackendProjectId}

@@ -21,8 +21,9 @@ use std::{
 };
 
 use flow_contracts::{
-    DiagnosticRefusedThemePack, ExtensionCompatibility, PackInstallRecord, THEME_PACKS_DIR,
-    ThemePackId, ThemePackInstallRecord, ThemePackOrigin, ThemePackRefusal, now_utc_ms,
+    Blake3Hash, DiagnosticRefusedThemePack, ExtensionCompatibility, PackInstallRecord,
+    THEME_PACKS_DIR, ThemePackId, ThemePackInstallRecord, ThemePackOrigin, ThemePackRefusal,
+    now_utc_ms,
 };
 use flow_engine::theme_compile::CompileScope;
 use serde_json::{Value, json};
@@ -273,14 +274,23 @@ fn candidate_source(bundled_root: &Path, id: &str) -> Option<Value> {
     None
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BundledInstallOutcome {
+    Absent,
+    Unchanged,
+    Installed,
+    Updated,
+}
+
 fn install_one_bundled(
     store: &PackStore,
     core: &CoreThemes,
     bundled_root: &Path,
     id: &str,
-) -> Result<bool, ThemePackRefusal> {
+    existing_content_hash: Option<&Blake3Hash>,
+) -> Result<BundledInstallOutcome, ThemePackRefusal> {
     let Some(source) = candidate_source(bundled_root, id) else {
-        return Ok(false);
+        return Ok(BundledInstallOutcome::Absent);
     };
     let raw_files = read_source_value(&source, &core.contract)?;
     let prepared = check_and_prepare(core, &raw_files, false, true)?;
@@ -298,14 +308,19 @@ fn install_one_bundled(
             min: min.clone(),
         });
     }
+    if existing_content_hash == Some(&prepared.content_hash) {
+        return Ok(BundledInstallOutcome::Unchanged);
+    }
     let _ = compile_checked(core, &prepared.checked, &prepared.files, CompileScope::Root)?;
-    let max_installed = core.contract.assets.limits.installed_themes;
-    let mut existing = store.ids();
-    existing.retain(|name| is_safe_theme_id(name) && !core.contract.is_reserved_id(name));
-    if u64::try_from(existing.len()).unwrap_or(u64::MAX) >= max_installed {
-        return Err(ThemePackRefusal::TooManyPacks {
-            max: u32::try_from(max_installed).unwrap_or(u32::MAX),
-        });
+    if existing_content_hash.is_none() {
+        let max_installed = core.contract.assets.limits.installed_themes;
+        let mut existing = store.ids();
+        existing.retain(|name| is_safe_theme_id(name) && !core.contract.is_reserved_id(name));
+        if u64::try_from(existing.len()).unwrap_or(u64::MAX) >= max_installed {
+            return Err(ThemePackRefusal::TooManyPacks {
+                max: u32::try_from(max_installed).unwrap_or(u32::MAX),
+            });
+        }
     }
     let record = ThemePackInstallRecord {
         pack: PackInstallRecord {
@@ -326,11 +341,17 @@ fn install_one_bundled(
         .map_err(|err| ThemePackRefusal::Unreadable {
             detail: format!("Could not write bundled theme: {err}"),
         })?;
-    Ok(true)
+    Ok(if existing_content_hash.is_some() {
+        BundledInstallOutcome::Updated
+    } else {
+        BundledInstallOutcome::Installed
+    })
 }
 
 /// Installs each bundled pack listed in `definitions/bundled-themes.json` that is present in
-/// `bundled_dir`, not yet installed, and not previously removed by the user.
+/// `bundled_dir` and not previously removed by the user, and refreshes already-installed
+/// [`ThemePackOrigin::Bundled`] packs whenever the bundled pack's content hash changes (never
+/// overwriting user-installed or custom packs).
 ///
 /// Returns sanitized refusal entries for any bundled pack that failed validation or install.
 /// Never fails daemon startup.
@@ -359,14 +380,38 @@ pub fn install_bundled_themes(
 
     let mut refused = Vec::new();
     for id in ids {
-        if core.contract.is_reserved_id(&id) || removed.contains(&id) || store.contains(&id) {
+        if core.contract.is_reserved_id(&id) || removed.contains(&id) {
             continue;
         }
-        match install_one_bundled(&store, &core, &bundled_root, &id) {
-            Ok(true) => {
+        let existing_content_hash = if store.contains(&id) {
+            let Some(record) = store
+                .open(&id)
+                .ok()
+                .and_then(|folder| folder.record_as::<ThemePackInstallRecord>())
+            else {
+                continue;
+            };
+            if record.origin != ThemePackOrigin::Bundled {
+                continue;
+            }
+            Some(record.pack.content_hash)
+        } else {
+            None
+        };
+        match install_one_bundled(
+            &store,
+            &core,
+            &bundled_root,
+            &id,
+            existing_content_hash.as_ref(),
+        ) {
+            Ok(BundledInstallOutcome::Installed) => {
                 tracing::info!(theme_id = %id, "installed bundled theme pack");
             }
-            Ok(false) => {}
+            Ok(BundledInstallOutcome::Updated) => {
+                tracing::info!(theme_id = %id, "refreshed bundled theme pack");
+            }
+            Ok(BundledInstallOutcome::Absent | BundledInstallOutcome::Unchanged) => {}
             Err(refusal) => {
                 let sanitized = sanitize_refusal(&refusal);
                 tracing::warn!(theme_id = %id, refusal = ?sanitized, "bundled theme pack refused");

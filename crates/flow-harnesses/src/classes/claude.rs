@@ -1,12 +1,13 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, Path},
 };
 
 use flow_contracts::{
-    AgentInvocation, BillingClass, CliHarnessBackend, ContractError, EnvChanges,
-    HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent,
-    LoginState, QuotaStatus, StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
+    AgentInvocation, BillingClass, CliHarnessBackend, ContractError, DiscoveredModels, EffortId,
+    EnvChanges, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
+    HarnessId, HarnessModelDef, HarnessReportSection, HarnessStreamEvent, LoginState,
+    PlanWindowSample, QuotaStatus, StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
     SubRunMode, TelemetryReportingState, UsageScope, live_line,
 };
 
@@ -16,8 +17,8 @@ use super::{
     UsageFields, build_mcp_json_scratch_file, build_usage_event, effective_stdin_prompt,
     ev_reasoning_delta, ev_session_started, ev_text_delta, ev_unknown_event,
     finalize_result_events, first_u64, impl_cli_harness_backend, is_fork_requested,
-    parse_structured_or_text_line, parse_sub_agent_object, push_optional_flags, read_only_paths,
-    resolve_resume_id,
+    is_safe_model_id, models_table_section, parse_structured_or_text_line, parse_sub_agent_object,
+    push_optional_flags, read_only_paths, resolve_resume_id,
 };
 use crate::parser::{first_non_empty_str, parse_generic_json_events, value_summary};
 
@@ -85,6 +86,8 @@ impl_cli_harness_backend! {
                 resume: true,
                 fork: true,
                 mcp: true,
+                plan_windows: true,
+                list_models: true,
                 reasoning: true,
                 session_resume: true,
                 session_fork: true,
@@ -204,6 +207,78 @@ impl_cli_harness_backend! {
             parse_sub_agent_object(line, claude_sub_agent_events)
         }
 
+        fn output_parsers(&self) -> &'static [&'static str] {
+            &["models", "usage"]
+        }
+
+        fn command_invocation(
+            &self,
+            spec: &HarnessCommandSpec,
+            extra_args: &[String],
+        ) -> Option<HarnessCommandLine> {
+            match spec.output_parser.as_deref() {
+                Some("models") if extra_args.is_empty() => self.models_probe(),
+                Some("usage") if extra_args.is_empty() => self.quota_probe(),
+                _ => {
+                    let args = spec.args.as_ref()?;
+                    Some(HarnessCommandLine {
+                        program: self.binary_name().to_owned(),
+                        args: args.iter().chain(extra_args).cloned().collect(),
+                        ..HarnessCommandLine::default()
+                    })
+                }
+            }
+        }
+
+        fn parse_command_output(
+            &self,
+            spec: &HarnessCommandSpec,
+            output: &HarnessCommandOutput,
+        ) -> Vec<HarnessReportSection> {
+            if output.timed_out || output.exit_code.is_some_and(|code| code != 0) {
+                return Vec::new();
+            }
+            match spec.output_parser.as_deref() {
+                Some("models") => models_table_section(&self.parse_models_probe(output).models),
+                Some("usage") => super::plan_windows::report_meters_from_windows(
+                    "Claude Plan",
+                    &self.parse_quota_probe(output),
+                ),
+                Some(_) | None => Vec::new(),
+            }
+        }
+
+        fn models_probe(&self) -> Option<HarnessCommandLine> {
+            Some(claude_control_probe(
+                self.binary_name(),
+                self.clean_run_env(),
+                "{\"type\":\"control_request\",\"request_id\":\"prometheon-models\",\"request\":{\"subtype\":\"initialize\"}}\n",
+            ))
+        }
+
+        fn parse_models_probe(&self, output: &HarnessCommandOutput) -> DiscoveredModels {
+            if output.timed_out || output.exit_code.is_some_and(|code| code != 0) {
+                return DiscoveredModels::default();
+            }
+            parse_claude_models_stdout(&output.stdout)
+        }
+
+        fn quota_probe(&self) -> Option<HarnessCommandLine> {
+            Some(claude_control_probe(
+                self.binary_name(),
+                self.clean_run_env(),
+                "{\"type\":\"control_request\",\"request_id\":\"prometheon-init\",\"request\":{\"subtype\":\"initialize\"}}\n\
+                 {\"type\":\"control_request\",\"request_id\":\"prometheon-usage\",\"request\":{\"subtype\":\"get_usage\"}}\n",
+            ))
+        }
+
+        fn parse_quota_probe(&self, output: &HarnessCommandOutput) -> Vec<PlanWindowSample> {
+            if output.timed_out || output.exit_code.is_some_and(|code| code != 0) {
+                return Vec::new();
+            }
+            parse_claude_usage_stdout(&output.stdout)
+        }
+
         fn login_probe(&self) -> Option<HarnessCommandLine> {
             Some(HarnessCommandLine {
                 program: self.binary_name().to_owned(),
@@ -224,6 +299,138 @@ impl_cli_harness_backend! {
             }
         }
     }
+}
+
+fn claude_control_probe(binary: &str, env: EnvChanges, stdin: &str) -> HarnessCommandLine {
+    HarnessCommandLine {
+        program: binary.to_owned(),
+        args: vec![
+            "--print".to_owned(),
+            "--input-format".to_owned(),
+            "stream-json".to_owned(),
+            "--output-format".to_owned(),
+            "stream-json".to_owned(),
+            "--verbose".to_owned(),
+            "--no-session-persistence".to_owned(),
+            "--setting-sources".to_owned(),
+            String::new(),
+            "--strict-mcp-config".to_owned(),
+            "--disable-slash-commands".to_owned(),
+        ],
+        env,
+        scratch_files: Vec::new(),
+        stdin: Some(stdin.to_owned()),
+    }
+}
+
+fn claude_control_success_payload(line: &str) -> Option<Map<String, Value>> {
+    let Value::Object(msg) = serde_json::from_str::<Value>(line.trim()).ok()? else {
+        return None;
+    };
+    if msg.get("type").and_then(Value::as_str) != Some("control_response") {
+        return None;
+    }
+    let resp = msg.get("response").and_then(Value::as_object)?;
+    if resp.get("subtype").and_then(Value::as_str) != Some("success") {
+        return None;
+    }
+    resp.get("response").and_then(Value::as_object).cloned()
+}
+
+fn parse_claude_models_stdout(stdout: &str) -> DiscoveredModels {
+    for line in stdout.lines() {
+        let Some(payload) = claude_control_success_payload(line) else {
+            continue;
+        };
+        let Some(raw_models) = payload.get("models").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut default_model: Option<String> = None;
+        let mut non_default_entries = Vec::new();
+        let mut default_fallback: Option<HarnessModelDef> = None;
+        let mut seen = BTreeSet::new();
+
+        for item in raw_models.iter().filter_map(Value::as_object) {
+            let value_key = item.get("value").and_then(Value::as_str).map(str::trim);
+            let resolved = item
+                .get("resolvedModel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| is_safe_model_id(s));
+            let Some(id) = resolved.or_else(|| value_key.filter(|s| is_safe_model_id(s))) else {
+                continue;
+            };
+            let label = item
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_owned();
+            let efforts: Vec<EffortId> = item
+                .get("supportedEffortLevels")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|e| is_safe_model_id(e))
+                .map(EffortId::new)
+                .collect();
+            let model_def = HarnessModelDef {
+                id: id.to_owned(),
+                label,
+                efforts,
+                default_effort: None,
+                price_per_mtok: None,
+                supports_vision: None,
+                local: None,
+                tokenizer: None,
+            };
+            if value_key == Some("default") {
+                default_model = Some(id.to_owned());
+                default_fallback = Some(model_def);
+                continue;
+            }
+            if seen.insert(id.to_owned()) {
+                non_default_entries.push(model_def);
+            }
+        }
+
+        if let Some(fallback) = default_fallback
+            && seen.insert(fallback.id.clone())
+        {
+            non_default_entries.insert(0, fallback);
+        }
+        return DiscoveredModels {
+            models: non_default_entries,
+            default_model,
+        };
+    }
+    DiscoveredModels::default()
+}
+
+fn parse_claude_usage_stdout(stdout: &str) -> Vec<PlanWindowSample> {
+    for line in stdout.lines() {
+        let Some(payload) = claude_control_success_payload(line) else {
+            continue;
+        };
+        if payload
+            .get("rate_limits_available")
+            .and_then(Value::as_bool)
+            == Some(false)
+        {
+            continue;
+        }
+        let Some(rate_limits) = payload.get("rate_limits").and_then(Value::as_object) else {
+            continue;
+        };
+        let windows = super::plan_windows::claude_usage_windows(rate_limits);
+        if !windows.is_empty() {
+            return windows;
+        }
+    }
+    Vec::new()
 }
 
 impl ClaudeCodeHarness {
@@ -728,11 +935,50 @@ mod tests {
 
     #[test]
     fn claude_capabilities_match_behavior() {
+        let models_resp = r#"{"type":"control_response","response":{"subtype":"success","request_id":"prometheon-models","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportedEffortLevels":["low","medium","high","xhigh","max"]}]}}}"#;
+        let usage_resp = r#"{"type":"control_response","response":{"subtype":"success","request_id":"prometheon-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":22,"resets_at":"2027-01-04T18:00:00+00:00"},"seven_day":{"utilization":15,"resets_at":"2027-01-10T18:00:00+00:00"}}}}}"#;
         assert_caps_match(
             &ClaudeCodeHarness,
             include_str!("../../../../tests/fixtures/streams/claude.jsonl"),
-            &[],
+            &[("models", models_resp), ("usage", usage_resp)],
         );
+    }
+
+    #[test]
+    fn claude_models_and_quota_probes_parse_control_responses() {
+        let models_out = flow_contracts::HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: concat!(
+                "{\"type\":\"system\",\"subtype\":\"hook_started\"}\n",
+                "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"prometheon-models\",\"response\":{\"models\":[",
+                "{\"value\":\"default\",\"resolvedModel\":\"claude-opus-5-5\",\"displayName\":\"Default (recommended)\",\"supportedEffortLevels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]},",
+                "{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-5\",\"displayName\":\"Opus 5.5\",\"supportedEffortLevels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]},",
+                "{\"value\":\"claude-haiku-4-5-20251001\",\"resolvedModel\":\"claude-haiku-4-5-20251001\",\"displayName\":\"Haiku 4.5\",\"supportedEffortLevels\":null}",
+                "]}}}\n"
+            )
+            .to_owned(),
+            ..flow_contracts::HarnessCommandOutput::default()
+        };
+        let discovered = ClaudeCodeHarness.parse_models_probe(&models_out);
+        assert_eq!(discovered.default_model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(discovered.models.len(), 2);
+        assert_eq!(discovered.models[0].id, "claude-opus-5-5");
+        assert_eq!(discovered.models[0].label, "Opus 5.5");
+        assert_eq!(discovered.models[0].efforts.len(), 5);
+        assert_eq!(discovered.models[1].id, "claude-haiku-4-5-20251001");
+        assert!(discovered.models[1].efforts.is_empty());
+
+        let quota_out = flow_contracts::HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: r#"{"type":"control_response","response":{"subtype":"success","request_id":"prometheon-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":null,"seven_day":{"utilization":12,"utilization_precise":12.5,"resets_at":"2027-01-04T18:00:00+00:00"},"limits":[{"kind":"weekly_all","percent":12,"resets_at":"2027-01-04T18:00:00+00:00"}]}}}}"#.to_owned(),
+            ..flow_contracts::HarnessCommandOutput::default()
+        };
+        let windows = ClaudeCodeHarness.parse_quota_probe(&quota_out);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].window_key, "seven_day");
+        assert_eq!(windows[0].label, "7 days");
+        assert_eq!(windows[0].used_percent, Some(12.5));
+        assert!(windows[0].resets_at_utc_ms.is_some());
     }
 
     #[test]

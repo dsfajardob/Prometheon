@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   activePluginSwitches,
@@ -180,6 +180,8 @@ export interface AgentsTabProps {
     | undefined;
   readonly registry?: PluginRegistry | undefined;
   readonly hideLibraryPanel?: boolean | undefined;
+  /** Monotonic one-shot trigger from shell quick-create to immediately open the create-agent editor. */
+  readonly createAgentRequestSeq?: number | undefined;
 }
 
 export function AgentsTab(props: AgentsTabProps): ReactElement {
@@ -225,6 +227,7 @@ function AgentsTabInner(props: AgentsTabProps): ReactElement {
     registry,
     retentionClient,
     hideLibraryPanel = false,
+    createAgentRequestSeq,
   } = props;
 
   const savedCatalog = useCatalogStore((state) => state.saved);
@@ -260,6 +263,7 @@ function AgentsTabInner(props: AgentsTabProps): ReactElement {
   const [viewMode, setViewMode] = useState<AgentViewMode>('cards');
   const showArchived = useNavigationStore((s) => s.archivedShownIn.includes('agents'));
   const [editorState, setEditorState] = useState<EditorState | null>(null);
+  const lastHandledCreateSeqRef = useRef<number>(0);
   const [versionsAgent, setVersionsAgent] = useState<AgentProfile | null>(null);
   const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
   const [pendingConflict, setPendingConflict] = useState<ConflictState<{ readonly req: UpdateAgentProfileRequest; readonly closeEditor: boolean }> | null>(null);
@@ -279,6 +283,20 @@ function AgentsTabInner(props: AgentsTabProps): ReactElement {
   const [submittingForm, setSubmittingForm] = useState<boolean>(false);
   const [rosterErrors, setRosterErrors] = useState<readonly string[]>([]);
   const [localFormErrors, setLocalFormErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (
+      createAgentRequestSeq !== undefined &&
+      createAgentRequestSeq > 0 &&
+      createAgentRequestSeq !== lastHandledCreateSeqRef.current
+    ) {
+      lastHandledCreateSeqRef.current = createAgentRequestSeq;
+      setLocalFormErrors({});
+      setRosterErrors([]);
+      onClearErrors?.();
+      setEditorState({ mode: 'create' });
+    }
+  }, [createAgentRequestSeq, onClearErrors]);
   const [loadedConfigState, setLoadedConfigState] = useState<{
     readonly agentId: AgentId;
     readonly doc: AgentConfigFileDocument;

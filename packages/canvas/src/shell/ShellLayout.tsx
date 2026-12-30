@@ -69,6 +69,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
   const effectiveFloatBottom = navInFloatBottom ? nav : floatBottom;
   const hasDockClearance = navModel === 'dock' && effectiveFloatBottom != null;
   const showFooterRegion = footer != null || commandModel === 'line';
+  const liftFloatAboveCommandLine = hasDockClearance && commandModel === 'line';
 
   return (
     <CommandLinePortalContext.Provider value={commandModel === 'line' ? commandLineHost : null}>
@@ -176,7 +177,16 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
       {effectiveFloatBottom != null ? (
         <div
           data-shell-region="float-bottom"
-          className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center"
+          {...(liftFloatAboveCommandLine
+            ? {
+                'data-command-line-clearance': 'true',
+                style: { bottom: 'var(--command-line-height)' },
+              }
+            : {})}
+          className={cn(
+            'pointer-events-none fixed inset-x-0 z-20 flex justify-center',
+            liftFloatAboveCommandLine ? undefined : 'bottom-0',
+          )}
         >
           <IconContext context="nav">{effectiveFloatBottom}</IconContext>
         </div>

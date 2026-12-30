@@ -94,23 +94,16 @@ describe('Phase 13 Shell, Home, Settings, Dashboard & Agents viewport hardening'
     expect(title.className).toContain('min-w-16');
     expect(title.className).toContain('flex-1');
 
-    const projectTrigger = screen.getByTestId('context-bar-project-trigger');
-    expect(projectTrigger.className).toContain('max-w-28');
-    expect(projectTrigger.className).toContain('md:max-w-44');
-    expect(projectTrigger.getAttribute('aria-label')).toBeTruthy();
+    expect(screen.queryByTestId('context-bar-project-trigger')).toBeNull();
+    expect(screen.queryByTestId('context-bar-flows-trigger')).toBeNull();
+    expect(screen.queryByTestId('sidebar-global-agent-library')).toBeNull();
 
-    const flowsTrigger = screen.getByTestId('context-bar-flows-trigger');
-    expect(flowsTrigger.getAttribute('aria-label')).toBeTruthy();
-    const flowsText = flowsTrigger.querySelector('span');
-    expect(flowsText?.className).toContain('hidden');
-    expect(flowsText?.className).toContain('min-[860px]:inline');
-
-    const agentLibBtn = screen.getByTestId('sidebar-global-agent-library');
-    expect(agentLibBtn.getAttribute('aria-label')).toBeTruthy();
-    expect(agentLibBtn.getAttribute('title')).toBeTruthy();
-    const agentLibText = agentLibBtn.querySelector('span');
-    expect(agentLibText?.className).toContain('hidden');
-    expect(agentLibText?.className).toContain('min-[860px]:inline');
+    expect(screen.getByTestId('context-bar-quota-strip')).toBeTruthy();
+    for (const slug of ['claude', 'antigravity', 'codex'] as const) {
+      const pill = screen.getByTestId(`quota-pill-${slug}`);
+      expect(pill.getAttribute('aria-label')).toBeTruthy();
+      expect(pill.getAttribute('title')).toBeTruthy();
+    }
 
     expect(screen.getByTestId('nav-item-settings')).toBeTruthy();
     expect(screen.getByTestId('theme-toggle')).toBeTruthy();

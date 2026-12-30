@@ -33,7 +33,7 @@ export function readThemeMeta(themeDir) {
   const id = typeof manifest.id === 'string' && manifest.id.trim() !== '' ? manifest.id.trim() : basename(dir);
   const rawModes = Array.isArray(manifest.modes) && manifest.modes.length > 0 ? manifest.modes : ['light', 'dark'];
   const modes = rawModes.filter((m) => m === 'light' || m === 'dark');
-  const navModel = typeof theme?.slots?.['nav.model'] === 'string' ? theme.slots['nav.model'] : 'sidebar';
+  const navModel = typeof theme?.slots?.['nav.model'] === 'string' ? theme.slots['nav.model'] : 'dock';
   const nodeCard = typeof theme?.slots?.['node.card'] === 'string' ? theme.slots['node.card'] : 'standard';
   const expectedDurations = {};
   for (const [partName, def] of Object.entries(theme?.parts ?? {})) {
@@ -81,7 +81,7 @@ export function resolveThemeRunList(options) {
     id: 'base',
     dir: null,
     modes: ['light', 'dark'],
-    navModel: 'sidebar',
+    navModel: 'dock',
     nodeCard: 'standard',
     expectedDurations: {},
     source: 'base',
@@ -133,7 +133,7 @@ export function resolveThemeRunList(options) {
   }
 
   if (autoExtreme) {
-    const hasAltNav = givenMetas.some((m) => m.navModel !== 'sidebar');
+    const hasAltNav = givenMetas.some((m) => m.navModel !== 'dock');
     const hasAltCard = givenMetas.some((m) => m.nodeCard !== 'standard');
     if (!hasAltNav || !hasAltCard) {
       const extDir = join(fixturesThemesDir, 'extreme-topbar');

@@ -132,7 +132,7 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     expect(dock.getAttribute('data-full-width')).toBe('false');
     expect(dock.className).toContain('rounded-2xl');
 
-    expect(APP_PAGES).toHaveLength(8);
+    expect(APP_PAGES).toHaveLength(9);
     for (const page of APP_PAGES) {
       const btn = screen.getByTestId(`nav-item-${page}`);
       expect(btn.getAttribute('data-part')).toBe('nav-item');
@@ -218,11 +218,11 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
 
     const menuEl = within(moreMenu).getByRole('menu');
     fireEvent.keyDown(menuEl, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-watch'));
+    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-dashboard'));
     fireEvent.keyDown(menuEl, { key: 'End' });
     expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-builder'));
     fireEvent.keyDown(menuEl, { key: 'Home' });
-    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-watch'));
+    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-dashboard'));
 
     fireEvent.click(within(moreMenu).getByTestId('nav-item-builder'));
     expect(useNavigationStore.getState().activePage).toBe('builder');
@@ -390,5 +390,131 @@ describe('Dock integration in ShellLayout, NavPrimaryItems/NavPluginPages labels
     const group = screen.getByTestId('specimen-group-dock');
     expect(group.querySelector('[data-part="dock"]')).not.toBeNull();
     expect(group.querySelectorAll('[data-part="nav-item"][data-variant="dock"]').length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('opens the upward circular "+" quick-create radial menu for Project, Session, and Agent with full keyboard & outside-click support', () => {
+    const onAddProject = vi.fn();
+    const onNewSession = vi.fn();
+    const onNewAgent = vi.fn();
+    render(
+      <AppDock
+        savedFlows={[]}
+        activeFlowId="flow_1"
+        onSelectFlow={vi.fn()}
+        onAddProject={onAddProject}
+        onNewSession={onNewSession}
+        onNewAgent={onNewAgent}
+      />,
+    );
+
+    const trigger = screen.getByTestId('dock-quick-create-trigger');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.className).toContain('rounded-full');
+    expect(trigger.getAttribute('data-dock-item')).toBeNull();
+    expect(screen.queryByTestId('dock-quick-create-menu')).toBeNull();
+
+    // ArrowUp opens the radial menu and focuses the first item (Project)
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    const menu = screen.getByTestId('dock-quick-create-menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const projectBtn = within(menu).getByTestId('dock-quick-create-project');
+    const sessionBtn = within(menu).getByTestId('dock-quick-create-session');
+    const agentBtn = within(menu).getByTestId('dock-quick-create-agent');
+    expect(document.activeElement).toBe(projectBtn);
+
+    // ArrowRight / ArrowLeft / Home / End rove across the 3 radial items
+    fireEvent.keyDown(menu, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(sessionBtn);
+    fireEvent.keyDown(menu, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(agentBtn);
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(document.activeElement).toBe(projectBtn);
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(document.activeElement).toBe(agentBtn);
+
+    // Escape closes and returns focus to trigger
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(screen.queryByTestId('dock-quick-create-menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Click triggers each of the 3 actions and closes menu first
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByTestId('dock-quick-create-project'));
+    expect(onAddProject).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('dock-quick-create-menu')).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByTestId('dock-quick-create-session'));
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('dock-quick-create-menu')).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByTestId('dock-quick-create-agent'));
+    expect(onNewAgent).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('dock-quick-create-menu')).toBeNull();
+
+    // Outside mousedown closes the menu
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('dock-quick-create-menu')).toBeTruthy();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('dock-quick-create-menu')).toBeNull();
+  });
+
+  it('subtracts the measured quick-create control width from narrow dock overflow budget', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement): DOMRect {
+      // Budget = 360 - 16 (pad) = 344. Subtracting gap (4) + quick-create (46) leaves 294.
+      // With 80px items + 64px More: 2 items (164) + gap (4) + More (64) = 232 <= 294; 3 items (248) + 68 = 316 > 294 -> 2 visible.
+      if (this.tagName === 'NAV') return mockRect(360);
+      if (this.getAttribute('data-dock-measure-item') === 'true') return mockRect(80);
+      if (this.getAttribute('data-dock-measure-more') === 'true') return mockRect(64);
+      if (this.getAttribute('data-dock-measure-quick-create') === 'true') return mockRect(46);
+      return mockRect(0);
+    });
+
+    render(<AppDock savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />);
+
+    expect(screen.getByTestId('nav-item-home')).toBeTruthy();
+    expect(screen.getByTestId('nav-item-projects')).toBeTruthy();
+    expect(screen.queryByTestId('nav-item-search')).toBeNull();
+    expect(screen.getByTestId('dock-more-trigger')).toBeTruthy();
+    expect(screen.getByTestId('dock-quick-create-trigger')).toBeTruthy();
+  });
+
+  it('lifts AppDock float-bottom and bottom-center toasts above CommandLine when nav.model is dock and command.model is line (Bitfire)', () => {
+    setActiveThemePack(
+      packWithSlots({
+        'nav.model': 'dock',
+        'command.model': 'line',
+        'toast.corner': 'bottom-center',
+      }),
+    );
+    render(<DockShellHarness />);
+    act(() => {
+      toast.info('Bitfire notice', { durationMs: 0 });
+    });
+
+    const floatRegion = screen.getByTestId('app-dock').closest('[data-shell-region="float-bottom"]');
+    expect(floatRegion).not.toBeNull();
+    expect(floatRegion?.getAttribute('data-command-line-clearance')).toBe('true');
+    expect(floatRegion instanceof HTMLElement ? floatRegion.style.bottom : '').toBe(
+      'var(--command-line-height)',
+    );
+    expect(floatRegion?.className).not.toContain('bottom-0');
+
+    const footerRegion = screen
+      .getByTestId('flow-workbench')
+      .querySelector('[data-shell-region="footer"][data-command-model="line"]');
+    expect(footerRegion).not.toBeNull();
+
+    const main = screen.getByRole('main');
+    expect(main.getAttribute('data-dock-clearance')).toBe('true');
+    expect(main.style.paddingBottom).toBe('var(--dock-clearance)');
+
+    const toaster = screen.getByTestId('prometheon-toaster');
+    expect(toaster.style.bottom).toBe(
+      'calc(var(--dock-clearance) + var(--command-line-height) + 1rem)',
+    );
   });
 });

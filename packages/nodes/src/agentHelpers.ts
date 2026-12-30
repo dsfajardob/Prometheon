@@ -59,6 +59,22 @@ export function pickDefaultHarnessModel(
   return descriptor.models[0];
 }
 
+/** Display label of the live CLI's reported default model when known, else `null`. */
+export function resolveCliDefaultModelLabel(
+  harnesses: readonly HarnessOverview[],
+  providerId: HarnessId,
+): string | null {
+  const descriptor = findHarnessOverview(harnesses, providerId)?.descriptor;
+  if (descriptor === undefined) return null;
+  const defaultId = descriptor.default_model?.trim() ?? '';
+  if (defaultId.length === 0) return null;
+  const matched = descriptor.models.find((m) => m.id === defaultId);
+  if (matched !== undefined && matched.label.trim().length > 0) {
+    return matched.label.trim();
+  }
+  return defaultId;
+}
+
 export function resolveProviderDisplayName(
   harnesses: readonly HarnessOverview[],
   id: HarnessId,

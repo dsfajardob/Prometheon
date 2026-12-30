@@ -38,7 +38,7 @@ The single-file distribution format is `<id>.prometheon-theme-pack.json`: one JS
 
 ### 1.1 Built-in look and bundled packs
 
-- **`base`** (`definitions/themes/base/`): achromatic, high-contrast, system font stacks, sidebar, standard node card, no pictures or effects. Safe mode, locked surfaces, and installs with no usable pack wear `base`.
+- **`base`** (`definitions/themes/base/`): achromatic, high-contrast, system font stacks, bottom dock, standard node card, no pictures or effects. Safe mode, locked surfaces, and installs with no usable pack wear `base`.
 - **`definitions/bundled-themes.json`**: `{ "bundled": ["kiln", "ink", "bitfire"], "default": "kiln" }`. At first start the daemon installs any missing bundled pack through the normal checks with `origin: "bundled"`. Removing a bundled pack is remembered. While `appearance.theme_pack` is unset, the app uses `default` if installed and usable, otherwise `base`.
 
 ### 1.2 The manifest: `prometheon-theme.json`
@@ -237,7 +237,7 @@ The first value listed is the built-in default. Slots marked *(guarded)* are ine
 
 | Slot | Values / bounds | Notes |
 | --- | --- | --- |
-| `nav.model` | `sidebar` \| `rail` \| `topbar` \| `dock` | Primary navigation shell. |
+| `nav.model` | `dock` \| `sidebar` \| `rail` \| `topbar` | Primary navigation shell. |
 | `nav.side` | `left` \| `right` | Param of `nav.model` (`sidebar`, `rail`). |
 | `dock.labels` | `always` \| `current` \| `none` | Param of `nav.model` (`dock`). |
 | `node.card` | `standard` \| `banner` | D-105 node frame (same width, min heights, ports). |
@@ -247,7 +247,7 @@ The first value listed is the built-in default. Slots marked *(guarded)* are ine
 | `palette.side` | `left` \| `right` | Param of `palette.model` (`column`, `floating`). |
 | `hud.position` | `bottom` \| `top` | Flow canvas toolbar position. |
 | `hud.align` | `center` \| `start` \| `end` | Param of `hud.position`. |
-| `toast.corner` | `bottom-right` \| `bottom-left` \| `top-right` \| `top-left` \| `bottom-center` | With `dock`, `bottom-center` stacks above it. |
+| `toast.corner` | `bottom-center` \| `bottom-right` \| `bottom-left` \| `top-right` \| `top-left` | With `dock`, `bottom-center` stacks above it. |
 | `inspector.side` | `right` \| `left` | Inspector drawer side. |
 | `dialog.placement` | `center` \| `top` | Dialog vertical anchor. |
 | `page.width` | `column` \| `wide` \| `full` | Main page content width. |

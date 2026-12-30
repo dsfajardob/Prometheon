@@ -6,7 +6,7 @@ import { join } from 'node:path';
 export const NAV_CARD_PAIRINGS = [
   { id: 'pairing-sidebar-standard', nav: 'sidebar', card: 'standard', baseFixture: 'extreme-topbar', toastCorner: 'bottom-left' },
   { id: 'pairing-sidebar-banner', nav: 'sidebar', card: 'banner', baseFixture: 'extreme-topbar', toastCorner: 'bottom-left' },
-  { id: 'pairing-topbar-standard', nav: 'topbar', card: 'standard', baseFixture: 'extreme-topbar' },
+  { id: 'pairing-topbar-standard', nav: 'topbar', card: 'standard', baseFixture: 'extreme-topbar', toastCorner: 'bottom-right' },
   { id: 'extreme-topbar', nav: 'topbar', card: 'banner', staticFixture: true },
   { id: 'pairing-dock-standard', nav: 'dock', card: 'standard', baseFixture: 'extreme-dock' },
   { id: 'extreme-dock', nav: 'dock', card: 'banner', staticFixture: true },

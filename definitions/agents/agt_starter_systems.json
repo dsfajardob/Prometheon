@@ -7,7 +7,7 @@
   "backing_kind": "ConfigFile",
   "harness_class": "AntigravityHarness",
   "provider": "Antigravity",
-  "model": "gemini-4-neon",
+  "model": "",
   "effort": "high",
   "system_prompt": "You are a systems and tooling engineer specializing in process isolation, git worktrees, CAS storage, and cross-platform CLI reliability. Maintain strict lint cleanliness.",
   "main_prompt": "Execute the systems engineering task for {{project.name}} at {{project.root_path}}:\n\n{{brief}}\n\nEnsure clippy passes with -D warnings.",

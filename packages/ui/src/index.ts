@@ -63,7 +63,10 @@ export { FieldErrorText } from './FieldErrorText';
 export type { FieldErrorTextProps } from './FieldErrorText';
 
 export { FolderPickerModal } from './FolderPickerModal';
-export type { FolderPickerModalProps } from './FolderPickerModal';
+export type {
+  CreateFolderOptions,
+  FolderPickerModalProps,
+} from './FolderPickerModal';
 
 export { IdenticonAvatar, computeIdenticonCells } from './IdenticonAvatar';
 export type {

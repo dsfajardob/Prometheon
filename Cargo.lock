@@ -1216,10 +1216,12 @@ dependencies = [
 name = "flow-tauri"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "flow-daemon",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tokio",

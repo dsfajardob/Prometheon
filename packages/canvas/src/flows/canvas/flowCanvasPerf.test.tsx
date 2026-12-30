@@ -333,10 +333,10 @@ describe('FlowCanvas PERF-003 optimizations', () => {
     expect(wirelessSpy).toHaveBeenCalledTimes(wirelessCallsAfterMount);
     expect(feedCandidateSpy).toHaveBeenCalledTimes(1);
     expect(
-      within(canvas).getByTestId('node-data-feeds-popover-in_ws'),
+      screen.getByTestId('node-data-feeds-popover-in_ws'),
     ).toBeTruthy();
     expect(
-      within(canvas).getByTestId('node-data-feeds-option-in_ws-agent_1'),
+      screen.getByTestId('node-data-feeds-option-in_ws-agent_1'),
     ).toBeTruthy();
   });
 

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use flow_contracts::{
     FieldValidationError, HarnessId, LoginState, ModelPrice, MoneyBreakdown, PlanCliFacts,
@@ -34,6 +34,7 @@ type ApiResult<T> = Result<T, Spec002ApiError>;
 pub fn plans_router() -> Router<AppState> {
     Router::new()
         .route("/plans", get(get_plans))
+        .route("/plans/refresh", post(refresh_plans))
         .route("/plans/thresholds", put(put_plan_thresholds))
         .route("/plans/prices", get(get_plan_prices).put(put_plan_prices))
         .route("/plans/worth", get(get_plan_worth))
@@ -56,15 +57,40 @@ fn refused(field: &str, message: String) -> Spec002ApiError {
 /// The newest limit hits the Plans page lists; older ones still count for a window's level.
 const HITS_SHOWN: usize = 20;
 
-/// Every CLI's plan windows, limit hits and facts over the known workspaces (FTR-METER): only
-/// what CLIs printed and the daemon already knows; nothing is probed, nothing forecast, and
-/// nothing is written (a GET). A store that cannot be read is left out and counted.
+/// Every CLI's plan windows, limit hits and facts over the known workspaces and live quota cache
+/// (FTR-METER): only what CLIs printed and the daemon already cached; nothing is probed, nothing
+/// forecast, and nothing is written (a GET). A store that cannot be read is left out and counted.
 async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOverviewResponse>> {
+    build_plans_overview(&state).await.map(Json)
+}
+
+/// Runs read-only live quota probes for installed CLIs (`claude`, `agy`, `codex`), updates the
+/// daemon's in-memory quota cache, notifies WebSocket subscribers if anything changed, and returns
+/// the fresh [`PlansOverviewResponse`].
+async fn refresh_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOverviewResponse>> {
+    let _guard = state.detection_cache.quota_cache().lock_refresh().await;
+    let detected = state.detection_cache.get().await;
+    let probed = state.provider_detector.probe_quotas(&detected).await;
+    if state.detection_cache.quota_cache().merge(probed) {
+        state.limit_holds.plans_changed();
+    }
+    build_plans_overview(&state).await.map(Json)
+}
+
+async fn build_plans_overview(state: &AppState) -> ApiResult<PlansOverviewResponse> {
     let now = now_utc_ms();
+    // Wait for one-time boot warm-up before reading the live quota cache (never spawns on GET).
+    let detected = state.detection_cache.get().await;
     let settings = crate::settings::read_user_settings(&state.data_dir).await?;
     let thresholds = settings.plan_meter.unwrap_or_default();
     let mut latest = BTreeMap::new();
     let (mut hits, mut pools, mut stores_left_out) = (Vec::new(), Vec::new(), 0_u32);
+    for (harness, sample, read_at) in state.detection_cache.quota_cache().snapshot() {
+        let key = (harness, sample.window_key.clone());
+        if latest.get(&key).is_none_or(|(_, at)| *at < read_at) {
+            latest.insert(key, (sample, read_at));
+        }
+    }
     for entry in state.db.list_workspaces().await? {
         let store = match state.workspaces.lookup(&entry.root_path).await {
             Ok(WorkspaceLookup::Open(store)) => store,
@@ -117,7 +143,6 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
             }
         })
         .collect();
-    let detected = state.detection_cache.get().await;
     let active = state.run_manager.active_clis().await;
     let mut ids: Vec<HarnessId> = (detected
         .iter()
@@ -210,14 +235,14 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
     for (hit, span) in limit_events.iter_mut().zip(before_span) {
         hit.tokens_before = span.map(sum_of);
     }
-    Ok(Json(PlansOverviewResponse {
+    Ok(PlansOverviewResponse {
         windows,
         limit_events,
         thresholds,
         clis,
         stores_left_out,
         limit_events_total: Some(limit_events_total),
-    }))
+    })
 }
 
 /// Sets the shares at which a window warns and turns critical, checked and written as every
@@ -259,7 +284,17 @@ async fn put_model_price(
     // One lock over the file's read, change and write and the registry's copy: two saves of one
     // CLI never lose one, and the file and the registry always end with the same price.
     let _writing = crate::definition_history::lock_definition_writes().await;
-    let written = crate::definitions::write_model_price(&state.data_dir, &harness, &model, price);
+    let live_models: Vec<String> = state
+        .harness_registry
+        .descriptor(&harness)
+        .map_or_else(Vec::new, |d| d.models.into_iter().map(|m| m.id).collect());
+    let written = crate::definitions::write_model_price_with_known(
+        &state.data_dir,
+        &harness,
+        &model,
+        price,
+        &live_models,
+    );
     let saved = written.await.map_err(|m| refused("price_per_mtok", m))?;
     // The harness list, the estimates and the editor read the saved price from now on.
     state

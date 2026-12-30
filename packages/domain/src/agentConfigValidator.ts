@@ -80,10 +80,7 @@ export function parseAndValidateAgentConfigJson(
     errors.push('Agent role must not be empty.');
   }
   const harnessDef = getBundledHarness(config.provider);
-  // An empty model means the CLI's own default, for a harness that ships no model list.
-  if (config.model.trim().length === 0 && (harnessDef?.models.length ?? 1) > 0) {
-    errors.push('Agent model must not be empty.');
-  }
+  // An empty model means "use the CLI's own default model".
   if (harnessDef === undefined) {
     const known = listBundledHarnesses()
       .map((item) => item.harness_id)

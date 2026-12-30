@@ -440,6 +440,22 @@ pub struct HarnessOverview {
     pub detection: HarnessDetection,
 }
 
+/// Models discovered directly from a local CLI binary via its model-listing command or RPC.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiscoveredModels {
+    pub models: Vec<HarnessModelDef>,
+    pub default_model: Option<String>,
+}
+
+/// Full outcome of one provider detection sweep: binary detections plus any live CLI-reported
+/// models and plan quota windows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProviderProbeBatch {
+    pub detections: Vec<HarnessDetection>,
+    pub discovered_models: BTreeMap<HarnessId, DiscoveredModels>,
+    pub plan_windows: Vec<(HarnessId, crate::PlanWindowSample, i64)>,
+}
+
 /// Result of a harness's sign-in probe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

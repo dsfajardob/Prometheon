@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_THEME_ID } from '@prometheon/contracts';
@@ -96,10 +98,10 @@ describe('isValidThemeFaviconPath', () => {
 });
 
 describe('syncThemeFavicon', () => {
-  it('appends a theme favicon link at the end of document.head, resolves daemon origin, and preserves the default favicon', () => {
+  it('replaces default favicons with a single active theme favicon link, stays idempotent, and restores defaults on clear', () => {
     const defaultLink = document.createElement('link');
     defaultLink.rel = 'icon';
-    defaultLink.href = '/favicon.ico';
+    defaultLink.href = '/favicon.ico?v=2';
     defaultLink.dataset['defaultFavicon'] = 'true';
     document.head.append(defaultLink);
 
@@ -109,28 +111,44 @@ describe('syncThemeFavicon', () => {
       (assetPath) => `http://127.0.0.1:8421${assetPath}`,
     );
 
+    // Only the active theme favicon remains in <head> so Chromium & Safari never prefer static defaults.
+    expect(document.head.querySelectorAll('link[rel="icon"]')).toHaveLength(1);
+    expect(document.head.querySelectorAll('link[data-default-favicon]')).toHaveLength(0);
     const themeLinks = document.head.querySelectorAll('link[data-theme-favicon]');
     expect(themeLinks).toHaveLength(1);
     const link = themeLinks[0];
     expect(link?.getAttribute('rel')).toBe('icon');
+    expect(link?.getAttribute('sizes')).toBe('any');
     expect(link?.getAttribute('type')).toBe('image/png');
     expect(link?.getAttribute('data-theme-favicon')).toBe('kiln');
     expect(link?.getAttribute('href')).toBe('http://127.0.0.1:8421/api/themes/kiln/assets/iconhash1.png');
     expect(document.head.lastElementChild).toBe(link);
-    expect(document.head.querySelector('link[data-default-favicon="true"]')).toBe(defaultLink);
+
+    // Re-syncing identical theme & href is idempotent (same DOM node, zero flicker).
+    syncThemeFavicon(
+      '/api/themes/kiln/assets/iconhash1.png',
+      'kiln',
+      (assetPath) => `http://127.0.0.1:8421${assetPath}`,
+    );
+    expect(document.head.querySelector('link[data-theme-favicon="kiln"]')).toBe(link);
 
     // Switching themes replaces the previous theme favicon instead of accumulating duplicates.
     syncThemeFavicon('/api/themes/bitfire/assets/bf01.webp', 'bitfire');
     const updatedLinks = document.head.querySelectorAll('link[data-theme-favicon]');
     expect(updatedLinks).toHaveLength(1);
     expect(updatedLinks[0]?.getAttribute('data-theme-favicon')).toBe('bitfire');
+    expect(updatedLinks[0]?.getAttribute('sizes')).toBe('any');
     expect(updatedLinks[0]?.getAttribute('type')).toBe('image/webp');
     expect(updatedLinks[0]?.getAttribute('href')).toBe('/api/themes/bitfire/assets/bf01.webp');
+    expect(document.head.querySelectorAll('link[data-default-favicon]')).toHaveLength(0);
 
-    // Clearing removes only the theme favicon and leaves the built-in default link intact.
+    // Clearing removes the theme favicon and re-inserts fresh built-in default favicon links.
     syncThemeFavicon(null, BUILTIN_THEME_ID);
     expect(document.head.querySelectorAll('link[data-theme-favicon]')).toHaveLength(0);
-    expect(document.head.querySelector('link[data-default-favicon="true"]')).toBe(defaultLink);
+    const restoredDefaults = document.head.querySelectorAll('link[data-default-favicon="true"]');
+    expect(restoredDefaults.length).toBeGreaterThanOrEqual(4);
+    expect(restoredDefaults[0]?.getAttribute('type')).toBe('image/svg+xml');
+    expect(restoredDefaults[0]?.getAttribute('href')).toBe('/favicon.svg?v=2');
   });
 
   it('accepts base64 PNG data URIs directly even when resolveAsset rejects non-API paths', () => {
@@ -266,20 +284,28 @@ describe('themeRuntimeHost and applySettings favicon integration', () => {
 });
 
 describe('index.html first-paint favicon sync', () => {
-  it('sets <link rel="icon" data-theme-favicon> on first paint with daemon origin resolution', () => {
+  it('sets <link rel="icon" data-theme-favicon> as the sole active icon on first paint with daemon origin resolution', () => {
+    const initialDefault = document.createElement('link');
+    initialDefault.rel = 'icon';
+    initialDefault.href = '/favicon.svg?v=2';
+    initialDefault.dataset['defaultFavicon'] = 'true';
+    document.head.append(initialDefault);
     Reflect.set(window, '__PROMETHEON_DAEMON_ORIGIN__', 'http://127.0.0.1:41234/');
     localStorage.setItem(THEME_STORAGE_KEY, 'dark');
     localStorage.setItem(THEME_PACK_STORAGE_KEY, JSON.stringify(makePackWithIcon()));
 
     runBootScript();
 
+    expect(document.head.querySelectorAll('link[data-default-favicon]')).toHaveLength(0);
+    expect(document.head.querySelectorAll('link[rel="icon"]')).toHaveLength(1);
     const fav = document.head.querySelector('link[data-theme-favicon="kiln"]');
     expect(fav?.getAttribute('rel')).toBe('icon');
+    expect(fav?.getAttribute('sizes')).toBe('any');
     expect(fav?.getAttribute('type')).toBe('image/png');
     expect(fav?.getAttribute('href')).toBe('http://127.0.0.1:41234/api/themes/kiln/assets/iconhash1.png');
   });
 
-  it('removes stale theme favicons on ?theme=safe, base (no stored pack), or invalid app_icon_path', () => {
+  it('removes stale theme favicons and restores defaults on ?theme=safe, base (no stored pack), or invalid app_icon_path', () => {
     const injectStale = (): void => {
       const stale = document.createElement('link');
       stale.rel = 'icon';
@@ -288,21 +314,23 @@ describe('index.html first-paint favicon sync', () => {
       document.head.append(stale);
     };
 
-    // ?theme=safe clears stale favicon.
+    // ?theme=safe clears stale favicon and restores default icon links.
     injectStale();
     window.history.replaceState(null, '', '/?theme=safe');
     localStorage.setItem(THEME_PACK_STORAGE_KEY, JSON.stringify(makePackWithIcon()));
     runBootScript();
     expect(document.head.querySelector('link[data-theme-favicon]')).toBeNull();
+    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=2');
 
-    // Base (empty storage) clears stale favicon.
+    // Base (empty storage) clears stale favicon and restores default icon links.
     window.history.replaceState(null, '', '/');
     localStorage.removeItem(THEME_PACK_STORAGE_KEY);
     injectStale();
     runBootScript();
     expect(document.head.querySelector('link[data-theme-favicon]')).toBeNull();
+    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=2');
 
-    // Unsafe app_icon_path is ignored and clears any stale favicon.
+    // Unsafe app_icon_path is ignored, clears any stale favicon, and restores defaults.
     injectStale();
     localStorage.setItem(
       THEME_PACK_STORAGE_KEY,
@@ -310,5 +338,26 @@ describe('index.html first-paint favicon sync', () => {
     );
     runBootScript();
     expect(document.head.querySelector('link[data-theme-favicon]')).toBeNull();
+    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=2');
+  });
+
+  it('declares full-bleed SVG/PNG/ICO default favicon assets in index.html backed by packages/canvas/public/', () => {
+    expect(indexHtml).toContain('type="image/svg+xml" href="/favicon.svg?v=2" data-default-favicon="true"');
+    expect(indexHtml).toContain('href="/favicon-32x32.png?v=2" data-default-favicon="true"');
+    expect(indexHtml).toContain('href="/favicon-16x16.png?v=2" data-default-favicon="true"');
+    expect(indexHtml).toContain('href="/favicon.ico?v=2" sizes="any" data-default-favicon="true"');
+    expect(indexHtml).toContain('href="/apple-touch-icon.png"');
+
+    const publicDir = resolve(process.cwd(), 'packages/canvas/public');
+    const svgText = readFileSync(resolve(publicDir, 'favicon.svg'), 'utf8');
+    expect(svgText).toContain('<svg');
+    expect(svgText).toContain('viewBox="0 0 32 32"');
+    expect(svgText).toContain('#FF6C2A');
+    for (const pngFile of ['favicon-16x16.png', 'favicon-32x32.png', 'apple-touch-icon.png']) {
+      const bytes = readFileSync(resolve(publicDir, pngFile));
+      expect(bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe(true);
+    }
+    const icoBytes = readFileSync(resolve(publicDir, 'favicon.ico'));
+    expect(icoBytes.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00]))).toBe(true);
   });
 });

@@ -7,6 +7,8 @@ import type { StopEverything } from './useStopEverything';
 export interface NavFooterActionsProps extends NavSectionProps {
   /** From `useStopEverything`, called by the navigation that draws this. */
   readonly stop: StopEverything;
+  /** Explicit placement for the Help menu (`'below'` for top bars, `'above'` for bottom sidebars). */
+  readonly menuSide?: 'above' | 'below' | undefined;
 }
 
 /** Announces a failed stop. Always present, so it is announced in compact form too. */
@@ -105,12 +107,13 @@ export function NavStopButton(props: NavFooterActionsProps): ReactElement {
 
 /** Stop everything with its alert, then the local server, Plans, Help, Theme and Settings. */
 export function NavFooterActions(props: NavFooterActionsProps): ReactElement {
-  const { orientation, compact } = props;
+  const { orientation, compact, menuSide } = props;
+  const resolvedMenuSide = menuSide ?? (orientation === 'horizontal' ? 'below' : 'above');
   return (
     <>
       <NavStopAlert {...props} />
       {/* A bar keeps its actions in one row, compact or not. */}
-      <SidebarFooter compact={orientation === 'vertical' && compact}>
+      <SidebarFooter compact={orientation === 'vertical' && compact} menuSide={resolvedMenuSide}>
         <NavStopButton {...props} />
       </SidebarFooter>
     </>

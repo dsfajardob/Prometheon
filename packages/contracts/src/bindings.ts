@@ -2983,6 +2983,12 @@ export type CreateChatThreadRequest = {
 export type CreateDirectoryRequest = {
 	parent_path: string,
 	name: string,
+	/**
+	 *  When `Some(true)`, initializes the newly created empty folder as a Git repository on
+	 *  branch `main` with an empty initial commit (unless already inside a Git repository or
+	 *  no Git identity is configured).
+	 */
+	init_git?: boolean | null,
 };
 
 export type CreateProjectRequest = {
@@ -2990,6 +2996,13 @@ export type CreateProjectRequest = {
 	description: string,
 	root_path: string,
 	asset_output_subdir?: string | null,
+	/**
+	 *  When `Some(true)`, initializes an empty non-Git root folder as a Git repository on
+	 *  branch `main` with an empty initial commit (or seeds an empty initial commit on an
+	 *  unborn Git repository root), never nesting inside an outer Git repo and falling back
+	 *  cleanly if no Git identity is configured.
+	 */
+	init_git?: boolean | null,
 };
 
 export type CreateProjectSpecRequest = {

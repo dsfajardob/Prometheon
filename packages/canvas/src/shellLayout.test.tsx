@@ -99,7 +99,8 @@ afterEach(() => {
 });
 
 describe('ShellLayout regions and mirror slots', () => {
-  it('renders all named regions and places nav and inspector by default slots', () => {
+  it('renders all named regions and places nav and inspector by sidebar slots', () => {
+    setActiveThemePack(packWithSlots({ 'nav.model': 'sidebar' }));
     render(
       <ShellLayout
         mainId="prometheon-main"
@@ -151,6 +152,7 @@ describe('ShellLayout regions and mirror slots', () => {
       );
     }
 
+    setActiveThemePack(packWithSlots({ 'nav.model': 'sidebar' }));
     render(
       <ShellLayout
         nav={<CounterNav />}
@@ -163,7 +165,7 @@ describe('ShellLayout regions and mirror slots', () => {
     expect(screen.getByTestId('nav-counter').textContent).toBe('1');
 
     act(() => {
-      setActiveThemePack(packWithSlots({ 'nav.side': 'right', 'inspector.side': 'left' }));
+      setActiveThemePack(packWithSlots({ 'nav.model': 'sidebar', 'nav.side': 'right', 'inspector.side': 'left' }));
     });
 
     const root = screen.getByTestId('flow-workbench');
@@ -178,6 +180,7 @@ describe('ShellLayout regions and mirror slots', () => {
   });
 
   it('provides nav icon context to top, nav and floatBottom regions while main stays default', () => {
+    setActiveThemePack(packWithSlots({ 'nav.model': 'sidebar' }));
     function Probe(props: { readonly id: string }): ReactElement {
       return <span data-testid={props.id}>{useIconContext()}</span>;
     }

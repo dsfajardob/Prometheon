@@ -7,7 +7,7 @@ import {
 } from '@prometheon/domain';
 import type { PlanMeterClient } from '@prometheon/domain';
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator,
   Icon, IconContext, Popover, PopoverContent, PopoverTrigger, cn, part, useI18n,
 } from '@prometheon/ui';
 import type { AppSidebarProps } from '../../AppSidebar';
@@ -102,7 +102,7 @@ interface TopbarPlace {
 export function AppTopbar(props: AppSidebarProps): ReactElement {
   const {
     savedFlows, activeFlowId, onSelectFlow, onSelectWorkspaceProject,
-    onOpenAgentLibrary, spec002Client, recoveryClient, pluginsClient,
+    onAddProject, onOpenAgentLibrary, spec002Client, recoveryClient, pluginsClient,
   } = props;
   const { t } = useI18n();
   const activePage = useNavigationStore((s) => s.activePage);
@@ -123,9 +123,10 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [projectPanelOpen, setProjectPanelOpen] = useState<boolean>(false);
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
-  const [openedForSession, setOpenedForSession] = useState<string | null>(activeSessionId);
-  if (openedForSession !== activeSessionId) {
-    setOpenedForSession(activeSessionId);
+  const [openedForNavKey, setOpenedForNavKey] = useState<string>(`${activePage}:${activeSessionId ?? ''}`);
+  const currentNavKey = `${activePage}:${activeSessionId ?? ''}`;
+  if (openedForNavKey !== currentNavKey) {
+    setOpenedForNavKey(currentNavKey);
     if (projectPanelOpen) setProjectPanelOpen(false);
   }
 
@@ -201,6 +202,16 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
   }, [moreOpen]);
 
   const handleOpenProject = (projectId: ProjectId | null): void => { setProjectPanelOpen(false); openProject(projectId); };
+  const handleOpenAllProjects = (): void => {
+    setProjectPanelOpen(false);
+    openProject(null);
+    useNavigationStore.getState().setActivePage('projects');
+  };
+  const handleAddProject = (): void => {
+    setProjectPanelOpen(false);
+    if (onAddProject !== undefined) { onAddProject(); return; }
+    openProject(null);
+  };
   const handleSelectFlow = (flowId: typeof activeFlowId): void => { setProjectPanelOpen(false); onSelectFlow(flowId); };
   const handleOpenLibrary = (): void => {
     setProjectPanelOpen(false);
@@ -343,7 +354,17 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
           </PopoverTrigger>
           <PopoverContent align="end" testId="topbar-project-panel" className="w-80 p-0">
             <section data-testid="workspace-project-switcher" aria-label={t('shell.sidebar.projectsAndFlows')} className="prometheon-sidebar-scroll max-h-[70vh] space-y-px overflow-y-auto p-2 text-sidebar-foreground">
-              <NavProjects orientation="vertical" compact={false} query={searchQuery} onQueryChange={setSearchQuery} flowCount={savedFlows.length} triggers={projectTriggers} onOpenProject={handleOpenProject} onExpand={noop} />
+              <NavProjects orientation="vertical" compact={false} query={searchQuery} onQueryChange={setSearchQuery} flowCount={savedFlows.length} triggers={projectTriggers} onOpenProject={handleOpenProject} onAddProject={handleAddProject} onExpand={noop} />
+              <div className="my-1.5 flex items-center gap-1.5 border-y border-border py-1.5">
+                <Button type="button" variant="ghost" size="sm" testId="topbar-all-projects-button" className="flex-1 justify-start" onClick={handleOpenAllProjects}>
+                  <Icon name="folder-git-2" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('shell.contextBar.allProjects')}</span>
+                </Button>
+                <Button type="button" variant="secondary" size="sm" testId="topbar-new-project-button" onClick={handleAddProject}>
+                  <Icon name="folder-plus" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('shell.contextBar.newProject')}</span>
+                </Button>
+              </div>
               <NavAgentLibrary orientation="vertical" compact={false} onOpenAgentLibrary={handleOpenLibrary} />
               <NavFlows orientation="vertical" compact={false} savedFlows={savedFlows} activeFlowId={activeFlowId} onSelectFlow={handleSelectFlow} query={searchQuery} />
               <NavShowArchived orientation="vertical" compact={false} savedFlows={savedFlows} />
@@ -356,7 +377,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
         </div>
 
         <div className={TOP_FOOTER_WRAP_CLASS}>
-          <NavFooterActions orientation="horizontal" compact stop={stop} />
+          <NavFooterActions orientation="horizontal" compact menuSide="below" stop={stop} />
         </div>
       </IconContext>
 

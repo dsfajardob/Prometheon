@@ -7,10 +7,12 @@ import type { DedicatedFlowGraphViewProps } from './flows/DedicatedFlowGraphView
 import type { FlowsOverviewPageProps } from './flows/FlowsOverviewPage';
 import type { HarnessesPageProps } from './harness/HarnessesPage';
 import type { LibraryPageProps } from './library/LibraryPage';
+import type { FirstRunSetupWizardProps } from './onboarding/FirstRunSetupWizard';
 import type { DiagnosticsPageProps } from './pages/DiagnosticsPage';
 import type { SessionComparePageProps } from './pages/SessionComparePage';
 import type { WatchWallPageProps } from './pages/WatchWallPage';
 import type { PlansPageProps } from './plans/PlansPage';
+import type { ProjectsPageProps } from './projects/ProjectsPage';
 import type { GlobalCommandPaletteProps } from './search/GlobalCommandPalette';
 import type { SearchPageProps } from './search/SearchPage';
 import type { NewSessionModalProps } from './session/NewSessionModal';
@@ -51,6 +53,9 @@ const loadNewSessionModal = cachedLoader(() =>
 const loadProjectWorkspace = cachedLoader(() =>
   import('./workspace/ProjectWorkspaceView').then((m) => ({ default: m.ProjectWorkspaceView })),
 );
+const loadProjectsPage = cachedLoader(() =>
+  import('./projects/ProjectsPage').then((m) => ({ default: m.ProjectsPage })),
+);
 const loadAgentsTab = cachedLoader(() =>
   import('./workspace/AgentsTab').then((m) => ({ default: m.AgentsTab })),
 );
@@ -87,12 +92,16 @@ const loadDiagnosticsPage = cachedLoader(() =>
 const loadGlobalCommandPalette = cachedLoader(() =>
   import('./search/GlobalCommandPalette').then((m) => ({ default: m.GlobalCommandPalette })),
 );
+const loadFirstRunSetupWizard = cachedLoader(() =>
+  import('./onboarding/FirstRunSetupWizard').then((m) => ({ default: m.FirstRunSetupWizard })),
+);
 
 export const LazyFlowsOverviewPage: LazyExoticComponent<ComponentType<FlowsOverviewPageProps>> = lazy(loadFlowsOverview);
 export const LazyDedicatedFlowGraphView: LazyExoticComponent<ComponentType<DedicatedFlowGraphViewProps>> = lazy(loadDedicatedFlowGraph);
 export const LazySessionWorkspace: LazyExoticComponent<ComponentType<SessionWorkspaceProps>> = lazy(loadSessionWorkspace);
 export const LazyNewSessionModal: LazyExoticComponent<ComponentType<NewSessionModalProps>> = lazy(loadNewSessionModal);
 export const LazyProjectWorkspaceView: LazyExoticComponent<ComponentType<ProjectWorkspaceViewProps>> = lazy(loadProjectWorkspace);
+export const LazyProjectsPage: LazyExoticComponent<ComponentType<ProjectsPageProps>> = lazy(loadProjectsPage);
 export const LazyAgentsTab: LazyExoticComponent<ComponentType<AgentsTabProps>> = lazy(loadAgentsTab);
 export const LazyHarnessesPage: LazyExoticComponent<ComponentType<HarnessesPageProps>> = lazy(loadHarnessesPage);
 export const LazySearchPage: LazyExoticComponent<ComponentType<SearchPageProps>> = lazy(loadSearchPage);
@@ -105,6 +114,7 @@ export const LazySessionComparePage: LazyExoticComponent<ComponentType<SessionCo
 export const LazyPlansPage: LazyExoticComponent<ComponentType<PlansPageProps>> = lazy(loadPlansPage);
 export const LazyDiagnosticsPage: LazyExoticComponent<ComponentType<DiagnosticsPageProps>> = lazy(loadDiagnosticsPage);
 export const LazyGlobalCommandPalette: LazyExoticComponent<ComponentType<GlobalCommandPaletteProps>> = lazy(loadGlobalCommandPalette);
+export const LazyFirstRunSetupWizard: LazyExoticComponent<ComponentType<FirstRunSetupWizardProps>> = lazy(loadFirstRunSetupWizard);
 
 export function preloadGlobalCommandPalette(): void {
   prefetch(loadGlobalCommandPalette);
@@ -130,6 +140,10 @@ export function preloadProjectWorkspace(): void {
   prefetch(loadProjectWorkspace);
 }
 
+export function preloadProjectsPage(): void {
+  prefetch(loadProjectsPage);
+}
+
 export function preloadAgentsPage(): void {
   prefetch(loadAgentsTab);
 }
@@ -137,6 +151,9 @@ export function preloadAgentsPage(): void {
 export function preloadForAppPage(page: AppPage): void {
   switch (page) {
     case 'home':
+      return;
+    case 'projects':
+      prefetch(loadProjectsPage);
       return;
     case 'flows':
       prefetch(loadFlowsOverview);

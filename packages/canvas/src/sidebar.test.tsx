@@ -157,9 +157,12 @@ describe('AppSidebar project tree (1440x900)', () => {
       fireEvent.click(within(footer).getByTestId(testId));
       expect(useNavigationStore.getState().activePage).toBe(page);
     }
-    // Help is a menu: the Glossary, the execution disclaimer and the keyboard shortcuts (HELP-02).
+    // Server status button opens Diagnostics directly.
+    fireEvent.click(within(footer).getByTestId('sidebar-server-status'));
+    expect(useNavigationStore.getState().activePage).toBe('diagnostics');
+    // Help is a menu (portaled to document.body): the Glossary, the execution disclaimer and the keyboard shortcuts (HELP-02).
     fireEvent.click(within(footer).getByRole('button', { name: 'Help' }));
-    expect(within(footer).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Glossary', 'Execution disclaimer', 'Keyboard shortcuts']);
+    expect(within(screen.getByTestId('nav-help-menu-content')).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Glossary', 'Execution disclaimer', 'Keyboard shortcuts']);
     useConnectionStore.setState({ reach: 'online' });
   });
 });

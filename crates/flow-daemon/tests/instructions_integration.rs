@@ -275,6 +275,7 @@ async fn live_core_instruction_edit_and_4_layer_composed_prompt_persisted_on_run
             description: "Workspace for instruction composition".to_owned(),
             root_path: project_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -632,6 +633,7 @@ async fn updating_core_instruction_appends_timeline_spans_to_active_sessions_and
             description: String::new(),
             root_path: project_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;

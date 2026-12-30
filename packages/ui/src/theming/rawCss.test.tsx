@@ -682,7 +682,7 @@ describe('ThemePreviewProvider inside <Protected level="locked"> (APPEARANCE-02 
     const active = makeRawPack({
       id: 'active-pack',
       runtime: {
-        slots: { 'nav.model': 'dock' },
+        slots: { 'nav.model': 'rail' },
       },
     });
     const preview = makeRawPack({
@@ -763,7 +763,7 @@ describe('ThemePreviewProvider inside <Protected level="locked"> (APPEARANCE-02 
     const chrome = screen.getByTestId('dialog-chrome');
     expect(chrome.getAttribute('data-level')).toBe('locked');
     expect(chrome.getAttribute('data-pack')).toBe('base');
-    expect(chrome.getAttribute('data-nav')).toBe('sidebar');
+    expect(chrome.getAttribute('data-nav')).toBe('dock');
     expect(chrome.getAttribute('data-card')).toBe('standard');
     expect(screen.getByTestId('dialog-chrome-icon').classList.contains('lucide')).toBe(true);
 
@@ -779,7 +779,7 @@ describe('ThemePreviewProvider inside <Protected level="locked"> (APPEARANCE-02 
     // A <Protected level="guarded"> rendered inside the specimen keeps its own guarded level.
     const guarded = screen.getByTestId('specimen-guarded');
     expect(guarded.getAttribute('data-level')).toBe('guarded');
-    expect(guarded.getAttribute('data-nav')).toBe('sidebar');
+    expect(guarded.getAttribute('data-nav')).toBe('dock');
     expect(screen.getByTestId('specimen-guarded-icon').classList.contains('lucide')).toBe(true);
   });
 });

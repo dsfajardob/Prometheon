@@ -487,7 +487,16 @@ async fn start_platform_daemon(
         harness_registry,
         Arc::new(detector) as Arc<dyn CliProviderDetector>,
     );
-    start_daemon_inner(config, start, origin, None, platform, bundled_themes_dir).await
+    start_daemon_inner(
+        config,
+        start,
+        origin,
+        None,
+        platform,
+        bundled_themes_dir,
+        Some(std::time::Duration::from_secs(300)),
+    )
+    .await
 }
 
 /// Same as [`start_daemon_with_detector`] over `platform`: for tests with a fake of both.
@@ -498,7 +507,16 @@ pub async fn start_daemon_with_detector_and_platform(
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
     let start = (harness_registry, provider_detector);
-    start_daemon_inner(config, start, LockOrigin::Daemon, None, platform, None).await
+    start_daemon_inner(
+        config,
+        start,
+        LockOrigin::Daemon,
+        None,
+        platform,
+        None,
+        None,
+    )
+    .await
 }
 
 /// Same as [`start_daemon`] with a detector that searches no folder, so no CLI on this computer
@@ -529,6 +547,7 @@ pub async fn start_daemon_without_clis_with_bundled_themes(
         None,
         test_platform(),
         bundled_themes_dir,
+        None,
     )
     .await
 }
@@ -548,6 +567,7 @@ pub async fn start_daemon_with_detector(
         LockOrigin::Daemon,
         None,
         test_platform(),
+        None,
         None,
     )
     .await
@@ -577,6 +597,7 @@ pub async fn start_daemon_with_clock(
         Some(clock),
         platform,
         None,
+        None,
     )
     .await
 }
@@ -588,6 +609,7 @@ async fn start_daemon_inner(
     trigger_clock: Option<Arc<dyn triggers_service::TriggerClock>>,
     platform: Arc<dyn PlatformServices>,
     bundled_themes_dir: Option<PathBuf>,
+    quota_refresh_interval: Option<std::time::Duration>,
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
@@ -673,8 +695,11 @@ async fn start_daemon_inner(
     let addr = listener.local_addr()?;
 
     let shutdown_token = CancellationToken::new();
-    let detection_cache =
-        HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
+    let detection_cache = HarnessDetectionCache::spawn_warmup_full(
+        Arc::clone(&provider_detector),
+        Arc::clone(&harness_registry),
+        shutdown_token.clone(),
+    );
 
     let mut tool_service = AgentToolService::default();
     tool_service.data_dir = Some(config.data_dir.clone());
@@ -867,6 +892,29 @@ async fn start_daemon_inner(
     let trigger_stop = CancellationToken::new();
     let trigger_ticks = triggers_service::spawn(state.clone(), trigger_stop.clone());
     let attention_task = attention_watch::spawn(state.clone(), shutdown_token.clone());
+    if let Some(interval) = quota_refresh_interval {
+        let quota_state = state.clone();
+        let quota_stop = shutdown_token.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Boot warm-up already seeded initial live quotas; skip the immediate first tick.
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    () = quota_stop.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let _guard = quota_state.detection_cache.quota_cache().lock_refresh().await;
+                        let detected = quota_state.detection_cache.get().await;
+                        let probed = quota_state.provider_detector.probe_quotas(&detected).await;
+                        if quota_state.detection_cache.quota_cache().merge(probed) {
+                            quota_state.limit_holds.plans_changed();
+                        }
+                    }
+                }
+            }
+        });
+    }
     let server_handle = tokio::spawn(async move {
         // The peer address lets the trigger run routes answer only this computer.
         let service = serve_router.into_make_service_with_connect_info::<SocketAddr>();

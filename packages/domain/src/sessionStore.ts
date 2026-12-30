@@ -54,6 +54,7 @@ import type { ArtifactsApiClient } from './artifactsApiClient';
 import type { DurableEventFrame, EventStreamClient } from './eventStreamClient';
 import { GateConflictError } from './spec003ApiClient';
 import type { CardMove, SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
+import { collectFieldErrorMessages } from './agentFormRules';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isRecord } from './wireHelpers';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
@@ -1105,7 +1106,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
             // A disclaimer refusal is answered by the disclaimer itself, never by an error line.
-            if (!isDisclaimerRequired(err)) set({ errorMessage: err.detail });
+            if (!isDisclaimerRequired(err)) {
+              const fieldMsgs = collectFieldErrorMessages(err.fields);
+              set({ errorMessage: fieldMsgs.length > 0 ? fieldMsgs.join(' ') : err.detail });
+            }
             throw err;
           }
           // Daemon offline: fall back seamlessly to local creation

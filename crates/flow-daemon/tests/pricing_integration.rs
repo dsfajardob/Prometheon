@@ -219,11 +219,37 @@ async fn prices_are_written_to_the_users_files_and_limits_are_checked() -> TestR
     let file = data.path().join("harnesses").join("ClaudeCode.json");
     std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
     std::fs::write(&file, r#"{"harness_id": "ClaudeCode", "x_note": "mine"}"#)?;
-    let model = flow_daemon::definitions::load_harness_definitions(None)
-        .into_iter()
-        .find(|h| h.definition.harness_id.as_str() == "ClaudeCode")
-        .and_then(|h| h.definition.models.first().map(|m| m.id.clone()))
-        .ok_or("no Claude model")?;
+    let model = "claude-opus-5-5".to_owned();
+    // Register a live CLI-discovered model with a cached rate so we also prove clearing
+    // `cached_input` stays cleared in `/api/harnesses` and on disk.
+    d.state()
+        .harness_registry
+        .set_discovered_models(std::collections::BTreeMap::from([(
+            HarnessId::new("ClaudeCode"),
+            DiscoveredModels {
+                models: vec![HarnessModelDef {
+                    id: model.clone(),
+                    label: "Claude Opus 5.5".to_owned(),
+                    efforts: vec![
+                        EffortId::new("low"),
+                        EffortId::new("medium"),
+                        EffortId::new("high"),
+                    ],
+                    default_effort: None,
+                    price_per_mtok: Some(ModelPrice {
+                        input: 5.0,
+                        output: 25.0,
+                        cached_input: Some(0.5),
+                        effective_date: PriceDate::parse("2026-12-25"),
+                        source: Some(PriceSource::ProviderList),
+                    }),
+                    supports_vision: Some(true),
+                    local: Some(false),
+                    tokenizer: None,
+                }],
+                default_model: Some(model.clone()),
+            },
+        )]));
     let price = json!({"input": 3.0, "output": 15.0});
     let uri = format!("/api/harnesses/ClaudeCode/models/{model}/price");
     let (status, set) = send(&d, Method::PUT, &uri, price.clone()).await?;
@@ -350,25 +376,72 @@ async fn shipped_prices_are_the_providers_and_a_local_model_is_marked()
 -> Result<(), Box<dyn std::error::Error>> {
     use flow_contracts::{HarnessId, PriceSource};
     use flow_daemon::definitions::harness_pricing;
-    let pricing = |h: &str, m: &str| harness_pricing(None, HarnessId::new(h), Some(m.to_owned()));
-    let opus = pricing("ClaudeCode", "claude-opus-4-6").await;
-    let price = opus.price.ok_or("opus ships a price")?;
+
+    // Live-discovered CLI harnesses ship no hardcoded models; Hermes remains unpriced.
+    for (h, m) in [
+        ("ClaudeCode", "claude-opus-5-5"),
+        ("Codex", "gpt-6.3-astra"),
+        ("Antigravity", "gemini-4-neon-high"),
+        ("OpenCode", "opencode/big-pickle"),
+        ("Hermes", "hermes-default"),
+    ] {
+        let info = harness_pricing(None, HarnessId::new(h), Some(m.to_owned())).await;
+        assert_eq!(info.price, None, "{h}/{m}");
+        assert!(!info.local, "{h}/{m}");
+    }
+
+    // User harness definitions carry provider-list prices and local-model markers.
+    let data = TempDir::new()?;
+    let harnesses_dir = data.path().join("harnesses");
+    std::fs::create_dir_all(&harnesses_dir)?;
+    std::fs::write(
+        harnesses_dir.join("ClaudeCode.json"),
+        r#"{
+          "models": [
+            {
+              "id": "claude-opus-5-5",
+              "label": "Claude Opus 5.5",
+              "efforts": ["low", "medium", "high"],
+              "price_per_mtok": { "input": 5, "output": 25, "cached_input": 0.5, "effective_date": "2026-12-25", "source": "provider_list" }
+            }
+          ]
+        }"#,
+    )?;
+    std::fs::write(
+        harnesses_dir.join("OpenCode.json"),
+        r#"{
+          "models": [
+            {
+              "id": "ollama/qwen3-coder",
+              "label": "qwen3-coder",
+              "efforts": [],
+              "local": true
+            }
+          ]
+        }"#,
+    )?;
+
+    let opus = harness_pricing(
+        Some(data.path().to_path_buf()),
+        HarnessId::new("ClaudeCode"),
+        Some("claude-opus-5-5".to_owned()),
+    )
+    .await;
+    let price = opus.price.ok_or("opus has a saved provider_list price")?;
     assert_eq!(
         (price.input, price.output, price.cached_input),
         (5.0, 25.0, Some(0.5))
     );
     assert_eq!(price.source, Some(PriceSource::ProviderList));
     assert!(!opus.local);
-    // A price that rises for long prompts cannot be one flat rate: it ships unpriced.
-    for (h, m) in [
-        ("ClaudeCode", "claude-haiku-5-5"),
-        ("Codex", "gpt-5.4"),
-        ("Codex", "gpt-6.2-sol"),
-    ] {
-        assert_eq!(pricing(h, m).await.price, None, "{m}");
-    }
-    let qwen = pricing("OpenCode", "qwen3.5-4b-agentic-coder-v4-mlx").await;
-    assert!(qwen.local);
-    assert_eq!(pricing("Hermes", "hermes-default").await.price, None);
+
+    let local = harness_pricing(
+        Some(data.path().to_path_buf()),
+        HarnessId::new("OpenCode"),
+        Some("ollama/qwen3-coder".to_owned()),
+    )
+    .await;
+    assert!(local.local);
+    assert_eq!(local.price, None);
     Ok(())
 }

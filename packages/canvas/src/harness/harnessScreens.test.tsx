@@ -567,4 +567,55 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
       );
     });
   });
+
+  it('shows Refresh from CLI action and empty-models guidance when descriptor.models is empty for installed vs uninstalled harnesses', async () => {
+    const emptyInstalled: HarnessOverview = {
+      ...makeAntigravityOverview(true),
+      descriptor: {
+        ...makeAntigravityOverview(true).descriptor,
+        default_model: null,
+        models: [],
+      },
+    };
+    const emptyUninstalled: HarnessOverview = {
+      ...makeAntigravityOverview(false),
+      descriptor: {
+        ...makeAntigravityOverview(false).descriptor,
+        default_model: null,
+        models: [],
+      },
+    };
+    const onRefresh = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const runCommand = vi.fn<(cmd: string) => Promise<HarnessCommandReport>>();
+
+    const { rerender } = render(
+      <HarnessScreenShell
+        overview={emptyInstalled}
+        plugin={defaultHarnessScreenPlugin}
+        runCommand={runCommand}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    expect(screen.getByTestId('harness-models-empty').textContent).toContain(
+      'Run refresh to load live models',
+    );
+    fireEvent.click(screen.getByTestId('harness-refresh-models'));
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    rerender(
+      <HarnessScreenShell
+        overview={emptyUninstalled}
+        plugin={defaultHarnessScreenPlugin}
+        runCommand={runCommand}
+        onRefresh={onRefresh}
+      />,
+    );
+    expect(screen.getByTestId('harness-models-empty').textContent).toContain(
+      'Install agy and refresh to load live models',
+    );
+    expect(screen.queryByTestId('harness-refresh-models')).toBeNull();
+  });
 });

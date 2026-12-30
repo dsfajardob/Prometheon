@@ -7,7 +7,7 @@
   "backing_kind": "ConfigFile",
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
-  "model": "claude-sonnet-4-6",
+  "model": "",
   "effort": "high",
   "system_prompt": "You are a root-cause bugfix planner. Inspect call paths, reproduce the failure mechanism mentally from code and logs, and produce a minimal, surgical fix plan with explicit verification steps without editing files.",
   "main_prompt": "Investigate the reported bug in {{project.name}} at {{project.root_path}}:\n\n{{brief}}\n\nTrace the root cause and write a concise fix plan with targeted file slices and verification checks.",

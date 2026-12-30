@@ -1193,7 +1193,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(step1OutTrigger.textContent).toContain('spec · Text');
 
     fireEvent.click(step1OutTrigger);
-    const step1Popover = within(canvas).getByTestId(
+    const step1Popover = screen.getByTestId(
       'step-output-popover-turn_1_spec',
     );
     const outNameInput = within(step1Popover).getByTestId(
@@ -1908,7 +1908,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(
       within(canvas).getByTestId('node-can-talk-trigger-agent-pm-spec'),
     );
-    const consultPopover = within(canvas).getByTestId(
+    const consultPopover = screen.getByTestId(
       'node-can-talk-popover-agent-pm-spec',
     );
     expect(consultPopover.textContent).toContain('Can talk to');
@@ -2004,7 +2004,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(
       within(canvas).getByTestId('node-data-in-trigger-agent-pm'),
     );
-    const dataInPopover = within(canvas).getByTestId(
+    const dataInPopover = screen.getByTestId(
       'node-data-in-popover-agent-pm',
     );
     expect(dataInPopover.textContent).toContain('Data inputs');

@@ -846,6 +846,26 @@ pub trait PlatformServices: Send + Sync {
 #[async_trait]
 pub trait CliProviderDetector: Send + Sync {
     async fn detect(&self) -> Vec<HarnessDetection>;
+
+    /// Full detection sweep returning binary detections alongside any live CLI-discovered models
+    /// and plan quota windows. Defaults to [`Self::detect`] with empty model and quota maps so
+    /// minimal mock detectors need no extra implementation.
+    async fn detect_full(&self) -> crate::ProviderProbeBatch {
+        crate::ProviderProbeBatch {
+            detections: self.detect().await,
+            discovered_models: BTreeMap::new(),
+            plan_windows: Vec::new(),
+        }
+    }
+
+    /// Probes live plan quota windows for already-detected installed harnesses. Defaults to an
+    /// empty list so offline test detectors never spawn host CLIs.
+    async fn probe_quotas(
+        &self,
+        _detections: &[HarnessDetection],
+    ) -> Vec<(HarnessId, crate::PlanWindowSample, i64)> {
+        Vec::new()
+    }
 }
 
 /// Unified backend interface implemented by each concrete CLI harness class
@@ -986,6 +1006,29 @@ pub trait CliHarnessBackend: Send + Sync {
         LoginState::Unknown
     }
 
+    /// Read-only command or stdio RPC that lists the models this CLI currently exposes. `None`
+    /// when the CLI offers no model-listing command.
+    fn models_probe(&self) -> Option<HarnessCommandLine> {
+        None
+    }
+
+    /// Pure. Reads the output of [`Self::models_probe`] into live model definitions and an
+    /// optional CLI-declared default model id.
+    fn parse_models_probe(&self, _output: &HarnessCommandOutput) -> crate::DiscoveredModels {
+        crate::DiscoveredModels::default()
+    }
+
+    /// Read-only command or stdio RPC that reports the user's current plan quota windows without
+    /// spending model tokens. `None` when the CLI offers no such query.
+    fn quota_probe(&self) -> Option<HarnessCommandLine> {
+        None
+    }
+
+    /// Pure. Reads the output of [`Self::quota_probe`] into normalized plan window samples.
+    fn parse_quota_probe(&self, _output: &HarnessCommandOutput) -> Vec<crate::PlanWindowSample> {
+        Vec::new()
+    }
+
     /// How this CLI reports token usage while a run is going on, before any report has come:
     /// `Reported` when its stream carries usage as it goes, `NotReportedUntilEnd` when usage
     /// comes only with the end, `Unreported` (the default) when it never comes. A class never
@@ -1077,6 +1120,11 @@ pub trait HarnessRegistry: Send + Sync {
     /// The user saved `price` for `model` in this harness's file: every descriptor read from
     /// now on carries it. The default does nothing (a registry that is never written to).
     fn set_model_price(&self, _id: &HarnessId, _model: &str, _price: crate::ModelPrice) {}
+
+    /// Replaces the live CLI-discovered model lists across all harnesses after a startup warm-up
+    /// or `POST /api/harnesses/refresh`. Subsequent [`Self::descriptor`] reads serve these live
+    /// models while preserving saved prices and metadata by model id.
+    fn set_discovered_models(&self, _discovered: BTreeMap<HarnessId, crate::DiscoveredModels>) {}
 
     /// `estimate_defaults` of this harness's definition file: where estimates start before the
     /// workspace has history. `None` when the file has none. Not part of the descriptor: only

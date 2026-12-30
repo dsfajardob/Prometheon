@@ -2496,12 +2496,12 @@
       "properties": {
         "nav.model": {
           "enum": [
+            "dock",
             "sidebar",
             "rail",
-            "topbar",
-            "dock"
+            "topbar"
           ],
-          "default": "sidebar"
+          "default": "dock"
         },
         "nav.side": {
           "enum": [
@@ -2571,13 +2571,13 @@
         },
         "toast.corner": {
           "enum": [
+            "bottom-center",
             "bottom-right",
             "bottom-left",
             "top-right",
-            "top-left",
-            "bottom-center"
+            "top-left"
           ],
-          "default": "bottom-right"
+          "default": "bottom-center"
         },
         "inspector.side": {
           "enum": [

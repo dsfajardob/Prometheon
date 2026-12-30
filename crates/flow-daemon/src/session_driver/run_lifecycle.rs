@@ -44,6 +44,7 @@ use crate::{
     db::WorkspaceDb,
     definitions::ensure_no_secret,
     error::DaemonError,
+    folder_probe::{detect_git_branch, refs_are_reftable},
     recovery,
     round_outputs::load_checked_round_samples,
     run_manager::{PickUp, RunLaunch, RunManager},
@@ -1041,14 +1042,27 @@ impl Driver {
             // A child session starts at the commit its flow step was handed, not at a branch of
             // the person's: it has no target (NESTED-04).
             let start = (session.child_of.as_ref()).map(|l| l.start_commits.get(&folder.id));
-            let target = (binding.and_then(|b| b.target_branch.as_deref()))
-                .or(folder.default_target_branch.as_deref())
-                .or_else(|| folder.git_branch.as_deref().filter(|b| *b != "HEAD"))
-                .filter(|_| start.is_none())
-                .or_else(|| start.map(|_| ""))
-                .ok_or_else(|| {
-                    format!("{} has no branch to start the session from", folder.label)
-                })?;
+            let target_owned = if start.is_some() {
+                Some(String::new())
+            } else {
+                match (binding.and_then(|b| b.target_branch.as_deref()))
+                    .or(folder.default_target_branch.as_deref())
+                    .or_else(|| {
+                        folder
+                            .git_branch
+                            .as_deref()
+                            .filter(|b| *b != "HEAD" && *b != ".invalid")
+                    }) {
+                    Some(branch) => Some(branch.to_owned()),
+                    None if refs_are_reftable(&folder.path) => {
+                        detect_git_branch(&folder.path).await
+                    }
+                    None => None,
+                }
+            };
+            let target = target_owned.as_deref().ok_or_else(|| {
+                format!("{} has no branch to start the session from", folder.label)
+            })?;
             // The binding names the branch only once it was made (or found to be the one it
             // names): an existing branch of that name the binding does not name is never adopted.
             let known = binding.and_then(|b| b.session_branch.as_deref());

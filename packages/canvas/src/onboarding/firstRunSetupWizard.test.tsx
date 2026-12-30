@@ -390,9 +390,10 @@ describe('FirstRunSetupWizard (1440x900)', () => {
     ]);
     expect(screen.getByTestId('setup-wizard-theme-badge-kiln').textContent).toBe('Recommended');
 
-    // Prefers app_icon_path over preview_path for Kiln, and uses preview_path for Bitfire.
+    // Prefers app_icon_path over preview_path for Kiln, uses preview_path for Bitfire, and chip-flame icon for Base.
     expect(screen.getByTestId('setup-wizard-theme-kiln').querySelector('img')?.getAttribute('src')).toBe('/api/themes/kiln/assets/icon.png');
     expect(screen.getByTestId('setup-wizard-theme-bitfire').querySelector('img')?.getAttribute('src')).toBe('/api/themes/bitfire/assets/preview.png');
+    expect(screen.getByTestId('setup-wizard-theme-base').querySelector('img')?.getAttribute('src')).toBe('/apple-touch-icon.png');
 
     // Live-applying color mode and theme card triggers immediate PATCH + syncActive.
     fireEvent.click(screen.getByTestId('setup-wizard-mode-dark'));

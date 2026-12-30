@@ -5,9 +5,17 @@
 //! This crate intentionally contains zero orchestration IPC handlers so the Desktop
 //! and Browser frontends remain 100% identical: it boots `flow-daemon` in-process on
 //! `127.0.0.1:0`, injects `window.__PROMETHEON_DAEMON_ORIGIN__` into the WebView before
-//! any script executes, and shuts down the daemon gracefully on exit.
+//! any script executes, exposes only the thin native OS folder-picker command
+//! (`pick_folder`), and shuts down the daemon gracefully on exit.
 
 mod app_icon;
+mod folder_picker;
+
+pub use folder_picker::{
+    DAEMON_PICKER_CAPABILITY_ID, ERR_PICKER_BUSY, ERR_PICKER_FAILED_PREFIX, ERR_PICKER_UNSUPPORTED,
+    PICK_FOLDER_COMMAND, PICK_FOLDER_PERMISSION, build_daemon_picker_capability,
+    normalize_daemon_origin_pattern, sanitize_initial_path, sanitize_title,
+};
 
 use std::{
     fmt::Write as _,
@@ -589,12 +597,18 @@ fn init_tracing() {
         .try_init();
 }
 
+pub(crate) fn build_app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 /// Boots the Prometheon Tauri v2 desktop wrapper, starting `flow-daemon` in-process on an
 /// ephemeral loopback port and opening the centered `1352x780` (min `676x560`) main WebView window.
 pub fn run() {
     init_tracing();
 
     let builder = tauri::Builder::default()
+        .manage(folder_picker::PickerGate::new())
+        .invoke_handler(tauri::generate_handler![folder_picker::pick_folder])
         .register_uri_scheme_protocol(NOTICE_SCHEME, |ctx, _request| {
             let mut response = tauri::http::Response::new(Vec::new());
             if ctx.webview_label() == LOCK_REFUSAL_WINDOW_LABEL
@@ -679,6 +693,24 @@ pub fn run() {
             }
         };
         let origin = daemon.origin();
+        match build_daemon_picker_capability(&origin) {
+            Ok(capability) => {
+                if let Err(err) = app.add_capability(capability) {
+                    tracing::error!(
+                        origin = %origin,
+                        error = %err,
+                        "failed to register embedded-daemon folder picker capability"
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::error!(
+                    origin = %origin,
+                    error = %err,
+                    "failed to build embedded-daemon folder picker capability"
+                );
+            }
+        }
 
         let webview_source = if has_static_dir {
             InitialWebviewSource::StaticDaemon
@@ -762,7 +794,7 @@ pub fn run() {
         Ok(())
     });
 
-    let app = match builder.build(tauri::generate_context!()) {
+    let app = match builder.build(build_app_context()) {
         Ok(app) => app,
         Err(err) => {
             tracing::error!(error = %err, "failed to initialize Prometheon Tauri application");

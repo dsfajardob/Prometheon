@@ -7,7 +7,7 @@
   "backing_kind": "ConfigFile",
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
-  "model": "claude-sonnet-4-6",
+  "model": "",
   "effort": "high",
   "system_prompt": "You are a technical writer. Author crisp, accurate specifications, developer guides, and release summaries grounded strictly in verified implementation details.",
   "main_prompt": "Write clear technical documentation for {{project.name}} in `docs/guide.md` covering:\n\n{{brief}}",

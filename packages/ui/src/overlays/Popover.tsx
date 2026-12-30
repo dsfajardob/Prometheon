@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Context, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '../classNames';
 import { useFloating } from '../floating';
 import type { FloatingSide } from '../floating';
+import { useProtectedLevel } from '../theming/Protected';
 import { part } from '../theming/part';
 
 /** Shared with `DropdownMenu.tsx`; not part of the package API. */
@@ -116,6 +118,7 @@ export interface PopoverTriggerProps {
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly ariaLabel?: string | undefined;
+  readonly title?: string | undefined;
   readonly children: ReactNode;
 }
 
@@ -154,12 +157,13 @@ export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
       {...(props.ariaLabel !== undefined
         ? { 'aria-label': props.ariaLabel }
         : {})}
+      {...(props.title !== undefined ? { title: props.title } : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       onClick={(): void => {
         ctx?.setOpen(!ctx.open);
       }}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-md border border-transparent text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-transparent text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
         getPopoverTriggerVariantClass(variant),
         props.className,
       )}
@@ -190,6 +194,7 @@ function FloatingPopoverSurface(
 ): ReactElement {
   const { ctx, surface, align = 'start', side = 'below', className, testId, onKeyDown, children } =
     props;
+  const protectedLevel = useProtectedLevel();
   const { floatingRef, style } = useFloating<HTMLDivElement>(ctx.containerRef, true, side, {
     gap: 6,
     align,
@@ -204,13 +209,15 @@ function FloatingPopoverSurface(
     [floatingRef, setSurfaceEl],
   );
 
-  // Fixed via `useFloating` (matching Tooltip/TermHint): escapes overflow-clipped scroll containers,
-  // flips above/below and clamps inside the viewport, while keeping DOM ancestry for `within()` and `<Protected>`.
-  return (
+  // Portaled to `document.body` so `backdrop-filter` / `border-radius` / `isolate` ancestors
+  // (such as Kiln's glass `context-bar` in macOS WKWebView) never trap or clip `position: fixed`
+  // popovers, while forwarding `data-protected` and `surfaceRef` for click-outside and Escape.
+  const panel = (
     <div
       ref={setRefs}
       style={style}
       {...part(surface, { state: 'open' })}
+      {...(protectedLevel !== null ? { 'data-protected': protectedLevel } : {})}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       {...(onKeyDown !== undefined ? { onKeyDown } : {})}
       className={cn(
@@ -222,6 +229,8 @@ function FloatingPopoverSurface(
       {children}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(panel, document.body) : panel;
 }
 
 /**

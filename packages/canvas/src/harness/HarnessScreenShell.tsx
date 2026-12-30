@@ -37,6 +37,8 @@ export interface HarnessScreenShellProps {
   readonly overview: HarnessOverview;
   readonly plugin?: HarnessScreenPlugin | undefined;
   readonly runCommand: (command: string) => Promise<HarnessCommandReport>;
+  readonly onRefresh?: (() => Promise<unknown>) | undefined;
+  readonly refreshing?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
 }
 
@@ -146,9 +148,11 @@ export function extractDaemonError(err: unknown): string {
 }
 
 export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement {
-  const { overview, plugin, runCommand, onBack } = props;
+  const { overview, plugin, runCommand, onRefresh, refreshing = false, onBack } = props;
   const { descriptor, detection } = overview;
   const { t } = useI18n();
+  const [refreshPending, setRefreshPending] = useState<boolean>(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const [loadedPlugin, setLoadedPlugin] = useState<{
     readonly plugin: HarnessScreenPlugin;
@@ -198,6 +202,20 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
     },
     [runCommand],
   );
+
+  const isRefreshing = refreshing || refreshPending;
+  const handleRefreshModels = useCallback((): void => {
+    if (onRefresh === undefined || isRefreshing) return;
+    setRefreshPending(true);
+    setRefreshError(null);
+    void onRefresh()
+      .catch((err: unknown): void => {
+        if (mountedRef.current) setRefreshError(extractDaemonError(err));
+      })
+      .finally((): void => {
+        if (mountedRef.current) setRefreshPending(false);
+      });
+  }, [isRefreshing, onRefresh]);
 
   const version = detection.version?.trim() ?? '';
   const resolvedPath = detection.resolved_path?.trim() ?? '';
@@ -380,9 +398,45 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
         </section>
 
         <section aria-label={t('harnessScreen.models')} data-testid="harness-section-models" className="space-y-3">
-          <SectionHeading title={t('harnessScreen.models')} count={descriptor.models.length > 0 ? descriptor.models.length : undefined} />
+          <SectionHeading
+            title={t('harnessScreen.models')}
+            count={descriptor.models.length > 0 ? descriptor.models.length : undefined}
+            actions={
+              onRefresh !== undefined && detection.installed ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={isRefreshing}
+                  ariaBusy={isRefreshing}
+                  testId="harness-refresh-models"
+                  onClick={handleRefreshModels}
+                >
+                  <Icon
+                    name="refresh-cw"
+                    className={isRefreshing ? 'size-3.5 animate-spin' : 'size-3.5'}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {t(isRefreshing ? 'harnessScreen.refreshingModels' : 'harnessScreen.refreshModels')}
+                  </span>
+                </Button>
+              ) : undefined
+            }
+          />
+          {refreshError !== null ? (
+            <p role="alert" data-testid="harness-refresh-models-error" className="text-xs text-status-error">
+              {refreshError}
+            </p>
+          ) : null}
           {descriptor.models.length === 0 ? (
-            <p className="text-mid text-muted-foreground">{t('harnessScreen.noModels')}</p>
+            <div data-testid="harness-models-empty" className="space-y-2">
+              <p className="text-mid text-muted-foreground">
+                {detection.installed
+                  ? t('harnessScreen.modelsPromptRefresh')
+                  : t('harnessScreen.modelsNotInstalled', { binary: descriptor.binary_name })}
+              </p>
+            </div>
           ) : (
             <ul className="space-y-2.5">
               {descriptor.models.map((model) => {

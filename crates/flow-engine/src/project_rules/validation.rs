@@ -130,10 +130,9 @@ pub fn validate_agent_profile_fields(
                 Some(_) => {}
             }
 
+            // Empty model means "use the CLI's own default model".
             let trimmed_model = model.trim();
-            if trimmed_model.is_empty() {
-                errors.push(field_err("runtime.model", "required", "Model is required"));
-            } else {
+            if !trimmed_model.is_empty() {
                 let catalog_models: &[HarnessModelDef] =
                     matched.map_or(&[], |h| h.descriptor.models.as_slice());
 

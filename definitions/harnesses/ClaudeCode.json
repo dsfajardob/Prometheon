@@ -6,7 +6,6 @@
   "binary_name": "claude",
   "checked_versions": "2.1.352",
   "sub_agent_token_accounting": "included_in_parent",
-  "default_model": "claude-opus-4-6",
   "sort_index": 10,
   "estimate_defaults": {
     "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
@@ -36,7 +35,40 @@
     {
       "command": "/usage",
       "label": "Usage & Rate Windows",
-      "description": "Show current Claude subscription usage and rolling limits"
+      "description": "Show current Claude subscription usage and rolling limits",
+      "args": [
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands"
+      ],
+      "output_parser": "usage"
+    },
+    {
+      "command": "/models",
+      "label": "Available Models",
+      "description": "List models reported live by the installed Claude Code CLI",
+      "args": [
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands"
+      ],
+      "output_parser": "models"
     },
     {
       "command": "/cost",
@@ -59,33 +91,5 @@
       "description": "Inspect connected Model Context Protocol servers"
     }
   ],
-  "models": [
-    {
-      "id": "claude-opus-4-6",
-      "label": "Claude Opus 4.6",
-      "efforts": ["low", "medium", "high", "max"],
-      "supports_vision": true,
-      "price_per_mtok": { "input": 5, "output": 25, "cached_input": 0.5, "effective_date": "2026-12-25", "source": "provider_list" }
-    },
-    {
-      "id": "claude-sonnet-4-6",
-      "label": "Claude Sonnet 4.6",
-      "efforts": ["low", "medium", "high"],
-      "supports_vision": true,
-      "price_per_mtok": { "input": 3, "output": 15, "cached_input": 0.3, "effective_date": "2026-12-25", "source": "provider_list" }
-    },
-    {
-      "id": "claude-haiku-5-5",
-      "label": "Claude Haiku 5.5",
-      "efforts": ["low", "medium", "high"],
-      "supports_vision": true
-    },
-    {
-      "id": "claude-haiku-4-5",
-      "label": "Claude Haiku 4.5",
-      "efforts": [],
-      "supports_vision": true,
-      "price_per_mtok": { "input": 1, "output": 5, "cached_input": 0.1, "effective_date": "2026-12-25", "source": "provider_list" }
-    }
-  ]
+  "models": []
 }

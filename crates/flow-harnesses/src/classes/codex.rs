@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
+
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState, SessionRecordLocator,
+    AgentInvocation, CliHarnessBackend, DiscoveredModels, EffortId, HarnessCapabilities,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessModelDef,
+    HarnessReportSection, HarnessStreamEvent, LoginState, PlanWindowSample, SessionRecordLocator,
     StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent, TelemetryReportingState,
     UsageScope, live_line,
 };
@@ -8,9 +11,9 @@ use serde_json::{Map, Value};
 
 use super::{
     combine_system_and_task, ev_reasoning, ev_result_and_final, ev_session_started, ev_text,
-    ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
-    parse_structured_or_text_line, parse_sub_agent_object, resolve_resume_id, trimmed_effort,
-    trimmed_model,
+    ev_unknown_event, finalize_result_events, impl_cli_harness_backend, is_safe_model_id,
+    models_table_section, parse_structured_or_text_line, parse_sub_agent_object, resolve_resume_id,
+    trimmed_effort, trimmed_model,
 };
 pub use crate::codex_session::{
     codex_sub_run_tokens, parse_codex_child_session_events, parse_codex_child_session_tokens,
@@ -77,6 +80,8 @@ impl_cli_harness_backend! {
                 live_tool_events: true,
                 reasoning_stream: true,
                 resume: true,
+                plan_windows: true,
+                list_models: true,
                 reasoning: true,
                 session_resume: true,
                 permission_rules: true,
@@ -201,6 +206,79 @@ impl_cli_harness_backend! {
             parse_sub_agent_object(line, codex_sub_agent_events)
         }
 
+        fn output_parsers(&self) -> &'static [&'static str] {
+            &["models", "usage"]
+        }
+
+        fn command_invocation(
+            &self,
+            spec: &HarnessCommandSpec,
+            extra_args: &[String],
+        ) -> Option<HarnessCommandLine> {
+            match spec.output_parser.as_deref() {
+                Some("models") if extra_args.is_empty() => self.models_probe(),
+                Some("usage") if extra_args.is_empty() => self.quota_probe(),
+                _ => {
+                    let args = spec.args.as_ref()?;
+                    Some(HarnessCommandLine {
+                        program: self.binary_name().to_owned(),
+                        args: args.iter().chain(extra_args).cloned().collect(),
+                        ..HarnessCommandLine::default()
+                    })
+                }
+            }
+        }
+
+        fn parse_command_output(
+            &self,
+            spec: &HarnessCommandSpec,
+            output: &HarnessCommandOutput,
+        ) -> Vec<HarnessReportSection> {
+            if output.timed_out || output.exit_code.is_some_and(|code| code != 0) {
+                return Vec::new();
+            }
+            match spec.output_parser.as_deref() {
+                Some("models") => models_table_section(&self.parse_models_probe(output).models),
+                Some("usage") => super::plan_windows::report_meters_from_windows(
+                    "Codex Plan",
+                    &self.parse_quota_probe(output),
+                ),
+                Some(_) | None => Vec::new(),
+            }
+        }
+
+        fn models_probe(&self) -> Option<HarnessCommandLine> {
+            Some(codex_app_server_probe(
+                self.binary_name(),
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"prometheon\",\"version\":\"0.1.0\"}}}\n\
+                 {\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}\n\
+                 {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model/list\",\"params\":{}}\n",
+            ))
+        }
+
+        fn parse_models_probe(&self, output: &HarnessCommandOutput) -> DiscoveredModels {
+            if output.timed_out || output.exit_code.is_some_and(|code| code != 0) {
+                return DiscoveredModels::default();
+            }
+            parse_codex_models_stdout(&output.stdout)
+        }
+
+        fn quota_probe(&self) -> Option<HarnessCommandLine> {
+            Some(codex_app_server_probe(
+                self.binary_name(),
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"prometheon\",\"version\":\"0.1.0\"}}}\n\
+                 {\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}\n\
+                 {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"account/rateLimits/read\",\"params\":{}}\n",
+            ))
+        }
+
+        fn parse_quota_probe(&self, output: &HarnessCommandOutput) -> Vec<PlanWindowSample> {
+            if output.timed_out || output.exit_code.is_some_and(|code| code != 0) {
+                return Vec::new();
+            }
+            parse_codex_rate_limits_stdout(&output.stdout)
+        }
+
         fn login_probe(&self) -> Option<HarnessCommandLine> {
             Some(HarnessCommandLine {
                 program: self.binary_name().to_owned(),
@@ -219,6 +297,121 @@ impl_cli_harness_backend! {
             }
         }
     }
+}
+
+fn codex_app_server_probe(binary: &str, stdin: &str) -> HarnessCommandLine {
+    HarnessCommandLine {
+        program: binary.to_owned(),
+        args: vec!["app-server".to_owned(), "--stdio".to_owned()],
+        stdin: Some(stdin.to_owned()),
+        ..HarnessCommandLine::default()
+    }
+}
+
+fn parse_codex_models_stdout(stdout: &str) -> DiscoveredModels {
+    for line in stdout.lines() {
+        let Ok(Value::Object(msg)) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let Some(data) = msg
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        let mut seen = BTreeSet::new();
+        let mut models = Vec::new();
+        let mut default_model: Option<String> = None;
+
+        for item in data.iter().filter_map(Value::as_object) {
+            if item.get("hidden").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(id) = item
+                .get("model")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| is_safe_model_id(s))
+            else {
+                continue;
+            };
+            if !seen.insert(id.to_owned()) {
+                continue;
+            }
+            let label = item
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_owned();
+            let efforts: Vec<EffortId> = item
+                .get("supportedReasoningEfforts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .filter_map(|opt| opt.get("reasoningEffort").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|e| is_safe_model_id(e))
+                .map(EffortId::new)
+                .collect();
+            let default_effort = item
+                .get("defaultReasoningEffort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|e| is_safe_model_id(e))
+                .map(EffortId::new)
+                .filter(|e| efforts.contains(e));
+            let supports_vision = item
+                .get("inputModalities")
+                .and_then(Value::as_array)
+                .map(|mods| mods.iter().any(|m| m.as_str() == Some("image")));
+            if item.get("isDefault").and_then(Value::as_bool) == Some(true) {
+                default_model = Some(id.to_owned());
+            }
+            models.push(HarnessModelDef {
+                id: id.to_owned(),
+                label,
+                efforts,
+                default_effort,
+                price_per_mtok: None,
+                supports_vision,
+                local: None,
+                tokenizer: None,
+            });
+        }
+
+        if !models.is_empty() {
+            return DiscoveredModels {
+                models,
+                default_model,
+            };
+        }
+    }
+    DiscoveredModels::default()
+}
+
+fn parse_codex_rate_limits_stdout(stdout: &str) -> Vec<PlanWindowSample> {
+    for line in stdout.lines() {
+        let Ok(Value::Object(msg)) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let Some(rate_limits) = msg
+            .get("result")
+            .and_then(|r| r.get("rateLimits"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        let windows = super::plan_windows::codex_rate_limits_windows(rate_limits);
+        if !windows.is_empty() {
+            return windows;
+        }
+    }
+    Vec::new()
 }
 
 fn parse_codex_json(
@@ -522,11 +715,54 @@ mod tests {
 
     #[test]
     fn codex_capabilities_match_behavior() {
+        let models_resp = r#"{"id":2,"result":{"data":[{"model":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","isDefault":true,"hidden":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"high","description":""}],"inputModalities":["text","image"]}]}}"#;
+        let usage_resp = r#"{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1798677353},"secondary":{"usedPercent":4,"windowDurationMins":10080,"resetsAt":1799264153}}}}"#;
         assert_caps_match(
             &CodexHarness,
             include_str!("../../../../tests/fixtures/streams/codex.jsonl"),
-            &[],
+            &[("models", models_resp), ("usage", usage_resp)],
         );
+    }
+
+    #[test]
+    fn codex_app_server_models_and_rate_limits_probes_parse_rpc_responses() {
+        let models_out = flow_contracts::HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: concat!(
+                "{\"id\":1,\"result\":{\"userAgent\":\"test\"}}\n",
+                "{\"id\":2,\"result\":{\"data\":[",
+                "{\"model\":\"gpt-6.3-astra\",\"displayName\":\"GPT-6.3-Astra\",\"isDefault\":true,\"hidden\":false,\"defaultReasoningEffort\":\"low\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"\"},{\"reasoningEffort\":\"xhigh\",\"description\":\"\"}],\"inputModalities\":[\"text\",\"image\"]},",
+                "{\"model\":\"gpt-reserve\",\"displayName\":\"GPT-Reserve\",\"isDefault\":false,\"hidden\":true,\"defaultReasoningEffort\":\"medium\",\"supportedReasoningEfforts\":[]}",
+                "]}}\n"
+            )
+            .to_owned(),
+            ..flow_contracts::HarnessCommandOutput::default()
+        };
+        let discovered = CodexHarness.parse_models_probe(&models_out);
+        assert_eq!(discovered.default_model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(discovered.models.len(), 1);
+        assert_eq!(discovered.models[0].id, "gpt-6.3-astra");
+        assert_eq!(discovered.models[0].label, "GPT-6.3-Astra");
+        assert_eq!(discovered.models[0].supports_vision, Some(true));
+        assert_eq!(
+            discovered.models[0].default_effort,
+            Some(flow_contracts::EffortId::new("low"))
+        );
+
+        let quota_out = flow_contracts::HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: r#"{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":300,"resetsAt":1798677353},"secondary":{"usedPercent":0,"windowDurationMins":10080,"resetsAt":1799264153}}}}"#.to_owned(),
+            ..flow_contracts::HarnessCommandOutput::default()
+        };
+        let windows = CodexHarness.parse_quota_probe(&quota_out);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].window_key, "5h");
+        assert_eq!(windows[0].label, "5 hours");
+        assert_eq!(windows[0].used_percent, Some(1.0));
+        assert_eq!(windows[0].resets_at_utc_ms, Some(1_798_677_353_000));
+        assert_eq!(windows[1].window_key, "weekly");
+        assert_eq!(windows[1].label, "7 days");
+        assert_eq!(windows[1].used_percent, Some(0.0));
     }
 
     #[test]

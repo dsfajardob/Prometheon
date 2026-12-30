@@ -18,8 +18,8 @@ use serde::Deserialize;
 use crate::{
     error::Spec002ApiError,
     folder_probe::{
-        detect_git_branch_in_dir, inspect_folder_for_field, inspect_folder_readonly_for_field,
-        is_path_writable_readonly,
+        detect_git_branch_in_dir, detect_git_repo_readonly, init_empty_git_repo,
+        inspect_folder_for_field, inspect_folder_readonly_for_field, is_path_writable_readonly,
     },
     routes::AppState,
 };
@@ -326,6 +326,10 @@ async fn create_directory(
             "Failed to create directory '{}': {err}",
             target_dir.display()
         )));
+    }
+
+    if req.init_git == Some(true) && !detect_git_repo_readonly(&parent.canonical_path) {
+        let _ = init_empty_git_repo(&target_dir, state.workspaces.identity_env()).await;
     }
 
     let response = browse_directory_impl(&target_dir, false, home_directory(&state)).await?;

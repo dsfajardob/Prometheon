@@ -44,7 +44,7 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     flow_configs::{freeze_subflow_tree, load_flow_at, read_disabled_nodes_for_flow},
-    folder_probe::list_branches_readonly,
+    folder_probe::{is_unborn_git_head_for_write, list_branches_for_write},
     git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
     projects_routes::{default_workspace_record, open_project_store_for_write},
@@ -327,7 +327,7 @@ async fn list_sessions_across_workspaces(
     Ok(sessions)
 }
 
-pub(super) fn resolve_and_validate_session_folders(
+pub(super) async fn resolve_and_validate_session_folders(
     req_bindings: Option<Vec<SessionFolderBinding>>,
     linked_folders: &[LinkedFolder],
     flow_returns_code: bool,
@@ -368,16 +368,26 @@ pub(super) fn resolve_and_validate_session_folders(
                         Some(f) => {
                             let target_branch = trim_opt(binding.target_branch);
                             match target_branch.as_deref() {
-                                Some(branch) if !is_target_branch_of(f, branch) => {
-                                    errors.push(unknown_target_branch(
+                                Some(branch) => {
+                                    let status = check_target_branch(f, branch).await;
+                                    if let Some(err) = invalid_target_branch_error(
                                         format!("folder_bindings.{idx}.target_branch"),
                                         f,
                                         branch,
-                                    ));
+                                        status,
+                                    ) {
+                                        errors.push(err);
+                                    } else {
+                                        resolved.push(SessionFolderBinding {
+                                            folder_id: fid,
+                                            target_branch,
+                                            session_branch: trim_opt(binding.session_branch),
+                                        });
+                                    }
                                 }
-                                Some(_) | None => resolved.push(SessionFolderBinding {
+                                None => resolved.push(SessionFolderBinding {
                                     folder_id: fid,
-                                    target_branch,
+                                    target_branch: None,
                                     session_branch: trim_opt(binding.session_branch),
                                 }),
                             }
@@ -434,32 +444,57 @@ pub(super) fn resolve_and_validate_session_folders(
     Ok(resolved)
 }
 
-/// A branch a session may deliver into in `folder`: the folder is a Git repository and the
-/// branch is one of its local branches (read from the repository's files), never an app branch.
-fn is_target_branch_of(folder: &LinkedFolder, branch: &str) -> bool {
-    folder.is_git_repo != Some(false)
-        && !branch.starts_with(APP_BRANCH_PREFIX)
-        && list_branches_readonly(&folder.path)
-            .iter()
-            .any(|b| b == branch)
+enum TargetBranchStatus {
+    Valid,
+    UnbornHead,
+    Unknown,
 }
 
-fn unknown_target_branch(
+/// Checks whether `branch` is a selectable local branch of `folder` (excluding `prometheon/*`),
+/// supporting both `files` and `reftable` ref backends and distinguishing unborn repositories
+/// (0 commits) from unknown branch names.
+async fn check_target_branch(folder: &LinkedFolder, branch: &str) -> TargetBranchStatus {
+    if folder.is_git_repo == Some(false) || branch.starts_with(APP_BRANCH_PREFIX) {
+        return TargetBranchStatus::Unknown;
+    }
+    let branches = list_branches_for_write(&folder.path).await;
+    if branches.iter().any(|b| b == branch) {
+        return TargetBranchStatus::Valid;
+    }
+    if branches.is_empty() && is_unborn_git_head_for_write(&folder.path).await {
+        return TargetBranchStatus::UnbornHead;
+    }
+    TargetBranchStatus::Unknown
+}
+
+fn invalid_target_branch_error(
     field: String,
     folder: &LinkedFolder,
     branch: &str,
-) -> FieldValidationError {
-    field_err(
-        field,
-        "unknown_target_branch",
-        format!("'{branch}' is not a local branch of '{}'", folder.label),
-    )
+    status: TargetBranchStatus,
+) -> Option<FieldValidationError> {
+    match status {
+        TargetBranchStatus::Valid => None,
+        TargetBranchStatus::UnbornHead => Some(field_err(
+            field,
+            "unborn_head",
+            format!(
+                "Git repository '{}' has no commits yet — create an initial commit first, or leave target branch unset.",
+                folder.label
+            ),
+        )),
+        TargetBranchStatus::Unknown => Some(field_err(
+            field,
+            "unknown_target_branch",
+            format!("'{branch}' is not a local branch of '{}'", folder.label),
+        )),
+    }
 }
 
 /// The launch's target branches (`folder_target_branches`): each names one of the session's
 /// folders and one of that folder's local branches, never an app branch; it replaces the
-/// binding's default. Branches are read from the repository's files, as the branches route does.
-pub(super) fn apply_folder_target_branches(
+/// binding's default.
+pub(super) async fn apply_folder_target_branches(
     mut bindings: Vec<SessionFolderBinding>,
     chosen: Option<BTreeMap<String, String>>,
     folders: &[LinkedFolder],
@@ -481,10 +516,11 @@ pub(super) fn apply_folder_target_branches(
             ));
             continue;
         };
-        if is_target_branch_of(folder, branch) {
-            binding.target_branch = Some(branch.to_owned());
+        let status = check_target_branch(folder, branch).await;
+        if let Some(err) = invalid_target_branch_error(field, folder, branch, status) {
+            errors.push(err);
         } else {
-            errors.push(unknown_target_branch(field, folder, branch));
+            binding.target_branch = Some(branch.to_owned());
         }
     }
     if errors.is_empty() {
@@ -1542,15 +1578,18 @@ async fn prepare_launch_inputs(
         flow_returns_code = flow_outputs_code(&launch_graph, &agents_by_id, &disabled_nodes);
     }
 
+    let validated_bindings = resolve_and_validate_session_folders(
+        req.folder_bindings.take(),
+        &linked_folders,
+        flow_returns_code,
+    )
+    .await?;
     let resolved_bindings = apply_folder_target_branches(
-        resolve_and_validate_session_folders(
-            req.folder_bindings.take(),
-            &linked_folders,
-            flow_returns_code,
-        )?,
+        validated_bindings,
         req.folder_target_branches.take(),
         &linked_folders,
-    )?;
+    )
+    .await?;
     let started_as = if flow_returns_code {
         check_git_identity(state, &resolved_bindings, &linked_folders).await?
     } else {

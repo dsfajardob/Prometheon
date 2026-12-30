@@ -1,4 +1,4 @@
-import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { Suspense, useContext, useDeferredValue, useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ChosenBranch,
@@ -6,10 +6,8 @@ import type {
   AgentProfile,
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
-  CopySpecToProjectResponse,
   CreateAgentProfileRequest,
   CreateProjectRequest,
-  CreateProjectSpecRequest,
   FlowGraph,
   FlowId,
   FlowSummary,
@@ -18,33 +16,25 @@ import type {
   HarnessOverview,
   PluginRegistry,
   Project,
-  ProjectFlowView,
   ProjectId,
-  ProjectSpecDetail,
-  RunId,
   RunProjectFlowRequest,
   Session,
   SessionId,
   SessionStatus,
   SessionViewTab,
-  SpecId,
   StartRunResponse,
   UpdateAgentProfileRequest,
-  UpdateProjectRequest,
-  UpdateProjectSpecRequest,
   SearchHit,
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
   createAssetCatalogApiClient,
-  createContextFilesApiClient,
   createDiagnosticsApiClient,
   createPlatformApiClient,
   createPlanMeterClient,
   createSearchApiClient,
   createSettingsApiClient,
   computeSessionUsage,
-  selectActiveProjectRecord,
   useAgentRosterStore,
   useCatalogStore,
   useLocalModelsStore,
@@ -69,7 +59,6 @@ import type {
   GitDeliveryApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
-  ProjectWorkspaceTab,
   SettingsApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -95,7 +84,7 @@ import {
   part,
   useI18n,
 } from '@prometheon/ui';
-import type { MessageKey } from '@prometheon/ui';
+import type { CreateFolderOptions, MessageKey } from '@prometheon/ui';
 import { GlossaryPage } from '../help/GlossaryPage';
 import { HomeOverviewPage } from '../home';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
@@ -108,7 +97,7 @@ import {
   LazyHarnessesPage,
   LazyLibraryPage,
   LazyPlansPage,
-  LazyProjectWorkspaceView,
+  LazyProjectsPage,
   LazySearchPage,
   LazySessionComparePage,
   LazySettingsPage,
@@ -140,6 +129,10 @@ export interface WorkspacePagesProps {
   readonly onOpenWatch: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
+  /** Leaves the active project while staying on the dedicated Projects directory. */
+  readonly onBackToProjectsDirectory?: (() => void) | undefined;
+  /** Opens the shell-level folder explorer to create or open a project. */
+  readonly onAddProject?: (() => void) | undefined;
   readonly onRunSingleAgentFlow: (
     projectId: ProjectId,
     req: RunProjectFlowRequest,
@@ -155,12 +148,18 @@ export interface WorkspacePagesProps {
     | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateDirectory?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
     | undefined;
   readonly onOpenNewSessionModal?: (() => void) | undefined;
+  /** Monotonic one-shot trigger opening the Agents page directly into the create-agent editor. */
+  readonly createAgentRequestSeq?: number | undefined;
   /** The Watch wall's second-screen mode, held by the workbench, which hides its sidebar. */
   readonly watchSecondScreen?: boolean | undefined;
   readonly onWatchSecondScreenChange?: ((on: boolean) => void) | undefined;
@@ -178,23 +177,16 @@ function SearchRoute(props: { readonly onOpenHit: (hit: SearchHit) => void }): R
 }
 
 function HomePage(props: {
-  readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly identityClient?: GitDeliveryApiClient | undefined;
-  readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly savedFlows: readonly FlowSummary[];
   readonly flowTemplates?: readonly FlowGraph[] | undefined;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
-  readonly onOpenWatch: () => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
-  readonly onRunSingleAgentFlow: (
-    projectId: ProjectId,
-    req: RunProjectFlowRequest,
-    flowId: FlowTemplateId,
-  ) => Promise<StartRunResponse>;
+  readonly onAddProject?: (() => void) | undefined;
   readonly onBrowseDirectory?:
     | ((
         path?: string,
@@ -205,7 +197,11 @@ function HomePage(props: {
     | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateDirectory?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -213,15 +209,12 @@ function HomePage(props: {
   readonly onOpenNewSessionModal?: (() => void) | undefined;
 }): ReactElement {
   const {
-    apiClient,
     spec002Client,
     spec003Client,
     identityClient,
-    estimateClient,
     harnessClient,
-    onOpenWatch,
     onSelectWorkspaceProject,
-    onRunSingleAgentFlow,
+    onAddProject,
     onBrowseDirectory,
     onCheckDirectory,
     onCreateDirectory,
@@ -230,39 +223,18 @@ function HomePage(props: {
   } = props;
 
   const projects = useProjectStore((state) => state.projects);
-  const contextFilesClient = useMemo(() => createContextFilesApiClient(resolveApiBaseUrl()), []);
   const platformClient = useMemo(() => createPlatformApiClient(resolveApiBaseUrl()), []);
   const activeBackendProjectId = useProjectStore(
     (state) => state.activeProjectId,
   );
-  const activeBackendProject = useProjectStore(selectActiveProjectRecord);
-  const activeTab = useProjectStore((state) => state.activeTab);
-  const specs = useProjectStore((state) => state.specs);
-  const activeSpecDetail = useProjectStore((state) => state.activeSpecDetail);
-  const includeArchivedSpecs = useProjectStore(
-    (state) => state.includeArchivedSpecs,
-  );
-  const projectFlows = useProjectStore((state) => state.projectFlows);
   const loadingProjects = useProjectStore((state) => state.loadingProjects);
-  const loadingWorkspace = useProjectStore((state) => state.loadingWorkspace);
   const projectErrorMessage = useProjectStore((state) => state.errorMessage);
   const projectFieldErrors = useProjectStore((state) => state.fieldErrors);
 
   const agents = useAgentRosterStore((state) => state.agents);
-  const harnesses = useAgentRosterStore((state) => state.harnesses);
-  const loadingHarnesses = useAgentRosterStore(
-    (state) => state.loadingHarnesses,
-  );
-  const loadingAgents = useAgentRosterStore((state) => state.loadingAgents);
-  const agentErrorMessage = useAgentRosterStore((state) => state.errorMessage);
-  const agentFieldErrors = useAgentRosterStore((state) => state.fieldErrors);
-
   const sessions = useSessionStore((state) => state.sessions);
   const activeSessionId = useNavigationStore((state) => state.activeSessionId);
   const deferredSessionId = useDeferredValue(activeSessionId);
-  const deferredBackendProject = useDeferredValue(activeBackendProject);
-
-  const [savingProject, setSavingProject] = useState<boolean>(false);
 
   const activeSession =
     deferredSessionId !== null
@@ -280,12 +252,6 @@ function HomePage(props: {
     );
   }
 
-  const handleSelectTab = (tab: ProjectWorkspaceTab): void => {
-    useProjectStore.getState().clearErrors();
-    useAgentRosterStore.getState().clearErrors();
-    useProjectStore.getState().setActiveTab(tab);
-  };
-
   const handleCreateProject = (
     req: CreateProjectRequest,
   ): Promise<Project | null> =>
@@ -298,193 +264,12 @@ function HomePage(props: {
     useProjectStore.getState().clearErrors();
   };
 
-  const handleClearAgentErrors = (): void => {
-    useAgentRosterStore.getState().clearErrors();
-  };
-
-  const handleRefreshHarnesses = (): Promise<readonly HarnessOverview[] | undefined> =>
-    harnessClient !== undefined
-      ? useAgentRosterStore.getState().loadHarnesses(harnessClient, true)
-      : Promise.resolve(undefined);
-
-  const handleCreateAgent = (
-    req: CreateAgentProfileRequest,
-  ): Promise<AgentProfile | null> =>
-    useAgentRosterStore.getState().createAgent(spec002Client, req);
-
-  const handleUpdateAgent = (
-    id: AgentId,
-    req: UpdateAgentProfileRequest,
-    options?: UpdateAgentRequestOptions,
-  ): Promise<AgentProfile | null> =>
-    useAgentRosterStore.getState().updateAgent(spec002Client, id, req, options);
-
-  const handleDuplicateAgent = (
-    agent: AgentProfile,
-  ): Promise<AgentProfile | null> =>
-    useAgentRosterStore.getState().duplicateAgent(spec002Client, agent);
-
-  const handleDeleteAgent = (id: AgentId): Promise<boolean> =>
-    useAgentRosterStore.getState().deleteAgent(spec002Client, id);
-
   const handleOpenSession = (
     sessionId: SessionId,
     tab?: SessionViewTab,
   ): void => {
     useNavigationStore.getState().openSession(sessionId, tab);
   };
-
-  if (deferredBackendProject !== null) {
-    const projectId = deferredBackendProject.id;
-
-    const handleAssignFlowSlot = (
-      flowTemplateId: FlowTemplateId,
-      _slotKey: string,
-      _agentId: AgentId | null,
-      nextAssignments: Record<string, AgentId>,
-    ): Promise<ProjectFlowView | null> =>
-      useProjectStore
-        .getState()
-        .updateFlowBinding(
-          spec002Client,
-          projectId,
-          flowTemplateId,
-          nextAssignments,
-        );
-
-    const handleRunSingleAgent = (
-      req: RunProjectFlowRequest,
-      flowId: FlowTemplateId,
-    ): Promise<StartRunResponse> =>
-      onRunSingleAgentFlow(projectId, req, flowId);
-
-    const handleOpenRun = (_runId: RunId): void => {
-      onOpenWatch();
-    };
-
-    const handleToggleIncludeArchivedSpecs = (include: boolean): Promise<void> =>
-      useProjectStore
-        .getState()
-        .setIncludeArchivedSpecs(spec002Client, include);
-
-    const handleSelectSpec = (
-      specId: SpecId,
-    ): Promise<ProjectSpecDetail | null> =>
-      useProjectStore.getState().selectSpec(spec002Client, specId);
-
-    const handleCreateSpec = (
-      req: CreateProjectSpecRequest,
-    ): Promise<ProjectSpecDetail | null> =>
-      useProjectStore.getState().createSpec(spec002Client, projectId, req);
-
-    const handleUpdateSpec = (
-      specId: SpecId,
-      req: UpdateProjectSpecRequest,
-    ): Promise<ProjectSpecDetail | null> =>
-      useProjectStore.getState().updateSpec(spec002Client, specId, req);
-
-    const handleCopySpecToProject = (
-      specId: SpecId,
-      version?: number,
-    ): Promise<CopySpecToProjectResponse | null> =>
-      useProjectStore
-        .getState()
-        .copySpecToProject(spec002Client, specId, version);
-
-    const handleSaveInstruction = async (
-      coreInstruction: string,
-    ): Promise<Project | null> => {
-      setSavingProject(true);
-      try {
-        return await useProjectStore
-          .getState()
-          .updateProject(spec002Client, projectId, {
-            core_instruction: coreInstruction,
-          });
-      } finally {
-        setSavingProject(false);
-      }
-    };
-
-    const handleUpdateProject = async (
-      req: UpdateProjectRequest,
-    ): Promise<Project | null> => {
-      setSavingProject(true);
-      try {
-        return await useProjectStore
-          .getState()
-          .updateProject(spec002Client, projectId, req);
-      } finally {
-        setSavingProject(false);
-      }
-    };
-
-    return (
-      <div
-        data-testid="page-home"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
-      >
-        <LazyProjectWorkspaceView
-          project={deferredBackendProject}
-          activeTab={activeTab}
-          onSelectTab={handleSelectTab}
-          onBackToProjects={(): void => {
-            onSelectWorkspaceProject(null);
-          }}
-          onRemoveProject={async (deleteBranches): Promise<boolean> => {
-            const removed = await handleDeleteProject(deferredBackendProject.id, deleteBranches);
-            if (removed) onSelectWorkspaceProject(null);
-            return removed;
-          }}
-          projectFlows={projectFlows}
-          agents={agents}
-          harnesses={harnesses}
-          specs={specs}
-          activeSpecDetail={activeSpecDetail}
-          includeArchivedSpecs={includeArchivedSpecs}
-          loadingWorkspace={loadingWorkspace}
-          loadingHarnesses={loadingHarnesses}
-          loadingAgents={loadingAgents}
-          savingProject={savingProject}
-          projectErrorMessage={projectErrorMessage}
-          projectFieldErrors={projectFieldErrors}
-          agentErrorMessage={agentErrorMessage}
-          agentFieldErrors={agentFieldErrors}
-          onClearProjectErrors={handleClearProjectErrors}
-          onClearAgentErrors={handleClearAgentErrors}
-          onAssignFlowSlot={handleAssignFlowSlot}
-          onRunSingleAgentFlow={handleRunSingleAgent}
-          onOpenRun={handleOpenRun}
-          onRefreshHarnesses={handleRefreshHarnesses}
-          onCreateAgent={handleCreateAgent}
-          onUpdateAgent={handleUpdateAgent}
-          onDuplicateAgent={handleDuplicateAgent}
-          onDeleteAgent={handleDeleteAgent}
-          onToggleIncludeArchivedSpecs={handleToggleIncludeArchivedSpecs}
-          onSelectSpec={handleSelectSpec}
-          onCreateSpec={handleCreateSpec}
-          onUpdateSpec={handleUpdateSpec}
-          onCopySpecToProject={handleCopySpecToProject}
-          onSaveInstruction={handleSaveInstruction}
-          onUpdateFolders={handleUpdateProject}
-          onUpdateProject={handleUpdateProject}
-          sessions={sessions}
-          onOpenSession={handleOpenSession}
-          onOpenNewSessionModal={onOpenNewSessionModal}
-          onBrowseDirectory={onBrowseDirectory}
-          onCheckDirectory={onCheckDirectory}
-          onCreateDirectory={onCreateDirectory}
-          apiClient={apiClient}
-          spec003Client={spec003Client}
-          dashboardClient={spec002Client}
-          contextFilesClient={contextFilesClient}
-          identityClient={identityClient}
-          estimateClient={estimateClient}
-          harnessClient={harnessClient}
-        />
-      </div>
-    );
-  }
 
   const handleResolveAttention = (
     item: AttentionRow,
@@ -515,6 +300,7 @@ function HomePage(props: {
         onOpenSession={handleOpenSession}
         onResolveAttention={handleResolveAttention}
         onOpenProject={onSelectWorkspaceProject}
+        onAddProject={onAddProject}
         onCreateProject={handleCreateProject}
         onDeleteProject={handleDeleteProject}
         onClearProjectErrors={handleClearProjectErrors}
@@ -1017,8 +803,9 @@ function AgentsPage(props: {
   readonly workerClient?: WorkerApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly registry: PluginRegistry;
+  readonly createAgentRequestSeq?: number | undefined;
 }): ReactElement {
-  const { spec002Client, harnessClient, workerClient, registry } = props;
+  const { spec002Client, harnessClient, workerClient, registry, createAgentRequestSeq } = props;
 
   const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
   const deferredHarnessId = useDeferredValue(activeHarnessId);
@@ -1133,6 +920,7 @@ function AgentsPage(props: {
         harnessClient={harnessClient}
         workerClient={workerClient}
         spec002Client={spec002Client}
+        createAgentRequestSeq={createAgentRequestSeq}
       />
     </div>
   );
@@ -1172,6 +960,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     onOpenFlows,
     onOpenWatch,
     onSelectWorkspaceProject,
+    onAddProject,
     onRunSingleAgentFlow,
     onBrowseDirectory,
     onCheckDirectory,
@@ -1192,23 +981,47 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     case 'home':
       return (
         <HomePage
-          apiClient={apiClient}
           spec002Client={spec002Client}
           spec003Client={spec003Client}
           identityClient={identityClient}
-          estimateClient={estimateClient}
           harnessClient={harnessClient}
           savedFlows={props.savedFlows}
           flowTemplates={props.flowTemplates}
           onSelectFlow={props.onSelectFlow}
           onOpenFlowsWith={props.onOpenFlowsWith}
-          onOpenWatch={onOpenWatch}
           onSelectWorkspaceProject={onSelectWorkspaceProject}
-          onRunSingleAgentFlow={onRunSingleAgentFlow}
+          onAddProject={onAddProject}
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}
           renderSessionWorkspace={renderSessionWorkspace}
+          onOpenNewSessionModal={onOpenNewSessionModal}
+        />
+      );
+    case 'projects':
+      return (
+        <LazyProjectsPage
+          spec002Client={spec002Client}
+          apiClient={apiClient}
+          spec003Client={spec003Client}
+          identityClient={identityClient}
+          estimateClient={estimateClient}
+          harnessClient={harnessClient}
+          flows={props.flowTemplates}
+          onOpenWatch={onOpenWatch}
+          onSelectProject={onSelectWorkspaceProject}
+          onBackToDirectory={
+            props.onBackToProjectsDirectory ??
+            ((): void => {
+              void useProjectStore.getState().selectProject(spec002Client, null);
+              useNavigationStore.getState().setActivePage('projects');
+            })
+          }
+          onAddProject={onAddProject}
+          onRunSingleAgentFlow={onRunSingleAgentFlow}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
           onOpenNewSessionModal={onOpenNewSessionModal}
         />
       );
@@ -1238,6 +1051,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           harnessClient={harnessClient}
           workerClient={workerClient}
           registry={registry}
+          createAgentRequestSeq={props.createAgentRequestSeq}
         />
       );
     case 'library':
@@ -1288,7 +1102,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     case 'glossary':
       return <GlossaryPage />;
     case 'plans':
-      return <LazyPlansPage client={workerClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
+      return <LazyPlansPage client={workerClient === undefined && apiClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
     case 'diagnostics':
       return <LazyDiagnosticsPage client={workerClient === undefined ? null : diagnosticsClient} />;
     default:

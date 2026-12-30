@@ -845,7 +845,8 @@ describe('the theme contract', () => {
     expect(THEME_TOUCHES).toEqual([
       'tokens', 'fonts', 'icons', 'parts', 'layout', 'graph', 'terminal', 'images', 'sounds', 'raw_css',
     ]);
-    expect(THEME_SLOT_DEFAULTS['nav.model']).toBe('sidebar');
+    expect(THEME_SLOT_DEFAULTS['nav.model']).toBe('dock');
+    expect(THEME_SLOT_DEFAULTS['toast.corner']).toBe('bottom-center');
     expect(THEME_SLOT_DEFAULTS['glass.max']).toBe(6);
     expect(THEME_PART_VARIANTS['node-card']).toEqual(['standard', 'banner']);
     expect(THEME_TOKEN_VARS['color.primary']).toBe('--primary');

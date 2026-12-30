@@ -63,7 +63,7 @@ function makePack(overrides?: Partial<CompiledThemePack>): CompiledThemePack {
     ],
     runtime: {
       slots: {
-        'nav.model': 'dock',
+        'nav.model': 'rail',
         'hud.position': 'top',
         'tiles.columns': 4,
         'glass.max': 4,
@@ -234,7 +234,7 @@ describe('theme runtime store: built-in defaults and document application', () =
 
     const probe = screen.getByTestId('probe');
     expect(probe.getAttribute('data-pack')).toBe('kiln');
-    expect(probe.getAttribute('data-nav')).toBe('dock');
+    expect(probe.getAttribute('data-nav')).toBe('rail');
     expect(probe.getAttribute('data-hud')).toBe('top');
     // Unset slot keeps the built-in default.
     expect(probe.getAttribute('data-card')).toBe('standard');
@@ -256,7 +256,7 @@ describe('theme runtime store: built-in defaults and document application', () =
     expect(document.documentElement.hasAttribute('data-theme-pack')).toBe(false);
     expect(document.getElementById(ACTIVE_THEME_STYLE_ID)).toBeNull();
     expect(probe.getAttribute('data-pack')).toBe('base');
-    expect(probe.getAttribute('data-nav')).toBe('sidebar');
+    expect(probe.getAttribute('data-nav')).toBe('dock');
     expect(probe.getAttribute('data-voice')).toBe('count:label');
 
     unsubscribe();
@@ -484,7 +484,7 @@ describe('ThemePreviewProvider', () => {
 
     render(<Harness />);
     expect(screen.getByTestId('outside').getAttribute('data-pack')).toBe('kiln');
-    expect(screen.getByTestId('outside').getAttribute('data-nav')).toBe('dock');
+    expect(screen.getByTestId('outside').getAttribute('data-nav')).toBe('rail');
 
     const p1 = screen.getByTestId('preview-1');
     expect(p1.getAttribute('data-theme-preview')).toBe('galley');
@@ -500,7 +500,7 @@ describe('ThemePreviewProvider', () => {
     const p2 = screen.getByTestId('preview-2');
     expect(p2.classList.contains('dark')).toBe(false);
     expect(screen.getByTestId('inside-base').getAttribute('data-pack')).toBe('base');
-    expect(screen.getByTestId('inside-base').getAttribute('data-nav')).toBe('sidebar');
+    expect(screen.getByTestId('inside-base').getAttribute('data-nav')).toBe('dock');
 
     // Two mounted previews of the same pack share one `<style>` element in `<head>`.
     expect(document.querySelectorAll('style[data-theme-preview-style="galley"]')).toHaveLength(1);
@@ -649,18 +649,18 @@ describe('protected surfaces and effects level', () => {
       </>,
     );
 
-    expect(screen.getByTestId('open').getAttribute('data-nav')).toBe('dock');
+    expect(screen.getByTestId('open').getAttribute('data-nav')).toBe('rail');
     expect(screen.getByTestId('open').getAttribute('data-question')).toBe('spotlight');
     expect(screen.getByTestId('open').getAttribute('data-voice')).toBe('sentence');
     expect(screen.getByTestId('open').getAttribute('data-smoke')).toContain('smoke.webp');
 
     const guardedQuestion = THEME_GUARDED_SLOTS.includes('question.layout') ? 'spotlight' : 'form';
-    expect(screen.getByTestId('guarded').getAttribute('data-nav')).toBe('sidebar');
+    expect(screen.getByTestId('guarded').getAttribute('data-nav')).toBe('dock');
     expect(screen.getByTestId('guarded').getAttribute('data-question')).toBe(guardedQuestion);
     expect(screen.getByTestId('guarded').getAttribute('data-voice')).toBe('count');
 
     expect(screen.getByTestId('locked').getAttribute('data-builtin')).toBe('true');
-    expect(screen.getByTestId('locked').getAttribute('data-nav')).toBe('sidebar');
+    expect(screen.getByTestId('locked').getAttribute('data-nav')).toBe('dock');
     expect(screen.getByTestId('locked').getAttribute('data-question')).toBe('form');
     expect(screen.getByTestId('locked').getAttribute('data-smoke')).toBe('none');
   });

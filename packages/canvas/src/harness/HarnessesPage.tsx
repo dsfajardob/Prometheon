@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { HarnessCommandReport, HarnessId, HarnessOverview, PluginRegistry } from '@prometheon/contracts';
+import { useAgentRosterStore } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
 import { Button, ErrorBanner, Icon, PageContainer, PageHeader, Skeleton, getLocale, translate, useI18n } from '@prometheon/ui';
 import { HarnessScreenShell, extractDaemonError } from './HarnessScreenShell';
@@ -38,6 +39,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
   const effectiveOverviews = harnesses ?? current?.overviews ?? null;
   const overview = effectiveOverviews?.find((o) => o.descriptor.harness_id === harnessId) ?? null;
 
+  const loadingHarnesses = useAgentRosterStore((s) => s.loadingHarnesses);
   const runCommand = useCallback(
     (command: string): Promise<HarnessCommandReport> =>
       harnessClient !== undefined
@@ -46,6 +48,16 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
     [harnessClient, harnessId],
   );
 
+  const handleRefresh = useCallback(async (): Promise<void> => {
+    if (harnessClient === undefined) return;
+    if (harnesses !== undefined) {
+      await useAgentRosterStore.getState().loadHarnesses(harnessClient, true);
+      return;
+    }
+    const refreshed = await harnessClient.refreshHarnesses();
+    setLoaded({ client: harnessClient, overviews: refreshed, error: null });
+  }, [harnessClient, harnesses]);
+
   if (overview !== null) {
     return (
       <HarnessScreenShell
@@ -53,6 +65,8 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
         overview={overview}
         plugin={registry.getHarnessScreen(overview.descriptor.harness_class)}
         runCommand={runCommand}
+        onRefresh={harnessClient !== undefined ? handleRefresh : undefined}
+        refreshing={loadingHarnesses}
         onBack={onBack}
       />
     );

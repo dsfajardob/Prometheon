@@ -473,3 +473,133 @@ fn crates_and_release_scripts_never_name_sibling_themes_repo() -> TestResult {
     assert!(hits.is_empty(), "found sibling themes path in: {hits:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn updated_bundled_packs_refresh_while_user_packs_stay_untouched() -> TestResult {
+    let tmp = TempDir::new()?;
+    let src_root = tmp.path().join("src");
+    let bundled_dir = tmp.path().join("bundled");
+    let data_dir = tmp.path().join("data");
+    fs::create_dir_all(&bundled_dir)?;
+
+    let kiln_src = make_valid_folder(&src_root, "kiln")?;
+    let kiln_pack = bundled_dir.join("kiln.prometheon-theme-pack.json");
+    pack_folder(&kiln_src, &kiln_pack)?;
+
+    // Boot 1 installs bundled `kiln`; user installs a custom `ink` pack via POST /api/themes.
+    let d1 = boot(&data_dir, Some(bundled_dir.clone())).await?;
+    let (st, kiln_v1) = send(&d1, Method::GET, "/api/themes/kiln", None).await?;
+    assert_eq!(st, StatusCode::OK, "{kiln_v1}");
+    assert_eq!(kiln_v1["manifest"]["name"], json!("Bundled kiln"));
+    assert_eq!(kiln_v1["record"]["origin"], json!("bundled"));
+    let kiln_v1_hash = kiln_v1["record"]["content_hash"]
+        .as_str()
+        .ok_or("missing kiln v1 content_hash")?
+        .to_owned();
+
+    let user_ink_dir = make_valid_folder(&src_root, "ink")?;
+    let user_ink_manifest_path = user_ink_dir.join("prometheon-theme.json");
+    let mut user_ink_manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&user_ink_manifest_path)?)?;
+    user_ink_manifest["name"] = json!("User Custom Ink");
+    fs::write(
+        &user_ink_manifest_path,
+        serde_json::to_vec_pretty(&user_ink_manifest)?,
+    )?;
+    let user_source = json!({ "kind": "folder", "path": user_ink_dir });
+    let (pst, preview) = send(
+        &d1,
+        Method::POST,
+        "/api/themes/preview",
+        Some(user_source.clone()),
+    )
+    .await?;
+    assert_eq!(pst, StatusCode::OK, "{preview}");
+    let install_req = json!({
+        "source": user_source,
+        "confirmed_notice_hash": preview["notice"]["notice_hash"],
+        "replace": false,
+        "dev": false,
+    });
+    let (ist, installed_ink) = send(&d1, Method::POST, "/api/themes", Some(install_req)).await?;
+    assert_eq!(ist, StatusCode::CREATED, "{installed_ink}");
+    let user_ink_hash = installed_ink["record"]["content_hash"]
+        .as_str()
+        .ok_or("missing user ink content_hash")?
+        .to_owned();
+    assert_eq!(installed_ink["record"]["origin"], json!("user"));
+    d1.shutdown().await;
+
+    // Update bundled `kiln` pack content AND add a different bundled `ink` pack.
+    let kiln_manifest_path = kiln_src.join("prometheon-theme.json");
+    let mut kiln_manifest: Value = serde_json::from_str(&fs::read_to_string(&kiln_manifest_path)?)?;
+    kiln_manifest["name"] = json!("Bundled kiln v2");
+    fs::write(
+        &kiln_manifest_path,
+        serde_json::to_vec_pretty(&kiln_manifest)?,
+    )?;
+    pack_folder(&kiln_src, &kiln_pack)?;
+
+    let bundled_ink_src = make_valid_folder(&tmp.path().join("src-bundled-ink"), "ink")?;
+    pack_folder(
+        &bundled_ink_src,
+        &bundled_dir.join("ink.prometheon-theme-pack.json"),
+    )?;
+
+    // Boot 2 refreshes `kiln` (bundled + hash changed) and leaves user-installed `ink` untouched.
+    let d2 = boot(&data_dir, Some(bundled_dir.clone())).await?;
+    let (st, kiln_v2) = send(&d2, Method::GET, "/api/themes/kiln", None).await?;
+    assert_eq!(st, StatusCode::OK, "{kiln_v2}");
+    assert_eq!(kiln_v2["manifest"]["name"], json!("Bundled kiln v2"));
+    assert_eq!(kiln_v2["record"]["origin"], json!("bundled"));
+    let kiln_v2_hash = kiln_v2["record"]["content_hash"]
+        .as_str()
+        .ok_or("missing kiln v2 content_hash")?
+        .to_owned();
+    assert_ne!(
+        kiln_v2_hash, kiln_v1_hash,
+        "refreshed bundled pack should have updated content_hash"
+    );
+
+    let (st, ink_after) = send(&d2, Method::GET, "/api/themes/ink", None).await?;
+    assert_eq!(st, StatusCode::OK, "{ink_after}");
+    assert_eq!(ink_after["manifest"]["name"], json!("User Custom Ink"));
+    assert_eq!(ink_after["record"]["origin"], json!("user"));
+    assert_eq!(
+        ink_after["record"]["content_hash"].as_str(),
+        Some(user_ink_hash.as_str()),
+        "user-installed theme pack must never be overwritten by a bundled pack"
+    );
+    d2.shutdown().await;
+
+    // Boot 3 with a broken updated bundled `kiln` folder keeps v2 intact and records refusal.
+    fs::remove_file(&kiln_pack)?;
+    let broken_kiln_dir = make_valid_folder(&bundled_dir, "kiln")?;
+    let kiln_theme_path = broken_kiln_dir.join("theme.json");
+    let mut kiln_theme: Value = serde_json::from_str(&fs::read_to_string(&kiln_theme_path)?)?;
+    kiln_theme["tokens"]["dark"]["color"]["foreground"] = json!("oklch(0.18 0.01 274)");
+    kiln_theme["tokens"]["dark"]["color"]["background"] = json!("oklch(0.16 0.01 274)");
+    fs::write(&kiln_theme_path, serde_json::to_vec_pretty(&kiln_theme)?)?;
+
+    let d3 = boot(&data_dir, Some(bundled_dir)).await?;
+    let (st, kiln_v3) = send(&d3, Method::GET, "/api/themes/kiln", None).await?;
+    assert_eq!(st, StatusCode::OK, "{kiln_v3}");
+    assert_eq!(kiln_v3["manifest"]["name"], json!("Bundled kiln v2"));
+    assert_eq!(
+        kiln_v3["record"]["content_hash"].as_str(),
+        Some(kiln_v2_hash.as_str())
+    );
+    let (ds, diag) = send(&d3, Method::GET, "/api/diagnostics", None).await?;
+    assert_eq!(ds, StatusCode::OK, "{diag}");
+    let refused = diag["extensions"]["themes"]["refused_bundled"]
+        .as_array()
+        .ok_or("expected refused_bundled after broken refresh")?;
+    assert!(
+        refused
+            .iter()
+            .any(|e| e["id"] == "kiln" && e["refusal"]["code"] == "low_contrast"),
+        "{refused:?}"
+    );
+    d3.shutdown().await;
+    Ok(())
+}

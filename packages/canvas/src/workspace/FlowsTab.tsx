@@ -12,6 +12,7 @@ import type {
   RunId,
   RunProjectFlowRequest,
   RunStatus,
+  Session,
   StartRunResponse,
 } from '@prometheon/contracts';
 import { Spec002ApiError, useDisclaimerStore, useRunTelemetryStore } from '@prometheon/domain';
@@ -25,12 +26,15 @@ import {
   PageContainer,
   Panel,
   SectionHeading,
+  formatNumber,
   getLocale,
   part,
   translate,
   useI18n,
 } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, NativeSelectOption } from '@prometheon/ui';
+import { useDashboardRead } from '../dashboard/dashboardLinks';
+import { isTopSession } from '../home/SessionsInside';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
@@ -39,6 +43,7 @@ import { extractSubmissionError } from './shared';
 export interface FlowsTabProps {
   readonly project: Project;
   readonly projectFlows: readonly ProjectFlowView[];
+  readonly sessions?: readonly Session[] | undefined;
   readonly agents: readonly AgentProfile[];
   readonly harnesses: readonly HarnessOverview[];
   readonly specs: readonly ProjectSpecSummary[];
@@ -155,6 +160,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
   const {
     project,
     projectFlows,
+    sessions,
     agents,
     harnesses,
     specs,
@@ -167,11 +173,15 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     onClearErrors,
     apiClient,
   } = props;
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const noSpecLabel = t('flowsTab.noSpec');
 
   const [selectedFlowId, setSelectedFlowId] =
     useState<FlowTemplateId | null>(null);
+  const [showOtherFlows, setShowOtherFlows] = useState<boolean>(false);
+  const [launchedFlowIds, setLaunchedFlowIds] = useState<ReadonlySet<FlowTemplateId>>(
+    () => new Set(),
+  );
   const [brief, setBrief] = useState<string>('');
   const [selectedSpecId, setSelectedSpecId] = useState<string>('');
   const [assigningSlot, setAssigningSlot] = useState<boolean>(false);
@@ -187,6 +197,57 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
   >([]);
   const telemetryRunId = useRunTelemetryStore((state) => state.activeRunId);
   const telemetryStatus = useRunTelemetryStore((state) => state.runStatus);
+  const flowUsageDashboard = useDashboardRead({
+    level: 'project',
+    project_id: project.id,
+    preset: 'last30_days',
+    cut: 'flow',
+  });
+
+  const flowUsageById = useMemo(() => {
+    const map = new Map<string, { sessions: number; runs: number }>();
+    for (const s of sessions ?? []) {
+      if (
+        s.project_id !== project.id ||
+        !isTopSession(s) ||
+        s.deleted_at_utc_ms != null ||
+        s.archived_at_utc_ms != null
+      ) {
+        continue;
+      }
+      const fid = s.flow_id?.trim() ?? '';
+      if (fid.length === 0) continue;
+      const prev = map.get(fid);
+      map.set(fid, { sessions: (prev?.sessions ?? 0) + 1, runs: prev?.runs ?? 0 });
+    }
+    for (const row of flowUsageDashboard?.rows ?? []) {
+      const fid = row.key.trim();
+      if (fid.length === 0 || (row.runs <= 0 && row.sessions <= 0)) continue;
+      const prev = map.get(fid);
+      map.set(fid, {
+        sessions: Math.max(prev?.sessions ?? 0, row.sessions),
+        runs: Math.max(prev?.runs ?? 0, row.runs),
+      });
+    }
+    for (const fid of launchedFlowIds) {
+      const prev = map.get(fid);
+      map.set(fid, { sessions: prev?.sessions ?? 0, runs: Math.max(prev?.runs ?? 0, 1) });
+    }
+    return map;
+  }, [flowUsageDashboard, launchedFlowIds, project.id, sessions]);
+
+  const { usedFlows, otherFlows } = useMemo(() => {
+    const used: ProjectFlowView[] = [];
+    const other: ProjectFlowView[] = [];
+    for (const item of projectFlows) {
+      if (flowUsageById.has(item.template.id)) {
+        used.push(item);
+      } else {
+        other.push(item);
+      }
+    }
+    return { usedFlows: used, otherFlows: other };
+  }, [flowUsageById, projectFlows]);
 
   const activeFlowView = useMemo<ProjectFlowView | null>(() => {
     if (projectFlows.length === 0) {
@@ -200,8 +261,8 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         return matched;
       }
     }
-    return resolveDefaultFlowView(projectFlows);
-  }, [projectFlows, selectedFlowId]);
+    return usedFlows[0] ?? resolveDefaultFlowView(projectFlows);
+  }, [projectFlows, selectedFlowId, usedFlows]);
 
   const activeSpecs = useMemo<readonly ProjectSpecSummary[]>(
     () => specs.filter((spec) => spec.status !== 'Archived'),
@@ -371,6 +432,10 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         activeFlowView.template.id,
       );
       if (response !== null && response !== undefined) {
+        setLaunchedFlowIds((prev) => {
+          if (prev.has(activeFlowView.template.id)) return prev;
+          return new Set([...prev, activeFlowView.template.id]);
+        });
         setLaunchedRunState({
           projectId: project.id,
           response,
@@ -398,7 +463,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         <div className="flex min-w-0 flex-col gap-1">
           <SectionHeading
             title={t('flowsTab.title')}
-            count={projectFlows.length}
+            count={usedFlows.length > 0 ? usedFlows.length : projectFlows.length}
             countTestId="flows-count-badge"
           />
           <p className="truncate text-xs text-muted-foreground">
@@ -434,19 +499,14 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
           </p>
         ) : (
           <>
-            <div
-              {...part('card')}
-              role="group"
-              aria-label={t('flowsTab.aria')}
-              data-testid="base-flow-selector-grid"
-              className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-card"
-            >
-              {projectFlows.map((flowView) => {
+            {(() => {
+              const renderFlowRow = (flowView: ProjectFlowView): ReactElement => {
                 const isSelected =
                   activeFlowView !== null &&
                   activeFlowView.template.id === flowView.template.id;
                 const badgeMeta = getFlowReadinessBadge(flowView);
                 const stepCount = countFlowSteps(flowView);
+                const usage = flowUsageById.get(flowView.template.id);
 
                 return (
                   <button
@@ -469,6 +529,23 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                     </span>
 
                     <div className="flex shrink-0 items-center gap-3">
+                      {usage !== undefined && (usage.sessions > 0 || usage.runs > 0) ? (
+                        <span className="text-2xs tabular-nums text-muted-foreground">
+                          {usage.sessions > 0
+                            ? t(
+                                usage.sessions === 1
+                                  ? 'projectsPage.sessionCount.one'
+                                  : 'projectsPage.sessionCount.other',
+                                { n: formatNumber(usage.sessions, locale) },
+                              )
+                            : t(
+                                usage.runs === 1
+                                  ? 'projectsPage.overview.runsCount.one'
+                                  : 'projectsPage.overview.runsCount.other',
+                                { n: formatNumber(usage.runs, locale) },
+                              )}
+                        </span>
+                      ) : null}
                       <span
                         data-testid={`flow-slots-badge-${flowView.template.id}`}
                         className="text-xs tabular-nums text-muted-foreground"
@@ -485,8 +562,72 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                     </div>
                   </button>
                 );
-              })}
-            </div>
+              };
+
+              if (usedFlows.length === 0) {
+                return (
+                  <div
+                    {...part('card')}
+                    role="group"
+                    aria-label={t('flowsTab.aria')}
+                    data-testid="base-flow-selector-grid"
+                    className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-card"
+                  >
+                    {projectFlows.map(renderFlowRow)}
+                  </div>
+                );
+              }
+
+              return (
+                <div className="space-y-3" data-testid="flows-tab-used-section">
+                  <div
+                    {...part('card')}
+                    role="group"
+                    aria-label={t('flowsTab.usedInProject')}
+                    data-testid="base-flow-selector-grid"
+                    className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-card"
+                  >
+                    {usedFlows.map(renderFlowRow)}
+                  </div>
+                  {otherFlows.length > 0 ? (
+                    <div className="space-y-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        testId="flows-tab-show-all-toggle"
+                        aria-expanded={showOtherFlows}
+                        onClick={(): void => {
+                          setShowOtherFlows((prev) => !prev);
+                        }}
+                      >
+                        <Icon
+                          name={showOtherFlows ? 'chevron-down' : 'chevron-right'}
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {t('flowsTab.otherAvailable', {
+                            n: formatNumber(otherFlows.length, locale),
+                          })}
+                        </span>
+                      </Button>
+                      {showOtherFlows ? (
+                        <div
+                          {...part('card')}
+                          role="group"
+                          aria-label={t('flowsTab.aria')}
+                          data-testid="flows-tab-other-grid"
+                          className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-card"
+                        >
+                          {otherFlows.map(renderFlowRow)}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })()}
 
             {activeFlowView !== null ? (
               <>

@@ -23,7 +23,7 @@
     "meter.low-zone": 0.2,
     "meter.quota": "bar",
     "meter.turns": "bar",
-    "nav.model": "sidebar",
+    "nav.model": "dock",
     "nav.side": "left",
     "node.card": "standard",
     "node.ports": "sides",
@@ -33,7 +33,7 @@
     "status.glyph": "dot",
     "status.label": "auto",
     "tiles.columns": 2,
-    "toast.corner": "bottom-right",
+    "toast.corner": "bottom-center",
     "voice.hero": "count",
     "voice.output": "label"
   },

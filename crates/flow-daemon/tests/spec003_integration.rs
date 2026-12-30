@@ -25,9 +25,9 @@ use flow_contracts::{
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CopySessionDocsRequest,
     CopySessionDocsResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
     CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, EffortId, FlowId, HarnessDetection, HarnessId, HarnessRegistry,
-    InvocationBudgets, LinkedFolder, LoginState, OutputContract, OutputKind, PlanQuotaWindow,
-    Project, ProjectSpecDetail, ProjectSpecStatus, ReviseSessionSpecRequest,
+    CreateSessionTurnInput, EffortId, FlowId, FolderLinkStatus, HarnessDetection, HarnessId,
+    HarnessRegistry, InvocationBudgets, LinkedFolder, LoginState, OutputContract, OutputKind,
+    PlanQuotaWindow, Project, ProjectSpecDetail, ProjectSpecStatus, ReviseSessionSpecRequest,
     ReviseSessionSpecResponse, Session, SessionFolderBinding, SessionStatus, SpecDocument,
     SyncTurnCardsRequest, ToolPermissions, TurnConversationItem, TurnOutputRecord,
     TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
@@ -306,6 +306,7 @@ async fn fs_browse_and_mkdir_detects_git_hidden_folders_and_validates() -> TestR
     let mkdir_req = CreateDirectoryRequest {
         parent_path: browse_root.path().to_path_buf(),
         name: "gamma-app".to_owned(),
+        init_git: None,
     };
     let (mkdir_status, created_browse): (_, BrowseDirectoryResponse) = send_json(
         &daemon,
@@ -326,6 +327,7 @@ async fn fs_browse_and_mkdir_detects_git_hidden_folders_and_validates() -> TestR
         let bad_req = CreateDirectoryRequest {
             parent_path: browse_root.path().to_path_buf(),
             name: bad_name.to_owned(),
+            init_git: None,
         };
         let (bad_status, bad_env): (_, ApiErrorEnvelope) = send_json(
             &daemon,
@@ -342,6 +344,7 @@ async fn fs_browse_and_mkdir_detects_git_hidden_folders_and_validates() -> TestR
     let conflict_req = CreateDirectoryRequest {
         parent_path: browse_root.path().to_path_buf(),
         name: "notes.txt".to_owned(),
+        init_git: None,
     };
     let (conflict_status, _): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -533,6 +536,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         description: "Workspace".to_owned(),
         root_path: project_dir.path().to_path_buf(),
         asset_output_subdir: None,
+        init_git: None,
     };
     let (proj_status, project): (_, Project) = send_json(
         &daemon,
@@ -1975,6 +1979,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             description: String::new(),
             root_path: project_a_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -1989,6 +1994,7 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
             description: String::new(),
             root_path: project_b_dir.clone(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -2511,5 +2517,684 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
     assert!(!project_a_dir.join("docs").exists());
 
     daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_folder_validation_handles_unborn_reftable_detached_app_branches_and_moved_store()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let daemon = start_spec003_daemon(&tmp.path().join("data")).await?;
+
+    // 1. Unborn Git repo (0 commits): target_branch: null succeeds, explicit target_branch yields
+    //    actionable `unborn_head` error instead of misleading `unknown_target_branch`.
+    let unborn_dir = tmp.path().join("unborn-repo");
+    tokio::fs::create_dir_all(&unborn_dir).await?;
+    run_git(&unborn_dir, &["init", "-b", "main"]).await?;
+    let (st, unborn_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({
+            "name": "Unborn",
+            "description": "",
+            "root_path": unborn_dir
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let unborn_fid = unborn_project.linked_folders[0].id.clone();
+
+    let (ok_st, unborn_ses): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": unborn_project.id,
+            "title": "Unborn Null Target",
+            "brief": "Allow unset target branch",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": unborn_fid, "target_branch": null }]
+        })),
+    )
+    .await?;
+    assert_eq!(ok_st, StatusCode::CREATED);
+    assert_eq!(
+        unborn_ses.folder_bindings,
+        Some(vec![SessionFolderBinding {
+            folder_id: unborn_fid.clone(),
+            target_branch: None,
+            session_branch: None,
+        }])
+    );
+
+    let (err_st, unborn_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": unborn_project.id,
+            "title": "Unborn Explicit Target",
+            "brief": "Should explain no commits yet",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": unborn_fid, "target_branch": "main" }]
+        })),
+    )
+    .await?;
+    assert_eq!(err_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(unborn_err.fields.len(), 1);
+    assert_eq!(unborn_err.fields[0].code, "unborn_head");
+    assert!(
+        unborn_err.fields[0].message.contains("no commits yet"),
+        "expected actionable unborn_head message, got: {}",
+        unborn_err.fields[0].message
+    );
+
+    let (ftb_err_st, unborn_ftb_err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": unborn_project.id,
+            "title": "Unborn Folder Target Map",
+            "brief": "folder_target_branches should also report unborn_head",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": unborn_fid, "target_branch": null }],
+            "folder_target_branches": { unborn_fid.clone(): "main" }
+        })),
+    )
+    .await?;
+    assert_eq!(ftb_err_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(unborn_ftb_err.fields.len(), 1);
+    assert_eq!(unborn_ftb_err.fields[0].code, "unborn_head");
+
+    // 2. Repo with `prometheon/*` branch checked out, then detached HEAD:
+    //    GET /api/folders/{id}/branches excludes `prometheon/*`, and POST /api/sessions with
+    //    `target_branch: null` succeeds in both states.
+    let app_branch_dir = tmp.path().join("app-branch-repo");
+    init_git_repo(&app_branch_dir, "main").await?;
+    run_git(
+        &app_branch_dir,
+        &["checkout", "-b", "prometheon/session-demo"],
+    )
+    .await?;
+    let (st, app_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({
+            "name": "AppBranch",
+            "description": "",
+            "root_path": app_branch_dir
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let app_fid = app_project.linked_folders[0].id.clone();
+
+    let (br_st, branches): (_, Vec<String>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/folders/{app_fid}/branches"),
+        None,
+    )
+    .await?;
+    assert_eq!(br_st, StatusCode::OK);
+    assert_eq!(branches, vec!["main".to_owned()]);
+
+    let (st, _): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": app_project.id,
+            "title": "App Branch Null Target",
+            "brief": "Allow unset target branch",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": app_fid, "target_branch": null }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+
+    run_git(&app_branch_dir, &["checkout", "--detach", "HEAD"]).await?;
+    assert_eq!(flow_daemon::detect_git_branch(&app_branch_dir).await, None);
+    let (st, _): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": app_project.id,
+            "title": "Detached Head Null Target",
+            "brief": "Allow unset target branch on detached HEAD",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": app_fid, "target_branch": null }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 3. Reftable Git repo: POST /api/sessions with `target_branch: "main"` succeeds (201).
+    let reftable_dir = tmp.path().join("reftable-repo");
+    tokio::fs::create_dir_all(&reftable_dir).await?;
+    let mut rt_init = Command::new("git");
+    rt_init
+        .arg("-C")
+        .arg(&reftable_dir)
+        .args(["init", "--ref-format=reftable", "-b", "main"])
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in ISOLATED_GIT_ENV_KEYS {
+        rt_init.env_remove(key);
+    }
+    if rt_init.output().await?.status.success() {
+        tokio::fs::write(reftable_dir.join("README.md"), "# Reftable\n").await?;
+        run_git(&reftable_dir, &["add", "-A"]).await?;
+        run_git(
+            &reftable_dir,
+            &[
+                "-c",
+                "user.name=Prometheon Test",
+                "-c",
+                "user.email=test@prometheon.local",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--no-verify",
+                "-m",
+                "init",
+            ],
+        )
+        .await?;
+        let (st, rt_project): (_, Project) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(json!({
+                "name": "Reftable",
+                "description": "",
+                "root_path": reftable_dir
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        let rt_fid = rt_project.linked_folders[0].id.clone();
+
+        let (st, rt_ses): (_, Session) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": rt_project.id,
+                "title": "Reftable Main Target",
+                "brief": "Validate main branch on reftable repo",
+                "yolo_enabled": false,
+                "turns": [],
+                "folder_bindings": [{ "folder_id": rt_fid, "target_branch": "main" }]
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(
+            rt_ses.folder_bindings,
+            Some(vec![SessionFolderBinding {
+                folder_id: rt_fid.clone(),
+                target_branch: Some("main".to_owned()),
+                session_branch: None,
+            }])
+        );
+
+        let (st, rt_null_ses): (_, Session) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/sessions",
+            Some(json!({
+                "project_id": rt_project.id,
+                "title": "Reftable Null Target",
+                "brief": "Allow unset target branch on reftable repo",
+                "yolo_enabled": false,
+                "turns": [],
+                "folder_bindings": [{ "folder_id": rt_fid, "target_branch": null }]
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(
+            rt_null_ses.folder_bindings,
+            Some(vec![SessionFolderBinding {
+                folder_id: rt_fid,
+                target_branch: None,
+                session_branch: None,
+            }])
+        );
+    }
+
+    // 4. Moved folder with pre-existing `.prometheon/store.db`: POST /api/projects reconciles
+    //    the stale primary linked folder path so POST /api/sessions succeeds (201).
+    let old_dir = tmp.path().join("moved-origin");
+    let new_dir = tmp.path().join("moved-dest");
+    init_git_repo(&old_dir, "main").await?;
+    let (st, orig_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({
+            "name": "MovedOrigin",
+            "description": "",
+            "root_path": old_dir
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let (del_st, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/projects/{}", orig_project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_st, StatusCode::NO_CONTENT);
+
+    tokio::fs::rename(&old_dir, &new_dir).await?;
+    let canonical_new = tokio::fs::canonicalize(&new_dir).await?;
+    let (st, moved_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({
+            "name": "MovedDest",
+            "description": "",
+            "root_path": new_dir
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(moved_project.linked_folders[0].path, canonical_new);
+    assert_eq!(
+        moved_project.linked_folders[0].link_status,
+        Some(FolderLinkStatus::Ready)
+    );
+    let moved_fid = moved_project.linked_folders[0].id.clone();
+
+    let (st, _): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": moved_project.id,
+            "title": "Moved Project Default Bindings",
+            "brief": "Should not fail with folder_not_found",
+            "yolo_enabled": false,
+            "turns": []
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, _): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": moved_project.id,
+            "title": "Moved Project Explicit Target",
+            "brief": "Should resolve main at moved canonical path",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": moved_fid, "target_branch": "main" }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 5. Copied folder with pre-existing `.prometheon/store.db` while the original still exists:
+    //    POST /api/projects reconciles primary linked folder path to the copy's canonical path.
+    let copy_src = tmp.path().join("copy-origin");
+    let copy_dir = tmp.path().join("copied-dest");
+    init_git_repo(&copy_src, "main").await?;
+    let (st, src_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({
+            "name": "CopyOrigin",
+            "description": "",
+            "root_path": copy_src
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let (del_st, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/projects/{}", src_project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_st, StatusCode::NO_CONTENT);
+
+    init_git_repo(&copy_dir, "main").await?;
+    tokio::fs::create_dir_all(copy_dir.join(".prometheon")).await?;
+    tokio::fs::copy(
+        copy_src.join(".prometheon/store.db"),
+        copy_dir.join(".prometheon/store.db"),
+    )
+    .await?;
+    let canonical_copy = tokio::fs::canonicalize(&copy_dir).await?;
+    let (st, copied_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({
+            "name": "CopiedDest",
+            "description": "",
+            "root_path": copy_dir
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(copied_project.linked_folders[0].path, canonical_copy);
+    assert_eq!(
+        copied_project.linked_folders[0].link_status,
+        Some(FolderLinkStatus::Ready)
+    );
+    let copied_fid = copied_project.linked_folders[0].id.clone();
+
+    let (st, _): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": copied_project.id,
+            "title": "Copied Project Explicit Target",
+            "brief": "Should resolve main at copied canonical path",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": copied_fid, "target_branch": "main" }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_git_init_on_mkdir_and_create_project_handles_empty_unborn_nested_and_no_identity()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let daemon = start_spec003_daemon(&tmp.path().join("data-with-id")).await?;
+
+    // 1. POST /api/fs/mkdir with `init_git: true` initializes a valid Git repo on `main`
+    //    with an initial commit and `.prometheon/` excluded; omitted `init_git` stays plain.
+    let parent = tmp.path().join("projects-root");
+    tokio::fs::create_dir_all(&parent).await?;
+
+    let (st, plain_browse): (_, BrowseDirectoryResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/fs/mkdir",
+        Some(serde_json::to_value(CreateDirectoryRequest {
+            parent_path: parent.clone(),
+            name: "plain-dir".to_owned(),
+            init_git: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(plain_browse.git_branch, None);
+    assert!(!parent.join("plain-dir/.git").exists());
+
+    let (st, git_browse): (_, BrowseDirectoryResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/fs/mkdir",
+        Some(serde_json::to_value(CreateDirectoryRequest {
+            parent_path: parent.clone(),
+            name: "fresh-app".to_owned(),
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(git_browse.git_branch.as_deref(), Some("main"));
+    let fresh_app = parent.join("fresh-app");
+    assert!(fresh_app.join(".git").is_dir());
+    assert!(!fresh_app.join(".gitignore").exists());
+    assert_eq!(
+        flow_daemon::folder_probe::list_branches_for_write(&fresh_app).await,
+        vec!["main"]
+    );
+    assert!(!flow_daemon::folder_probe::is_unborn_git_head_for_write(&fresh_app).await);
+
+    // 2. POST /api/fs/mkdir with `init_git: true` INSIDE an existing Git repo never nests `.git`.
+    let (st, nested_browse): (_, BrowseDirectoryResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/fs/mkdir",
+        Some(serde_json::to_value(CreateDirectoryRequest {
+            parent_path: fresh_app.clone(),
+            name: "nested-sub".to_owned(),
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(nested_browse.git_branch.as_deref(), Some("main"));
+    assert!(!fresh_app.join("nested-sub/.git").exists());
+
+    // 3. POST /api/projects with `init_git: true` on an empty folder (e.g. native OS "New Folder")
+    //    initializes Git on `main` with an initial commit so sessions work immediately.
+    let empty_proj_dir = tmp.path().join("native-new-folder");
+    tokio::fs::create_dir_all(&empty_proj_dir).await?;
+    let (st, empty_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Native New".to_owned(),
+            description: String::new(),
+            root_path: empty_proj_dir.clone(),
+            asset_output_subdir: None,
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let empty_root = &empty_project.linked_folders[0];
+    assert_eq!(empty_root.is_git_repo, Some(true));
+    assert_eq!(empty_root.git_branch.as_deref(), Some("main"));
+    assert_eq!(empty_root.link_status, Some(FolderLinkStatus::Ready));
+    assert!(empty_proj_dir.join(".git").is_dir());
+    assert!(!empty_proj_dir.join(".gitignore").exists());
+
+    let (ses_st, _): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": empty_project.id,
+            "title": "Immediate Main Session",
+            "brief": "Worktrees ready right away",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": empty_root.id, "target_branch": "main" }]
+        })),
+    )
+    .await?;
+    assert_eq!(ses_st, StatusCode::CREATED);
+
+    // 4. POST /api/projects with `init_git: true` on an unborn Git repo seeds an empty initial
+    //    commit without staging/committing working-tree or staged files.
+    let unborn_dir = tmp.path().join("unborn-opt-in");
+    tokio::fs::create_dir_all(&unborn_dir).await?;
+    run_git(&unborn_dir, &["init", "-b", "main"]).await?;
+    tokio::fs::write(unborn_dir.join("draft.txt"), "untracked\n").await?;
+    tokio::fs::write(unborn_dir.join("staged.txt"), "staged\n").await?;
+    run_git(&unborn_dir, &["add", "staged.txt"]).await?;
+    let (st, unborn_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Unborn Seeded".to_owned(),
+            description: String::new(),
+            root_path: unborn_dir.clone(),
+            asset_output_subdir: None,
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let unborn_root = &unborn_project.linked_folders[0];
+    assert_eq!(unborn_root.is_git_repo, Some(true));
+    assert_eq!(unborn_root.git_branch.as_deref(), Some("main"));
+    assert_eq!(unborn_root.link_status, Some(FolderLinkStatus::Ready));
+    assert!(!flow_daemon::folder_probe::is_unborn_git_head_for_write(&unborn_dir).await);
+
+    let (ses_st, _): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": unborn_project.id,
+            "title": "Seeded Unborn Session",
+            "brief": "Now has main branch",
+            "yolo_enabled": false,
+            "turns": [],
+            "folder_bindings": [{ "folder_id": unborn_root.id, "target_branch": "main" }]
+        })),
+    )
+    .await?;
+    assert_eq!(ses_st, StatusCode::CREATED);
+
+    // 5. POST /api/projects with `init_git: true` on a subfolder inside an existing Git repo
+    //    never nests `.git`, and on a non-empty non-Git folder leaves it untouched as NonGit.
+    let nested_proj_dir = fresh_app.join("nested-sub");
+    let (st, nested_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Nested Sub".to_owned(),
+            description: String::new(),
+            root_path: nested_proj_dir.clone(),
+            asset_output_subdir: None,
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(!nested_proj_dir.join(".git").exists());
+    assert_eq!(nested_project.linked_folders[0].is_git_repo, Some(true));
+
+    let non_empty_dir = tmp.path().join("existing-assets");
+    tokio::fs::create_dir_all(&non_empty_dir).await?;
+    tokio::fs::write(non_empty_dir.join("notes.txt"), "keep\n").await?;
+    let (st, non_empty_project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Existing Assets".to_owned(),
+            description: String::new(),
+            root_path: non_empty_dir.clone(),
+            asset_output_subdir: None,
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(!non_empty_dir.join(".git").exists());
+    assert_eq!(non_empty_project.linked_folders[0].is_git_repo, Some(false));
+    assert_eq!(
+        non_empty_project.linked_folders[0].link_status,
+        Some(FolderLinkStatus::NonGit)
+    );
+
+    daemon.shutdown().await;
+
+    // 6. Missing Git identity (D-069): both mkdir(init_git: true) and projects(init_git: true)
+    //    gracefully fall back to 201 without creating a broken `.git` or mutating an unborn repo.
+    let empty_gitconfig = tmp.path().join("empty-gitconfig");
+    tokio::fs::write(&empty_gitconfig, "").await?;
+    let no_id_daemon = start_daemon_with_detector(
+        support::accepted(DaemonConfig {
+            data_dir: tmp.path().join("data-no-id"),
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            static_dir: None,
+            allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
+            git_config_global: Some(empty_gitconfig),
+        }),
+        Arc::new(StubCliProviderDetector),
+    )
+    .await?;
+
+    let no_id_parent = tmp.path().join("no-id-root");
+    tokio::fs::create_dir_all(&no_id_parent).await?;
+    let (st, no_id_browse): (_, BrowseDirectoryResponse) = send_json(
+        &no_id_daemon,
+        Method::POST,
+        "/api/fs/mkdir",
+        Some(serde_json::to_value(CreateDirectoryRequest {
+            parent_path: no_id_parent.clone(),
+            name: "graceful-dir".to_owned(),
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(no_id_browse.git_branch, None);
+    assert!(!no_id_parent.join("graceful-dir/.git").exists());
+
+    let (st, no_id_project): (_, Project) = send_json(
+        &no_id_daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "No Identity Project".to_owned(),
+            description: String::new(),
+            root_path: no_id_parent.join("graceful-dir"),
+            asset_output_subdir: None,
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(!no_id_parent.join("graceful-dir/.git").exists());
+    assert_eq!(no_id_project.linked_folders[0].is_git_repo, Some(false));
+    assert_eq!(
+        no_id_project.linked_folders[0].link_status,
+        Some(FolderLinkStatus::NonGit)
+    );
+
+    let no_id_unborn = tmp.path().join("no-id-unborn");
+    tokio::fs::create_dir_all(&no_id_unborn).await?;
+    run_git(&no_id_unborn, &["init", "-b", "main"]).await?;
+    let (st, _): (_, Project) = send_json(
+        &no_id_daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "No Identity Unborn".to_owned(),
+            description: String::new(),
+            root_path: no_id_unborn.clone(),
+            asset_output_subdir: None,
+            init_git: Some(true),
+        })?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(flow_daemon::folder_probe::is_unborn_git_head_for_write(&no_id_unborn).await);
+
+    no_id_daemon.shutdown().await;
     Ok(())
 }

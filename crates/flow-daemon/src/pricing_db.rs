@@ -237,12 +237,24 @@ mod tests {
     /// its ticked variable ($5 for a million Opus input tokens), cut, then Codex saying billed
     /// ($1.75 for a million): billed $6.75.
     #[tokio::test]
-    async fn each_attempt_is_classed_with_its_own_billing_variable() {
+    async fn each_attempt_is_classed_with_its_own_billing_variable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data = tempfile::TempDir::new()?;
+        let harnesses_dir = data.path().join("harnesses");
+        std::fs::create_dir_all(&harnesses_dir)?;
+        std::fs::write(
+            harnesses_dir.join("ClaudeCode.json"),
+            r#"{"models":[{"id":"claude-opus-5-5","label":"Claude Opus 5.5","efforts":[],"price_per_mtok":{"input":5.0,"output":25.0,"cached_input":0.5,"effective_date":"2026-12-25","source":"provider_list"}}]}"#,
+        )?;
+        std::fs::write(
+            harnesses_dir.join("Codex.json"),
+            r#"{"models":[{"id":"gpt-6.3-astra","label":"GPT-6.3 Astra","efforts":[],"price_per_mtok":{"input":1.75,"output":14.0,"cached_input":0.175,"effective_date":"2026-12-25","source":"provider_list"}}]}"#,
+        )?;
         let attempts = [
-            attempt("ClaudeCode", "claude-opus-4-6", None, true),
-            attempt("Codex", "gpt-5.3-codex", Some(BillingClass::Billed), false),
+            attempt("ClaudeCode", "claude-opus-5-5", None, true),
+            attempt("Codex", "gpt-6.3-astra", Some(BillingClass::Billed), false),
         ];
-        let cost = run_cost_by_attempt(None, &attempts).await;
+        let cost = run_cost_by_attempt(Some(data.path().to_path_buf()), &attempts).await;
         assert_eq!(
             (cost.billing_class, cost.source, cost.partial),
             (BillingClass::Billed, CostSource::Catalog, None)
@@ -252,9 +264,10 @@ mod tests {
             "{cost:?}"
         );
         // Without the variable the Claude attempt is not known: only Codex's $1.75, a floor.
-        let first = attempt("ClaudeCode", "claude-opus-4-6", None, false);
+        let first = attempt("ClaudeCode", "claude-opus-5-5", None, false);
         let attempts = [first, attempts[1].clone()];
-        let cost = run_cost_by_attempt(None, &attempts).await;
+        let cost = run_cost_by_attempt(Some(data.path().to_path_buf()), &attempts).await;
         assert_eq!((cost.cost_usd, cost.partial), (Some(1.75), Some(true)));
+        Ok(())
     }
 }

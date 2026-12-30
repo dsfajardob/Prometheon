@@ -65,6 +65,11 @@ pub struct BrowseDirectoryResponse {
 pub struct CreateDirectoryRequest {
     pub parent_path: PathBuf,
     pub name: String,
+    /// When `Some(true)`, initializes the newly created empty folder as a Git repository on
+    /// branch `main` with an empty initial commit (unless already inside a Git repository or
+    /// no Git identity is configured).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init_git: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

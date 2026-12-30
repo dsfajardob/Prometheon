@@ -1818,7 +1818,10 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     let claude_def: HarnessDefinitionFile = serde_json::from_str(&std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/harnesses/ClaudeCode.json"),
     )?)?;
-    assert!(!claude_def.models.is_empty());
+    let hermes_def: HarnessDefinitionFile = serde_json::from_str(&std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/harnesses/Hermes.json"),
+    )?)?;
+    assert!(!hermes_def.models.is_empty());
 
     let (get_harnesses_st, get_harnesses): (_, Vec<HarnessOverview>) =
         send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
@@ -1829,6 +1832,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .ok_or("missing ClaudeCode on GET /api/harnesses")?;
     assert!(claude_on_get.detection.installed);
     assert_eq!(claude_on_get.descriptor.models, claude_def.models);
+    let hermes_on_get = get_harnesses
+        .iter()
+        .find(|h| h.descriptor.harness_id.as_str() == "Hermes")
+        .ok_or("missing Hermes on GET /api/harnesses")?;
+    assert_eq!(hermes_on_get.descriptor.models, hermes_def.models);
 
     let (removed_get_st, _) = send_raw(&daemon, Method::GET, "/api/providers", None).await?;
     assert_eq!(removed_get_st, StatusCode::NOT_FOUND);

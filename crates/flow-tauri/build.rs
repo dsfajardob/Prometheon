@@ -17,5 +17,10 @@ fn main() {
     if let Err(err) = std::fs::create_dir_all(bundled_themes) {
         println!("cargo:warning=cannot create {bundled_themes}: {err}");
     }
-    tauri_build::build();
+    let attributes = tauri_build::Attributes::new()
+        .app_manifest(tauri_build::AppManifest::new().commands(&["pick_folder"]));
+    if let Err(err) = tauri_build::try_build(attributes) {
+        eprintln!("failed to run tauri-build: {err}");
+        std::process::exit(1);
+    }
 }

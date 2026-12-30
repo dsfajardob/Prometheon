@@ -1015,6 +1015,7 @@ async fn history_caps_at_20_project_agent_uses_workspace_and_no_db_tables_or_sca
             root_path: ws_dir.path().to_path_buf(),
             description: String::new(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;
@@ -1724,6 +1725,7 @@ async fn trash_conflicts_purge_sweep_and_project_agent_bypass() -> TestResult {
             root_path: ws_dir.path().to_path_buf(),
             description: String::new(),
             asset_output_subdir: None,
+            init_git: None,
         })?),
     )
     .await?;

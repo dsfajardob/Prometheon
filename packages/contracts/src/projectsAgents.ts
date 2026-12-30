@@ -305,9 +305,12 @@ export function validateAgentFields(
     }
 
     const trimmedModel = input.model.trim();
-    if (trimmedModel.length === 0) {
-      errors['runtime.model'] = 'Model name is required.';
-    } else if (input.provider !== '' && input.supportedEfforts !== null) {
+    // An empty model means "use the CLI's own default model", matching daemon validation.
+    if (
+      trimmedModel.length > 0 &&
+      input.provider !== '' &&
+      input.supportedEfforts !== null
+    ) {
       if (input.supportedEfforts.length === 0) {
         if (input.effort !== null) {
           errors['runtime.effort'] =

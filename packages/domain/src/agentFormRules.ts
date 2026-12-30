@@ -377,3 +377,34 @@ export function mapApiErrorsToFields(
   }
   return mapped;
 }
+
+/** Unique non-empty human-readable messages from API validation fields, in daemon order. */
+export function collectFieldErrorMessages(
+  fields: readonly FieldValidationError[],
+): string[] {
+  const seen = new Set<string>();
+  const messages: string[] = [];
+  for (const item of fields) {
+    const msg = item.message.trim();
+    if (msg.length > 0 && !seen.has(msg)) {
+      seen.add(msg);
+      messages.push(msg);
+    }
+  }
+  return messages;
+}
+
+/** Appends any fieldless (`field === ''`) validation messages to `detail` so none are dropped. */
+export function formatApiDetailWithUnkeyedFields(
+  detail: string,
+  fields: readonly FieldValidationError[],
+): string {
+  const unkeyed = collectFieldErrorMessages(
+    fields.filter((item) => item.field.trim().length === 0),
+  );
+  const trimmedDetail = detail.trim();
+  if (unkeyed.length === 0) return trimmedDetail;
+  const extras = unkeyed.filter((msg) => msg !== trimmedDetail);
+  if (trimmedDetail.length === 0) return extras.join(' ');
+  return extras.length > 0 ? `${trimmedDetail}: ${extras.join(' ')}` : trimmedDetail;
+}

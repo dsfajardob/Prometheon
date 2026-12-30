@@ -30,12 +30,13 @@ const go = (page: AppPage, readyTestId?: string) => async (): Promise<void> => {
 /** Each screen of the app and how to reach it from a fresh shell. */
 const SCREENS: readonly (readonly [string, () => Promise<void>])[] = [
   ['Home', go('home', 'home-overview-page')],
+  ['Projects directory', go('projects', 'projects-directory')],
   ['Flows directory', go('flows', 'flows-overview-page')],
   ['Dedicated flow editor', async () => { await go('flows', 'flows-overview-page')(); fireEvent.click(await screen.findByTestId('flows-create-new')); await screen.findByTestId('dedicated-flow-graph-view'); await flush(); }],
   ['Session workspace', async () => { act(() => { useSessionStore.getState().setSessions([SESSION]); useNavigationStore.getState().openSession(SESSION.id); }); await screen.findByTestId('session-workspace'); await flush(); }],
-  // The project workspace's tabs are one screen: each is checked on its own.
+  // The project workspace's tabs are one screen: each is checked on its own under the dedicated Projects page.
   ...PROJECT_WORKSPACE_TABS.map((tab) => [`Project workspace (${tab})`, async (): Promise<void> => {
-    act(() => { useProjectStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id, activeTab: tab }); useNavigationStore.getState().setActivePage('home'); });
+    act(() => { useProjectStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id, activeTab: tab }); useNavigationStore.getState().setActivePage('projects'); });
     const view = await screen.findByTestId('project-workspace-view');
     await flush();
     expect(view.getAttribute('data-active-tab')).toBe(tab);

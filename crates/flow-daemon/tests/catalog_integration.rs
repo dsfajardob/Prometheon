@@ -133,7 +133,16 @@ async fn catalog_overrides_persist_refresh_is_a_dry_run_and_removed_models_need_
     let tmp = TempDir::new()?;
     let (data_dir, bin_dir) = (tmp.path().join("data"), tmp.path().join("bin"));
     std::fs::create_dir_all(&bin_dir)?;
-    write_shim(&bin_dir, "claude", "*) exit 1 ;;")?;
+    // Fake `claude` CLI serving live models via the stream-json `initialize` control handshake.
+    write_shim(
+        &bin_dir,
+        "claude",
+        concat!(
+            "--print) IFS= read -r _line || true; ",
+            r#"printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"prometheon-models","response":{"models":[{"value":"default","resolvedModel":"claude-opus-4-6","displayName":"Claude Opus 4.6","supportedEffortLevels":["low","medium","high","max"]},{"value":"sonnet","resolvedModel":"claude-sonnet-4-6","displayName":"Claude Sonnet 4.6","supportedEffortLevels":["low","medium","high"]},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Claude Haiku 5.5","supportedEffortLevels":["low","medium","high"]}]}}}' ;;"#,
+            "\n*) exit 1 ;;"
+        ),
+    )?;
     let daemon = start(&data_dir, &bin_dir).await?;
 
     let (status, empty) = send(&daemon, Method::GET, "/api/catalog", None).await?;

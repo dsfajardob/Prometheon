@@ -4,9 +4,8 @@
   "harness_class": "CodexHarness",
   "display_name": "Codex",
   "binary_name": "codex",
-  "checked_versions": "0.177.1",
+  "checked_versions": "0.180.0",
   "sub_agent_token_accounting": "added_separately",
-  "default_model": "gpt-5.4",
   "sort_index": 20,
   "estimate_defaults": {
     "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
@@ -28,7 +27,16 @@
     {
       "command": "/usage",
       "label": "Usage & Quota",
-      "description": "Show Codex CLI usage and subscription quota status"
+      "description": "Show Codex CLI usage and subscription quota status",
+      "args": ["app-server", "--stdio"],
+      "output_parser": "usage"
+    },
+    {
+      "command": "/models",
+      "label": "Available Models",
+      "description": "List models reported live by the installed Codex CLI",
+      "args": ["app-server", "--stdio"],
+      "output_parser": "models"
     },
     {
       "command": "/diff",
@@ -46,31 +54,5 @@
       "description": "Summarize active Codex thread history"
     }
   ],
-  "models": [
-    {
-      "id": "gpt-6.2-sol",
-      "label": "GPT-6.2-Sol",
-      "efforts": ["low", "medium", "high", "max"],
-      "supports_vision": true
-    },
-    {
-      "id": "gpt-5.4",
-      "label": "GPT-5.4",
-      "efforts": ["low", "medium", "high", "max"],
-      "supports_vision": true
-    },
-    {
-      "id": "gpt-5.3-codex",
-      "label": "GPT-5.3 Codex",
-      "efforts": ["low", "medium", "high"],
-      "supports_vision": true,
-      "price_per_mtok": { "input": 1.75, "output": 14, "cached_input": 0.175, "effective_date": "2026-12-25", "source": "provider_list" }
-    },
-    {
-      "id": "gpt-5.3-codex-mini",
-      "label": "GPT-5.3 Codex Mini",
-      "efforts": [],
-      "supports_vision": true
-    }
-  ]
+  "models": []
 }

@@ -1,6 +1,7 @@
 import { createContext } from 'react';
 import type { Context } from 'react';
 import type { BrowseDirectoryResponse, CheckDirectoryResponse, HarnessOverview } from '@prometheon/contracts';
+import type { CreateFolderOptions } from '@prometheon/ui';
 import type {
   CatalogApiClient,
   EnvironmentApiClient,
@@ -36,7 +37,7 @@ export interface SettingsClients {
   readonly retentionClient?: RetentionApiClient | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
-  readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
+  readonly onCreateDirectory?: ((parentPath: string, name: string, options?: CreateFolderOptions) => Promise<BrowseDirectoryResponse>) | undefined;
 }
 
 export const SettingsClientsContext: Context<SettingsClients> = createContext<SettingsClients>({});

@@ -4,6 +4,7 @@ import type { Project, ProjectId, SettingsSectionProps } from '@prometheon/contr
 import { useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
 import { Button, FIELD_CLASS, FolderPickerModal, Icon, SectionHeading, SettingRow, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { isNativeFolderPickerAvailable, pickNativeFolder } from '../projects/nativeFolderPicker';
 import { SettingsClientsContext } from './settingsClientsContext';
 
 /** How many of the three defaults a project sets itself: default CLI, auto-decide and cards at once (D-066). */
@@ -35,7 +36,13 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef<boolean>(true);
+  const pickingRef = useRef<boolean>(false);
 
+  useEffect((): (() => void) => {
+    mountedRef.current = true;
+    return (): void => { mountedRef.current = false; };
+  }, []);
   useEffect((): void => {
     if (workerClient != null) void useAppSettingsStore.getState().load(workerClient).catch((): void => undefined);
   }, [workerClient]);
@@ -44,8 +51,24 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
   }, [focusedEntryId]);
 
   const disabled = workerClient == null;
+  const canBrowse = onBrowseDirectory !== undefined || isNativeFolderPickerAvailable();
   const saveRoot = (value: string | null): void => {
     if (workerClient != null) void useAppSettingsStore.getState().patch(workerClient, { workspace_root: value });
+  };
+  const handleBrowseRoot = (): void => {
+    if (isNativeFolderPickerAvailable()) {
+      if (pickingRef.current) return;
+      pickingRef.current = true;
+      void pickNativeFolder({ initialPath: root ?? undefined, title: t('settings.projects.pickTitle') })
+        .then((result): void => {
+          if (!mountedRef.current) return;
+          if (result.kind === 'picked') { saveRoot(result.path); return; }
+          if (result.kind === 'fallback' && onBrowseDirectory !== undefined) setPickerOpen(true);
+        })
+        .finally((): void => { pickingRef.current = false; });
+      return;
+    }
+    if (onBrowseDirectory !== undefined) setPickerOpen(true);
   };
 
   return (
@@ -63,8 +86,8 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
                 data-testid="settings-workspace-root-input" aria-invalid={fieldErrors['workspace_root'] !== undefined}
                 className={`${FIELD_CLASS} w-64 font-mono`}
               />
-              {onBrowseDirectory !== undefined ? (
-                <Button type="button" variant="secondary" size="sm" disabled={disabled} testId="settings-workspace-root-browse" onClick={(): void => { setPickerOpen(true); }}>
+              {canBrowse ? (
+                <Button type="button" variant="secondary" size="sm" disabled={disabled} testId="settings-workspace-root-browse" onClick={handleBrowseRoot}>
                   <Icon name="folder-open" className="h-3.5 w-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span>
                 </Button>
               ) : null}

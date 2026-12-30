@@ -239,7 +239,7 @@ describe('theme preference persistence and resolution (prometheon.theme.v1)', ()
     expect(screen.getByTestId('theme-option-light').hasAttribute('disabled')).toBe(true);
     expect(screen.getByTestId('theme-option-system').hasAttribute('disabled')).toBe(true);
 
-    // Compact toggle disables while forced and cycles light -> dark -> system -> light when unlocked.
+    // Compact toggle disables while forced and toggles directly light <-> dark when unlocked.
     rerender(<ThemeToggle compact />);
     expect(screen.getByTestId('theme-toggle').hasAttribute('disabled')).toBe(true);
 
@@ -253,10 +253,10 @@ describe('theme preference persistence and resolution (prometheon.theme.v1)', ()
     expect(compactBtn.hasAttribute('disabled')).toBe(false);
     fireEvent.click(compactBtn);
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
-    fireEvent.click(compactBtn);
-    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('system');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
     fireEvent.click(compactBtn);
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
   it('degrades gracefully when localStorage throws', () => {
@@ -355,7 +355,7 @@ describe('<Protected level="locked" | "guarded"> surface contract', () => {
         makePack(
           { id: 'slot-override-pack' },
           {
-            'nav.model': 'dock',
+            'nav.model': 'rail',
             'node.card': 'banner',
             'dialog.placement': 'top',
             'stop.model': 'round',
@@ -404,7 +404,7 @@ describe('<Protected level="locked" | "guarded"> surface contract', () => {
     const unprotected = screen.getByTestId('unprotected');
     expect(unprotected.getAttribute('data-pack')).toBe('slot-override-pack');
     expect(unprotected.getAttribute('data-builtin')).toBe('false');
-    expect(unprotected.getAttribute('data-nav')).toBe('dock');
+    expect(unprotected.getAttribute('data-nav')).toBe('rail');
     expect(unprotected.getAttribute('data-dialog-placement')).toBe('top');
     expect(unprotected.getAttribute('data-stop-model')).toBe('round');
 
@@ -419,7 +419,7 @@ describe('<Protected level="locked" | "guarded"> surface contract', () => {
     // Guarded keeps pack metadata but pins every non-guarded slot to built-in defaults.
     const guarded = screen.getByTestId('guarded');
     expect(guarded.getAttribute('data-nav')).toBe(
-      slotFollowsTheme('guarded', 'nav.model') ? 'dock' : THEME_SLOT_DEFAULTS['nav.model'],
+      slotFollowsTheme('guarded', 'nav.model') ? 'rail' : THEME_SLOT_DEFAULTS['nav.model'],
     );
     expect(guarded.getAttribute('data-dialog-placement')).toBe(
       slotFollowsTheme('guarded', 'dialog.placement')

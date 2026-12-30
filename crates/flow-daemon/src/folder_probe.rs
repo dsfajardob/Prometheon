@@ -7,15 +7,16 @@ use std::{
 };
 
 use flow_contracts::{
-    FieldValidationError, FolderAccessMode, FolderLinkStatus, LinkedFolder, SpecDocument,
-    WorkspacePaths, is_safe_relative_path,
+    APP_BRANCH_PREFIX, FieldValidationError, FolderAccessMode, FolderLinkStatus, LinkedFolder,
+    SpecDocument, WorkspacePaths, is_safe_relative_path,
 };
 use flow_engine::{FolderPreflightFacts, normalize_spec_doc_path};
-use flow_git_cas::worktree::ensure_workspace_git_exclude;
+use flow_git_cas::{IdentityEnv, worktree::ensure_workspace_git_exclude};
 use flow_harnesses::platform::paths;
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, process::Command};
 
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const GIT_AUTO_INIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
     "GIT_DIR",
@@ -51,7 +52,7 @@ pub fn parse_git_head_content(raw: &str) -> Option<String> {
 
     if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
         let branch_trimmed = branch.trim();
-        return if branch_trimmed.is_empty() {
+        return if branch_trimmed.is_empty() || branch_trimmed == ".invalid" {
             None
         } else {
             Some(branch_trimmed.to_owned())
@@ -111,10 +112,15 @@ pub async fn detect_git_branch_in_dir(entry_path: &Path) -> Option<String> {
 }
 
 /// Detects the current Git branch for `dir` (walking ancestors for `.git`) using file reads only.
+/// Stops at the nearest ancestor containing `.git` so a reftable or unreadable inner repository
+/// never inherits an enclosing repository's branch.
 pub async fn detect_git_branch_readonly(dir: &Path) -> Option<String> {
     for ancestor in dir.ancestors() {
-        if let Some(branch) = detect_git_branch_in_dir(ancestor).await {
-            return Some(branch);
+        let dot_git = ancestor.join(".git");
+        if let Ok(meta) = tokio::fs::metadata(&dot_git).await
+            && (meta.is_dir() || meta.is_file())
+        {
+            return detect_git_branch_in_dir(ancestor).await;
         }
     }
     None
@@ -522,12 +528,14 @@ pub fn probe_folder_preflight_facts_readonly(folder: &LinkedFolder) -> FolderPre
         facts.is_bare_repo,
         facts.is_linked_worktree,
     ) = (true, dirs.is_bare, dirs.is_linked_worktree);
-    if let Ok(head) = std::fs::read_to_string(dirs.git_dir.join("HEAD")) {
+    if !dirs.common_dir.join("reftable").is_dir()
+        && let Ok(head) = std::fs::read_to_string(dirs.git_dir.join("HEAD"))
+    {
         let t = head.trim();
         if let Some(b) = t
             .strip_prefix("ref: refs/heads/")
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && *s != ".invalid")
         {
             facts.unborn_head = !dirs.common_dir.join("refs/heads").join(b).is_file()
                 && !list_branches_readonly(&folder.path).iter().any(|x| x == b);
@@ -726,13 +734,11 @@ async fn probe_workspace_writable(workspace_root: &Path, root_metadata: &Metadat
     true
 }
 
-/// Detects the current Git branch for `dir` via `git -C <dir> rev-parse --abbrev-ref HEAD`.
-/// Returns `None` cleanly for non-Git directories or when `git` is unavailable.
-pub async fn detect_git_branch(dir: &Path) -> Option<String> {
+async fn run_git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -743,20 +749,271 @@ pub async fn detect_git_branch(dir: &Path) -> Option<String> {
         cmd.env_remove(key);
     }
 
-    let output = match tokio::time::timeout(GIT_PROBE_TIMEOUT, cmd.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) | Err(_) => return None,
-    };
+    let output = tokio::time::timeout(GIT_PROBE_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
 
-    if !output.status.success() {
-        return None;
+/// Lists selectable local Git branches (excluding app branches under `prometheon/*`) for write
+/// routes. Uses [`list_branches_readonly`] for classic `files` refs and falls back to
+/// `git for-each-ref` when the repository stores refs in a reftable.
+pub async fn list_branches_for_write(dir: &Path) -> Vec<String> {
+    if !refs_are_reftable(dir) {
+        return list_branches_readonly(dir)
+            .into_iter()
+            .filter(|b| !b.starts_with(APP_BRANCH_PREFIX))
+            .collect();
     }
+    let Some(stdout) = run_git_stdout(
+        dir,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && !b.starts_with(APP_BRANCH_PREFIX))
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
 
-    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if trimmed.is_empty() {
+/// Returns `true` when `dir` is a non-bare Git repository whose `HEAD` points at a symbolic
+/// branch with no commits yet (an unborn `HEAD`), supporting both `files` and `reftable` backends.
+pub async fn is_unborn_git_head_for_write(dir: &Path) -> bool {
+    let Some(dirs) = resolve_git_dirs_readonly(dir) else {
+        return false;
+    };
+    if dirs.is_bare {
+        return false;
+    }
+    if refs_are_reftable(dir) {
+        let has_symbolic_head = run_git_stdout(dir, &["symbolic-ref", "--quiet", "HEAD"])
+            .await
+            .is_some();
+        let has_head_commit = run_git_stdout(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .await
+            .is_some();
+        return has_symbolic_head && !has_head_commit;
+    }
+    let Ok(head) = std::fs::read_to_string(dirs.git_dir.join("HEAD")) else {
+        return false;
+    };
+    let Some(branch) = head
+        .trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != ".invalid")
+    else {
+        return false;
+    };
+    !dirs.common_dir.join("refs/heads").join(branch).is_file()
+        && !list_branches_readonly(dir).iter().any(|b| b == branch)
+}
+
+/// Detects the current Git branch for `dir` via `git -C <dir> rev-parse --abbrev-ref HEAD`.
+/// Returns `None` cleanly for non-Git directories, detached HEAD, or when `git` is unavailable.
+pub async fn detect_git_branch(dir: &Path) -> Option<String> {
+    let stdout = run_git_stdout(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() || trimmed == "HEAD" {
         None
     } else {
-        Some(trimmed)
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Outcome of automatic best-effort Git initialization on a newly created or unborn project folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoGitInitOutcome {
+    /// Fresh repository initialized on `main` with an empty initial commit.
+    Initialized,
+    /// Pre-existing unborn repository seeded with an empty initial commit.
+    SeededUnbornHead,
+    /// Folder (or an enclosing ancestor) is already inside a Git repository with commits.
+    AlreadyInGitRepo,
+    /// Folder already contains user files, so automatic empty-folder init was skipped.
+    NonEmptySkipped,
+    /// No Git author/committer identity is configured (D-069); left pristine/untouched.
+    MissingIdentitySkipped,
+    /// Git binary unavailable or command failed; any newly created `.git` was rolled back.
+    FailedSkipped,
+}
+
+async fn run_git_with_identity(dir: &Path, args: &[&str], identity_env: &IdentityEnv) -> bool {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .env("GIT_TERMINAL_PROMPT", "0");
+
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    for (key, value) in identity_env.vars() {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+
+    matches!(
+        tokio::time::timeout(GIT_AUTO_INIT_TIMEOUT, cmd.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+async fn has_git_identity(dir: &Path, identity_env: &IdentityEnv) -> bool {
+    run_git_with_identity(
+        dir,
+        &["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"],
+        identity_env,
+    )
+    .await
+        && run_git_with_identity(
+            dir,
+            &[
+                "-c",
+                "user.useConfigOnly=true",
+                "var",
+                "GIT_COMMITTER_IDENT",
+            ],
+            identity_env,
+        )
+        .await
+}
+
+async fn is_dir_empty_ignoring_prometheon(dir: &Path) -> Result<bool, std::io::Error> {
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_name() != ".prometheon" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Initializes an empty non-Git folder as a valid Git repository on branch `main` with an empty
+/// initial commit (`git commit --allow-empty --only`) and `.prometheon/` excluded via
+/// `.git/info/exclude` (never touching `.gitignore`).
+///
+/// Never nests a repository inside an enclosing Git repo, never stages/commits existing user
+/// files, honors `identity_env` (D-069: never fabricates an author or writes `[user]` config),
+/// and rolls back `.git` cleanly on any failure so no half-initialized unborn repo is left behind.
+#[must_use]
+pub async fn init_empty_git_repo(dir: &Path, identity_env: &IdentityEnv) -> AutoGitInitOutcome {
+    if detect_git_repo_readonly(dir) {
+        return AutoGitInitOutcome::AlreadyInGitRepo;
+    }
+    match is_dir_empty_ignoring_prometheon(dir).await {
+        Ok(true) => {}
+        Ok(false) => return AutoGitInitOutcome::NonEmptySkipped,
+        Err(_) => return AutoGitInitOutcome::FailedSkipped,
+    }
+    if !has_git_identity(dir, identity_env).await {
+        return AutoGitInitOutcome::MissingIdentitySkipped;
+    }
+
+    let git_dir = dir.join(".git");
+    if let Err(err) = tokio::fs::create_dir(&git_dir).await {
+        return if err.kind() == std::io::ErrorKind::AlreadyExists {
+            AutoGitInitOutcome::AlreadyInGitRepo
+        } else {
+            AutoGitInitOutcome::FailedSkipped
+        };
+    }
+
+    let initialized = async {
+        if !run_git_with_identity(dir, &["init", "-b", "main"], identity_env).await {
+            if !run_git_with_identity(dir, &["init"], identity_env).await {
+                return false;
+            }
+            if !run_git_with_identity(
+                dir,
+                &["symbolic-ref", "HEAD", "refs/heads/main"],
+                identity_env,
+            )
+            .await
+            {
+                return false;
+            }
+        }
+        if ensure_workspace_git_exclude(dir).await.is_err() {
+            return false;
+        }
+        run_git_with_identity(
+            dir,
+            &[
+                "-c",
+                "user.useConfigOnly=true",
+                "commit",
+                "--allow-empty",
+                "--only",
+                "-m",
+                "Initial commit",
+            ],
+            identity_env,
+        )
+        .await
+    }
+    .await;
+
+    if !initialized {
+        let _ = tokio::fs::remove_dir_all(&git_dir).await;
+        return AutoGitInitOutcome::FailedSkipped;
+    }
+    AutoGitInitOutcome::Initialized
+}
+
+/// Seeds a clean empty initial commit (`git commit --allow-empty --only`) when `dir` is itself
+/// an unborn Git repository root (0 commits), without staging or committing any working-tree or
+/// index files. Leaves the repository untouched if Git identity is missing (D-069).
+#[must_use]
+pub async fn ensure_initial_commit_if_unborn(
+    dir: &Path,
+    identity_env: &IdentityEnv,
+) -> AutoGitInitOutcome {
+    if tokio::fs::symlink_metadata(dir.join(".git")).await.is_err() {
+        return AutoGitInitOutcome::AlreadyInGitRepo;
+    }
+    if !is_unborn_git_head_for_write(dir).await {
+        return AutoGitInitOutcome::AlreadyInGitRepo;
+    }
+    if !has_git_identity(dir, identity_env).await {
+        return AutoGitInitOutcome::MissingIdentitySkipped;
+    }
+    let _ = ensure_workspace_git_exclude(dir).await;
+    if run_git_with_identity(
+        dir,
+        &[
+            "-c",
+            "user.useConfigOnly=true",
+            "commit",
+            "--allow-empty",
+            "--only",
+            "-m",
+            "Initial commit",
+        ],
+        identity_env,
+    )
+    .await
+    {
+        AutoGitInitOutcome::SeededUnbornHead
+    } else {
+        AutoGitInitOutcome::FailedSkipped
     }
 }
 
@@ -1173,6 +1430,261 @@ mod tests {
             assert_eq!(f.link_status, Some(FolderLinkStatus::NotWritable));
             assert!(!ro.join(".prometheon").exists());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn detect_and_list_branches_handle_detached_unborn_app_and_reftable_repos()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(parse_git_head_content("ref: refs/heads/.invalid\n"), None);
+
+        let tmp = TempDir::new()?;
+        let base = tokio::fs::canonicalize(tmp.path()).await?;
+
+        // 1. Unborn files repo: 0 commits.
+        let unborn = base.join("unborn");
+        tokio::fs::create_dir_all(&unborn).await?;
+        run_git(&unborn, &["init", "-b", "main"]).await?;
+        assert!(list_branches_for_write(&unborn).await.is_empty());
+        assert!(is_unborn_git_head_for_write(&unborn).await);
+
+        // 2. Committed files repo with app branch and detached HEAD.
+        let repo = base.join("repo");
+        tokio::fs::create_dir_all(&repo).await?;
+        run_git(&repo, &["init", "-b", "main"]).await?;
+        tokio::fs::write(repo.join("README.md"), "# Test\n").await?;
+        run_git(&repo, &["add", "-A"]).await?;
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Prometheon Test",
+                "-c",
+                "user.email=test@prometheon.local",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--no-verify",
+                "-m",
+                "init",
+            ],
+        )
+        .await?;
+        run_git(&repo, &["branch", "prometheon/session-test"]).await?;
+        assert_eq!(list_branches_for_write(&repo).await, vec!["main"]);
+        assert!(!is_unborn_git_head_for_write(&repo).await);
+
+        run_git(&repo, &["checkout", "--detach", "HEAD"]).await?;
+        assert_eq!(
+            detect_git_branch(&repo).await,
+            None,
+            "detached HEAD must never be reported as literal 'HEAD'"
+        );
+        assert!(!is_unborn_git_head_for_write(&repo).await);
+
+        // 3. Reftable repo (unborn -> committed -> app branch excluded, no `.invalid`).
+        let reftable = base.join("reftable");
+        tokio::fs::create_dir_all(&reftable).await?;
+        let mut init_rt = Command::new("git");
+        init_rt
+            .arg("-C")
+            .arg(&reftable)
+            .args(["init", "--ref-format=reftable", "-b", "main"])
+            .stdin(Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0");
+        for key in ISOLATED_GIT_ENV_KEYS {
+            init_rt.env_remove(key);
+        }
+        let init_out = init_rt.output().await?;
+        if init_out.status.success() {
+            assert!(refs_are_reftable(&reftable));
+            assert_eq!(detect_git_branch_in_dir(&reftable).await, None);
+            assert!(list_branches_for_write(&reftable).await.is_empty());
+            assert!(is_unborn_git_head_for_write(&reftable).await);
+
+            tokio::fs::write(reftable.join("README.md"), "# Reftable\n").await?;
+            run_git(&reftable, &["add", "-A"]).await?;
+            run_git(
+                &reftable,
+                &[
+                    "-c",
+                    "user.name=Prometheon Test",
+                    "-c",
+                    "user.email=test@prometheon.local",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--no-verify",
+                    "-m",
+                    "init",
+                ],
+            )
+            .await?;
+            run_git(&reftable, &["branch", "prometheon/session-rt"]).await?;
+            assert_eq!(detect_git_branch_in_dir(&reftable).await, None);
+            assert_eq!(detect_git_branch_readonly(&reftable).await, None);
+            assert_eq!(detect_git_branch(&reftable).await.as_deref(), Some("main"));
+            assert_eq!(list_branches_for_write(&reftable).await, vec!["main"]);
+            assert!(!is_unborn_git_head_for_write(&reftable).await);
+
+            // A nested reftable repo inside an outer `files` repo must not inherit the outer branch.
+            let nested_rt = repo.join("nested-reftable");
+            tokio::fs::create_dir_all(&nested_rt).await?;
+            let mut init_nested = Command::new("git");
+            init_nested
+                .arg("-C")
+                .arg(&nested_rt)
+                .args(["init", "--ref-format=reftable", "-b", "inner"])
+                .stdin(Stdio::null())
+                .env("GIT_TERMINAL_PROMPT", "0");
+            for key in ISOLATED_GIT_ENV_KEYS {
+                init_nested.env_remove(key);
+            }
+            assert!(init_nested.output().await?.status.success());
+            assert_eq!(
+                detect_git_branch_readonly(&nested_rt).await,
+                None,
+                "nested reftable repo must never leak outer repo branch"
+            );
+
+            let linked = LinkedFolder {
+                id: "fld_rt".to_owned(),
+                path: reftable.clone(),
+                label: "Reftable".to_owned(),
+                is_primary_output: true,
+                access: FolderAccessMode::ReadWrite,
+                is_writable_on_disk: true,
+                git_branch: Some("main".to_owned()),
+                description: String::new(),
+                default_target_branch: None,
+                check_command: None,
+                junit_report_path: None,
+                preview_command: None,
+                preview_path: None,
+                proposed_preview_command: None,
+                preview_command_read_at_utc_ms: None,
+                preview_first_start_warned_at_utc_ms: None,
+                hooks_enabled: None,
+                allow_submodule_commits: None,
+                ignored_files_to_copy: None,
+                is_git_repo: Some(true),
+                link_status: Some(FolderLinkStatus::Ready),
+                asset_rules: None,
+            };
+            let facts = probe_folder_preflight_facts_readonly(&linked);
+            assert!(facts.is_git_repo);
+            assert!(!facts.unborn_head);
+            assert!(!facts.detached_head);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_git_init_handles_empty_unborn_nested_non_empty_and_missing_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let base = tokio::fs::canonicalize(tmp.path()).await?;
+
+        let with_id_cfg = base.join("gitconfig-with-id");
+        tokio::fs::write(
+            &with_id_cfg,
+            "[user]\n\tname = Test Author\n\temail = test@example.invalid\n[commit]\n\tgpgsign = false\n",
+        )
+        .await?;
+        let env_with_id = IdentityEnv::Sandbox {
+            global_config: with_id_cfg,
+        };
+
+        let no_id_cfg = base.join("gitconfig-empty");
+        tokio::fs::write(&no_id_cfg, "").await?;
+        let env_no_id = IdentityEnv::Sandbox {
+            global_config: no_id_cfg,
+        };
+
+        // 1. Empty folder with valid identity -> initialized on `main` with initial commit.
+        let empty_dir = base.join("fresh-empty");
+        tokio::fs::create_dir_all(&empty_dir).await?;
+        assert_eq!(
+            init_empty_git_repo(&empty_dir, &env_with_id).await,
+            AutoGitInitOutcome::Initialized
+        );
+        assert!(empty_dir.join(".git").is_dir());
+        assert!(!empty_dir.join(".gitignore").exists());
+        assert_eq!(detect_git_branch(&empty_dir).await.as_deref(), Some("main"));
+        assert_eq!(list_branches_for_write(&empty_dir).await, vec!["main"]);
+        assert!(!is_unborn_git_head_for_write(&empty_dir).await);
+        let exclude = tokio::fs::read_to_string(empty_dir.join(".git/info/exclude")).await?;
+        assert!(exclude.contains(".prometheon/"));
+        let config = tokio::fs::read_to_string(empty_dir.join(".git/config")).await?;
+        assert!(!config.contains("[user]"), "must never write [user] config");
+
+        // 2. Subfolder inside an existing Git repo -> skipped (never nested).
+        let nested_dir = empty_dir.join("child-folder");
+        tokio::fs::create_dir_all(&nested_dir).await?;
+        assert_eq!(
+            init_empty_git_repo(&nested_dir, &env_with_id).await,
+            AutoGitInitOutcome::AlreadyInGitRepo
+        );
+        assert!(!nested_dir.join(".git").exists());
+
+        // 3. Non-empty non-Git folder -> skipped without touching files.
+        let non_empty_dir = base.join("existing-files");
+        tokio::fs::create_dir_all(&non_empty_dir).await?;
+        tokio::fs::write(non_empty_dir.join("notes.txt"), "keep me\n").await?;
+        assert_eq!(
+            init_empty_git_repo(&non_empty_dir, &env_with_id).await,
+            AutoGitInitOutcome::NonEmptySkipped
+        );
+        assert!(!non_empty_dir.join(".git").exists());
+
+        // 4. Empty folder without Git identity (D-069) -> graceful fallback, no `.git` left.
+        let no_id_dir = base.join("no-identity");
+        tokio::fs::create_dir_all(&no_id_dir).await?;
+        assert_eq!(
+            init_empty_git_repo(&no_id_dir, &env_no_id).await,
+            AutoGitInitOutcome::MissingIdentitySkipped
+        );
+        assert!(!no_id_dir.join(".git").exists());
+
+        // 5. Unborn repo: missing identity leaves unborn untouched; valid identity seeds an empty
+        //    initial commit without staging/committing existing working-tree or staged files.
+        let unborn_dir = base.join("unborn-repo");
+        tokio::fs::create_dir_all(&unborn_dir).await?;
+        run_git(&unborn_dir, &["init", "-b", "main"]).await?;
+        tokio::fs::write(unborn_dir.join("untracked.txt"), "hello\n").await?;
+        tokio::fs::write(unborn_dir.join("staged.txt"), "staged\n").await?;
+        run_git(&unborn_dir, &["add", "staged.txt"]).await?;
+        assert_eq!(
+            ensure_initial_commit_if_unborn(&unborn_dir, &env_no_id).await,
+            AutoGitInitOutcome::MissingIdentitySkipped
+        );
+        assert!(is_unborn_git_head_for_write(&unborn_dir).await);
+
+        assert_eq!(
+            ensure_initial_commit_if_unborn(&unborn_dir, &env_with_id).await,
+            AutoGitInitOutcome::SeededUnbornHead
+        );
+        assert!(!is_unborn_git_head_for_write(&unborn_dir).await);
+        assert_eq!(list_branches_for_write(&unborn_dir).await, vec!["main"]);
+        let head_files = run_git_stdout(&unborn_dir, &["ls-tree", "-r", "--name-only", "HEAD"])
+            .await
+            .unwrap_or_default();
+        assert!(
+            head_files.trim().is_empty(),
+            "empty initial commit must not commit staged/untracked files, got: {head_files}"
+        );
+        let status = run_git_stdout(&unborn_dir, &["status", "--porcelain"])
+            .await
+            .unwrap_or_default();
+        assert!(status.contains("A  staged.txt"), "{status}");
+        assert!(status.contains("?? untracked.txt"), "{status}");
+
+        // Calling again on now-committed repo is a clean no-op.
+        assert_eq!(
+            ensure_initial_commit_if_unborn(&unborn_dir, &env_with_id).await,
+            AutoGitInitOutcome::AlreadyInGitRepo
+        );
+
         Ok(())
     }
 }

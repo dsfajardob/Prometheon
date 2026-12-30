@@ -41,6 +41,12 @@ export function getNavPageMeta(page: AppPage): NavPageMeta {
         testId: 'nav-item-home',
         icon: <Icon name="home" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
+    case 'projects':
+      return {
+        label: 'shell.page.projects',
+        testId: 'nav-item-projects',
+        icon: <Icon name="folder-git-2" className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
     case 'search':
       return {
         label: 'shell.page.search',

@@ -428,22 +428,29 @@ export default function AppearanceSection(props: SettingsSectionProps): ReactEle
               activePackId === BUILTIN_THEME_ID ? 'border-primary/40 bg-card' : 'border-border bg-card/50',
             )}
           >
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-sm font-medium text-foreground">{t('themes.builtin.name')}</span>
-                {activePackId === BUILTIN_THEME_ID ? (
-                  <Badge tone="accent" testId={`theme-pack-in-use-${BUILTIN_THEME_ID}`}>
-                    {t('themes.list.inUse')}
-                  </Badge>
-                ) : null}
-                {defaultPackId === null || defaultPackId === BUILTIN_THEME_ID ? (
-                  <Badge variant="outline" testId={`theme-pack-default-${BUILTIN_THEME_ID}`}>
-                    {t('themes.list.default')}
-                  </Badge>
-                ) : null}
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <img
+                src="/apple-touch-icon.png"
+                alt=""
+                className="mt-0.5 size-10 shrink-0 rounded-sm border border-border object-cover"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm font-medium text-foreground">{t('themes.builtin.name')}</span>
+                  {activePackId === BUILTIN_THEME_ID ? (
+                    <Badge tone="accent" testId={`theme-pack-in-use-${BUILTIN_THEME_ID}`}>
+                      {t('themes.list.inUse')}
+                    </Badge>
+                  ) : null}
+                  {defaultPackId === null || defaultPackId === BUILTIN_THEME_ID ? (
+                    <Badge variant="outline" testId={`theme-pack-default-${BUILTIN_THEME_ID}`}>
+                      {t('themes.list.default')}
+                    </Badge>
+                  ) : null}
+                </div>
+                <p className="text-xs text-muted-foreground">{t('themes.builtin.description')}</p>
+                <p className="text-2xs text-muted-foreground">{t('themes.modes.both')}</p>
               </div>
-              <p className="text-xs text-muted-foreground">{t('themes.builtin.description')}</p>
-              <p className="text-2xs text-muted-foreground">{t('themes.modes.both')}</p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {activePackId !== BUILTIN_THEME_ID ? (

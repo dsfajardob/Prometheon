@@ -1,18 +1,23 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use flow_contracts::{
-    AgentInvocation, AssetKind, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    ReportMeter, ReportTone, StreamSource, SubAgentStart, SubAgentStreamEvent,
-    TelemetryReportingState, UsageScope, live_line,
+    AgentInvocation, AssetKind, CliHarnessBackend, DiscoveredModels, HarnessCapabilities,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessModelDef,
+    HarnessReportSection, HarnessStreamEvent, PlanWindowSample, ReportMeter, ReportTone,
+    StreamSource, SubAgentStart, SubAgentStreamEvent, TelemetryReportingState, UsageScope,
+    live_line,
 };
 use serde_json::{Map, Value};
 
 use super::{
     UsageFields, build_usage_event, combine_system_and_task, ev_conversation, ev_init_or_system,
     ev_reasoning, ev_result_and_final, ev_session_started, ev_text, ev_unknown_event,
-    finalize_result_events, first_f64, first_u64, impl_cli_harness_backend,
-    parse_structured_or_text_line, parse_sub_agent_object, push_optional_flags,
+    finalize_result_events, first_f64, first_u64, impl_cli_harness_backend, is_safe_model_id,
+    models_table_section, parse_structured_or_text_line, parse_sub_agent_object,
+    push_optional_flags,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events};
 
@@ -73,6 +78,7 @@ impl_cli_harness_backend! {
             HarnessCapabilities {
                 structured_stream: true,
                 plan_windows: true,
+                list_models: true,
                 asset_generation: true,
                 ..HarnessCapabilities::default()
             }
@@ -119,7 +125,7 @@ impl_cli_harness_backend! {
         }
 
         fn output_parsers(&self) -> &'static [&'static str] {
-            &["usage"]
+            &["usage", "models"]
         }
 
         fn parse_command_output(
@@ -127,18 +133,295 @@ impl_cli_harness_backend! {
             spec: &HarnessCommandSpec,
             output: &HarnessCommandOutput,
         ) -> Vec<HarnessReportSection> {
-            if output.timed_out
-                || output.exit_code.is_some_and(|code| code != 0)
-                || spec.output_parser.as_deref() != Some("usage")
-            {
+            if output.timed_out || output.exit_code.is_some_and(|code| code != 0) {
                 return Vec::new();
             }
-            parse_antigravity_usage(&output.stdout)
+            match spec.output_parser.as_deref() {
+                Some("usage") => parse_antigravity_usage(&output.stdout),
+                Some("models") => models_table_section(&parse_antigravity_models(&output.stdout)),
+                Some(_) | None => Vec::new(),
+            }
+        }
+
+        fn models_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["models".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        fn parse_models_probe(&self, output: &HarnessCommandOutput) -> DiscoveredModels {
+            if output.timed_out || output.exit_code != Some(0) {
+                return DiscoveredModels::default();
+            }
+            DiscoveredModels {
+                models: parse_antigravity_models(&output.stdout),
+                default_model: None,
+            }
+        }
+
+        fn quota_probe(&self) -> Option<HarnessCommandLine> {
+            Some(HarnessCommandLine {
+                program: self.binary_name().to_owned(),
+                args: vec!["usage".to_owned(), "--json".to_owned()],
+                ..HarnessCommandLine::default()
+            })
+        }
+
+        fn parse_quota_probe(&self, output: &HarnessCommandOutput) -> Vec<PlanWindowSample> {
+            if output.timed_out || output.exit_code != Some(0) {
+                return Vec::new();
+            }
+            parse_antigravity_quota_windows(&output.stdout)
         }
     }
 }
 
+fn parse_antigravity_models(stdout: &str) -> Vec<HarnessModelDef> {
+    let mut seen = BTreeSet::new();
+    let mut models = Vec::new();
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // `agy models` prints `<id>\t<Display Name>` on stdout (spinner goes to stderr).
+        let (id, label) = if let Some((id, label)) = line.split_once('\t') {
+            (id.trim(), label.trim())
+        } else if let Some((id, label)) = line.split_once("  ") {
+            (id.trim(), label.trim())
+        } else {
+            continue;
+        };
+        if !is_safe_model_id(id) || !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let label = if label.is_empty() { id } else { label };
+        models.push(HarnessModelDef {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            efforts: Vec::new(),
+            default_effort: None,
+            price_per_mtok: None,
+            supports_vision: None,
+            local: None,
+            tokenizer: None,
+        });
+    }
+    models
+}
+
+fn short_agy_group_name(group: &str) -> &str {
+    match group.trim() {
+        "Gemini Models" => "Gemini",
+        "Claude and GPT models" => "Claude & GPT",
+        other => other,
+    }
+}
+
+fn short_agy_window_span(window: &str, name: &str) -> String {
+    match window.trim() {
+        "5h" => "5 hours".to_owned(),
+        "weekly" => "7 days".to_owned(),
+        _ => strip_ascii_case_suffix(name.trim(), " Remaining")
+            .map_or_else(|| name.trim().to_owned(), |s| s.trim().to_owned()),
+    }
+}
+
+fn parse_antigravity_usage_json(stdout: &str) -> Option<Vec<HarnessReportSection>> {
+    let Value::Object(root) = serde_json::from_str::<Value>(stdout.trim()).ok()? else {
+        return None;
+    };
+    if let Some(groups) = root
+        .get("command")
+        .and_then(|c| c.get("data"))
+        .and_then(|d| d.get("groups"))
+        .and_then(Value::as_array)
+    {
+        let mut sections = Vec::new();
+        for group in groups.iter().filter_map(Value::as_object) {
+            let title = group
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Quota")
+                .to_owned();
+            let mut meters = Vec::new();
+            if let Some(buckets) = group.get("buckets").and_then(Value::as_array) {
+                for bucket in buckets.iter().filter_map(Value::as_object) {
+                    let Some(rem) = bucket.get("remaining_fraction").and_then(Value::as_f64) else {
+                        continue;
+                    };
+                    if !rem.is_finite() {
+                        continue;
+                    }
+                    let used = ((1.0 - rem) * 100.0).round().clamp(0.0, 100.0) as u8;
+                    let raw_name = bucket
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Limit");
+                    let label = strip_ascii_case_suffix(raw_name.trim(), " Remaining")
+                        .map_or_else(|| raw_name.trim().to_owned(), |s| s.trim().to_owned());
+                    let resets_at_utc_ms = bucket
+                        .get("reset_time")
+                        .and_then(Value::as_str)
+                        .and_then(parse_rfc3339_utc_ms);
+                    let tone = if used >= 95 {
+                        ReportTone::Critical
+                    } else if used >= 85 {
+                        ReportTone::Warning
+                    } else {
+                        ReportTone::Good
+                    };
+                    meters.push(ReportMeter {
+                        label,
+                        used_percent: used,
+                        resets_at_utc_ms,
+                        note: None,
+                        tone,
+                    });
+                }
+            }
+            if !meters.is_empty() {
+                sections.push(HarnessReportSection::Meters { title, meters });
+            }
+        }
+        if !sections.is_empty() {
+            return Some(sections);
+        }
+    }
+    if let Some(response) = root.get("response").and_then(Value::as_str) {
+        let parsed = parse_antigravity_usage_tsv(response);
+        if !parsed.is_empty() {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn parse_antigravity_quota_windows(stdout: &str) -> Vec<PlanWindowSample> {
+    if let Ok(Value::Object(root)) = serde_json::from_str::<Value>(stdout.trim()) {
+        if let Some(groups) = root
+            .get("command")
+            .and_then(|c| c.get("data"))
+            .and_then(|d| d.get("groups"))
+            .and_then(Value::as_array)
+        {
+            let multi_group = groups.len() > 1;
+            let mut windows = Vec::new();
+            for group in groups.iter().filter_map(Value::as_object) {
+                let group_name = group
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let short_group = short_agy_group_name(group_name);
+                if let Some(buckets) = group.get("buckets").and_then(Value::as_array) {
+                    for bucket in buckets.iter().filter_map(Value::as_object) {
+                        let Some(rem) = bucket.get("remaining_fraction").and_then(Value::as_f64)
+                        else {
+                            continue;
+                        };
+                        if !rem.is_finite() {
+                            continue;
+                        }
+                        let used = (((1.0 - rem).clamp(0.0, 1.0)) * 10_000.0).round() / 100.0;
+                        let window_kind =
+                            bucket.get("window").and_then(Value::as_str).unwrap_or("");
+                        let raw_name = bucket
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Limit");
+                        let key = bucket
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map_or_else(
+                                || {
+                                    format!(
+                                        "{}_{}",
+                                        short_group.to_ascii_lowercase().replace(' ', "_"),
+                                        window_kind
+                                    )
+                                },
+                                str::to_owned,
+                            );
+                        let span = short_agy_window_span(window_kind, raw_name);
+                        let label = if multi_group && !short_group.is_empty() {
+                            format!("{short_group} · {span}")
+                        } else {
+                            span
+                        };
+                        let resets_at_utc_ms = bucket
+                            .get("reset_time")
+                            .and_then(Value::as_str)
+                            .and_then(parse_rfc3339_utc_ms);
+                        windows.push(PlanWindowSample {
+                            window_key: key,
+                            label,
+                            used_percent: Some(used),
+                            resets_at_utc_ms,
+                        });
+                    }
+                }
+            }
+            if !windows.is_empty() {
+                return windows;
+            }
+        }
+        if let Some(response) = root.get("response").and_then(Value::as_str) {
+            return parse_antigravity_quota_tsv(response);
+        }
+    }
+    parse_antigravity_quota_tsv(stdout)
+}
+
+fn parse_antigravity_quota_tsv(text: &str) -> Vec<PlanWindowSample> {
+    let mut windows = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some((family, meter)) = parse_usage_meter_line(line) else {
+            continue;
+        };
+        let short_group = short_agy_group_name(&family);
+        let lower_label = meter.label.to_ascii_lowercase();
+        let (window_kind, span) = if lower_label.contains("five hour") || lower_label.contains("5h")
+        {
+            ("5h", "5 hours")
+        } else if lower_label.contains("weekly") || lower_label.contains("7 day") {
+            ("weekly", "7 days")
+        } else {
+            ("limit", meter.label.as_str())
+        };
+        let key = format!(
+            "{}-{}",
+            short_group
+                .to_ascii_lowercase()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), ""),
+            window_kind
+        );
+        windows.push(PlanWindowSample {
+            window_key: key,
+            label: format!("{short_group} · {span}"),
+            used_percent: Some(f64::from(meter.used_percent)),
+            resets_at_utc_ms: meter.resets_at_utc_ms,
+        });
+    }
+    windows
+}
+
 fn parse_antigravity_usage(stdout: &str) -> Vec<HarnessReportSection> {
+    if let Some(sections) = parse_antigravity_usage_json(stdout) {
+        return sections;
+    }
+    parse_antigravity_usage_tsv(stdout)
+}
+
+fn parse_antigravity_usage_tsv(stdout: &str) -> Vec<HarnessReportSection> {
     let mut families: Vec<(String, Vec<ReportMeter>)> = Vec::new();
     for line in stdout.lines() {
         if line.trim().is_empty() {
@@ -216,67 +499,8 @@ fn parse_usage_meter_line(line: &str) -> Option<(String, ReportMeter)> {
     ))
 }
 
-fn is_leap_year(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-fn days_in_month(year: i64, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(year) => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = i64::from(month);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 pub(super) fn parse_rfc3339_utc_ms(raw: &str) -> Option<i64> {
-    let body = raw.strip_suffix('Z').or_else(|| raw.strip_suffix('z'))?;
-    let (date_part, time_part) = body.split_once('T').or_else(|| body.split_once('t'))?;
-
-    let mut date_it = date_part.splitn(3, '-');
-    let year: i64 = date_it.next()?.parse().ok()?;
-    let month: u32 = date_it.next()?.parse().ok()?;
-    let day: u32 = date_it.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
-        return None;
-    }
-
-    let (hms_part, frac_ms) = match time_part.split_once('.') {
-        Some((hms, frac)) => {
-            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let padded = format!("{frac:0<3}");
-            let ms: i64 = padded.get(..3)?.parse().ok()?;
-            (hms, ms)
-        }
-        None => (time_part, 0),
-    };
-
-    let mut time_it = hms_part.splitn(3, ':');
-    let hour: u32 = time_it.next()?.parse().ok()?;
-    let minute: u32 = time_it.next()?.parse().ok()?;
-    let second: u32 = time_it.next()?.parse().ok()?;
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-
-    let days = days_from_civil(year, month, day);
-    let total_secs = days
-        .checked_mul(86_400)?
-        .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?;
-    total_secs.checked_mul(1_000)?.checked_add(frac_ms)
+    super::plan_windows::parse_rfc3339_utc_ms(raw)
 }
 
 fn antigravity_usage_from_obj(
@@ -618,11 +842,57 @@ mod tests {
         assert_caps_match(
             &AntigravityHarness,
             include_str!("../../../../tests/fixtures/streams/agy.jsonl"),
-            &[(
-                "usage",
-                include_str!("../../../../tests/fixtures/command-output/agy-usage.txt"),
-            )],
+            &[
+                (
+                    "usage",
+                    include_str!("../../../../tests/fixtures/command-output/agy-usage.txt"),
+                ),
+                ("models", "gemini-4-neon-high\tGemini Neon (High)\n"),
+            ],
         );
+    }
+
+    #[test]
+    fn antigravity_models_and_json_usage_probes_parse_live_1_6_6_shapes() {
+        let models_out = flow_contracts::HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: "gemini-4-neon-high\tGemini Neon (High)\ngemini-4-carbon-high\tGemini Carbon (High)\n-bad-flag\tIgnored\n".to_owned(),
+            ..flow_contracts::HarnessCommandOutput::default()
+        };
+        let discovered = AntigravityHarness.parse_models_probe(&models_out);
+        assert_eq!(discovered.models.len(), 2);
+        assert_eq!(discovered.models[0].id, "gemini-4-neon-high");
+        assert_eq!(discovered.models[0].label, "Gemini Neon (High)");
+        assert_eq!(discovered.models[1].id, "gemini-4-carbon-high");
+
+        let usage_json = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.74,"reset_time":"2027-01-03T01:32:29Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.88,"reset_time":"2026-12-30T23:48:51Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.51,"reset_time":"2027-01-04T14:42:51Z"}]}]}}}"#;
+        let quota_out = flow_contracts::HarnessCommandOutput {
+            exit_code: Some(0),
+            stdout: usage_json.to_owned(),
+            ..flow_contracts::HarnessCommandOutput::default()
+        };
+        let windows = AntigravityHarness.parse_quota_probe(&quota_out);
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0].window_key, "gemini-weekly");
+        assert_eq!(windows[0].label, "Gemini · 7 days");
+        assert!((windows[0].used_percent.unwrap_or_default() - 26.0).abs() < 0.01);
+        assert!(windows[0].resets_at_utc_ms.is_some());
+        assert_eq!(windows[1].window_key, "gemini-5h");
+        assert_eq!(windows[1].label, "Gemini · 5 hours");
+        assert!((windows[1].used_percent.unwrap_or_default() - 12.0).abs() < 0.01);
+        assert_eq!(windows[2].window_key, "3p-weekly");
+        assert_eq!(windows[2].label, "Claude & GPT · 7 days");
+
+        let spec = HarnessCommandSpec {
+            command: "/usage".to_owned(),
+            label: String::new(),
+            description: String::new(),
+            cli_args_preview: String::new(),
+            args: Some(vec!["usage".to_owned(), "--json".to_owned()]),
+            output_parser: Some("usage".to_owned()),
+        };
+        let sections = AntigravityHarness.parse_command_output(&spec, &quota_out);
+        assert_eq!(sections.len(), 2);
     }
 
     #[test]

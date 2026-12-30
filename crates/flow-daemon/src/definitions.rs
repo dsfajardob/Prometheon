@@ -1007,7 +1007,18 @@ pub async fn write_model_price(
     data_dir: &Path,
     harness: &HarnessId,
     model: &str,
+    price: ModelPrice,
+) -> Result<ModelPrice, String> {
+    write_model_price_with_known(data_dir, harness, model, price, &[]).await
+}
+
+/// Like [`write_model_price`], also recognizing live CLI-discovered model IDs in `known_models`.
+pub async fn write_model_price_with_known(
+    data_dir: &Path,
+    harness: &HarnessId,
+    model: &str,
     mut price: ModelPrice,
+    known_models: &[String],
 ) -> Result<ModelPrice, String> {
     let amounts = [Some(price.input), Some(price.output), price.cached_input];
     if amounts
@@ -1023,7 +1034,9 @@ pub async fn write_model_price(
         .map_err(|e| e.to_string())?;
     let def = (defs.iter().find(|d| &d.definition.harness_id == harness))
         .ok_or_else(|| format!("No harness '{harness}'."))?;
-    if !def.definition.models.iter().any(|m| m.id == model) {
+    let known = def.definition.models.iter().any(|m| m.id == model)
+        || known_models.iter().any(|id| id == model);
+    if !known {
         return Err(format!("'{harness}' has no model '{model}'."));
     }
     price.effective_date = price
@@ -1065,7 +1078,12 @@ pub async fn write_model_price(
                 path.display()
             ));
         }
-        None => models.push(serde_json::json!({ "id": model, "price_per_mtok": priced })),
+        None => models.push(serde_json::json!({
+            "id": model,
+            "label": model,
+            "efforts": [],
+            "price_per_mtok": priced
+        })),
     }
     let doc = serde_json::Value::Object(file);
     ensure_no_secret(&doc).map_err(|e| e.message)?;
@@ -1472,33 +1490,12 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let loaded = load_harness_definitions(None);
         let expected = [
-            (
-                "ClaudeCode",
-                "ClaudeCodeHarness",
-                "claude",
-                "claude-opus-4-6",
-                4,
-                6,
-            ),
-            ("Codex", "CodexHarness", "codex", "gpt-5.4", 4, 5),
-            (
-                "Antigravity",
-                "AntigravityHarness",
-                "agy",
-                "gemini-4-carbon",
-                5,
-                6,
-            ),
+            ("ClaudeCode", "ClaudeCodeHarness", "claude", "", 0, 7),
+            ("Codex", "CodexHarness", "codex", "", 0, 6),
+            ("Antigravity", "AntigravityHarness", "agy", "", 0, 7),
             ("Pi", "PiHarness", "pi", "", 0, 7),
             ("Hermes", "HermesHarness", "hermes", "hermes-default", 2, 3),
-            (
-                "OpenCode",
-                "OpenCodeHarness",
-                "opencode",
-                "qwen3.5-4b-agentic-coder-v4-mlx",
-                3,
-                5,
-            ),
+            ("OpenCode", "OpenCodeHarness", "opencode", "", 0, 5),
         ];
         assert_eq!(loaded.len(), expected.len());
 
@@ -1528,10 +1525,10 @@ mod tests {
             );
             let expected_version = match id {
                 "ClaudeCode" => Some("2.1.352"),
-                "Codex" => Some("0.177.1"),
-                "Antigravity" => Some("1.6.4"),
+                "Codex" => Some("0.180.0"),
+                "Antigravity" => Some("1.6.6"),
                 "Pi" => Some("1.8.0"),
-                "OpenCode" => Some("2.6.5"),
+                "OpenCode" => Some("2.6.7"),
                 _ => None,
             };
             assert_eq!(
@@ -1563,11 +1560,26 @@ mod tests {
                     );
                 }
             }
+            let claude_stdio_args: &[&str] = &[
+                "--print",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--no-session-persistence",
+                "--setting-sources",
+                "",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+            ];
             for cmd in &entry.definition.commands {
                 let expected_parser = match (id, cmd.command.as_str()) {
-                    ("Antigravity", "/usage") => Some("usage"),
+                    ("Antigravity" | "ClaudeCode" | "Codex", "/usage") => Some("usage"),
+                    ("Antigravity" | "ClaudeCode" | "Codex" | "OpenCode" | "Pi", "/models") => {
+                        Some("models")
+                    }
                     ("Pi", "/login") => Some("auth"),
-                    ("Pi", "/models") => Some("models"),
                     _ => None,
                 };
                 assert_eq!(
@@ -1576,16 +1588,16 @@ mod tests {
                     "{id}/{} unexpected output_parser",
                     cmd.command
                 );
-                let expected_args: Option<&[&str]> =
-                    if id == "Antigravity" && cmd.command == "/usage" {
-                        Some(&["usage"])
-                    } else if id == "Pi" && cmd.command == "/login" {
-                        Some(&["auth", "check", "--json", "--no-refresh"])
-                    } else if id == "Pi" && cmd.command == "/models" {
-                        Some(&["--list-models"])
-                    } else {
-                        None
-                    };
+                let expected_args: Option<&[&str]> = match (id, cmd.command.as_str()) {
+                    ("Antigravity", "/usage") => Some(&["usage", "--json"]),
+                    ("Antigravity", "/models") => Some(&["models"]),
+                    ("ClaudeCode", "/usage" | "/models") => Some(claude_stdio_args),
+                    ("Codex", "/usage" | "/models") => Some(&["app-server", "--stdio"]),
+                    ("OpenCode", "/models") => Some(&["models", "--standalone"]),
+                    ("Pi", "/login") => Some(&["auth", "check", "--json", "--no-refresh"]),
+                    ("Pi", "/models") => Some(&["--list-models"]),
+                    _ => None,
+                };
                 assert_eq!(
                     cmd.args,
                     expected_args.map(|items| items.iter().map(|s| (*s).to_owned()).collect()),
@@ -1610,14 +1622,21 @@ mod tests {
         std::fs::write(
             user_dir.join("ClaudeCode.json"),
             r#"{
-              "default_model": "claude-sonnet-4-6",
+              "default_model": "claude-sonnet-5-5",
               "billing_mode": "plan",
               "x_meta": { "owner": "team-a" },
               "models": [
                 {
-                  "id": "claude-opus-4-6",
+                  "id": "claude-opus-5-5",
+                  "label": "Claude Opus 5.5",
+                  "efforts": ["low", "medium", "high", "max"],
                   "price_per_mtok": { "input": 4.5, "output": 25.0, "cached_input": 0.5 },
                   "context_window": 1000000
+                },
+                {
+                  "id": "claude-sonnet-5-5",
+                  "label": "Claude Sonnet 5.5",
+                  "efforts": ["low", "medium", "high"]
                 }
               ],
               "commands": [
@@ -1625,6 +1644,18 @@ mod tests {
                   "command": "/usage",
                   "label": "Custom Quota",
                   "x_cmd_tag": true
+                }
+              ]
+            }"#,
+        )?;
+        // Also verify key-by-key model merging against a harness that still ships models.
+        std::fs::write(
+            user_dir.join("Hermes.json"),
+            r#"{
+              "models": [
+                {
+                  "id": "hermes-default",
+                  "price_per_mtok": { "input": 1.0, "output": 2.0 }
                 }
               ]
             }"#,
@@ -1637,16 +1668,16 @@ mod tests {
             .ok_or("missing ClaudeCode")?;
         assert_eq!(
             claude.definition.default_model.as_deref(),
-            Some("claude-sonnet-4-6")
+            Some("claude-sonnet-5-5")
         );
-        assert_eq!(claude.definition.models.len(), 4);
+        assert_eq!(claude.definition.models.len(), 2);
         let opus = claude
             .definition
             .models
             .iter()
-            .find(|m| m.id == "claude-opus-4-6")
+            .find(|m| m.id == "claude-opus-5-5")
             .ok_or("missing opus")?;
-        assert_eq!(opus.label, "Claude Opus 4.6");
+        assert_eq!(opus.label, "Claude Opus 5.5");
         let price = opus.price_per_mtok.ok_or("missing price")?;
         assert!((price.input - 4.5).abs() < f64::EPSILON);
         assert!((price.output - 25.0).abs() < f64::EPSILON);
@@ -1662,7 +1693,20 @@ mod tests {
             usage.description,
             "Show current Claude subscription usage and rolling limits"
         );
-        assert!(usage.args.is_none());
+        assert!(usage.args.is_some());
+
+        let hermes = first
+            .iter()
+            .find(|h| h.definition.harness_id.as_str() == "Hermes")
+            .ok_or("missing Hermes")?;
+        let hermes_default = hermes
+            .definition
+            .models
+            .iter()
+            .find(|m| m.id == "hermes-default")
+            .ok_or("missing hermes-default")?;
+        assert_eq!(hermes_default.label, "Hermes Default");
+        assert!(hermes_default.price_per_mtok.is_some());
 
         // Write merged JSON back to disk and reload (round trip).
         std::fs::write(user_dir.join("ClaudeCode.json"), &claude.raw_json)?;
@@ -1703,7 +1747,7 @@ mod tests {
             .iter()
             .find(|h| h.definition.harness_id.as_str() == "Codex")
             .ok_or("missing Codex")?;
-        assert_eq!(codex.definition.models.len(), 5);
+        assert_eq!(codex.definition.models.len(), 1);
         let added = codex
             .definition
             .models

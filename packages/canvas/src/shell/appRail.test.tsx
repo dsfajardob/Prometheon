@@ -119,7 +119,7 @@ describe('AppRail rendering, testids and nav.side (1440x900)', () => {
     render(<AppRail savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />);
 
     expect(screen.getByTestId('nav-item-home')).toBeTruthy();
-    expect(screen.getByTestId('nav-item-dashboard')).toBeTruthy();
+    expect(screen.getByTestId('nav-item-search')).toBeTruthy();
     expect(screen.queryByTestId('nav-item-flows')).toBeNull();
 
     const moreTrigger = screen.getByTestId('rail-more-trigger');
@@ -138,11 +138,11 @@ describe('AppRail rendering, testids and nav.side (1440x900)', () => {
     // Menu supports ArrowDown/ArrowUp/Home/End/Escape roving focus.
     const menuEl = within(moreMenu).getByRole('menu');
     fireEvent.keyDown(menuEl, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-watch'));
+    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-dashboard'));
     fireEvent.keyDown(menuEl, { key: 'End' });
     expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-plugin-acme_notes-board'));
     fireEvent.keyDown(menuEl, { key: 'Home' });
-    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-watch'));
+    expect(document.activeElement).toBe(within(moreMenu).getByTestId('nav-item-dashboard'));
     fireEvent.keyDown(menuEl, { key: 'Escape' });
     expect(screen.queryByTestId('rail-more-menu')).toBeNull();
     expect(document.activeElement).toBe(moreTrigger);

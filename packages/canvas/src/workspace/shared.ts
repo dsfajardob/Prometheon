@@ -7,7 +7,12 @@ import type {
   Project,
   ProjectSpecStatus,
 } from '@prometheon/contracts';
-import { Spec002ApiError, mapApiErrorsToFields } from '@prometheon/domain';
+import {
+  Spec002ApiError,
+  collectFieldErrorMessages,
+  formatApiDetailWithUnkeyedFields,
+  mapApiErrorsToFields,
+} from '@prometheon/domain';
 import { getLocale, translate } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -243,7 +248,7 @@ export function resolveOutputSinkPreview(
 export function extractSubmissionError(err: unknown): ExtractedSubmissionError {
   if (err instanceof Spec002ApiError) {
     return {
-      errorMessage: err.detail,
+      errorMessage: formatApiDetailWithUnkeyedFields(err.detail, err.fields),
       fieldErrors: mapApiErrorsToFields(err.fields),
     };
   }
@@ -257,6 +262,84 @@ export function extractSubmissionError(err: unknown): ExtractedSubmissionError {
     errorMessage: tr('workspace.unexpectedError'),
     fieldErrors: {},
   };
+}
+
+/** Formats an API error with all field-level messages included for inline banners without per-field slots. */
+export function formatSubmissionErrorWithFields(err: unknown): string {
+  if (err instanceof Spec002ApiError) {
+    const fieldMsgs = collectFieldErrorMessages(err.fields);
+    const detail = err.detail.trim();
+    if (fieldMsgs.length === 0) return detail || tr('workspace.unexpectedError');
+    const extras = fieldMsgs.filter((m) => m !== detail);
+    if (detail.length === 0) return fieldMsgs.join(' ');
+    return extras.length > 0 ? `${detail}: ${extras.join(' ')}` : detail;
+  }
+  return extractSubmissionError(err).errorMessage;
+}
+
+/** Whether a server field key maps to the project form's root-folder input. */
+export function isProjectRootErrorKey(key: string): boolean {
+  return (
+    key === 'root_path' ||
+    key === 'path' ||
+    key === 'linked_folders' ||
+    (key.startsWith('linked_folders[') &&
+      (key.endsWith(']') || key.endsWith('].path')))
+  );
+}
+
+export interface ResolvedProjectFormErrors {
+  readonly nameError: string | undefined;
+  readonly rootPathError: string | undefined;
+  readonly descriptionError: string | undefined;
+  readonly subdirError: string | undefined;
+  readonly bannerMessages: readonly string[];
+}
+
+/**
+ * Maps server field errors onto the 4 New Project inputs (`root_path` also accepts folder-validation
+ * keys such as `linked_folders[0].path` / `path`) and surfaces any remaining unmapped field
+ * messages in the form banner so no validation reason is ever silently dropped.
+ */
+export function resolveProjectFormErrors(
+  errorMessage: string | null,
+  fieldErrors: Readonly<Record<string, string>>,
+): ResolvedProjectFormErrors {
+  const nameError = fieldErrors['name'];
+  const descriptionError = fieldErrors['description'];
+  const subdirError = fieldErrors['asset_output_subdir'];
+  let rootPathError = fieldErrors['root_path'] ?? fieldErrors['path'];
+  if (rootPathError === undefined) {
+    for (const [key, value] of Object.entries(fieldErrors)) {
+      if (isProjectRootErrorKey(key)) {
+        rootPathError = value;
+        break;
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const bannerMessages: string[] = [];
+  const pushUnique = (raw: string | null | undefined): void => {
+    const trimmed = raw?.trim() ?? '';
+    if (trimmed.length > 0 && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      bannerMessages.push(trimmed);
+    }
+  };
+  pushUnique(errorMessage);
+  for (const [key, value] of Object.entries(fieldErrors)) {
+    if (
+      key === 'name' ||
+      key === 'description' ||
+      key === 'asset_output_subdir' ||
+      isProjectRootErrorKey(key)
+    ) {
+      continue;
+    }
+    pushUnique(value);
+  }
+  return { nameError, rootPathError, descriptionError, subdirError, bannerMessages };
 }
 
 export function mergeFieldErrors(

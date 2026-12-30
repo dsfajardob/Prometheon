@@ -193,7 +193,7 @@ export function createInitialFormValues(
       fallbackWhenJudging: defaultUi.fallback_when_judging,
       quotaWindows: [...defaultUi.quota_windows],
       provider: initialProvider,
-      isCustomModel: firstModel === undefined,
+      isCustomModel: false,
       catalogModelId: firstModel !== undefined ? firstModel.id : '',
       customModel: '',
       effort: installedDefault !== undefined ? (defaultCli?.effort ?? null) : null,
@@ -238,9 +238,14 @@ export function createInitialFormValues(
     case 'cli_harness': {
       agentKind = agentKindOf(runtime);
       provider = runtime.provider;
+      const trimmedRuntimeModel = runtime.model.trim();
       const models = getCatalogModelsForProvider(harnesses, runtime.provider);
-      const matchedCatalog = models.find((item) => item.id === runtime.model);
-      if (matchedCatalog !== undefined) {
+      const matchedCatalog = models.find((item) => item.id === trimmedRuntimeModel);
+      if (trimmedRuntimeModel.length === 0) {
+        isCustomModel = false;
+        catalogModelId = '';
+        customModel = '';
+      } else if (matchedCatalog !== undefined) {
         isCustomModel = false;
         catalogModelId = matchedCatalog.id;
         customModel = '';
@@ -456,6 +461,14 @@ export function validateFormValues(
     existingAgents,
     editingAgentId,
   });
+
+  if (values.agentKind !== 'custom_program') {
+    if (!values.isCustomModel && trimmedModel.length === 0) {
+      delete errors['runtime.model'];
+    } else if (values.isCustomModel && trimmedModel.length === 0) {
+      errors['runtime.model'] = 'Model name is required.';
+    }
+  }
 
   return {
     ...errors,

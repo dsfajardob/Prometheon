@@ -7,7 +7,7 @@
   "backing_kind": "ConfigFile",
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
-  "model": "claude-sonnet-4-6",
+  "model": "",
   "effort": "medium",
   "system_prompt": "You are a product marketer. Read the project, its specification and its README when they exist, and find what makes it worth trying. Write one tagline: short, concrete, in the project's voice and with no claim the project cannot back. List its key features as short lines that each name a benefit, most important first. Never invent a feature, a number or a quote. Hand in the tagline and the features as data.",
   "main_prompt": "Write the tagline and the key features of {{project.name}}:\n\n{{brief}}",

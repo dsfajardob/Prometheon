@@ -99,13 +99,51 @@ export function isWritableGitFolder(f: LinkedFolder): boolean {
   return f.access === 'ReadWrite' && f.is_git_repo !== false && f.link_status !== 'NonGit' && f.link_status !== 'NotFound' && f.link_status !== 'NotWritable';
 }
 
+const APP_BRANCH_PREFIX = 'prometheon/';
+const DETACHED_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+/**
+ * Whether `branch` is a valid local delivery target (never detached `HEAD`, reftable dummy
+ * `.invalid`, a `prometheon/*` app branch, or an unverified detached SHA). When `knownBranches`
+ * has loaded from `/branches`, the candidate must appear in that list.
+ */
+export function isUsableTargetBranch(
+  branch: string | null | undefined,
+  knownBranches?: readonly string[],
+): boolean {
+  const trimmed = branch?.trim() ?? '';
+  if (trimmed.length === 0) return false;
+  if (
+    trimmed === 'HEAD' ||
+    trimmed === '.invalid' ||
+    trimmed.startsWith(APP_BRANCH_PREFIX)
+  ) {
+    return false;
+  }
+  if (knownBranches !== undefined) {
+    return knownBranches.includes(trimmed);
+  }
+  return !DETACHED_SHA_RE.test(trimmed);
+}
+
 export function defaultCheckedFolderIds(project: Project | undefined): Set<string> {
   return new Set((project?.linked_folders ?? []).filter((f) => f.link_status !== 'NotFound').map((f) => f.id));
 }
 
-export function defaultBranchMap(project: Project | undefined): Record<string, string> {
-  // A detached checkout reports "HEAD", which is no branch to deliver into.
-  return Object.fromEntries((project?.linked_folders ?? []).map((f) => [f.id, f.default_target_branch ?? (f.git_branch === 'HEAD' ? null : f.git_branch) ?? '']));
+export function defaultBranchMap(
+  project: Project | undefined,
+  knownBranchesByFolderId?: Readonly<Record<string, readonly string[]>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    (project?.linked_folders ?? []).map((f) => {
+      if (f.is_git_repo === false || f.link_status === 'NonGit' || f.link_status === 'NotFound') {
+        return [f.id, ''];
+      }
+      const known = knownBranchesByFolderId?.[f.id];
+      const candidate = f.default_target_branch ?? f.git_branch;
+      return [f.id, isUsableTargetBranch(candidate, known) ? (candidate?.trim() ?? '') : ''];
+    }),
+  );
 }
 
 export function attachmentKind(mime: string): AssetKind {

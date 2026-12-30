@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="oklch(0.985 0 0)" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" data-default-favicon="true" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=2" data-default-favicon="true" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=2" data-default-favicon="true" />
+    <link rel="icon" href="/favicon.ico?v=2" sizes="any" data-default-favicon="true" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Prometheon — Flow Orchestrator</title>
     <script>
       (function () {
@@ -82,14 +87,37 @@
             // Non-fatal in minimal test DOMs.
           }
         };
+        var defaultFaviconSpecs = [
+          { href: '/favicon.svg?v=2', type: 'image/svg+xml' },
+          { href: '/favicon-32x32.png?v=2', type: 'image/png', sizes: '32x32' },
+          { href: '/favicon-16x16.png?v=2', type: 'image/png', sizes: '16x16' },
+          { href: '/favicon.ico?v=2', sizes: 'any' }
+        ];
+        var restoreDefaultFavicons = function () {
+          var themeFavicons = document.head.querySelectorAll('link[data-theme-favicon]');
+          var hadTheme = themeFavicons.length > 0;
+          for (var fvi = 0; fvi < themeFavicons.length; fvi += 1) themeFavicons[fvi].remove();
+          var existingDefaults = document.head.querySelectorAll('link[data-default-favicon]');
+          if (!hadTheme && existingDefaults.length > 0) return;
+          for (var dfi = 0; dfi < existingDefaults.length; dfi += 1) existingDefaults[dfi].remove();
+          for (var di = 0; di < defaultFaviconSpecs.length; di += 1) {
+            var spec = defaultFaviconSpecs[di];
+            var defLink = document.createElement('link');
+            defLink.rel = 'icon';
+            if (spec.type) defLink.type = spec.type;
+            if (spec.sizes) defLink.setAttribute('sizes', spec.sizes);
+            defLink.href = spec.href;
+            defLink.dataset.defaultFavicon = 'true';
+            document.head.appendChild(defLink);
+          }
+        };
         var removePackDom = function () {
           delete root.dataset.themePack;
           var existingStyle = document.getElementById('prometheon-theme-pack-style');
           if (existingStyle) existingStyle.remove();
           var preloads = document.head.querySelectorAll('link[data-theme-preload]');
           for (var pi = 0; pi < preloads.length; pi += 1) preloads[pi].remove();
-          var favicons = document.head.querySelectorAll('link[data-theme-favicon]');
-          for (var fvi = 0; fvi < favicons.length; fvi += 1) favicons[fvi].remove();
+          restoreDefaultFavicons();
         };
         if (safeTheme) {
           try {
@@ -172,11 +200,12 @@
                   }
                 }
               }
-              var staleFavicons = document.head.querySelectorAll('link[data-theme-favicon]');
-              for (var sfi = 0; sfi < staleFavicons.length; sfi += 1) staleFavicons[sfi].remove();
               if (typeof pack.app_icon_path === 'string' && packPathRe.test(pack.app_icon_path)) {
+                var staleIcons = document.head.querySelectorAll('link[data-theme-favicon], link[data-default-favicon]');
+                for (var sfi = 0; sfi < staleIcons.length; sfi += 1) staleIcons[sfi].remove();
                 var favLink = document.createElement('link');
                 favLink.rel = 'icon';
+                favLink.setAttribute('sizes', 'any');
                 var extMatch = /\.([A-Za-z0-9]+)$/.exec(pack.app_icon_path);
                 var ext = extMatch ? extMatch[1].toLowerCase() : '';
                 favLink.type =
@@ -188,6 +217,8 @@
                 favLink.dataset.themeFavicon = pack.id;
                 favLink.href = origin ? origin + pack.app_icon_path : pack.app_icon_path;
                 document.head.appendChild(favLink);
+              } else {
+                restoreDefaultFavicons();
               }
             } else {
               removePackDom();

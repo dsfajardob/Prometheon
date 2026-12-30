@@ -480,4 +480,64 @@ describe('FolderPickerModal (1440x900 desktop baseline)', () => {
       expect(onSelect).toHaveBeenCalledWith('/Users/dev/Fresh', 'Fresh');
     });
   });
+
+  it('passes { initGit: true } to onCreateFolder only when initGitOnCreate is enabled', async () => {
+    const onBrowse = vi.fn<
+      (
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>
+    >(async (path) => makeBrowseFixture(path ?? '/Users/dev/Workspace'));
+    const onCreateFolder = vi.fn<
+      (
+        parentPath: string,
+        name: string,
+        options?: { readonly initGit?: boolean | undefined },
+      ) => Promise<BrowseDirectoryResponse>
+    >(async (parentPath, name) => ({
+      current_path: parentPath,
+      parent_path: '/Users/dev',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [{ label: 'Home', path: '/Users/dev' }],
+      entries: [
+        {
+          name,
+          path: `${parentPath}/${name}`,
+          is_writable_on_disk: true,
+          git_branch: 'main',
+          is_hidden: false,
+        },
+      ],
+    }));
+
+    render(
+      <FolderPickerModal
+        isOpen
+        initialPath="/Users/dev/Workspace"
+        initGitOnCreate={true}
+        onBrowse={onBrowse}
+        onCreateFolder={onCreateFolder}
+        onSelect={vi.fn<(p: string, n: string) => void>()}
+        onClose={vi.fn<() => void>()}
+      />,
+    );
+
+    await screen.findByTestId('folder-picker-enter-Prometheon');
+
+    fireEvent.click(screen.getByTestId('folder-picker-new-folder-toggle'));
+    fireEvent.change(screen.getByTestId('folder-picker-new-folder-input'), {
+      target: { value: 'GitApp' },
+    });
+    fireEvent.click(screen.getByTestId('folder-picker-create-folder'));
+
+    await waitFor(() => {
+      expect(onCreateFolder).toHaveBeenCalledWith(
+        '/Users/dev/Workspace',
+        'GitApp',
+        { initGit: true },
+      );
+    });
+    await screen.findByTestId('folder-picker-enter-GitApp');
+  });
 });

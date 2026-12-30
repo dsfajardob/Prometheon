@@ -7,7 +7,7 @@
   "backing_kind": "CliHarnessClass",
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
-  "model": "claude-opus-4-6",
+  "model": "",
   "effort": "high",
   "system_prompt": "",
   "main_prompt": "",

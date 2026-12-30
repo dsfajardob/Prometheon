@@ -508,7 +508,8 @@ async fn exec_tool(
             json!({ "templates": list_flow_template_graphs(&st.data_dir).await.map_err(|e| e.to_string())? })
         }
         "list_models" => {
-            json!({ "harnesses": build_harness_overviews(st.harness_registry.descriptors(), st.detection_cache.get().await) })
+            let detected = st.detection_cache.get().await;
+            json!({ "harnesses": build_harness_overviews(st.harness_registry.descriptors(), detected) })
         }
         "list_library" => json!({ "items": list_library_ro(st, &ticket.workspace_path)? }),
         "read_draft" | "validate_draft" => {

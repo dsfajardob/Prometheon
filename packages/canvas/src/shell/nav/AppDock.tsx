@@ -10,6 +10,7 @@ import {
 } from '@prometheon/ui';
 import type { AppSidebarProps } from '../../AppSidebar';
 import { computeVisibleNavCount } from './AppTopbar';
+import { DockQuickCreate } from './DockQuickCreate';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { useOpenProject } from './NavProjects';
 import { getNavPageMeta, navItemClassName } from './navPageMeta';
@@ -135,7 +136,7 @@ interface DockPlace {
  * 1100 px.
  */
 export function AppDock(props: AppSidebarProps): ReactElement {
-  const { onSelectWorkspaceProject, spec002Client, pluginsClient } = props;
+  const { onSelectWorkspaceProject, onAddProject, onNewSession, onNewAgent, spec002Client, pluginsClient } = props;
   const { t } = useI18n();
   const dockLabels = useThemeSlot('dock.labels');
   const activePage = useNavigationStore((s) => s.activePage);
@@ -198,8 +199,11 @@ export function AppDock(props: AppSidebarProps): ReactElement {
     }
     const moreEl = measureRow.querySelector<HTMLElement>('[data-dock-measure-more="true"]');
     const moreW = moreEl !== null ? measureWidth(moreEl) : DEFAULT_MORE_WIDTH_PX;
+    const quickCreateEl = measureRow.querySelector<HTMLElement>('[data-dock-measure-quick-create="true"]');
+    const quickCreateW = quickCreateEl !== null ? measureWidth(quickCreateEl) : 0;
+    const pagesBudget = quickCreateW > 0 ? Math.max(0, available - DOCK_GAP_PX - quickCreateW) : available;
     const next = computeDockVisiblePages(
-      available, widths, moreW > 0 ? moreW : DEFAULT_MORE_WIDTH_PX, pluginPlaces.length > 0, DOCK_GAP_PX,
+      pagesBudget, widths, moreW > 0 ? moreW : DEFAULT_MORE_WIDTH_PX, pluginPlaces.length > 0, DOCK_GAP_PX,
     );
     setVisiblePageCount((prev) => (prev === next ? prev : next));
   }, [fullWidth, pagePlaces, pluginPlaces.length]);
@@ -306,6 +310,10 @@ export function AppDock(props: AppSidebarProps): ReactElement {
               <Icon name="chevron-up" className="h-4 w-4 shrink-0" aria-hidden="true" />
               {moreShowLabel ? <span>{t('shell.nav.more')}</span> : null}
             </span>
+            <span data-dock-measure-quick-create="true" className="inline-flex shrink-0 items-center gap-1">
+              <span className="mx-0.5 h-5 w-px shrink-0" />
+              <span className="inline-flex size-9 shrink-0" />
+            </span>
           </div>
 
           {visiblePages.map((place) => {
@@ -397,6 +405,30 @@ export function AppDock(props: AppSidebarProps): ReactElement {
               </DropdownMenuContent>
             </DropdownMenu>
           ) : null}
+
+          <span
+            aria-hidden="true"
+            className="mx-0.5 h-5 w-px shrink-0 bg-border/80"
+          />
+          <DockQuickCreate
+            onAddProject={(): void => {
+              if (onAddProject !== undefined) {
+                onAddProject();
+                return;
+              }
+              openProject(null);
+            }}
+            onNewSession={(): void => {
+              onNewSession?.();
+            }}
+            onNewAgent={(): void => {
+              if (onNewAgent !== undefined) {
+                onNewAgent();
+                return;
+              }
+              useNavigationStore.getState().setActivePage('agents');
+            }}
+          />
         </IconContext>
       </nav>
 

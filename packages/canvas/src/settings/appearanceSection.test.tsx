@@ -998,8 +998,10 @@ describe('Appearance section (1440x900)', () => {
 
     const kilnRow = await screen.findByTestId('theme-pack-row-kiln');
     const inkRow = screen.getByTestId('theme-pack-row-ink');
+    const baseRow = screen.getByTestId('theme-pack-row-base');
     expect(kilnRow.querySelector('img')?.getAttribute('src')).toBe('/api/themes/kiln/assets/app_icon.png');
     expect(inkRow.querySelector('img')?.getAttribute('src')).toBe('/api/themes/ink/assets/preview.png');
+    expect(baseRow.querySelector('img')?.getAttribute('src')).toBe('/apple-touch-icon.png');
     const bundledNote = screen.getByTestId('settings-theme-bundled-note');
     expect(bundledNote.textContent).toContain('Kiln');
     expect(bundledNote.textContent).toContain('Bitfire');

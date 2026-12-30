@@ -17,7 +17,11 @@ use flow_engine::{validate_asset_output_subdir, validate_project_settings};
 use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
-    folder_probe::{inspect_folder, probe_existing_folder},
+    folder_probe::{
+        AutoGitInitOutcome, FolderInspection, detect_git_branch, detect_git_repo_readonly,
+        ensure_initial_commit_if_unborn, init_empty_git_repo, inspect_folder,
+        probe_existing_folder,
+    },
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
     stored_files::prepare_project_settings_file,
@@ -92,6 +96,80 @@ pub(super) async fn list_projects(
     Ok(Json(projects))
 }
 
+fn default_primary_linked_folder(inspection: &FolderInspection) -> LinkedFolder {
+    LinkedFolder {
+        id: generate_linked_folder_id(),
+        path: inspection.canonical_path.clone(),
+        label: "Project Root".to_owned(),
+        is_primary_output: true,
+        access: FolderAccessMode::ReadWrite,
+        is_writable_on_disk: inspection.is_writable_on_disk,
+        git_branch: inspection.git_branch.clone(),
+        description: String::new(),
+        default_target_branch: None,
+        check_command: None,
+        junit_report_path: None,
+        preview_command: None,
+        preview_path: None,
+        proposed_preview_command: None,
+        preview_command_read_at_utc_ms: None,
+        preview_first_start_warned_at_utc_ms: None,
+        hooks_enabled: None,
+        allow_submodule_commits: None,
+        ignored_files_to_copy: None,
+        is_git_repo: None,
+        link_status: None,
+        asset_rules: None,
+    }
+}
+
+/// Reconciles a pre-existing workspace store's primary linked folder when the folder was moved
+/// or copied to a new canonical root path so it is not stuck pointing at a stale/missing path.
+async fn reconcile_primary_folder_path(
+    stored: &mut WorkspaceProjectRecord,
+    inspection: &FolderInspection,
+    now: i64,
+) -> bool {
+    for folder in &stored.linked_folders {
+        if folder.path == inspection.canonical_path {
+            return false;
+        }
+        if tokio::fs::canonicalize(&folder.path).await.ok().as_deref()
+            == Some(inspection.canonical_path.as_path())
+        {
+            return false;
+        }
+    }
+
+    let primary = if let Some(primary) = stored
+        .linked_folders
+        .iter_mut()
+        .find(|f| f.is_primary_output)
+    {
+        Some(primary)
+    } else if stored.linked_folders.len() == 1 {
+        stored.linked_folders.first_mut()
+    } else {
+        None
+    };
+
+    if let Some(primary) = primary {
+        primary.path.clone_from(&inspection.canonical_path);
+        primary.is_writable_on_disk = inspection.is_writable_on_disk;
+        primary.git_branch.clone_from(&inspection.git_branch);
+        stored.updated_at_utc_ms = now;
+        true
+    } else if stored.linked_folders.is_empty() {
+        stored
+            .linked_folders
+            .push(default_primary_linked_folder(inspection));
+        stored.updated_at_utc_ms = now;
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) async fn create_project(
     State(state): State<AppState>,
     Json(req): Json<CreateProjectRequest>,
@@ -159,7 +237,7 @@ pub(super) async fn create_project(
         ));
     }
 
-    let Some(inspection) = inspected else {
+    let Some(mut inspection) = inspected else {
         return Err(Spec002ApiError::internal(
             "Folder inspection did not produce a result",
         ));
@@ -203,37 +281,39 @@ pub(super) async fn create_project(
         }
     };
 
+    if req.init_git == Some(true) {
+        let identity_env = state.workspaces.identity_env();
+        let outcome = if detect_git_repo_readonly(&inspection.canonical_path) {
+            ensure_initial_commit_if_unborn(&inspection.canonical_path, identity_env).await
+        } else {
+            init_empty_git_repo(&inspection.canonical_path, identity_env).await
+        };
+        if matches!(
+            outcome,
+            AutoGitInitOutcome::Initialized | AutoGitInitOutcome::SeededUnbornHead
+        ) {
+            inspection.git_branch = detect_git_branch(&inspection.canonical_path).await;
+        }
+    }
+
     let record = match store.db().get_workspace_project().await {
-        Ok(Some(stored)) => stored,
+        Ok(Some(mut stored)) => {
+            if reconcile_primary_folder_path(&mut stored, &inspection, now).await
+                && let Err(err) = store.db().upsert_workspace_project(&stored).await
+            {
+                drop(store);
+                state.workspaces.evict(&entry.root_path).await;
+                undo(&state).await;
+                return Err(err.into());
+            }
+            stored
+        }
         Ok(None) => {
             let record = WorkspaceProjectRecord {
                 description: req.description,
                 asset_output_subdir,
                 core_instruction: DEFAULT_CORE_INSTRUCTION.to_owned(),
-                linked_folders: vec![LinkedFolder {
-                    id: generate_linked_folder_id(),
-                    path: inspection.canonical_path,
-                    label: "Project Root".to_owned(),
-                    is_primary_output: true,
-                    access: FolderAccessMode::ReadWrite,
-                    is_writable_on_disk: inspection.is_writable_on_disk,
-                    git_branch: inspection.git_branch,
-                    description: String::new(),
-                    default_target_branch: None,
-                    check_command: None,
-                    junit_report_path: None,
-                    preview_command: None,
-                    preview_path: None,
-                    proposed_preview_command: None,
-                    preview_command_read_at_utc_ms: None,
-                    preview_first_start_warned_at_utc_ms: None,
-                    hooks_enabled: None,
-                    allow_submodule_commits: None,
-                    ignored_files_to_copy: None,
-                    is_git_repo: None,
-                    link_status: None,
-                    asset_rules: None,
-                }],
+                linked_folders: vec![default_primary_linked_folder(&inspection)],
                 settings: None,
                 updated_at_utc_ms: now,
             };

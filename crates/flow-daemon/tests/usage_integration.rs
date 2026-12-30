@@ -422,3 +422,85 @@ async fn a_store_that_cannot_be_read_is_counted_and_the_others_answer() -> TestR
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn usage_filters_to_a_single_project_when_project_id_is_given() -> TestResult {
+    let (data, ws_a, ws_b) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let mut pids = Vec::new();
+    for (name, root) in [("Alpha", ws_a.path()), ("Beta", ws_b.path())] {
+        let project = json!({"name": name, "description": "", "root_path": root});
+        let (status, body) = send(&d, Method::POST, "/api/projects", project).await?;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        pids.push(body["id"].as_str().ok_or("no project id")?.to_owned());
+    }
+    let (pid_a, pid_b) = (pids[0].as_str(), pids[1].as_str());
+
+    let store_a = d.state().workspaces.open(ws_a.path()).await?;
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id,
+            input_tokens, output_tokens, started_at_utc_ms, finished_at_utc_ms,
+            tool_calls, valid_output, limit_hit)
+         VALUES ('inv_a1', 'run_a', 'n1', 'agt_alpha', 'ClaudeCode', 100, 40, 1000, 2200, 3, 1, 0),
+                ('inv_a2', 'run_a', 'n2', 'agt_alpha', 'ClaudeCode', 50, 10, 3000, 3800, 2, 0, 1)",
+    )
+    .execute(store_a.db().pool())
+    .await?;
+
+    let store_b = d.state().workspaces.open(ws_b.path()).await?;
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id,
+            input_tokens, output_tokens, started_at_utc_ms, finished_at_utc_ms,
+            tool_calls, valid_output, limit_hit)
+         VALUES ('inv_b1', 'run_b', 'n1', 'agt_beta', 'Codex', 900, 100, 5000, 10000, 7, 1, 0)",
+    )
+    .execute(store_b.db().pool())
+    .await?;
+
+    let all_usage: UsageResponse = timed(&d, "/api/usage").await?;
+    assert_eq!(all_usage.totals.invocations, 3);
+    assert_eq!(all_usage.totals.tokens.input_tokens, Some(1050));
+
+    let alpha: UsageResponse = timed(&d, &format!("/api/usage?project_id={pid_a}")).await?;
+    assert_eq!(alpha.totals.invocations, 2);
+    assert_eq!(alpha.totals.tokens.input_tokens, Some(150));
+    assert_eq!(alpha.totals.tokens.output_tokens, Some(50));
+    assert_eq!(alpha.totals.duration_ms, 2000);
+    assert_eq!(alpha.totals.tool_calls, Some(5));
+    assert_eq!(alpha.totals.checked_outputs, 2);
+    assert_eq!(alpha.totals.valid_outputs, 1);
+    assert_eq!(alpha.totals.limit_hits, 1);
+
+    let alpha_agents: UsageResponse =
+        timed(&d, &format!("/api/usage?project_id={pid_a}&group_by=agent")).await?;
+    let keys: Vec<_> = alpha_agents
+        .groups
+        .iter()
+        .filter_map(|g| g.key.as_deref())
+        .collect();
+    assert_eq!(keys, ["agt_alpha"]);
+
+    let beta_harnesses: UsageResponse = timed(
+        &d,
+        &format!("/api/usage?project_id={pid_b}&group_by=harness"),
+    )
+    .await?;
+    let harnesses: Vec<_> = beta_harnesses
+        .groups
+        .iter()
+        .filter_map(|g| g.key.as_deref())
+        .collect();
+    assert_eq!(harnesses, ["Codex"]);
+    assert_eq!(beta_harnesses.totals.duration_ms, 5000);
+
+    let missing: UsageResponse = timed(&d, "/api/usage?project_id=prj_unknown").await?;
+    assert_eq!(missing.totals.invocations, 0);
+    assert!(missing.groups.is_empty());
+    Ok(())
+}

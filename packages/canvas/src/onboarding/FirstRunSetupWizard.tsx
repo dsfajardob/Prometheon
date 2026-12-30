@@ -219,7 +219,7 @@ function WizardThemeStep(props: WizardThemeStepProps): ReactElement {
             aria-hidden="true"
             className="flex size-11 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground"
           >
-            <Icon name="palette" className="size-5" />
+            <Icon name="flame" className="size-5" />
           </span>
         )}
         <div className="min-w-0 flex-1 space-y-1">
@@ -327,7 +327,7 @@ function WizardThemeStep(props: WizardThemeStepProps): ReactElement {
           name: t('themes.builtin.name'),
           description: t('themes.builtin.description'),
           modesLabel: t('themes.modes.both'),
-          thumbnailUrl: null,
+          thumbnailUrl: '/apple-touch-icon.png',
           badgeLabel: defaultPackId === null || defaultPackId === BUILTIN_THEME_ID
             ? t('setupWizard.step1.defaultBadge')
             : null,

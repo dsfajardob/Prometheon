@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonHealth, Session, UserQuestion } from '@prometheon/contracts';
+import type { CompiledThemePack, DaemonHealth, Session, UserQuestion } from '@prometheon/contracts';
 import {
   OFFLINE_REASON,
   SIDEBAR_PREFS_STORAGE_KEY,
@@ -15,7 +15,7 @@ import {
 } from '@prometheon/domain';
 import type { EventStreamClient, EventWebSocketLike } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
-import { Button, toast } from '@prometheon/ui';
+import { Button, clearActiveThemePack, setActiveThemePack, toast } from '@prometheon/ui';
 import { OFFLINE_GUARDED_CONTROLS, OfflineGuard } from './ConnectionStatusStrip';
 import { AnswerContext, AnswerGatePanel } from './session/AnswerGatePanel';
 import { FlowWorkbench } from './FlowWorkbench';
@@ -65,6 +65,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearActiveThemePack();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -200,6 +201,15 @@ describe('shell resilience at 1440x900', () => {
   });
 
   it('folds the sidebar to its icon rail from 1024 to 1199px and opens it again when wider', async () => {
+    const sidebarTheme: CompiledThemePack = {
+      id: 'test-sidebar',
+      version: '1.0.0',
+      modes: ['light', 'dark'],
+      compiled_hash: 'h_sidebar',
+      stylesheet: '',
+      runtime: { slots: { 'nav.model': 'sidebar' } },
+    };
+    setActiveThemePack(sidebarTheme);
     window.innerWidth = 1100;
     renderShell({ status: 'ok' }, null);
     await flush();

@@ -519,10 +519,73 @@ impl Drop for WarmupSlotGuard {
     }
 }
 
-/// Single daemon-owned cache of detected CLI harnesses so GET endpoints never spawn probes.
+/// Key identifying a cached live quota window (`(harness_id, window_key)`).
+type PlanQuotaKey = (flow_contracts::HarnessId, String);
+/// Cached live quota sample alongside its UTC millisecond probe timestamp.
+type PlanQuotaValue = (flow_contracts::PlanWindowSample, i64);
+/// Map of cached live quota windows by harness and window key.
+type PlanQuotaMap = BTreeMap<PlanQuotaKey, PlanQuotaValue>;
+/// Flattened live quota reading `(harness_id, sample, read_at_utc_ms)`.
+pub type PlanQuotaEntry = (
+    flow_contracts::HarnessId,
+    flow_contracts::PlanWindowSample,
+    i64,
+);
+
+/// In-memory cache of live plan quota windows probed directly from installed CLIs at boot
+/// warm-up, on `POST /api/plans/refresh`, or on the production background timer. `GET /api/plans`
+/// reads this cache without ever starting a process.
+#[derive(Clone, Default)]
+pub struct PlanQuotaCache {
+    windows: Arc<std::sync::RwLock<PlanQuotaMap>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl PlanQuotaCache {
+    /// Merges newly probed plan windows into the cache, keeping the freshest reading per
+    /// `(harness_id, window_key)`. Returns `true` when at least one entry changed or was added.
+    pub fn merge(&self, entries: impl IntoIterator<Item = PlanQuotaEntry>) -> bool {
+        let mut guard = crate::lock::write_rwlock(&self.windows);
+        let mut changed = false;
+        for (harness_id, sample, read_at) in entries {
+            let key = (harness_id, sample.window_key.clone());
+            let should_write = match guard.get(&key) {
+                None => true,
+                Some((_, existing_at)) => read_at >= *existing_at,
+            };
+            if should_write {
+                guard.insert(key, (sample, read_at));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Returns a point-in-time snapshot of all cached live quota readings.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<PlanQuotaEntry> {
+        let guard = crate::lock::read_rwlock(&self.windows);
+        guard
+            .iter()
+            .map(|((harness_id, _), (sample, read_at))| {
+                (harness_id.clone(), sample.clone(), *read_at)
+            })
+            .collect()
+    }
+
+    /// Serializes live quota refreshes so concurrent `POST /api/plans/refresh` calls coalesce
+    /// instead of stampeding local CLIs.
+    pub async fn lock_refresh(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.refresh_lock.lock().await
+    }
+}
+
+/// Single daemon-owned cache of detected CLI harnesses (and live probed plan quotas) so GET
+/// endpoints never spawn probes.
 #[derive(Clone)]
 pub struct HarnessDetectionCache {
     detections: Arc<watch::Sender<Option<Vec<HarnessDetection>>>>,
+    quota_cache: PlanQuotaCache,
 }
 
 impl HarnessDetectionCache {
@@ -536,6 +599,7 @@ impl HarnessDetectionCache {
         let (tx, _) = watch::channel(None);
         let cache = Self {
             detections: Arc::new(tx),
+            quota_cache: PlanQuotaCache::default(),
         };
         let guard = WarmupSlotGuard(Arc::clone(&cache.detections));
         tokio::spawn(async move {
@@ -546,6 +610,45 @@ impl HarnessDetectionCache {
             guard.fill_if_empty(detected);
         });
         cache
+    }
+
+    /// Spawns the full daemon-boot warm-up: detects installed CLIs, discovers their live models
+    /// into `harness_registry`, seeds live plan quota windows into [`Self::quota_cache`], and
+    /// only then unblocks [`Self::get`].
+    #[must_use]
+    pub fn spawn_warmup_full(
+        detector: Arc<dyn CliProviderDetector>,
+        harness_registry: Arc<dyn HarnessRegistry>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        let (tx, _) = watch::channel(None);
+        let quota_cache = PlanQuotaCache::default();
+        let cache = Self {
+            detections: Arc::new(tx),
+            quota_cache: quota_cache.clone(),
+        };
+        let guard = WarmupSlotGuard(Arc::clone(&cache.detections));
+        tokio::spawn(async move {
+            let batch = tokio::select! {
+                () = shutdown.cancelled() => return,
+                found = detector.detect_full() => found,
+            };
+            if !batch.discovered_models.is_empty() {
+                harness_registry.set_discovered_models(batch.discovered_models);
+            }
+            if !batch.plan_windows.is_empty() {
+                let _ = quota_cache.merge(batch.plan_windows);
+            }
+            guard.fill_if_empty(batch.detections);
+        });
+        cache
+    }
+
+    /// Live CLI-probed plan quota cache populated during boot warm-up and explicit/periodic
+    /// quota refreshes.
+    #[must_use]
+    pub fn quota_cache(&self) -> &PlanQuotaCache {
+        &self.quota_cache
     }
 
     /// Returns the last cached detection list, waiting only while the boot warm-up is in flight.

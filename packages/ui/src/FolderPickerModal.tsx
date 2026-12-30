@@ -13,11 +13,17 @@ import { getLocale, translate, useI18n } from './i18n';
 import { Dialog, DialogContent } from './overlays/Dialog';
 import { part } from './theming/part';
 
+export interface CreateFolderOptions {
+  readonly initGit?: boolean | undefined;
+}
+
 export interface FolderPickerModalProps {
   readonly isOpen: boolean;
   readonly title?: string | undefined;
   readonly initialPath?: string | undefined;
   readonly requireWritable?: boolean | undefined;
+  /** When true, asks `onCreateFolder` to initialize newly created empty folders as a Git repo (`init_git: true`). */
+  readonly initGitOnCreate?: boolean | undefined;
   readonly onBrowse: (
     path?: string,
     includeHidden?: boolean,
@@ -26,7 +32,11 @@ export interface FolderPickerModalProps {
     | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateFolder?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly onSelect: (selectedPath: string, suggestedName: string) => void;
   readonly onClose: () => void;
@@ -107,6 +117,7 @@ function FolderPickerDialogContent(
     title = t('ui.folder.select'),
     initialPath,
     requireWritable = false,
+    initGitOnCreate = false,
     onBrowse,
     onCheckFolder,
     onCreateFolder,
@@ -283,10 +294,11 @@ function FolderPickerDialogContent(
     setIsCreating(true);
     setErrorMessage(null);
     try {
-      const nextResponse = await onCreateFolder(
-        response.current_path,
-        trimmedName,
-      );
+      const nextResponse = initGitOnCreate
+        ? await onCreateFolder(response.current_path, trimmedName, {
+            initGit: true,
+          })
+        : await onCreateFolder(response.current_path, trimmedName);
       setResponse(nextResponse);
       setPathInput(nextResponse.current_path);
       const createdEntry = nextResponse.entries.find(

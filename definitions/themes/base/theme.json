@@ -88,7 +88,7 @@
         "ease-exit": "cubic-bezier(0.4, 0, 0.2, 1)"
       },
       "effect": { "blur-xs": 0, "blur-sm": 0, "blur-md": 0, "saturate-glass": 1 },
-      "shell": { "nav-rail-width": 88, "nav-bar-height": 48, "dock-clearance": 88, "command-line-height": 36 },
+      "shell": { "nav-rail-width": 88, "nav-bar-height": 48, "dock-clearance": 80, "command-line-height": 36 },
       "terminal": { "scheme": "follow" }
     },
     "light": {
@@ -253,7 +253,7 @@
     }
   },
   "slots": {
-    "nav.model": "sidebar",
+    "nav.model": "dock",
     "nav.side": "left",
     "dock.labels": "always",
     "node.card": "standard",
@@ -263,7 +263,7 @@
     "palette.side": "left",
     "hud.position": "bottom",
     "hud.align": "center",
-    "toast.corner": "bottom-right",
+    "toast.corner": "bottom-center",
     "inspector.side": "right",
     "dialog.placement": "center",
     "page.width": "column",

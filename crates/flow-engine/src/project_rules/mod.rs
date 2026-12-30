@@ -855,7 +855,7 @@ mod tests {
                 && e.message == "CLI provider 'Codex' (codex) is not installed on this host"
         }));
         assert!(
-            uninstalled
+            !uninstalled
                 .iter()
                 .any(|e| e.field == "runtime.model" && e.code == "required")
         );

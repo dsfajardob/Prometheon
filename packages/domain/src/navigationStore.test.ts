@@ -41,9 +41,10 @@ describe('useNavigationStore', () => {
     expect(window.localStorage.getItem('prometheon.projects.v1')).toBeNull();
   });
 
-  it('switches across all 8 AppPages and toggles sidebar state', () => {
+  it('switches across all 9 AppPages and toggles sidebar state', () => {
     const expectedPages: readonly AppPage[] = [
       'home',
+      'projects',
       'search',
       'dashboard',
       'watch',

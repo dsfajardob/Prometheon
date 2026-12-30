@@ -73,6 +73,7 @@ describe('Data and storage and About sections (1440x900)', () => {
       </SettingsClientsContext.Provider>,
     );
     await waitFor(() => { expect(screen.getByTestId('settings-about-version-value').textContent).toBe('0.9.2'); });
+    expect(screen.getByTestId('settings-about-product').querySelector('[data-testid="brand-mark-default"] svg')?.getAttribute('data-brand-flame')).toBe('prometheon');
     expect(screen.getByTestId('settings-about-address-value').textContent).not.toBe('');
     expect(screen.getByTestId('settings-section-about').textContent).not.toMatch(/licen|account|update/i);
     expect(FORBIDDEN_CLASSES.test(screen.getByTestId('settings-section-about').outerHTML)).toBe(false);

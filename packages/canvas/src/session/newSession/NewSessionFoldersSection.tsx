@@ -4,6 +4,7 @@ import type { DeliveryPolicy, IdentityOverview, Project } from '@prometheon/cont
 import { formatGitIdentity } from '@prometheon/domain';
 import { Icon, SectionHeading, TermHint, part, useI18n } from '@prometheon/ui';
 import { DeliveryTimingSelect, TargetBranchPicker, deliveryTimingLabel, folderHasGit } from '../../workspace/TargetBranchPicker';
+import { isUsableTargetBranch } from './newSessionHelpers';
 
 export interface NewSessionFoldersSectionProps {
   readonly chosenProject: Project | undefined;
@@ -136,9 +137,10 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
                     <TargetBranchPicker
                       folder={folder}
                       value={targetBranchByFolderId[folder.id] ?? ''}
-                      branches={[...(localBranchesByFolderId[folder.id] ?? []), ...(storeFolderBranches[folder.id] ?? [])]}
+                      branches={[...(localBranchesByFolderId[folder.id] ?? []), ...(storeFolderBranches[folder.id] ?? [])].filter((b) => isUsableTargetBranch(b))}
                       error={branchErrorByFolderId[folder.id]}
                       onRetry={(): void => { onRetryFolderBranches(folder.id); }}
+                      noneLabel={tr('newSession.itsDefaultBranch')}
                       placeholder={tr('newSession.defaultBranch')}
                       align="end"
                       testIdPrefix="new-session-folder-branch"
