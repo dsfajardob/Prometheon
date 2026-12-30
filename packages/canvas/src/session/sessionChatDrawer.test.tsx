@@ -623,7 +623,7 @@ describe('Session chat drawer (1440x900)', () => {
     render(<Harness />);
     fireEvent.click(screen.getByTestId('session-chat-toggle'));
     const slot = await screen.findByTestId('session-chat-slot');
-    expect(slot.className).toContain('max-xl:fixed');
+    expect(slot.className).toContain('max-xl:absolute');
     expect(slot.previousElementSibling?.getAttribute('data-testid')).toBe('session-view-region');
     // Every view the session offers (Board only comes with cards).
     const tabs = within(screen.getByTestId('session-menu-tabs')).getAllByRole('button');
