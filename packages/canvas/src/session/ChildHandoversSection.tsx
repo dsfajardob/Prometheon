@@ -11,7 +11,7 @@ import type {
 import { CHILD_SESSION_EVENT_TYPES, createHandoversApiClient, useSessionStore } from '@prometheon/domain';
 import type { HandoversApiClient } from '@prometheon/domain';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
-import { getLocale, toast, translate } from '@prometheon/ui';
+import { DrawerLayer, getLocale, toast, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 
@@ -175,7 +175,7 @@ export function HandoverDrawerHost(props: {
     ).finally(() => { setWriting(false); });
   };
   return (
-    <div className="fixed inset-y-0 right-0 z-40 flex">
+    <DrawerLayer>
       <Suspense fallback={null}>
         <HandoverDrawer
           handover={record}
@@ -187,6 +187,6 @@ export function HandoverDrawerHost(props: {
           onClose={onClose}
         />
       </Suspense>
-    </div>
+    </DrawerLayer>
   );
 }

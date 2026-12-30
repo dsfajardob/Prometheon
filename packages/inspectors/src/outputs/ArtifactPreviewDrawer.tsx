@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ArtifactRecord } from '@prometheon/contracts';
-import { Badge, DrawerShell, ErrorBanner, SectionHeading, formatDateTime, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, DrawerLayer, DrawerShell, ErrorBanner, SectionHeading, formatDateTime, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { MarkdownDocumentViewer } from './MarkdownDocumentViewer';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
 
@@ -134,7 +134,7 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
         ))}
       </ul>
       {open !== null ? (
-        <div className="fixed inset-y-0 right-0 z-40 flex">
+        <DrawerLayer>
           <DrawerShell
             title={open.name}
             subtitle={open.relative_path}
@@ -156,7 +156,7 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
           >
             <ArtifactPreview artifact={open} contentUrl={contentUrl} loadText={loadText} />
           </DrawerShell>
-        </div>
+        </DrawerLayer>
       ) : null}
     </section>
   );
