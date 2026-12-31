@@ -175,11 +175,11 @@ MULTISEE, FIX7, UIFIX-LAST), and #18 #20 #21 #22 (round limit) #25 #30 #35-#38 #
 | U3 | Multi-agent on a checker | Checkers too; gate deciders never | UIFIX-MULTICHK d4023c8b |
 | F7 | A file an agent was asked for and did not write | A warning, the step passes (unchanged) | — |
 | #45 | Antigravity's answer | Its final message only (contract: `HarnessStreamEvent::MessageEnded`); progress stays in the log | UIFIX-AGYMSG add6b5b6 |
-| #3 | "Checkpoint: … left uncommitted" commits reaching the person's branch | Squash on delivery: one commit, session title + steps | UIFIX-DELIVER (fixing review) |
+| #3 | "Checkpoint: … left uncommitted" commits reaching the person's branch | Squash on delivery: one commit, session title + steps; take-back and Bring target in read the squash's recorded tip | UIFIX-DELIVER 195645dc |
 | TA | Try again after a failed agent | Keeps its files, byte for byte; the tooltip says so only then | UIFIX-ENGINE5 af3c7067 |
-| TA2 | The same inside a loop | Yes, within the round it failed in | UIFIX-LOOPRETRY (building) |
+| TA2 | The same inside a loop | Accepted as built: the loop starts again at round 1 with the builder's saved files (reviewers carry nothing); resuming mid-round is a later engine item | UIFIX-LOOPRETRY 94557ade |
 | U8 | "Conversation · N turns" | Build it: speakers take turns, AGREED (first line) ends it | UIFIX-CONVO 6c706a06 |
-| U13 | Pull requests through the person's own `gh`; "Open in editor" | Both | UIFIX-DELIVER (fixing review) |
+| U13 | Pull requests through the person's own `gh`; "Open in editor" | Both: a PR only from a pushed branch that is not the remote default; a file opens as text or is revealed, never run | UIFIX-DELIVER 195645dc |
 | U14 | A locked spec QA keeps rejecting | Ask after the second identical rejection: Accept the work / Unlock the spec | UIFIX-ENGINE5 af3c7067 |
 | TOK | Faceplate light status words | Separate status text tokens (theme contract 1.3); faceplate, bored, kiln, galley packs | UIFIX-TOKENS 76464ced |
 | RTK | The main checkout's uncommitted edits (AGENTS.md, CLAUDE.md, git-excluded RTK.md) | Leave them | — |
