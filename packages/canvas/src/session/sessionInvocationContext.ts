@@ -6,6 +6,8 @@ import { Spec002ApiError, createInvocationsApiClient } from '@prometheon/domain'
 export interface SessionInvocationContextValue {
   readonly onInspectInvocation: (invocationId: string) => void;
   readonly invocations: readonly InvocationRecord[];
+  /** The invocation the inspector shows now, so the control that opened it reads as pressed. */
+  readonly inspectedInvocationId?: string | null | undefined;
 }
 
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> =

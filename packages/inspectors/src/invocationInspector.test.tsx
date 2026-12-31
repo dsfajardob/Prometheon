@@ -145,7 +145,6 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
       { id: 'invocation-prompt-blob', size: '90.0 KB', url: `${API_BASE}/api/blobs/h_prompt` },
       { id: 'invocation-reasoning-blob', size: '66.0 KB', url: `${API_BASE}/api/blobs/h_reason` },
       { id: 'invocation-output-blob', size: '72.0 KB', url: `${API_BASE}/api/blobs/h_out` },
-      { id: 'invocation-log-blob', size: '120 KB', url: `${API_BASE}/api/blobs/h_log_big` },
       { id: 'tool-call-result-blob-tc_big', size: '80.0 KB', url: `${API_BASE}/api/blobs/h_res_big` },
     ] as const) {
       const notice = screen.getByTestId(c.id);
@@ -155,6 +154,9 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
       expect(link.getAttribute('href')).toBe(c.url);
       expect(link.hasAttribute('download')).toBe(true);
     }
+    // The log is a section of its own: its size beside its name, its download always at hand.
+    expect(screen.getByTestId('invocation-log-toggle').textContent).toContain('120 KB');
+    expect(screen.getByTestId('invocation-log-blob-download').getAttribute('href')).toBe(`${API_BASE}/api/blobs/h_log_big`);
 
     fireEvent.click(screen.getByTestId('invocation-prompt-blob-preview-btn'));
     await waitFor(() => {
@@ -283,19 +285,20 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     expect(screen.getAllByText(expectedSentence)).toHaveLength(1);
     cleanup();
 
-    // 2. Raw CAS log blob preview: absent until the raw log text with the mark is shown, and gone when hidden.
+    // 2. The raw log: absent until the log text with the mark is shown, and gone when its section closes.
     const onLoadBlobText = vi.fn((): Promise<string> => Promise.resolve(`[stdout] token=${SECRET_REMOVED_MARK}`));
     render(<InvocationInspectorDrawer detail={makeDetail()} apiBaseUrl={API_BASE} onLoadBlobText={onLoadBlobText} onClose={vi.fn()} />);
     expect(screen.queryByTestId('invocation-secret-removed-notice')).toBeNull();
+    expect(onLoadBlobText).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
-    // The notice follows the preview by one render (the preview reports its mark from an effect).
+    fireEvent.click(screen.getByTestId('invocation-log-toggle'));
+    // The notice follows the log by one render (the log reports its mark from an effect).
     await waitFor(() => {
-      expect(screen.getByTestId('invocation-log-blob-preview').textContent).toContain(SECRET_REMOVED_MARK);
+      expect(screen.getByTestId('invocation-log-view').textContent).toContain(SECRET_REMOVED_MARK);
       expect(screen.getAllByText(expectedSentence)).toHaveLength(1);
     });
 
-    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    fireEvent.click(screen.getByTestId('invocation-log-toggle'));
     expect(screen.queryByTestId('invocation-secret-removed-notice')).toBeNull();
     cleanup();
 
@@ -321,7 +324,7 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     expect(classes).not.toMatch(/(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|\bdark:|transition-all/);
   });
 
-  it('aborts direct blob fetch on unmount and invocation re-select, preventing stale blob preview overwrites and surfacing HTTP errors', async () => {
+  it('reads the log only when its section opens, aborts on unmount and re-select, never shows a stale log, and says an HTTP error', async () => {
     let resolveFirst: (res: Response) => void = (): void => {};
     const signals: Array<AbortSignal | null | undefined> = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
@@ -343,34 +346,35 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     const { rerender, unmount } = render(
       <InvocationInspectorDrawer detail={detailA} apiBaseUrl={API_BASE} onClose={vi.fn()} />,
     );
-    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    expect(signals).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('invocation-log-toggle'));
     expect(signals[0]).toBeInstanceOf(AbortSignal);
     expect(signals[0]?.aborted).toBe(false);
 
-    // Re-selecting a different invocation aborts blob A's fetch and resets preview state.
+    // Another run opens with its log closed: run A's read is aborted.
     rerender(<InvocationInspectorDrawer detail={detailB} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
     expect(signals[0]?.aborted).toBe(true);
-    expect(screen.queryByTestId('invocation-log-blob-preview')).toBeNull();
+    expect(screen.queryByTestId('invocation-log-view')).toBeNull();
 
-    // Open blob B and verify blob B's content loads cleanly; resolving stale blob A must NOT overwrite blob B.
-    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    // Run B's log reads cleanly; run A's late answer never replaces it.
+    fireEvent.click(screen.getByTestId('invocation-log-toggle'));
     await waitFor(() => {
-      expect(screen.getByTestId('invocation-log-blob-preview').textContent).toBe('BLOB B CONTENT');
+      expect(screen.getByTestId('invocation-log-view').textContent).toContain('BLOB B CONTENT');
     });
     resolveFirst(new Response('STALE BLOB A CONTENT', { status: 200 }));
     await Promise.resolve();
-    expect(screen.getByTestId('invocation-log-blob-preview').textContent).toBe('BLOB B CONTENT');
+    expect(screen.getByTestId('invocation-log-view').textContent).not.toContain('STALE');
 
-    // Non-OK HTTP status surfaces error message cleanly.
+    // A refused read is said in words.
     rerender(<InvocationInspectorDrawer detail={detailErr} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    fireEvent.click(screen.getByTestId('invocation-log-toggle'));
     await waitFor(() => {
-      expect(screen.getByTestId('invocation-log-blob').textContent).toContain('Blob missing');
+      expect(screen.getByTestId('invocation-log-error').textContent).toContain('Blob missing');
     });
 
-    // Unmounting while a blob fetch is in flight aborts its AbortSignal.
+    // Closing the drawer while the log is read aborts the read.
     rerender(<InvocationInspectorDrawer detail={detailA} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByTestId('invocation-log-blob-preview-btn'));
+    fireEvent.click(screen.getByTestId('invocation-log-toggle'));
     const unmountSignal = signals.at(-1);
     expect(unmountSignal).toBeInstanceOf(AbortSignal);
     expect(unmountSignal?.aborted).toBe(false);

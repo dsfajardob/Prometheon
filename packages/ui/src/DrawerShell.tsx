@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
 import { useI18n } from './i18n';
@@ -30,6 +30,17 @@ export interface DrawerShellProps {
   readonly overlay?: boolean | undefined;
   /** Which side the drawer docks against; defaults to the `inspector.side` theme slot. */
   readonly side?: 'left' | 'right' | undefined;
+  /** Drawn before the title on its line, such as a status glyph. */
+  readonly leading?: ReactNode | undefined;
+  /** A quiet line of facts under the title and subtitle (status, time, tokens, model). */
+  readonly meta?: ReactNode | undefined;
+  /**
+   * The drawer takes the focus when it opens, without keeping Tab inside (a docked inspector);
+   * the focus goes back to the control that opened it when it closes.
+   */
+  readonly autoFocus?: boolean | undefined;
+  /** Extra classes on the scrolling body (e.g. room at the bottom for a floating bar). */
+  readonly bodyClassName?: string | undefined;
 }
 
 /** The app sidebar's width (`w-60`): a remembered width never covers it on wide screens. */
@@ -93,7 +104,12 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     maxWidth = 560,
     storageKey,
     overlay = false,
+    leading,
+    meta,
+    autoFocus = false,
+    bodyClassName,
   } = props;
+  const titleId = useId();
 
   const slotSide = useThemeSlot('inspector.side');
   const side = props.side ?? slotSide;
@@ -117,6 +133,12 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
   // On close the focus goes back to the opener when it was inside the drawer.
   const panelRef = useRef<HTMLElement>(null);
   useFocusReturn(panelRef, overlay ? (panel): HTMLElement => panel : null);
+  // A docked drawer asked to take the focus takes it once, on open; `useFocusReturn` above read the
+  // opener first, so closing hands the focus back to it.
+  const [focusOnOpen] = useState(autoFocus && !overlay);
+  useLayoutEffect(() => {
+    if (focusOnOpen && panelRef.current !== null && !panelRef.current.contains(document.activeElement)) panelRef.current.focus();
+  }, [focusOnOpen]);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -233,15 +255,16 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       ref={panelRef}
       {...part('drawer', { variant: overlay ? 'overlay' : 'inline', state: 'open' })}
       data-side={side}
-      {...(overlay
+      {...(overlay || autoFocus
         ? {
             tabIndex: -1,
             onKeyDown: (event: KeyboardEvent<HTMLElement>): void => {
-              trapTab(event, panelRef.current);
+              if (overlay) trapTab(event, panelRef.current);
             },
           }
         : {})}
       aria-label={title}
+      aria-labelledby={titleId}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       style={{ width: `${String(widthPx)}px` }}
       className={cn(
@@ -256,13 +279,21 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     >
       <header className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
-            {title}
-          </h2>
+          <div className="flex min-w-0 items-center gap-2">
+            {leading !== undefined ? <span className="flex shrink-0 items-center">{leading}</span> : null}
+            <h2 id={titleId} className="min-w-0 truncate text-sm font-semibold tracking-tight text-card-foreground">
+              {title}
+            </h2>
+          </div>
           {subtitle !== undefined && subtitle.length > 0 ? (
             <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
               {subtitle}
             </p>
+          ) : null}
+          {meta !== undefined && meta !== null ? (
+            <div data-testid={testId === undefined ? undefined : `${testId}-meta`} className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+              {meta}
+            </div>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -310,7 +341,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
           )}
         />
       ) : null}
-      <div className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+      <div className={cn('prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4', bodyClassName)}>
         {children}
       </div>
     </aside>

@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { SessionCard } from '@prometheon/contracts';
-import { Button, DrawerShell, useI18n } from '@prometheon/ui';
+import { Button, DrawerLayer, DrawerShell, useI18n } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
 import { CardEstimateCompare } from './EstimateRanges';
 import type { CardNumbers } from './EstimateRanges';
@@ -31,7 +31,7 @@ export function PlanCardDrawer(props: PlanCardDrawerProps): ReactElement {
     <div className="flex gap-3"><dt className="w-24 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 text-foreground">{value}</dd></div>
   );
   return (
-    <div className="fixed inset-y-0 right-0 z-40 flex">
+    <DrawerLayer>
       <DrawerShell title={card.title} subtitle={card.code} onClose={onClose} testId="plan-card-drawer">
         <div className="space-y-4 text-sm">
           {card.brief.trim().length > 0 ? <p className="text-foreground">{card.brief}</p> : null}
@@ -66,6 +66,6 @@ export function PlanCardDrawer(props: PlanCardDrawerProps): ReactElement {
           ) : null}
         </div>
       </DrawerShell>
-    </div>
+    </DrawerLayer>
   );
 }

@@ -61,7 +61,10 @@ use super::{
     CardRun, CardStart, Driver, Moved, RunResult, SwapsFirst, UnitBranch, UnitBranches, UnitSlot,
     cards::{SECRET_FINDING_REPLACEMENT, moved_or_gone, not_passed, start_count},
     delivery::session_folders,
-    git_merge::{follow_branch_bases, git_text, move_unit_branch, record_folder_commits, unit_git},
+    git_merge::{
+        follow_branch_bases, git_text, move_unit_branch, record_folder_commits, unit_git,
+        with_changes,
+    },
     output_eval::{
         add_tokens, asset_kind, contract_for, files_not_in, pick_step_output_snapshot,
         verdict_finding, with_comments,
@@ -651,36 +654,25 @@ impl Driver {
             }
             meta.repeat = None;
         }
-        // Its work must follow its branch: a workspace an earlier run handed on starts
-        // at the branch's head, which holds that work and what this unit committed since.
-        for node in &mut slice.graph.nodes {
-            if let NodeKind::Input {
-                value: FlowValue::Workspace(snap),
-            } = &mut node.kind
-            {
-                if let Some(b) = &branch {
-                    snap.commit_sha.clone_from(&b.base);
-                }
-                for (folder, head) in snap.folder_heads.iter_mut().flatten() {
-                    if let Some(base) = context.folder_bases.get(folder) {
-                        head.clone_from(base);
-                    }
-                }
-            }
-        }
+        start_inputs_at(&mut slice.graph, branch.as_ref(), &context.folder_bases);
         let cut = self.picks_up.remove(slot);
         let plain = cut.is_none() && self.after_plain_failure(attempt, checkpoints).await?;
-        let (mut pick_up, fresh) = match cut {
+        let (mut pick_up, fresh) = match &cut {
             Some(from) => {
                 let db = self.store.db();
-                let (checkpoint, fresh) = recovery::run_checkpoint(db, &self.sid, &from).await?;
+                let (checkpoint, fresh) = recovery::run_checkpoint(db, &self.sid, from).await?;
                 (PickUp::Cut(checkpoint), fresh)
             }
             None if plain => (PickUp::AfterFailure, Vec::new()),
             None => (PickUp::Start, Vec::new()),
         };
+        // It starts from the branch's tip, where the attempt it replaces left its work: what
+        // that attempt finished is handed on from there, never from where it began.
         if let PickUp::Cut(cp) = &mut pick_up {
             Box::pin(follow_branch_bases(cp, branch.as_ref(), &others)).await;
+        }
+        if let Some(from) = &cut {
+            self.say_answers_handed(key, from, &slice.graph).await?;
         }
         for node in fresh {
             let text = format!(
@@ -2062,6 +2054,9 @@ impl Driver {
             for branch in branch.as_ref().into_iter().chain(&others) {
                 let folder = branch.extra.then_some(branch.folder_id.as_str());
                 let snaps = asking_run_snapshots(&branch.repo, run_id, &self.graph, folder).await;
+                // A snapshot that changes no file holds no work: an agent that asked before
+                // writing anything leaves the branch as it was, as a card's does.
+                let snaps = with_changes(&branch.repo, &branch.base, snaps).await;
                 if !snaps.is_empty() {
                     let mut ask_details = details.clone();
                     ask_details.result_branches = Some(snaps);
@@ -2129,6 +2124,47 @@ impl Driver {
             .await?;
         if let Some(run_id) = unit_run_id {
             self.picks_up.insert(slot, run_id);
+        }
+        Ok(())
+    }
+
+    /// Says on the turn which agents of the run that replaces `from` go on with the answers to
+    /// the questions they asked in `from` (each is handed them in its prompt); nothing when
+    /// `from` asked nothing that was answered.
+    async fn say_answers_handed(
+        &self,
+        key: &UnitKey,
+        from: &RunId,
+        graph: &FlowGraph,
+    ) -> Result<(), DaemonError> {
+        let asked: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT uq.node_id, COUNT(*) FROM user_questions uq
+             JOIN invocations i ON i.id = uq.invocation_id
+             WHERE uq.session_id = ?1 AND i.run_id = ?2 AND uq.answered_by IS NOT NULL
+             GROUP BY uq.node_id ORDER BY MIN(uq.seq)",
+        )
+        .bind(self.sid.as_str())
+        .bind(from.as_str())
+        .fetch_all(self.store.db().pool())
+        .await?;
+        let card = (key.card_id.as_ref())
+            .and_then(|id| self.state.cards.iter().find(|c| &c.id == id))
+            .map(|c| format!("{}: ", c.code));
+        for (node_id, count) in asked {
+            let Some(node) = graph.nodes.iter().find(|n| n.id.as_str() == node_id) else {
+                continue;
+            };
+            let answers = if count == 1 {
+                "the answer to its question".to_owned()
+            } else {
+                format!("the answers to its {count} questions")
+            };
+            let text = format!(
+                "{}{} runs again with {answers}",
+                card.as_deref().unwrap_or_default(),
+                node.label
+            );
+            self.push_turn_activity(&key.turn_id, &text).await?;
         }
         Ok(())
     }
@@ -2450,6 +2486,31 @@ impl Driver {
             }
         })
         .await
+    }
+}
+
+/// Its work must follow its branch: every workspace Input of a run's `graph` (one an earlier
+/// run handed on included) starts at the branch's head, which holds that work and what the unit
+/// committed since, and each other folder's head at that folder's base (`folder_bases`).
+pub(super) fn start_inputs_at(
+    graph: &mut FlowGraph,
+    branch: Option<&UnitBranch>,
+    folder_bases: &BTreeMap<String, String>,
+) {
+    for node in &mut graph.nodes {
+        if let NodeKind::Input {
+            value: FlowValue::Workspace(snap),
+        } = &mut node.kind
+        {
+            if let Some(b) = branch {
+                snap.commit_sha.clone_from(&b.base);
+            }
+            for (folder, head) in snap.folder_heads.iter_mut().flatten() {
+                if let Some(base) = folder_bases.get(folder) {
+                    head.clone_from(base);
+                }
+            }
+        }
     }
 }
 

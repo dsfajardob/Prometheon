@@ -51,6 +51,7 @@ import {
 import {
   ActionMenu,
   Button,
+  DrawerLayer,
   DrawerShell,
   DropdownMenuItem,
   FailureReasonLine,
@@ -215,7 +216,7 @@ function HeldPauses(props: { readonly session: Session }): ReactElement | null {
         </div>
       ))}
       {open !== undefined ? (
-        <div className="fixed inset-y-0 right-0 z-40 flex">
+        <DrawerLayer>
           <Suspense fallback={null}>
             <BreakpointInspectorDrawer
               key={open.breakpoint_id}
@@ -226,7 +227,7 @@ function HeldPauses(props: { readonly session: Session }): ReactElement | null {
               onClose={() => { setOpenId(null); useSessionStore.getState().focusBreakpoint(null); }}
             />
           </Suspense>
-        </div>
+        </DrawerLayer>
       ) : null}
     </div>
   );
@@ -785,6 +786,8 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
     props: NodeProps<GraphTurnFlowNode>,
   ): ReactElement {
     const { data } = props;
+    // The run the session's inspector shows: its Inspect reads as pressed, and pressing it again closes it.
+    const inspectedInvocationId = useContext(SessionInvocationContext)?.inspectedInvocationId ?? null;
     const {
       turn,
       dimmed,
@@ -935,7 +938,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 </span>
               ) : <span />}
               {agentInvocationId !== undefined && data.onInspectInvocation !== undefined ? (
-                <button type="button" {...part('button', { variant: 'secondary', size: 'xs' })} data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { e.stopPropagation(); }} className="inline-flex cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
+                <button type="button" {...part('button', { variant: 'secondary', size: 'xs' })} data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} aria-pressed={inspectedInvocationId === agentInvocationId} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} className="inline-flex cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
               ) : null}
             </div>
           ) : null}
@@ -2636,7 +2639,7 @@ function NestedHandoverDrawer(props: {
   const apiBaseUrl = resolveApiBaseUrl();
   const assetContentUrl = catalogClient !== null ? (id: AssetCatalogId): string => catalogClient.assetContentUrl(session.id, id) : undefined;
   return (
-    <div className="fixed inset-y-0 right-0 z-40 flex">
+    <DrawerLayer>
       <Suspense fallback={null}>
         <LazyHandoverDrawer
           handover={record} flowName={handoverFlowName(session, record)} apiBaseUrl={apiBaseUrl} loopPassLimit={loop?.policy.max_iterations} catalogAssets={childAssets}
@@ -2644,7 +2647,7 @@ function NestedHandoverDrawer(props: {
           onWriteAsText={write} writingText={writing} onClose={onClose}
         />
       </Suspense>
-    </div>
+    </DrawerLayer>
   );
 }
 
@@ -3488,10 +3491,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           onClose={() => { setNestedOpen(null); }}
         />
       ) : nestedOpen === null || pipeline === null ? null : (
-        <div className="fixed inset-y-0 right-0 z-40 flex">
+        <DrawerLayer>
           {nestedOpen.kind === 'session' ? <NestedSessionOverview pipeline={pipeline} sessionId={nestedOpen.sessionId} onOpen={setNestedOpen} onClose={() => { setNestedOpen(null); }} /> : null}
           {nestedOpen.kind === 'node' ? <NestedNodeDrawer key={`${nestedOpen.sessionId}/${nestedOpen.node.id}`} open={nestedOpen} onInspectInvocation={effectiveOnInspectInvocation} onClose={() => { setNestedOpen(null); }} /> : null}
-        </div>
+        </DrawerLayer>
       )}
     </div>
   );

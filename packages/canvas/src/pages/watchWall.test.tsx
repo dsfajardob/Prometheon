@@ -72,8 +72,8 @@ describe('WatchWallPage (WALL-02, 1440x900)', () => {
     fireEvent.click(await screen.findByTestId('wall-tile-inv_02'));
     const drawer = await screen.findByTestId('invocation-inspector-drawer');
     expect(drawer.textContent).toBe('inv_02');
-    // It slides over the wall, and shows the running agent from the wall's live picture.
-    expect(drawer.parentElement?.className).toContain('fixed inset-y-0 right-0 z-40 flex');
+    // It opens in the drawer layer over the wall, and shows the running agent from the wall's live picture.
+    expect(drawer.closest('[data-drawer-layer]')).not.toBeNull();
     expect(drawer.getAttribute('data-live')).toBe('Agent 2 · Writing');
     expect(screen.getByTestId('wall-grid')).toBeTruthy();
     fireEvent.click(screen.getByTestId('wall-row-inv_12'));

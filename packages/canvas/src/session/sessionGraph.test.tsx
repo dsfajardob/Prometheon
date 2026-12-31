@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { getViewportForBounds } from '@xyflow/react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentProfile,
@@ -1373,6 +1373,64 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
   });
 
+  it('opens the inspector under the session header, closes it by its button, by Escape from its Inspect and by that Inspect again, gives focus back and keeps its width', async () => {
+    window.localStorage.removeItem('prometheon.invocationInspector.width');
+    const session: Session = { ...makeStarterCalcSession(), active_turn_id: 'trn_calc_2', linked_run_id: 'run_calc_1' };
+    const invocations = [makeInvocation('inv_arch_1', 'agt_starter_architect', 'agt_starter_architect', 1)];
+    const getInvocationDetail = vi.fn(async (): Promise<InvocationDetailResponse> => makeDetail('inv_arch_1', 'agt_starter_architect', 'Architect'));
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail };
+    render(
+      <SessionWorkspace
+        session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={invocations} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    const inspect = await screen.findByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect');
+    const open = async (): Promise<HTMLElement> => {
+      inspect.focus();
+      fireEvent.click(inspect);
+      return screen.findByTestId('invocation-inspector-drawer');
+    };
+
+    // It sits in the session's own drawer place, below the header, named by its header, with its Inspect pressed.
+    let drawer = await open();
+    expect(screen.getByTestId('session-drawer-host').contains(drawer)).toBe(true);
+    expect(screen.getByTestId('session-workspace').querySelector('header')?.contains(drawer)).toBe(false);
+    const title = document.getElementById(drawer.getAttribute('aria-labelledby') ?? '');
+    expect(title?.textContent).toBe('Architect');
+    await waitFor(() => { expect(screen.getByTestId('invocation-status-badge').textContent).toBe('Succeeded'); });
+    expect(inspect.getAttribute('aria-pressed')).toBe('true');
+
+    // Its button closes it and gives the focus back to the Inspect that opened it.
+    fireEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
+    expect(document.activeElement).toBe(inspect);
+    expect(inspect.getAttribute('aria-pressed')).toBe('false');
+
+    // Escape closes it, also while the focus is still on the Inspect (the node keeps only Enter and Space to itself).
+    await open();
+    inspect.focus();
+    fireEvent.keyDown(inspect, { key: 'Escape' });
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
+
+    // The same Inspect opens and closes it.
+    await open();
+    fireEvent.click(inspect);
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
+
+    // A width set once is the width it opens with next time.
+    drawer = await open();
+    const handle = within(drawer).getByRole('separator');
+    const before = Number(handle.getAttribute('aria-valuenow'));
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    const after = Number(handle.getAttribute('aria-valuenow'));
+    expect(after).toBeGreaterThan(before);
+    expect(window.localStorage.getItem('prometheon.invocationInspector.width')).toBe(String(after));
+    fireEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
+    drawer = await open();
+    expect(within(drawer).getByRole('separator').getAttribute('aria-valuenow')).toBe(String(after));
+  });
+
   it('loads session invocations when linked_run_id is null, omits intra-turn self-loop edges, and clears pulse on failed consult finish', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
@@ -1566,13 +1624,16 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     send(ephemeral('inv_arch', { type: 'text_delta', text: 'Hello ' }));
     send(ephemeral('inv_arch', { type: 'text_delta', text: 'world' }));
     expect(screen.getByTestId('live-activity-state').textContent).toBe('Using Read');
-    expect(screen.getByTestId('live-activity-last-action').textContent).toBe('Read src/app.ts');
+    // What it does now, in one sentence from its current call.
+    expect(screen.getByTestId('inspect-now').textContent).toBe('Reading file 2');
     expect(screen.getByTestId('live-activity-tokens-unreported').textContent).toBe('Tokens not reported');
     expect(screen.queryByTestId('live-activity-tokens')).toBeNull();
+    // The reasoning waits behind its toggle; the answer so far reads as text, not as a terminal box.
     expect(screen.getByTestId('live-activity-reasoning').textContent).toBe('Check the layout');
+    expect(screen.getByTestId('inspect-reasoning-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByTestId('live-activity-text').textContent).toBe('Hello world');
-    // Seven whole lines and one padding high: pinned to its newest line, no half line shows under the label.
-    expect(screen.getByTestId('live-activity-text').className.split(' ')).toEqual(expect.arrayContaining(['max-h-37', 'p-2', 'leading-5']));
+    expect(screen.getByTestId('live-activity-text').querySelector('p')?.textContent).toBe('Hello world');
+    expect(screen.getByTestId('live-activity-text').querySelector('pre')).toBeNull();
     expect(toolSeqs()).toEqual(['live-tool-call-1', 'live-tool-call-2']);
     expect(screen.queryByTestId('live-activity-incomplete')).toBeNull();
     expect(getInvocationDetail).not.toHaveBeenCalled();
@@ -1583,7 +1644,8 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     }));
     expect(toolSeqs()).toEqual([1, 2, 3, 4, 5].map((n) => `live-tool-call-${String(n)}`));
     expect(screen.getByTestId('live-activity-tool-total').textContent).toBe('5');
-    expect(screen.getByTestId('live-activity-tokens').textContent).toContain('900');
+    expect(screen.getByTestId('live-activity-tokens').textContent).toContain('940');
+    expect(screen.getByTestId('live-activity-tokens').getAttribute('title')).toContain('900');
     expect(screen.getByTestId('live-activity-incomplete').textContent).toBe('Incomplete');
 
     send(durable(2, 'inv_arch', { type: 'invocation_finished', run_id: 'run_live', node_id: 'agt_arch', succeeded: false, error_class: 'cancelled', duration_ms: 1_800 }));

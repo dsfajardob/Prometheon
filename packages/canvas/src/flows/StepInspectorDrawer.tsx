@@ -753,6 +753,7 @@ export function StepInspectorDrawer(
       onClose={onClose}
       testId="step-inspector-drawer"
       defaultWidth={400}
+      storageKey="prometheon.step-inspector.drawer-width.v1"
       headerActions={
         <div className="flex items-center gap-1">
           <Button
