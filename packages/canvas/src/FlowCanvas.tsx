@@ -10,6 +10,7 @@ import type {
   DragEvent,
   MouseEvent as ReactMouseEvent,
   ReactElement,
+  ReactNode,
 } from 'react';
 import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
@@ -21,6 +22,7 @@ import type {
   FlowGraph,
   FlowNode,
   FlowRoundDef,
+  FlowTurnDef,
   NodeId,
   NodePosition,
   PluginRegistry,
@@ -44,7 +46,7 @@ import type {
   NodePositionUpdate,
   TurnContainerLayout,
 } from '@prometheon/domain';
-import { resolveZoomDetailTier } from '@prometheon/nodes';
+import { FlowStepsProvider, resolveZoomDetailTier } from '@prometheon/nodes';
 import {
   isDialogOpen,
   isEditableElementFocused,
@@ -2457,9 +2459,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   );
 }
 
+const NO_STEPS: readonly FlowTurnDef[] = [];
+
+/** The open flow's steps, so an agent node can name its step and its output (AGENTS.md §6.3). */
+function FlowCanvasSteps(props: { readonly children: ReactNode }): ReactElement {
+  const steps = useFlowGraphStore((state) => state.flowUiMeta?.turns ?? NO_STEPS);
+  return <FlowStepsProvider steps={steps}>{props.children}</FlowStepsProvider>;
+}
+
 export function FlowCanvas(props: FlowCanvasProps): ReactElement {
   return (
     <ReactFlowProvider>
+      <FlowCanvasSteps>
       <FlowCanvasInner
         registry={props.registry}
         edgeMode={props.edgeMode}
@@ -2484,6 +2495,7 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         expandedPipeline={props.expandedPipeline}
         onOpenSubflow={props.onOpenSubflow}
       />
+      </FlowCanvasSteps>
     </ReactFlowProvider>
   );
 }

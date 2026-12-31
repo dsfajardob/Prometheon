@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { SessionId, SubRunId, SubRunLive } from '@prometheon/contracts';
 import { buildSubRunTree, insideNotices, isActiveSubRunState, subRunStatus, subRunTokensTotal, useSessionStore } from '@prometheon/domain';
 import type { SubRunDetailRead, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
-import { Button, Icon, cn, part, useI18n } from '@prometheon/ui';
+import { Button, Icon, cn, isMessageKey, part, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import {
   formatDurationCompact, formatInsideNotice, formatLastAction, formatSubRunDoing, formatSubRunMode, formatSubRunState, formatSubRunTitle,
@@ -37,13 +37,20 @@ export interface SubagentPanelProps {
   readonly running?: boolean | undefined;
   /** `false`: no heading line (the host already names them, as a badge on the row above). */
   readonly heading?: boolean | undefined;
+  /**
+   * The run was asked to use several agents (its prompt carried its CLI's Multi-agent line; see
+   * `useAskedForSeveral`): with none seen, the panel says so instead of "It started no sub-agents".
+   */
+  readonly askedForSeveral?: boolean | undefined;
+  /** The run's CLI: a CLI whose sub-agents can be read only in part says so once, under the lanes. */
+  readonly harnessId?: string | null | undefined;
   readonly testId?: string | undefined;
   readonly className?: string | undefined;
 }
 
 /** The sub-agents of one run, read and kept current while on screen. */
 export function SubagentPanel(props: SubagentPanelProps): ReactElement {
-  const { sessionId, invocationId, agentName, running = false, heading = true, testId = 'subagents', className } = props;
+  const { sessionId, invocationId, agentName, running = false, heading = true, askedForSeveral = false, harnessId = null, testId = 'subagents', className } = props;
   const { locale, t } = useI18n();
   const clientLoad = useSessionStore((s) => s.client?.getSubRun);
   const loadSubRun = props.loadSubRun ?? clientLoad;
@@ -67,8 +74,12 @@ export function SubagentPanel(props: SubagentPanelProps): ReactElement {
   } else {
     const tree = buildSubRunTree(runs, live?.working ?? [], PANEL_LEVELS);
     const notices = insideNotices(read.inside).map(formatInsideNotice);
-    const sentences = notices.length === 0 && tree.length === 0 ? [t('timeline.subNone')] : notices;
+    const none = askedForSeveral ? t(running || anyAtWork ? 'subagents.askedNone.running' : 'subagents.askedNone.ended') : t('timeline.subNone');
+    const sentences = notices.length === 0 && tree.length === 0 ? [none] : notices;
     const span = timeSpan(runs, now);
+    // Each CLI's limit, once and quietly, where sub-agents are in play (`subagents.limit.<harness id>`).
+    const limitKey = harnessId === null ? '' : `subagents.limit.${harnessId}`;
+    const limit = read.inside.cli_reports_sub_agents && (tree.length > 0 || askedForSeveral) && isMessageKey(limitKey) ? t(limitKey) : null;
     body = (
       <div className="space-y-1">
         {sentences.map((sentence) => <p key={sentence} data-testid={`${testId}-notice`} className="text-xs text-muted-foreground">{sentence}</p>)}
@@ -77,6 +88,7 @@ export function SubagentPanel(props: SubagentPanelProps): ReactElement {
             {tree.map((node) => <SubagentLane key={node.subRun.id} node={node} span={span} now={now} loadSubRun={loadSubRun} testId={testId} />)}
           </ul>
         ) : null}
+        {limit !== null ? <p data-testid={`${testId}-limit`} className="text-2xs text-muted-foreground">{limit}</p> : null}
       </div>
     );
   }
