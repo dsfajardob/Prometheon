@@ -5099,6 +5099,11 @@ export type FolderDeliveryStatus = {
 	undelivered: CardId[],
 	/**  The change sets of steps without a card that have not reached the target branch. */
 	undelivered_change_sets?: ChangeSetId[] | null,
+	/**
+	 *  The change sets of steps without a card that a delivery not taken back brought into the
+	 *  target branch; absent when there is none.
+	 */
+	delivered_change_sets?: ChangeSetId[] | null,
 	/**  Why the undelivered cards wait; absent when every card is delivered. */
 	waiting?: DeliveryWaitInfo | null,
 	/**  Some delivered work has not been through a clean Integration pass yet. */

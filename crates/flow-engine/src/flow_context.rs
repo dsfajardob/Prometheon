@@ -43,8 +43,9 @@ const CODE_PARTS: [&str; 5] = ["text", "summary", "files", "lines", "commit"];
 /// The parts of what a node that returns code changed, which a later step can take by name.
 const CHANGE_PARTS: [&str; 4] = ["summary", "files", "lines", "commit"];
 /// How the subject of the commit the app makes of a node's work opens (`flow-git-cas`
-/// `worktree.rs`, `flow checkpoint <hidden ref>`): it never gives a change set's summary.
-const CHECKPOINT_SUBJECT: &str = "flow checkpoint ";
+/// `checkpoint_message`, `Checkpoint: the work …`; `flow checkpoint <hidden ref>` before): it
+/// never gives a change set's summary.
+const CHECKPOINT_SUBJECTS: [&str; 2] = ["Checkpoint: ", "flow checkpoint "];
 
 /// Why a name of the flow context is refused. Serialized as `tests/fixtures/context-name-cases.json`
 /// writes it (`code` and the fields).
@@ -638,7 +639,7 @@ pub fn context_value(sample: &RoundOutputSample) -> Option<ContextNodeValue> {
 #[must_use]
 pub fn changes_value(record: &ChangeSetRecord, text: Option<String>) -> ContextNodeValue {
     let summary = (record.commits.iter())
-        .find(|c| !c.subject.starts_with(CHECKPOINT_SUBJECT))
+        .find(|c| !CHECKPOINT_SUBJECTS.iter().any(|p| c.subject.starts_with(p)))
         .map(|c| c.subject.clone());
     let files = (record.summary.files.iter())
         .filter(|f| is_safe_relative_path(&f.path))
@@ -1184,7 +1185,8 @@ mod tests {
         type Want<'a> = (&'a str, &'a [&'a str], u32);
         let outside = ["/etc/passwd", "../up.rs", "src/ok.rs", "a/../../b.rs"];
         let checkpoint = "flow checkpoint refs/flows/run/builder/iter_1";
-        let cases: [(Case, Want); 6] = [
+        let readable = "Checkpoint: the work builder left uncommitted";
+        let cases: [(Case, Want); 7] = [
             (
                 (&["Add the parser", "Start the parser"], &parser, (9, 3)),
                 ("Add the parser", &parser, 12),
@@ -1195,6 +1197,7 @@ mod tests {
             // The app's checkpoint of the node's work never gives the summary.
             ((&[checkpoint, "Fix"], &[], (0, 0)), ("Fix", &[], 0)),
             ((&[checkpoint], &[], (0, 0)), ("", &[], 0)),
+            ((&[readable, "Fix"], &[], (0, 0)), ("Fix", &[], 0)),
             (
                 (&["Rename every file"], &many, (u32::MAX, 1)),
                 ("Rename every file", &many[..CHANGE_SET_MAX_FILES], u32::MAX),

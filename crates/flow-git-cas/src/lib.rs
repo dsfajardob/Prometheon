@@ -37,6 +37,7 @@ pub use repo_inspect::{
     preview_git_init, require_git_identity,
 };
 pub use worktree::{
-    DEFAULT_LEASE_TTL_MS, GitWorktreeDriver, SharedRepoLocks, parse_producer_node_from_ref,
+    CHECKPOINT_SUBJECT, CHECKPOINT_TRAILER, DEFAULT_LEASE_TTL_MS, GitWorktreeDriver,
+    SharedRepoLocks, checkpoint_message, checkpoint_ref, parse_producer_node_from_ref,
     validate_hidden_ref,
 };

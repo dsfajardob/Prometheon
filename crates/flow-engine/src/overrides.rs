@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ContextMode, FieldProvenance,
-    HarnessDescriptor, HarnessId, LibraryItemId, NodeId, OverrideLayer, ResolvedAgentSettings,
-    ToolPermissions,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ContextMode, EffortId,
+    FieldProvenance, HarnessDescriptor, HarnessId, LibraryItemId, NodeId, OverrideLayer,
+    ResolvedAgentSettings, ToolPermissions,
 };
 
 use crate::asset_paths::resolve_output_path;
@@ -68,25 +68,147 @@ fn apply_library_items(
     *items != before
 }
 
-fn clear_effort(
-    s: &mut ResolvedAgentSettings,
-    eff_l: OverrideLayer,
-    mod_l: OverrideLayer,
-    msg: String,
-) {
-    if s.effort.is_some() {
-        s.effort = None;
-        set_layer(&mut s.provenance, "effort", eff_l.max(mod_l));
-    }
-    deny(&mut s.provenance, "effort", msg);
+/// The CLI an agent runs on and the model and effort that go to it, after its override layers:
+/// the one resolution behind what the app says a node uses ([`resolve_agent_settings`]) and
+/// what a run starts (`resolve_agent`, the binder).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliChoice {
+    pub provider: HarnessId,
+    /// `None`: the CLI's own default model.
+    pub model: Option<String>,
+    pub effort: Option<EffortId>,
+    pub provider_layer: OverrideLayer,
+    pub model_layer: OverrideLayer,
+    pub effort_layer: OverrideLayer,
+    /// Why the effort a layer set was dropped: the model (or the CLI) does not take it.
+    pub effort_dropped: Option<String>,
+    /// The CLI whose model `model` is, when `provider` does not offer it: such an agent does
+    /// not run ([`model_of_other_cli_reason`]).
+    pub model_of_other_cli: Option<HarnessId>,
 }
 
-fn check_capabilities_and_effort(
+/// Folds `layers`, in the order given, over the agent's own CLI, model and effort (`base`).
+/// A layer that changes the CLI without naming a model resets the model to the new CLI's
+/// default (`None` when its catalogue names none), so a model of the old CLI never goes to the
+/// new one. An effort the resolved model's catalogue entry does not list is dropped
+/// ([`CliChoice::effort_dropped`]). A model that the CLI's catalogue does not list but another
+/// CLI's does is reported in [`CliChoice::model_of_other_cli`]; a model no catalogue knows is
+/// left alone (catalogues come from the CLIs themselves and may be missing or late).
+#[must_use]
+pub fn resolve_cli_choice(
+    base: (&HarnessId, Option<&str>, Option<&EffortId>),
+    layers: &[(OverrideLayer, &AgentOverride)],
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+) -> CliChoice {
+    let (provider, model, effort) = base;
+    let mut c = CliChoice {
+        provider: provider.clone(),
+        model: model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned),
+        effort: effort.filter(|e| !e.as_str().trim().is_empty()).cloned(),
+        provider_layer: OverrideLayer::Agent,
+        model_layer: OverrideLayer::Agent,
+        effort_layer: OverrideLayer::Agent,
+        effort_dropped: None,
+        model_of_other_cli: None,
+    };
+    for &(layer, ov) in layers {
+        if let Some(p) = &ov.provider
+            && !p.as_str().trim().is_empty()
+        {
+            let changed = *p != c.provider;
+            c.provider = p.clone();
+            c.provider_layer = layer;
+            if changed && ov.model.is_none() {
+                c.model = (harnesses.get(&c.provider))
+                    .and_then(|d| d.default_model.as_deref())
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned);
+                c.model_layer = layer;
+            }
+        }
+        if let Some(m) = &ov.model {
+            c.model = (!m.trim().is_empty()).then(|| m.clone());
+            c.model_layer = layer;
+        }
+        if let Some(e) = &ov.effort {
+            c.effort = (!e.as_str().trim().is_empty()).then(|| e.clone());
+            c.effort_layer = layer;
+        }
+    }
+    let Some(desc) = harnesses.get(&c.provider) else {
+        return c;
+    };
+    let known = |d: &HarnessDescriptor, id: &str| d.models.iter().any(|m| m.id == id);
+    if let Some(mid) = c.model.as_deref()
+        && !desc.models.is_empty()
+        && !known(desc, mid)
+    {
+        c.model_of_other_cli = (harnesses.iter())
+            .find(|(id, d)| **id != c.provider && known(d, mid))
+            .map(|(id, _)| id.clone());
+    }
+    let dropped = if !desc.models.is_empty() && desc.models.iter().all(|m| m.efforts.is_empty()) {
+        Some("Harness does not support reasoning effort".to_owned())
+    } else {
+        let mid = c.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        match mid.and_then(|mid| desc.models.iter().find(|m| m.id == mid)) {
+            Some(mdef) if mdef.efforts.is_empty() => Some(format!(
+                "Model '{}' does not support reasoning effort",
+                mdef.id
+            )),
+            Some(mdef) => (c.effort.as_ref())
+                .filter(|cur| !mdef.efforts.contains(cur))
+                .map(|cur| format!("Effort '{cur}' is not supported by model '{}'", mdef.id)),
+            None => None,
+        }
+    };
+    if let Some(msg) = dropped {
+        if c.effort.take().is_some() {
+            c.effort_layer = c.effort_layer.max(c.model_layer);
+        }
+        c.effort_dropped = Some(msg);
+    }
+    c
+}
+
+/// Why an agent whose model belongs to another CLI ([`CliChoice::model_of_other_cli`]) does
+/// not run, in the words a person reads: the run is refused rather than the model swapped, so
+/// nothing runs (or is billed) on a model nobody chose.
+#[must_use]
+pub fn model_of_other_cli_reason(
+    choice: &CliChoice,
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+) -> Option<String> {
+    let owner = choice.model_of_other_cli.as_ref()?;
+    let model = choice.model.as_deref()?;
+    let name = |id: &HarnessId| {
+        harnesses
+            .get(id)
+            .map_or_else(|| id.as_str().to_owned(), |d| d.display_name.clone())
+    };
+    let cli = name(&choice.provider);
+    Some(format!(
+        "The model '{model}' is a {} model, and {cli} cannot run it. Choose a {cli} model, or \
+         leave the model empty to use {cli}'s default.",
+        name(owner)
+    ))
+}
+
+fn check_capabilities(
     s: &mut ResolvedAgentSettings,
-    mod_l: OverrideLayer,
-    eff_l: OverrideLayer,
+    choice: &CliChoice,
     harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
 ) {
+    if let Some(msg) = &choice.effort_dropped {
+        deny(&mut s.provenance, "effort", msg.clone());
+    }
+    if let Some(reason) = model_of_other_cli_reason(choice, harnesses) {
+        deny(&mut s.provenance, "model", reason);
+    }
     let Some(desc) = harnesses.get(&s.provider) else {
         return;
     };
@@ -111,38 +233,6 @@ fn check_capabilities_and_effort(
             &mut s.provenance,
             "context_mode",
             format!("Harness '{name}' does not support session resume"),
-        );
-    }
-    if !desc.models.is_empty() && desc.models.iter().all(|m| m.efforts.is_empty()) {
-        clear_effort(
-            s,
-            eff_l,
-            mod_l,
-            "Harness does not support reasoning effort".to_owned(),
-        );
-        return;
-    }
-    let Some(mid) = s.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) else {
-        return;
-    };
-    let Some(mdef) = desc.models.iter().find(|m| m.id == mid) else {
-        return;
-    };
-    if mdef.efforts.is_empty() {
-        clear_effort(
-            s,
-            eff_l,
-            mod_l,
-            format!("Model '{}' does not support reasoning effort", mdef.id),
-        );
-    } else if let Some(cur) = s.effort.as_ref()
-        && !mdef.efforts.contains(cur)
-    {
-        clear_effort(
-            s,
-            eff_l,
-            mod_l,
-            format!("Effort '{cur}' is not supported by model '{}'", mdef.id),
         );
     }
 }
@@ -288,7 +378,14 @@ pub fn resolve_agent_settings(
     let (mut s, is_custom) = base_settings(profile);
     let mut sorted: Vec<(OverrideLayer, &AgentOverride)> = layers.to_vec();
     sorted.sort_by_key(|(layer, _)| *layer);
-    let (mut mod_l, mut eff_l) = (OverrideLayer::Agent, OverrideLayer::Agent);
+    let base = (&s.provider, s.model.as_deref(), s.effort.as_ref());
+    let choice = resolve_cli_choice(base, &sorted, harnesses);
+    s.provider.clone_from(&choice.provider);
+    s.model.clone_from(&choice.model);
+    s.effort.clone_from(&choice.effort);
+    set_layer(&mut s.provenance, "provider", choice.provider_layer);
+    set_layer(&mut s.provenance, "model", choice.model_layer);
+    set_layer(&mut s.provenance, "effort", choice.effort_layer);
 
     for (layer, ov) in sorted {
         macro_rules! ov_set {
@@ -306,33 +403,6 @@ pub fn resolve_agent_settings(
                     set_layer(&mut s.provenance, $key, layer);
                 }
             };
-        }
-        if let Some(p) = &ov.provider
-            && !p.as_str().trim().is_empty()
-        {
-            let changed = *p != s.provider;
-            s.provider = p.clone();
-            set_layer(&mut s.provenance, "provider", layer);
-            if changed && ov.model.is_none() {
-                s.model = harnesses
-                    .get(&s.provider)
-                    .and_then(|d| d.default_model.as_deref())
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned);
-                mod_l = layer;
-                set_layer(&mut s.provenance, "model", layer);
-            }
-        }
-        if let Some(m) = &ov.model {
-            s.model = (!m.trim().is_empty()).then(|| m.clone());
-            mod_l = layer;
-            set_layer(&mut s.provenance, "model", layer);
-        }
-        if let Some(e) = &ov.effort {
-            s.effort = (!e.as_str().trim().is_empty()).then(|| e.clone());
-            eff_l = layer;
-            set_layer(&mut s.provenance, "effort", layer);
         }
         if let Some(t) = ov.temperature {
             s.temperature = Some(t);
@@ -368,7 +438,8 @@ pub fn resolve_agent_settings(
         .iter()
         .map(|id| id.as_str().to_owned())
         .collect();
-    check_capabilities_and_effort(&mut s, mod_l, eff_l, harnesses);
+    check_capabilities(&mut s, &choice, harnesses);
+    let other_cli = model_of_other_cli_reason(&choice, harnesses);
     (s.runnable, s.not_runnable_reason) = if !s.enabled {
         (false, Some("Agent is disabled".to_owned()))
     } else if is_custom {
@@ -381,6 +452,8 @@ pub fn resolve_agent_settings(
             false,
             Some(format!("CLI harness '{}' is not installed", s.provider)),
         )
+    } else if let Some(reason) = other_cli {
+        (false, Some(reason))
     } else {
         (true, None)
     };

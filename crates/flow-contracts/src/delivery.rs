@@ -540,6 +540,10 @@ pub struct FolderDeliveryStatus {
     /// The change sets of steps without a card that have not reached the target branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undelivered_change_sets: Option<Vec<ChangeSetId>>,
+    /// The change sets of steps without a card that a delivery not taken back brought into the
+    /// target branch; absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_change_sets: Option<Vec<ChangeSetId>>,
     /// Why the undelivered cards wait; absent when every card is delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<DeliveryWaitInfo>,

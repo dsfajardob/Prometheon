@@ -105,6 +105,47 @@ pub fn parse_producer_node_from_ref(hidden_ref: &str) -> NodeId {
     }
 }
 
+/// The trailer that names, in a checkpoint commit's message, the hidden ref it was made for.
+pub const CHECKPOINT_TRAILER: &str = "Prometheon-Checkpoint";
+
+/// The subject every checkpoint commit opens with: the work a node left uncommitted, saved by
+/// the app. Older checkpoints opened with `flow checkpoint <hidden ref>` instead.
+pub const CHECKPOINT_SUBJECT: &str = "Checkpoint: ";
+
+/// The message of the commit a checkpoint makes of what a node left in its worktree: a subject
+/// a person can read in their history (whose node, which round, handed in or left over) and the
+/// hidden ref in a trailer the app reads back ([`checkpoint_ref`]).
+#[must_use]
+pub fn checkpoint_message(hidden_ref: &str) -> String {
+    let mut parts = hidden_ref.splitn(5, '/').skip(3);
+    let (node, last) = (parts.next(), parts.next());
+    let what = match (node, last.and_then(|l| l.split_once('_'))) {
+        (Some(node), Some(("iter", "1"))) => format!("the work {node} left uncommitted"),
+        (Some(node), Some(("iter", n))) => {
+            format!("the work {node} left uncommitted (round {n})")
+        }
+        (Some(node), Some(("submit", _))) => format!("the work {node} handed in"),
+        (Some(node), _) => format!("the work of {node}"),
+        (None, _) => "the work of a flow step".to_owned(),
+    };
+    format!("{CHECKPOINT_SUBJECT}{what}\n\n{CHECKPOINT_TRAILER}: {hidden_ref}")
+}
+
+/// The hidden ref a checkpoint commit was made for, read from its message: its trailer, or the
+/// subject older checkpoints had. `None` for any other commit.
+#[must_use]
+pub fn checkpoint_ref(message: &str) -> Option<&str> {
+    let first = message.lines().next().unwrap_or_default();
+    if let Some(old) = first.strip_prefix("flow checkpoint ") {
+        return Some(old.trim());
+    }
+    let trailer = format!("{CHECKPOINT_TRAILER}: ");
+    (message.lines().rev())
+        .find_map(|l| l.strip_prefix(trailer.as_str()))
+        .map(str::trim)
+        .filter(|r| r.starts_with("refs/flows/"))
+}
+
 /// Pure helper resolving the base revision passed to `git worktree add --detach`.
 pub(super) fn resolve_base_ref(commit_sha: &str) -> ContractResult<&str> {
     let trimmed = commit_sha.trim();

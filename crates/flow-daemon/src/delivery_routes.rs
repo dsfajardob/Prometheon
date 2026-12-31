@@ -25,8 +25,8 @@ use crate::{
     folder_probe::list_branches_readonly,
     routes::AppState,
     session_driver::{
-        Answer, bring_target_refusal, delivery_view, last_outcomes, session_folders, step_work,
-        take_back_branch, undelivered_change_sets,
+        Answer, bring_target_refusal, delivered_change_sets, delivery_view, last_outcomes,
+        session_folders, step_work, take_back_branch, undelivered_change_sets,
     },
     sessions_routes::{
         collect_session_docs, find_session_store, find_session_store_for_write,
@@ -357,11 +357,13 @@ async fn delivery_status(
                     let view = delivery_view(&session, &records, &last, &steps, &folder.id, false);
                     let s = flow_engine::session_engine::delivery::delivery_status(&view);
                     let changes = undelivered_change_sets(&steps.0, &records, &folder.id);
+                    let brought = delivered_change_sets(&steps.0, &records, &folder.id);
                     FolderDeliveryStatus {
                         folder_id: folder.id,
                         delivered: s.delivered,
                         undelivered: s.undelivered,
                         undelivered_change_sets: (!changes.is_empty()).then_some(changes),
+                        delivered_change_sets: (!brought.is_empty()).then_some(brought),
                         waiting: s.waiting.map(|w| match w {
                             DeliveryWait::Conflict { files } => {
                                 DeliveryWaitInfo::Conflict { files }

@@ -453,12 +453,16 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
         .await?;
     let _ = base_snapshot;
 
-    // Empty-diff checkpoint still produces a valid detached commit and hidden ref with diff_asset = None.
+    // An empty-diff checkpoint makes no commit (none would reach the user's history): its hidden
+    // ref names the commit the worktree stands at, with diff_asset = None.
+    let started = run_git_test(&wt, &["rev-parse", "HEAD"]).await?;
     let snap0 = driver
         .checkpoint(&wt, "refs/flows/run_rollback/coder/iter_0")
         .await?;
     assert!(snap0.diff_asset.is_none());
-    assert!(!snap0.commit_sha.is_empty());
+    assert_eq!(snap0.commit_sha, started.trim());
+    let named = ["rev-parse", "refs/flows/run_rollback/coder/iter_0"];
+    assert_eq!(run_git_test(&wt, &named).await?.trim(), started.trim());
 
     // Iteration 1 edits + tracked file.
     let iter1_lib = "pub fn value() -> i32 {\n    42\n}\n";
@@ -467,6 +471,15 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
     let iter1_ref = "refs/flows/run_rollback/coder/iter_1";
     let snap1 = driver.checkpoint(&wt, iter1_ref).await?;
     assert!(snap1.diff_asset.is_some());
+    // The work left uncommitted gets a commit a person can read, the ref in its trailer.
+    let message = run_git_test(&wt, &["log", "-1", "--format=%B", &snap1.commit_sha]).await?;
+    assert_eq!(
+        message.trim(),
+        format!(
+            "Checkpoint: the work coder left uncommitted\n\nPrometheon-Checkpoint: {iter1_ref}"
+        )
+    );
+    assert_eq!(flow_git_cas::checkpoint_ref(&message), Some(iter1_ref));
 
     // Iteration 2 mutates tracked files and adds untracked files/directories.
     tokio::fs::write(wt.join("src/lib.rs"), "pub fn broken() -> i32 { 999 }\n").await?;

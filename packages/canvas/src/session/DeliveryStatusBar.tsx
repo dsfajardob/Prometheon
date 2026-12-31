@@ -91,7 +91,7 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
         >
           <Icon name="git-branch" className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="shrink-0 font-medium text-foreground">{labelOf(id)}</span>
-          <span className="shrink-0 tabular-nums">{tr('deliveryBar.delivered', { n: status.delivered.length })}</span>
+          <span className="shrink-0 tabular-nums">{tr('deliveryBar.delivered', { n: status.delivered.length + (status.delivered_change_sets?.length ?? 0) })}</span>
           {waiting > 0 ? (
             <span className={`min-w-0 truncate ${blocked ? 'text-status-warning' : ''}`}>
               <span className="tabular-nums">{tr('deliveryBar.waiting', { n: waiting })}</span>

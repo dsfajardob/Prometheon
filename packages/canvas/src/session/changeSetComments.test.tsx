@@ -201,6 +201,12 @@ describe('comments on a step\'s change, its send back and its delivery', () => {
     expect(forbiddenIn()).toEqual([]);
   });
 
+  it('the delivery bar counts a step\'s change that a delivery brought (FINDINGS #2)', async () => {
+    folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], delivered_change_sets: ['chs_1'], unverified_by_integration: false }];
+    render(<DeliveryStatusBar session={SESSION} folders={[FOLDER]} />);
+    expect((await screen.findByTestId('delivery-folder-fld_app')).textContent).toBe('App1 delivered');
+  });
+
   it('a step\'s change held by a conflict offers Try again, which delivers as for cards', async () => {
     folders = onlyChanges({ wait: 'conflict', files: ['src/a.ts'] });
     replies = [{ status: 200, body: { results: [] } }];

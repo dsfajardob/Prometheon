@@ -336,13 +336,31 @@ pub(super) async fn move_unit_branch(
         .filter(|b| b.folder_id.as_deref() == folder)
         .collect();
     snaps.sort_by_key(|b| Some(&b.node_id) != last);
-    let mut parents: Vec<&RunResultBranch> = Vec::new();
+    let mut unique: Vec<&RunResultBranch> = Vec::new();
     for snap in snaps {
-        if !parents.iter().any(|p| p.commit == snap.commit) {
-            parents.push(snap);
+        if !unique.iter().any(|p| p.commit == snap.commit) {
+            unique.push(snap);
         }
     }
-    let target = match parents[..] {
+    // The fold below merges every snapshot over `base`, which is right only for snapshots that
+    // started from it. One that does not follow the tip (a sibling's from before an ask moved
+    // the branch, a node seeded from before a pause) goes on top of the tip on its own first,
+    // and one the tip already holds is left out: never is the tip's newer work read as removed.
+    let mut parents: Vec<RunResultBranch> = Vec::with_capacity(unique.len());
+    let mut put_on_top = false;
+    for snap in unique {
+        let follows = ["merge-base", "--is-ancestor", base, snap.commit.as_str()];
+        if git_text(repo, &follows).await.is_ok() {
+            parents.push(snap.clone());
+        } else if let Some(commit) = on_top_of(delivery, repo, name, base, &snap.commit).await? {
+            put_on_top = true;
+            parents.push(RunResultBranch {
+                commit,
+                ..snap.clone()
+            });
+        }
+    }
+    let target = match &parents[..] {
         [] => return Ok(Moved::default()),
         [one] => one.commit.clone(),
         [..] => {
@@ -398,7 +416,7 @@ pub(super) async fn move_unit_branch(
     // branch already holds it).
     let (target, merged) = match on_top_of(delivery, repo, name, base, &target).await? {
         Some(on_top) => {
-            let merged = on_top != target;
+            let merged = put_on_top || on_top != target;
             (on_top, merged)
         }
         None => return Ok(Moved::default()),
@@ -456,7 +474,7 @@ pub(super) async fn move_unit_branch(
     nodes.sort_by_key(|n| order.rank(n));
     let merged = merged.then(|| {
         format!(
-            "{name} had moved on to {} while the run worked, so its work was merged on top",
+            "The run started before the latest work on {name} ({}), so its work was merged on top",
             short_commit(base)
         )
     });
@@ -551,7 +569,11 @@ async fn on_top_of(
             const SHOWN: usize = 5;
             let range = format!("{start}..{base}");
             let count = git_text(repo, &["rev-list", "--count", &range]).await;
-            let count = count.unwrap_or_default();
+            let since = match count.as_deref().map(str::trim) {
+                Ok("1") => " (1 commit)".to_owned(),
+                Ok(n) if !n.is_empty() => format!(" ({n} commits)"),
+                Ok(_) | Err(_) => String::new(),
+            };
             let more = paths.len().saturating_sub(SHOWN);
             let files = paths.get(..SHOWN).unwrap_or(&paths).join(", ");
             let files = if more > 0 {
@@ -559,10 +581,11 @@ async fn on_top_of(
             } else {
                 files
             };
+            // The advice first: a turn keeps only the start of a long reason.
             Err(format!(
-                "The run started from {} and {name} moved on to {tip} meanwhile ({count} \
-                 commits); both changed {files}, so the run's work ({work}) was not put on \
-                 {name}. Retry the step to run it again from {name}'s latest work",
+                "Retry the step to run it again from {name}'s latest work: the run's work \
+                 ({work}) was not put on {name}, because the run started from {} and {name} \
+                 moved on to {tip} meanwhile{since}, and both changed {files}",
                 short_commit(&start)
             ))
         }
@@ -602,11 +625,13 @@ pub(super) async fn unit_git(
         };
         // In another folder, the node's head there; one it left as it was is no checkpoint.
         let heads = snap.folder_heads.as_ref();
+        // A node that changed nothing stands where the run started: no checkpoint of its own.
         let head = if unit.extra {
-            (heads.and_then(|h| h.get(&unit.folder_id))).filter(|h| **h != unit.base)
+            heads.and_then(|h| h.get(&unit.folder_id))
         } else {
             Some(&snap.commit_sha)
         };
+        let head = head.filter(|h| **h != unit.base);
         if let Some(head) = head.filter(|h| !h.is_empty()) {
             let left = delivery.left_uncommitted(repo, head).await;
             tree_clean &= !left.map_err(|e| e.to_string())?;
@@ -1432,8 +1457,11 @@ pub(super) async fn follow_branch_bases(
     }
 }
 
-/// The snapshots of `snaps` whose files differ from those of `base`: a snapshot that changes no
-/// file holds no work to put on a branch. All of them when `base` cannot be read.
+/// `snaps` when one of them changes a file against `base`, else none: snapshots that change no
+/// file hold no work to put on a branch. All of them are kept once one has work, so a sibling's
+/// unchanged snapshot is on the branch too and later follows it (left out, it would stay behind
+/// the tip and its next fold would read the work put on the branch as removed). All of them
+/// when `base` cannot be read.
 pub(super) async fn with_changes(
     repo: &Path,
     base: &str,
@@ -1443,14 +1471,13 @@ pub(super) async fn with_changes(
     let Ok(base_tree) = git_text(repo, &["rev-parse", &tree_of(base)]).await else {
         return snaps;
     };
-    let mut kept = Vec::with_capacity(snaps.len());
-    for snap in snaps {
+    for snap in &snaps {
         let tree = git_text(repo, &["rev-parse", &tree_of(&snap.commit)]).await;
         if tree.as_deref() != Ok(base_tree.as_str()) {
-            kept.push(snap);
+            return snaps;
         }
     }
-    kept
+    Vec::new()
 }
 
 /// Whether `head` is an earlier commit of `base` in `repo`.
@@ -1798,6 +1825,98 @@ mod merge_tests {
         Ok(())
     }
 
+    /// Agents side by side, one of whose snapshots started before the tip (here: a reader's,
+    /// made before a writer put its pre-ask file on the branch): the tip's work is never read
+    /// as removed. A snapshot the tip already holds adds nothing; one with work of its own goes
+    /// on top of the tip first; the writer's work that follows the tip is kept with both.
+    #[tokio::test]
+    async fn a_sibling_snapshot_behind_the_tip_never_drops_the_tips_work() -> Res {
+        let name = "session_driver::git_merge::merge_tests::\
+                    a_sibling_snapshot_behind_the_tip_never_drops_the_tips_work";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        let tmp = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+        std::fs::create_dir_all(&repo)?;
+        let session = "prometheon/session-s";
+        std::fs::write(repo.join("a.txt"), "base\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "a.txt"],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            git(&repo, args)?;
+        }
+        let start = git(&repo, &["rev-parse", "HEAD"])?;
+        // A commit made from `from`, writing `file` (none: an empty checkpoint).
+        let commit_on = |from: &str,
+                         file: Option<(&str, &str)>|
+         -> Result<String, Box<dyn std::error::Error>> {
+            git(&repo, &["switch", "-q", "-c", "snap", from])?;
+            if let Some((file, text)) = file {
+                std::fs::write(repo.join(file), text)?;
+                git(&repo, &["add", file])?;
+            }
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "checkpoint"],
+            )?;
+            let made = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["switch", "-q", "main"])?;
+            git(&repo, &["branch", "-D", "snap"])?;
+            Ok(made)
+        };
+        let tip = commit_on(&start, Some(("pre-ask.txt", "asked\n")))?;
+        let writer = commit_on(&tip, Some(("spec.md", "spec\n")))?;
+        let details = |snaps: &[(&str, &str)]| -> Result<RunDetailsResponse, serde_json::Error> {
+            let branches: Vec<serde_json::Value> = (snaps.iter())
+                .map(|(node, commit)| serde_json::json!({"node_id": node, "branch": "x", "commit": commit}))
+                .collect();
+            serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded",
+                    "started_at_ms": 0, "finished_at_ms": null,
+                    "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [],
+                "result_branches": branches,
+            }))
+        };
+        let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+            "id": "g", "name": "g", "description": "", "nodes": [], "edges": []
+        }))?;
+        let unit = UnitBranch {
+            repo: repo.clone(),
+            name: session.to_owned(),
+            base: tip.clone(),
+            worktree: None,
+            folder_id: "fld".to_owned(),
+            extra: false,
+        };
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+        let files = |head: &str| git(&repo, &["ls-tree", "--name-only", head]);
+
+        // The reader changed nothing, from the start commit: the writer's work goes on as it is.
+        let reader = commit_on(&start, None)?;
+        git(&repo, &["branch", "-f", session, &tip])?;
+        let snaps = details(&[("writer", &writer), ("reader", &reader)])?;
+        let moved = move_unit_branch(&driver, &unit, &snaps, None, &graph).await?;
+        assert_eq!(moved.head.as_deref(), Some(writer.as_str()));
+        assert_eq!(files(&writer)?, "a.txt\npre-ask.txt\nspec.md");
+
+        // A reader that wrote a file of its own from the start commit: all three files stay.
+        let noted = commit_on(&start, Some(("notes.txt", "read\n")))?;
+        git(&repo, &["branch", "-f", session, &tip])?;
+        let snaps = details(&[("writer", &writer), ("reader", &noted)])?;
+        let moved = move_unit_branch(&driver, &unit, &snaps, None, &graph).await?;
+        let head = moved.head.ok_or("the branch moves")?;
+        assert_eq!(git(&repo, &["rev-parse", session])?, head);
+        assert_eq!(files(&head)?, "a.txt\nnotes.txt\npre-ask.txt\nspec.md");
+        assert!(moved.note.is_some_and(|n| n.contains("merged on top")));
+        Ok(())
+    }
+
     /// Two cards finish together and the second is refused (a forbidden file, or a conflict
     /// with the first): neither is merged and the session branch does not move.
     #[tokio::test]
@@ -1945,7 +2064,8 @@ mod merge_tests {
 
     /// A flow step's head (the child's delivered commit, its tree unlike its parent's) is the
     /// step's work, never changes left uncommitted, in the workspace's folder (`commit_sha`) and
-    /// in another folder (its `folder_heads`); the same commit as an agent's checkpoint is.
+    /// in another folder (its `folder_heads`); the same commit as an agent's round checkpoint
+    /// (its message names the round's hidden ref) is.
     #[tokio::test]
     async fn a_flow_steps_head_is_delivered_work_not_leftovers() -> Res {
         let tmp = tempfile::TempDir::new()?;
@@ -1965,7 +2085,8 @@ mod merge_tests {
         let base = git(&repo, &["rev-parse", "HEAD"])?;
         std::fs::write(repo.join("hop.js"), "// hop\n")?;
         git(&repo, &["add", "-A"])?;
-        git(&repo, &["commit", "-q", "-m", "Hop"])?;
+        let checkpoint = flow_git_cas::checkpoint_message("refs/flows/r/game/iter_1");
+        git(&repo, &["commit", "-q", "-m", &checkpoint])?;
         let head = git(&repo, &["rev-parse", "HEAD"])?;
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
         for extra in [false, true] {

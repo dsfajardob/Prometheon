@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, Blake3Hash, EffortId, FlowGraph,
-    FlowId, HarnessId, ModelPrice, NodeId, NodeKind, PLUGIN_HOST_KEY_MAX_CHARS,
+    FlowId, HarnessDescriptor, HarnessId, ModelPrice, NodeId, NodeKind, PLUGIN_HOST_KEY_MAX_CHARS,
     PluginDefinitionLimit, PluginDefinitionTarget, PluginHostCall, PluginHostGrant, PluginId,
     PluginImpactRecord, PluginProposalImpact, PluginRunBatchId, PluginRunFlowNode,
     PluginRunInputPart, PluginRunLimitKind, PluginRunLimits, PluginRunPreflight,
@@ -523,14 +523,21 @@ pub fn keeps_write_tools(agent: &AgentProfile) -> bool {
     }
 }
 
-/// `saved` as an agent node with `node` overrides runs it (its model, effort, prompts, tools and
-/// budgets folded over the agent's own), or `saved` itself without overrides.
+/// `saved` as an agent node with `node` overrides runs it (its CLI, model, effort, prompts,
+/// tools and budgets folded over the agent's own, the CLI's models read from `harnesses`), or
+/// `saved` itself without overrides.
 #[must_use]
-pub fn agent_at_node(saved: &AgentProfile, node: Option<&AgentOverride>) -> AgentProfile {
+pub fn agent_at_node(
+    saved: &AgentProfile,
+    node: Option<&AgentOverride>,
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+) -> AgentProfile {
     let mut agent = saved.clone();
     let Some(ov) = node else { return agent };
-    let r = crate::resolve_agent(saved, &[(flow_contracts::OverrideLayer::FlowNode, ov)]);
+    let layers = [(flow_contracts::OverrideLayer::FlowNode, ov)];
+    let r = crate::resolve_agent(saved, &layers, harnesses);
     if let AgentRuntimeConfig::CliHarness {
+        provider,
         model,
         effort,
         system_prompt,
@@ -539,6 +546,7 @@ pub fn agent_at_node(saved: &AgentProfile, node: Option<&AgentOverride>) -> Agen
         ..
     } = &mut agent.runtime
     {
+        *provider = r.harness_id;
         *model = r.model.unwrap_or_default();
         *effort = r.effort;
         *system_prompt = r.system_prompt;

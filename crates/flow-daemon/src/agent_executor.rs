@@ -174,7 +174,7 @@ fn plan_one_node(
 ) -> Option<PlannedNode> {
     let profile = agents.get(agent_id)?;
     let mut snapshot = export_agent_config_file(profile, registry)?;
-    let resolved = resolve_agent(profile, layers);
+    let resolved = resolve_agent(profile, layers, &flow_engine::descriptors_by_id(registry));
     let backend = registry.get(&resolved.harness_id);
     if let Some(backend) = &backend {
         backend.class_name().clone_into(&mut snapshot.harness_class);

@@ -1124,6 +1124,8 @@ export const en = {
   'session.delivered.one': 'Delivered · 1 card',
   'session.delivered.other': 'Delivered · {count} cards',
   'session.deliveredByParent': 'Delivered by its parent step',
+  'session.deliveredSteps.one': 'Delivered · 1 step change',
+  'session.deliveredSteps.other': 'Delivered · {count} step changes',
   'session.done': 'Done',
   'session.finish': 'Finish session',
   'session.finishHint': 'Steps not done yet are skipped.',

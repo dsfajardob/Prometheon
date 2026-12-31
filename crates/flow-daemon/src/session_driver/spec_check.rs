@@ -592,8 +592,10 @@ impl Driver {
         status: Option<TurnStatus>,
     ) -> Result<(), DaemonError> {
         // Of a step that failed, only the agents that ran failed: the others never started.
+        // When that cannot be read, every agent keeps the turn's status: the turn is still
+        // marked Failed.
         let started = match status {
-            Some(TurnStatus::Failed) => Some(self.agents_started(turn_id).await?),
+            Some(TurnStatus::Failed) => self.agents_started(turn_id).await.ok().flatten(),
             Some(_) | None => None,
         };
         self.edit_turn(turn_id, |t, now| {
@@ -609,21 +611,87 @@ impl Driver {
         .await
     }
 
-    /// The agents some invocation of `turn_id` ran (a writer, its checker or a consult), as
-    /// the store recorded them once each ended.
+    /// The agents that took part in the latest attempts of `turn_id` in this round (the
+    /// step's own, or one per card): those an invocation of the turn ran since the first of
+    /// those attempts' runs started (a writer, its checker or a consult, as the store recorded
+    /// them once each ended), and those whose node failed in those runs, even before its CLI
+    /// started. An earlier attempt or round counts for nothing. `None` when no run of those
+    /// attempts is known: every agent then keeps the turn's status.
     pub(super) async fn agents_started(
         &self,
         turn_id: &TurnId,
-    ) -> Result<BTreeSet<AgentId>, DaemonError> {
+    ) -> Result<Option<BTreeSet<AgentId>>, DaemonError> {
+        let round = self.state.round;
+        let attempts: Vec<UnitKey> = (self.state.units.iter())
+            .filter(|((turn, _), unit)| turn == turn_id && unit.round == round)
+            .map(|((turn, card), unit)| UnitKey {
+                turn_id: turn.clone(),
+                card_id: card.clone(),
+                attempt: unit.attempt,
+            })
+            .collect();
+        let db = self.store.db();
+        let stored = db.list_checkpoints(&self.sid).await?;
+        let mut runs: BTreeSet<RunId> = BTreeSet::new();
+        for key in &attempts {
+            let kept = stored.iter().filter(|cp| {
+                &cp.turn_id == turn_id && cp.card_id == key.card_id && cp.attempt == key.attempt
+            });
+            runs.extend(kept.filter_map(|cp| cp.run_id.clone()));
+            runs.extend(self.run_ids.get(key).cloned());
+        }
+        let pool = db.pool();
+        let mut since: Option<i64> = None;
+        let mut started = BTreeSet::new();
+        for run_id in &runs {
+            let at: Option<i64> =
+                sqlx::query_scalar("SELECT started_at_ms FROM runs WHERE id = ?1")
+                    .bind(run_id.as_str())
+                    .fetch_optional(pool)
+                    .await?;
+            since = match (since, at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let failed: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT node_id FROM node_runs WHERE run_id = ?1 AND status = ?2",
+            )
+            .bind(run_id.as_str())
+            .bind(crate::db::node_run_status_to_str(NodeRunStatus::Failed))
+            .fetch_all(pool)
+            .await?;
+            let agent_of = |node: &String| {
+                let found = self.graph.nodes.iter().find(|n| n.id.as_str() == node);
+                found.and_then(|n| match &n.kind {
+                    NodeKind::Agent { agent_id, .. } | NodeKind::Harness { agent_id, .. } => {
+                        agent_id.clone()
+                    }
+                    NodeKind::Start {}
+                    | NodeKind::End {}
+                    | NodeKind::Input { .. }
+                    | NodeKind::Code { .. }
+                    | NodeKind::SubFlow { .. }
+                    | NodeKind::LoopController { .. }
+                    | NodeKind::Router { .. } => None,
+                })
+            };
+            started.extend(failed.iter().filter_map(agent_of));
+        }
+        let Some(since) = since else {
+            return Ok(None);
+        };
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT agent_id FROM invocations
-             WHERE session_id = ?1 AND turn_id = ?2 AND agent_id IS NOT NULL",
+             WHERE session_id = ?1 AND turn_id = ?2 AND agent_id IS NOT NULL
+                AND started_at_utc_ms >= ?3",
         )
         .bind(self.sid.as_str())
         .bind(turn_id.as_str())
-        .fetch_all(self.store.db().pool())
+        .bind(since)
+        .fetch_all(pool)
         .await?;
-        Ok(ids.into_iter().map(AgentId::from).collect())
+        started.extend(ids.into_iter().map(AgentId::from));
+        Ok(Some(started))
     }
 
     /// After a unit's documents came in: each locked document it changed against its locking
