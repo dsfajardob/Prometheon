@@ -174,6 +174,8 @@ pub fn unroll(slice: &mut FlowGraph, step: &FlowTurnDef) {
                 continue;
             };
             copy.id = cur.node.clone();
+            // A step names each of its agents once.
+            copy.label = format!("{} (turn {t})", copy.label.trim());
             slice.nodes.push(copy);
         }
         if let Some(node) = slice.nodes.iter_mut().find(|n| n.id == cur.node)

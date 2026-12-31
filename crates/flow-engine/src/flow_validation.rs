@@ -587,8 +587,14 @@ impl V<'_> {
                 .iter()
                 .filter_map(|e| non_empty_str(e.when.as_deref()))
                 .collect();
-            let leaves =
-                (fwd.iter()).any(|e| non_empty_str(e.when.as_deref()).is_some() && !in_loop(e));
+            // The words a conversation hands its next turn while nobody agreed are no branch:
+            // a turn they skip ends the conversation (`session_engine::conversation`).
+            let said = crate::session_engine::conversation::SAID_PORT;
+            let leaves = (fwd.iter()).any(|e| {
+                non_empty_str(e.when.as_deref()).is_some()
+                    && !in_loop(e)
+                    && e.target_port.as_str() != said
+            });
             if leaves
                 && !fwd.iter().any(|e| e.is_default == Some(true))
                 && !is_exhaustive_verdict(&conds)
