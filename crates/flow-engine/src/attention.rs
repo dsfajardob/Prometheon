@@ -1952,18 +1952,29 @@ mod tests {
 
     /// A review step the session's cards hold (#19: "On hold: cards that cannot go on") has no
     /// gate open: it gives no "requires human review" row. A blocked card lists only itself,
-    /// and a card still at work lists nothing.
+    /// saying why, and a card still at work lists nothing.
     #[test]
     fn a_review_step_its_cards_hold_gives_no_row_of_its_own() -> TestResult {
         let mut w = World::new()?;
         w.add_turn("trn_1", TurnStatus::WaitingForYou).human_gate = true;
         w.add_card("crd_1", BoardColumn::Done);
         w.add_card("crd_2", BoardColumn::Blocked);
-        let ids =
-            |w: &World| -> Vec<String> { w.derive().items.into_iter().map(|i| i.id).collect() };
-        assert_eq!(ids(&w), ["att_card_blocked_crd_2"]);
+        let why: flow_contracts::FailureInfo = serde_json::from_value(json!({"kind": "cli_exit",
+            "summary": "The build failed.", "retryable": true, "at_utc_ms": 30}))?;
+        let failures = BTreeMap::from([(CardId::new("crd_2"), why)]);
+        w.s().card_failures = Some(Box::new(failures));
+        let rows = |w: &World| -> Vec<(String, Option<String>)> {
+            (w.derive().items.into_iter())
+                .map(|i| (i.id, i.reason))
+                .collect()
+        };
+        let blocked = (
+            "att_card_blocked_crd_2".to_owned(),
+            Some("The build failed.".to_owned()),
+        );
+        assert_eq!(rows(&w), [blocked]);
         w.s().cards[1].column = BoardColumn::InProgress;
-        assert!(ids(&w).is_empty(), "{:?}", ids(&w));
+        assert!(rows(&w).is_empty(), "{:?}", rows(&w));
         Ok(())
     }
 
