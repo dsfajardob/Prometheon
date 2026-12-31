@@ -1042,6 +1042,12 @@ impl Driver {
             Mover::Run => Actor::System,
             Mover::Person => Actor::User,
         };
+        // The driver's note for the card goes with its next move of the run that says nothing.
+        let note = match by {
+            Mover::Run => self.card_notes.get(card_id).cloned(),
+            Mover::Person => None,
+        };
+        let comment = comment.or(note);
         let (sid, mut outcome) = (&self.sid, None);
         let anyway = along.gate.is_some() || !along.events.is_empty();
         let freed = Box::pin(self.turns_only_its_review_held(card_id)).await?;
@@ -1128,6 +1134,9 @@ impl Driver {
             return Err(DaemonError::NotFound(format!("Card '{card_id}'")));
         };
         self.align_card(card_id, moved.unwrap_or(from))?;
+        if moved.is_ok() && by == Mover::Run {
+            self.card_notes.remove(card_id);
+        }
         match moved {
             // Boxed: the driver's futures stay as small as before.
             Ok(_) => {

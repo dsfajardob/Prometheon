@@ -26,7 +26,8 @@ use flow_engine::{
     session_engine::{
         advice::advisers,
         card_loop::{
-            LoopOutcome, card_loop, loop_outcome, once_without_checker, round_move, start_move,
+            LoopOutcome, card_loop, every_checker_approved, loop_outcome, once_without_checker,
+            round_move, start_move,
         },
         cards::Mover,
         custom_turns::{step_brief, step_input},
@@ -751,12 +752,59 @@ impl Driver {
         let started = start.await.map_err(|e| DaemonError::from(e).to_string());
         if let Ok((_, kept)) = &started {
             let fresh = !seeded && kept.is_empty();
-            let mark = |b: UnitBranch| UnitBranch { fresh, ..b };
+            // The unit's first run this round names where its own commits begin, per folder.
+            let round = (self.state.units.get(slot)).map_or(self.state.round, |u| u.round);
+            let firsts = self.first_bases.entry((slot.clone(), round)).or_default();
+            for b in branch.iter().chain(&others) {
+                (firsts.entry(b.folder_id.clone())).or_insert_with(|| b.base.clone());
+            }
+            let firsts = &*firsts;
+            let mark = |b: UnitBranch| UnitBranch {
+                fresh,
+                first_base: firsts.get(&b.folder_id).cloned(),
+                ..b
+            };
             self.branches.insert(key.clone(), branch.map(mark));
             let others = others.into_iter().map(mark).collect();
             self.folder_branches.insert(key.clone(), others);
         }
         Ok(started)
+    }
+
+    /// The labels of the graph's nodes `ids` (an unlabelled one by its id), joined in words.
+    pub(super) fn node_labels(&self, ids: &[NodeId]) -> String {
+        let label = |id: &NodeId| {
+            let node = self.graph.nodes.iter().find(|n| &n.id == id);
+            let named = node.map(|n| n.label.trim()).filter(|l| !l.is_empty());
+            named.map_or_else(|| id.to_string(), str::to_owned)
+        };
+        let labels: Vec<String> = ids.iter().map(label).collect();
+        match labels.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        }
+    }
+
+    /// Says on the turn, and on the card's next move, that the card passed with no new commit
+    /// because its checkers (`checkers`, in words) found its work already done.
+    pub(super) async fn say_already_done(
+        &mut self,
+        turn_id: &TurnId,
+        card_id: &CardId,
+        checkers: &str,
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        let code = (session.cards.iter())
+            .find(|c| &c.id == card_id)
+            .map(|c| c.code.clone())
+            .unwrap_or_default();
+        let found = format!("{checkers} found the work already done");
+        let text = format!("No new commit on {code}: {found}");
+        self.push_turn_activity(turn_id, &text).await?;
+        let note = format!("No new commit: {found}.");
+        self.card_notes.insert(card_id.clone(), note);
+        Ok(())
     }
 
     /// The person's note when the latest gate this round that covers the unit sent it back: a
@@ -1125,6 +1173,7 @@ impl Driver {
                         folder_id: folder.id.clone(),
                         extra: false,
                         fresh: false,
+                        first_base: None,
                     }
                 }
                 None => UnitBranch {
@@ -1135,6 +1184,7 @@ impl Driver {
                     folder_id: folder.id.clone(),
                     extra: false,
                     fresh: false,
+                    first_base: None,
                 },
             };
             let here = tokio::fs::canonicalize(repo).await;
@@ -1776,17 +1826,24 @@ impl Driver {
             .card_id
             .as_ref()
             .and_then(|_| card_loop(&self.graph, &step.id));
+        // Every checker said in words that the card is approved, not only a condition met.
+        let approved_by = ok.zip(looped.as_ref()).and_then(|(d, l)| {
+            every_checker_approved(l, &d.nodes).then(|| self.node_labels(&l.checkers))
+        });
         let ended = ok
             .zip(looped)
             .map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
-        // A card its checker approved as its branch holds it (an earlier card already did its
-        // work, so its developer had nothing to change) is done: no commit is no failure then.
-        if unit_card_id.is_some()
+        // A card every checker approved as its branch holds it (an earlier card already did its
+        // work, so its developer had nothing to change) is done: no commit is no failure then,
+        // and the turn and the card say so. A verdict that could not be read waives nothing.
+        let no_commit = flow_engine::output_checks::NO_COMMIT_FINDING;
+        if let Some((card_id, checkers)) = unit_card_id.as_ref().zip(approved_by)
             && kind == OutputKind::Code
             && matches!(ended, Some((_, LoopOutcome::Approved { .. })))
+            && found.findings.iter().any(|f| f.message == no_commit)
         {
-            let no_commit = flow_engine::output_checks::NO_COMMIT_FINDING;
             found.findings.retain(|f| f.message != no_commit);
+            Box::pin(self.say_already_done(&key.turn_id, card_id, &checkers)).await?;
         }
         let mut verdict = None;
         if !is_integration && ok.is_some() && found.passed() && kind == OutputKind::Verdict {

@@ -46,6 +46,7 @@ const REJECT_ONCE: &str = "QA sends this card back once.";
 const CANNOT_BUILD: &str = "The developer cannot build this card.";
 const REJECT_ALWAYS: &str = "QA rejects this card every round.";
 const ALREADY_DONE: &str = "An earlier card already did this work.";
+const NO_VERDICT: &str = "QA answers this card with no verdict.";
 
 struct FakeTeam(PathBuf);
 
@@ -420,7 +421,8 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
 
 /// D's work was already done by an earlier card: its developer changes and commits nothing and
 /// QA approves the card as it stands (#32). D passes its checks like A, at once and with no
-/// repair, instead of ending Blocked for the commit it had no reason to make. Once the person
+/// repair, instead of ending Blocked for the commit it had no reason to make; the turn and the
+/// card's move say why it has no new commit. Once the person
 /// approved both and the implementation step is done, its frontend developer, who had no card,
 /// reads Skipped with no time of its own, not Done with the step's (#31).
 #[tokio::test]
@@ -450,6 +452,18 @@ async fn a_card_an_earlier_card_already_did_passes_with_no_commit() -> TestResul
             !said.iter().any(|t| t.starts_with("Asked for a repair")),
             "{said:?}"
         );
+        assert!(
+            said.contains(&"No new commit on D: QA found the work already done"),
+            "{said:?}"
+        );
+        let d_moves = all.iter().find(|(k, _)| k == "D").map(|(_, m)| m.clone());
+        let left = d_moves.and_then(|m| m.last().cloned()).ok_or("D never moved")?;
+        assert_eq!(
+            left.3.as_deref(),
+            Some("No new commit: QA found the work already done."),
+            "{left:?}"
+        );
+        assert!(said.iter().all(|t| !t.contains("No new commit on A")), "{said:?}");
         // The person approves every card's review until the implementation step is done.
         let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&b.ws).await? else {
             return Err("the workspace's store is not open".into());
@@ -501,6 +515,47 @@ async fn a_card_an_earlier_card_already_did_passes_with_no_commit() -> TestResul
             of("agt_starter_backend").map(|a| a.0),
             Some(TurnStatus::Done)
         );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// U's developer changes and commits nothing and QA answers with no verdict word, while the
+/// loop's condition (here: any round) is met: the loop passes, but no checker approved in words,
+/// so the missing commit is not waived. U is asked for a repair naming it and ends Blocked
+/// with a reason, never passed and never silent.
+#[tokio::test]
+async fn a_card_with_no_commit_and_no_readable_verdict_is_not_waved_through() -> TestResult {
+    let b = bench()?;
+    let d = start(&b).await?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../definitions/flows/tpl_software_factory.json");
+    let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    flow["flow_id"] = json!("flw_team_any_round");
+    flow["is_template"] = json!(false);
+    flow["loops"][0]["policy"]["exit_when"] = json!("iteration >= 1");
+    let outcome = async {
+        let (sid, _) = launch(&d, &b.ws, Some(flow), json!({}), &[("U", NO_VERDICT)]).await?;
+        let ended = |s: &Session| (s.cards.iter()).all(|c| c.column == BoardColumn::Blocked);
+        let s = wait_for(&d, &sid, ended).await?;
+        let u = card(&s, "U")?;
+        assert_ne!(u.qa_passed, Some(true), "{u:?}");
+        let said: Vec<&str> = (s.turns.iter().flat_map(|t| &t.activity))
+            .map(|a| a.text.as_str())
+            .collect();
+        assert!(
+            said.iter()
+                .any(|t| t.starts_with("Asked for a repair") && t.contains("no commit")),
+            "{said:?}"
+        );
+        assert!(said.iter().all(|t| !t.starts_with("No new commit")), "{said:?}");
+        let all = moves_of(&d, &b.ws, &s).await?;
+        let moves = all.iter().find(|(k, _)| k == "U").map(|(_, m)| m.clone());
+        let last = moves.and_then(|m| m.last().cloned()).ok_or("U never moved")?;
+        assert_eq!(last.1, BoardColumn::Blocked, "{last:?}");
+        assert!(last.3.is_some_and(|why| !why.trim().is_empty()), "no reason");
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

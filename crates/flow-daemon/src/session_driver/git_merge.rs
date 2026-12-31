@@ -372,7 +372,7 @@ pub(super) async fn move_unit_branch(
     let mut named: Vec<NodeId> = Vec::with_capacity(unique.len());
     let mut parents: Vec<RunResultBranch> = Vec::with_capacity(unique.len());
     let mut made: BTreeMap<String, String> = BTreeMap::new();
-    let mut put_on_top = false;
+    let (mut put_on_top, mut replayed) = (false, false);
     for (snap, inside) in unique.into_iter().zip(held) {
         if inside {
             if !holds(repo, base, &snap.commit).await {
@@ -384,8 +384,8 @@ pub(super) async fn move_unit_branch(
             made.insert(snap.commit.clone(), snap.commit.clone());
             parents.push(snap.clone());
             named.push(snap.node_id.clone());
-        } else if let Some(commit) = on_top_of(delivery, unit, &snap.commit).await? {
-            put_on_top = true;
+        } else if let Some((commit, own)) = on_top_of(delivery, unit, &snap.commit).await? {
+            (put_on_top, replayed) = (true, replayed || own);
             made.insert(commit.clone(), snap.commit.clone());
             parents.push(RunResultBranch {
                 commit,
@@ -473,7 +473,8 @@ pub(super) async fn move_unit_branch(
     // Work that started behind the branch's tip goes on top of it as a merge (`None`: the
     // branch already holds it).
     let (target, merged) = match on_top_of(delivery, unit, &target).await? {
-        Some(on_top) => {
+        Some((on_top, own)) => {
+            replayed |= own;
             let merged = put_on_top || on_top != target;
             (on_top, merged)
         }
@@ -528,10 +529,16 @@ pub(super) async fn move_unit_branch(
     let mut nodes = named;
     nodes.sort_by_key(|n| order.rank(n));
     let merged = merged.then(|| {
-        if unit.fresh {
+        if replayed {
             format!(
                 "The run rewrote commits it started on (an amend or a rebase), so its work was \
                  put on {name} as a new commit on top of {}",
+                short_commit(base)
+            )
+        } else if unit.fresh {
+            format!(
+                "The run's agent moved {name} back to an earlier commit and worked from there, \
+                 so its work was merged on top of {} and the work already on {name} was kept",
                 short_commit(base)
             )
         } else {
@@ -599,26 +606,28 @@ async fn holds(repo: &Path, tip: &str, commit: &str) -> bool {
 
 /// Where the run's work `target` goes on the unit's branch `name`, whose tip is `base`: `target`
 /// itself when it follows `base`; `None` when `base` already holds it. Work of a run that
-/// started every node at the tip ([`UnitBranch::fresh`]) and does not follow it rewrote commits
-/// it started on (an agent that amended the checkpoint of the work it left uncommitted, or
-/// rebased): what it changed from the tip is its whole work, put on top of the tip as one commit
-/// with its tree and its message, the tip's history kept ([`replayed_on_tip`]). Else the run
-/// started behind the tip (it was handed an older commit): its work goes on top as a merge
-/// commit (the tip its first parent, the run's work its second) when the two changed different
-/// lines since the commit they share. Work that changed the same lines, or shares no history
-/// with the branch, is refused with which commits and files, and what the person can do. Runs
-/// under the repository's lock (the caller's).
+/// started every node at the tip ([`UnitBranch::fresh`]), that does not follow it and whose
+/// history still holds where the unit's first run of the round started
+/// ([`UnitBranch::first_base`]) rewrote only the unit's own commits (an agent that amended the
+/// checkpoint of the work it left uncommitted, or rebased it): what it changed from the tip is
+/// its whole work, put on top of the tip as one commit with its tree and its message, the tip's
+/// history kept ([`replayed_on_tip`]; `true` with the commit). Else the run's work stands on an
+/// older commit (it was handed one, or its agent moved the branch back to one): it goes on top
+/// as a merge commit (the tip its first parent, the run's work its second) when the two changed
+/// different lines since the commit they share, so the tip's work is never dropped. Work that
+/// changed the same lines, or shares no history with the branch, is refused with which commits
+/// and files, and what the person can do. Runs under the repository's lock (the caller's).
 async fn on_top_of(
     delivery: &GitDeliveryDriver,
     unit: &UnitBranch,
     target: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, bool)>, String> {
     let (repo, name, base) = (unit.repo.as_path(), unit.name.as_str(), unit.base.as_str());
     if git_text(repo, &["merge-base", "--is-ancestor", base, target])
         .await
         .is_ok()
     {
-        return Ok(Some(target.to_owned()));
+        return Ok(Some((target.to_owned(), false)));
     }
     if git_text(repo, &["merge-base", "--is-ancestor", target, base])
         .await
@@ -626,8 +635,15 @@ async fn on_top_of(
     {
         return Ok(None);
     }
-    if unit.fresh {
-        return replayed_on_tip(delivery, unit, target).await;
+    let shared = git_text(repo, &["merge-base", base, target]).await;
+    let first = unit.first_base.as_deref().unwrap_or(base);
+    let own_only = match &shared {
+        Ok(shared) => holds(repo, shared, first).await,
+        Err(_) => false,
+    };
+    if unit.fresh && own_only {
+        let replayed = replayed_on_tip(delivery, unit, target).await?;
+        return Ok(replayed.map(|commit| (commit, true)));
     }
     let (tip, work) = (short_commit(base), short_commit(target));
     let Ok(start) = git_text(repo, &["merge-base", base, target]).await else {
@@ -646,7 +662,7 @@ async fn on_top_of(
             let made = delivery
                 .commit_tree(repo, &tree, &[base, target], &message)
                 .await;
-            made.map(Some)
+            made.map(|commit| Some((commit, false)))
                 .map_err(|e| format!("The run's work could not be merged into {name}: {e}"))
         }
         Err(paths) => {
@@ -666,11 +682,22 @@ async fn on_top_of(
                 files
             };
             // The advice first: a turn keeps only the start of a long reason.
+            let why = if unit.fresh {
+                format!(
+                    "its agent moved the branch back to {}, behind {name}'s latest work at \
+                     {tip}{since}, and both changed {files}",
+                    short_commit(&start)
+                )
+            } else {
+                format!(
+                    "the run started from {} and {name} moved on to {tip} meanwhile{since}, \
+                     and both changed {files}",
+                    short_commit(&start)
+                )
+            };
             Err(format!(
                 "Retry the step to run it again from {name}'s latest work: the run's work \
-                 ({work}) was not put on {name}, because the run started from {} and {name} \
-                 moved on to {tip} meanwhile{since}, and both changed {files}",
-                short_commit(&start)
+                 ({work}) was not put on {name}, because {why}"
             ))
         }
     }
@@ -1771,6 +1798,7 @@ mod merge_tests {
             folder_id: folder.to_owned(),
             extra: folder != "f_main",
             fresh: false,
+            first_base: None,
         };
         let main = branch(&main_repo, "f_main", &main_base);
         let others = [branch(&site_repo, "f_site", &site_base)];
@@ -1920,6 +1948,7 @@ mod merge_tests {
             folder_id: "fld".to_owned(),
             extra: false,
             fresh: false,
+            first_base: None,
         };
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
 
@@ -2036,6 +2065,8 @@ mod merge_tests {
             folder_id: "fld".to_owned(),
             extra: false,
             fresh,
+            // The first try started at `start`: the checkpoint it left is the unit's own.
+            first_base: Some(start.clone()),
         };
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
 
@@ -2063,6 +2094,102 @@ mod merge_tests {
         );
         let note = moved.note.unwrap_or_default();
         assert!(note.contains(session) && note.contains("rewrote"), "{note}");
+        Ok(())
+    }
+
+    /// A fresh run on a session branch that holds three earlier steps, whose agent moved its
+    /// checkout back to the first commit (`git reset --hard`) and committed there: its work does
+    /// not follow the tip, and the history it kept no longer holds where the unit started, so it
+    /// is no amend of the unit's own work and its tree is never put on the tip as it is (which
+    /// would delete the earlier steps' files). Work of its own that changed other files is
+    /// merged on top, the three files kept; work that changed one of theirs is refused in words.
+    #[tokio::test]
+    async fn a_fresh_run_that_moved_the_branch_back_keeps_the_earlier_steps_work() -> Res {
+        let name = "session_driver::git_merge::merge_tests::\
+                    a_fresh_run_that_moved_the_branch_back_keeps_the_earlier_steps_work";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        let tmp = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+        std::fs::create_dir_all(&repo)?;
+        let session = "prometheon/session-b";
+        std::fs::write(repo.join("README.md"), "base\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "README.md"],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            git(&repo, args)?;
+        }
+        let start = git(&repo, &["rev-parse", "HEAD"])?;
+        git(&repo, &["switch", "-q", "-c", session])?;
+        for step in ["s1.txt", "s2.txt", "s3.txt"] {
+            std::fs::write(repo.join(step), "earlier step\n")?;
+            git(&repo, &["add", step])?;
+            git(&repo, &["commit", "-q", "-m", step])?;
+        }
+        let tip = git(&repo, &["rev-parse", "HEAD"])?;
+        // The agent's commit on the first commit, as after `git reset --hard <first>`.
+        let moved_back = |file: &str| -> Result<String, Box<dyn std::error::Error>> {
+            git(&repo, &["switch", "-q", "--detach", &tip])?;
+            git(&repo, &["reset", "-q", "--hard", &start])?;
+            std::fs::write(repo.join(file), "the run's work\n")?;
+            git(&repo, &["add", file])?;
+            git(&repo, &["commit", "-q", "-m", "The run's work"])?;
+            let made = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["switch", "-q", "main"])?;
+            Ok(made)
+        };
+        let details = |commit: &str| -> Result<RunDetailsResponse, serde_json::Error> {
+            serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded",
+                    "started_at_ms": 0, "finished_at_ms": null,
+                    "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [],
+                "result_branches": [{"node_id": "coder", "branch": "x", "commit": commit}],
+            }))
+        };
+        let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+            "id": "g", "name": "g", "description": "", "nodes": [], "edges": []
+        }))?;
+        let unit = UnitBranch {
+            repo: repo.clone(),
+            name: session.to_owned(),
+            base: tip.clone(),
+            worktree: None,
+            folder_id: "fld".to_owned(),
+            extra: false,
+            fresh: true,
+            first_base: Some(tip.clone()),
+        };
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+
+        let clashing = moved_back("s2.txt")?;
+        let refused = move_unit_branch(&driver, &unit, &details(&clashing)?, None, &graph).await;
+        let Err(reason) = refused else {
+            return Err("work that moved the branch back and changed s2.txt is refused".into());
+        };
+        assert!(
+            reason.contains("moved the branch back") && reason.contains("s2.txt"),
+            "{reason}"
+        );
+        assert_eq!(git(&repo, &["rev-parse", session])?, tip);
+
+        let own = moved_back("new.txt")?;
+        let moved = move_unit_branch(&driver, &unit, &details(&own)?, None, &graph).await?;
+        let head = git(&repo, &["rev-parse", session])?;
+        assert_eq!(moved.head.as_deref(), Some(head.as_str()));
+        assert_eq!(
+            git(&repo, &["rev-list", "--parents", "-n", "1", &head])?,
+            format!("{head} {tip} {own}")
+        );
+        let files = git(&repo, &["ls-tree", "--name-only", &head])?;
+        assert_eq!(files, "README.md\nnew.txt\ns1.txt\ns2.txt\ns3.txt");
+        let note = moved.note.unwrap_or_default();
+        assert!(note.contains("moved") && note.contains("kept"), "{note}");
         Ok(())
     }
 
@@ -2135,6 +2262,7 @@ mod merge_tests {
             folder_id: "fld".to_owned(),
             extra: false,
             fresh: false,
+            first_base: None,
         };
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
         let files = |head: &str| git(&repo, &["ls-tree", "--name-only", head]);
@@ -2229,6 +2357,7 @@ mod merge_tests {
             folder_id: "fld".to_owned(),
             extra: false,
             fresh: false,
+            first_base: None,
         };
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
         let files = |head: &str| git(&repo, &["ls-tree", "--name-only", head]);
@@ -2400,6 +2529,7 @@ mod merge_tests {
                 folder_id: "fld".to_owned(),
                 extra: false,
                 fresh: false,
+                first_base: None,
             };
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let last = NodeId::new(last);
@@ -2671,6 +2801,7 @@ mod merge_tests {
                 folder_id: "fld".to_owned(),
                 extra: false,
                 fresh: false,
+                first_base: None,
             };
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let note = (move_unit_branch(&driver, &unit, &details, None, &graph).await?).note;
@@ -2731,6 +2862,7 @@ mod merge_tests {
                 folder_id: "fld".to_owned(),
                 extra,
                 fresh: false,
+                first_base: None,
             };
             // In another folder the run's head there is in `folder_heads`, not `commit_sha`.
             let ws = if extra {
