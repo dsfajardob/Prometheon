@@ -1,4 +1,4 @@
-import { Suspense, useContext, useDeferredValue, useEffect, useMemo } from 'react';
+import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ChosenBranch,
@@ -236,10 +236,24 @@ function HomePage(props: {
   const activeSessionId = useNavigationStore((state) => state.activeSessionId);
   const deferredSessionId = useDeferredValue(activeSessionId);
 
-  const activeSession =
+  const listedSession =
     deferredSessionId !== null
       ? (sessions.find((session) => session.id === deferredSessionId) ?? null)
       : null;
+  // An archived session is not in the everyday list: opened from Show archived, it is read on
+  // its own instead of the page falling back to Home.
+  const [readAside, setReadAside] = useState<Session | null>(null);
+  const needsReading = deferredSessionId !== null && listedSession === null;
+  useEffect(() => {
+    if (!needsReading || deferredSessionId === null || spec003Client === undefined) return undefined;
+    let live = true;
+    spec003Client.getSession(deferredSessionId).then(
+      (session) => { if (live) setReadAside(session); },
+      () => undefined,
+    );
+    return (): void => { live = false; };
+  }, [needsReading, deferredSessionId, spec003Client]);
+  const activeSession = listedSession ?? (readAside !== null && readAside.id === deferredSessionId ? readAside : null);
 
   if (activeSession !== null && renderSessionWorkspace !== undefined) {
     return (
