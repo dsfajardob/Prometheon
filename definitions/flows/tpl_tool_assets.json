@@ -40,7 +40,7 @@
       "id": "turn_1_make",
       "order_index": 1,
       "title": "1 Make",
-      "description": "The Model maker and the Sprite maker make the assets of the brief into assets/<maker>",
+      "description": "The Model maker and the Sprite maker make the assets of the brief, each into a folder named after its agent: assets/agt_studio_model_maker and assets/agt_studio_sprite_maker",
       "output_name": "assets",
       "output_kind": "Asset"
     }
