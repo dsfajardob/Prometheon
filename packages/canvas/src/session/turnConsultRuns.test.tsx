@@ -48,6 +48,6 @@ describe('the Turn view\'s runs say what a consultation did, as the card drawer 
     await waitFor(() => { expect(screen.getByTestId('turn-invocation-row-inv_consult').textContent).toContain('Answered Developer\'s question'); });
     expect(screen.getByTestId('turn-invocation-row-inv_consult').textContent).not.toContain('Iteration');
     expect(screen.getByTestId('turn-invocation-row-inv_other').textContent).toContain('Answered a question');
-    expect(screen.getByTestId('turn-invocation-row-inv_work').textContent).toContain('Iteration 1');
+    expect(screen.getByTestId('turn-invocation-row-inv_work').textContent).toContain('Round 1');
   });
 });

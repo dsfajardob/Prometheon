@@ -37,7 +37,7 @@ describe('artifact viewers at 1440x900', () => {
     ];
     const loadText = vi.fn((): Promise<string> => Promise.resolve('diff --git a/x b/x\n--- a/x\n+++ b/x\n+new\n-old\n'));
     render(<ArtifactPreviewDrawer artifacts={records} contentUrl={(id) => `/api/artifacts/${id}/content`} loadText={loadText} />);
-    expect(screen.getByTestId('artifact-row-d1').textContent).toContain('iteration 2');
+    expect(screen.getByTestId('artifact-row-d1').textContent).toContain('round 2');
 
     fireEvent.click(screen.getByTestId('artifact-row-d1'));
     expect((await screen.findByTestId('diff-stat-d1')).textContent).toContain('+1');

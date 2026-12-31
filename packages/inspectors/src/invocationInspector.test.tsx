@@ -68,7 +68,7 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
 
     for (const [id, text] of [
       ['invocation-snapshot-cli', 'ClaudeCode'], ['invocation-snapshot-model', 'claude-sonnet-4-6'],
-      ['invocation-snapshot-effort', 'high'], ['invocation-card-badge', 'C-1'], ['invocation-iteration', 'Iteration 2'],
+      ['invocation-snapshot-effort', 'high'], ['invocation-card-badge', 'C-1'], ['invocation-iteration', 'Round 2'],
       ['invocation-prompt-system-0-origin', 'Agent'], ['invocation-prompt-main-0-origin', 'Handoff'],
       ['invocation-prompt-main-0-source', 'Brief from Architect'], ['invocation-prompt-main-1-origin', 'Handoff'],
       ['invocation-prompt-main-1-source', 'Question from Backend Dev'], ['invocation-prompt-main-2-origin', 'Project'],

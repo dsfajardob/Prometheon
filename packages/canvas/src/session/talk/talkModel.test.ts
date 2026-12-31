@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentMessageRecord, ConversationRecord, TurnConversationItem, UserQuestion } from '@prometheon/contracts';
+import type { AgentMessageRecord, ConversationRecord, InvocationRecord, TurnConversationItem, UserQuestion } from '@prometheon/contracts';
 import type { ConversationsListing, RunningInvocation } from '@prometheon/domain';
 import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
-import { buildTalk, talkWhoIs } from './talkModel';
-import type { Talk, TalkLine, WhoIs } from './talkModel';
+import { buildTalk, closingProse, closingRuns, talkWhoIs } from './talkModel';
+import type { Talk, TalkLine, TalkRuns, WhoIs } from './talkModel';
 
 const MIN = 60_000;
 const T0 = 1_765_000_000_000;
@@ -28,8 +28,21 @@ const question = (over: Partial<UserQuestion> = {}): UserQuestion => ({
 });
 const note = (id: string, role: string, at: number, speaker = 'You', text = `note ${id}`): TurnConversationItem => ({ id, speaker, role, text, timestamp_utc_ms: at });
 
+const run = (id: string, node: string, start: number, over: Partial<InvocationRecord> = {}): InvocationRecord => ({
+  id, run_id: 'run_1', node_id: node, agent_id: NAMES[node]?.agentId ?? node, iteration: 1, is_demo: false, succeeded: true,
+  started_at_utc_ms: start, duration_ms: MIN, input_tokens: 10, output_tokens: 5, incomplete_metrics: false, kind: 'work', ...over,
+});
+const runs = (records: readonly InvocationRecord[], words: Readonly<Record<string, string | null>>, connections: TalkRuns['connections'] = []): TalkRuns => ({
+  records, words: new Map(Object.entries(words)), connections,
+});
+
 const summary = (talk: Talk): string[] => talk.lines.map((line: TalkLine) => {
-  if (line.type === 'note') return `note:${line.note.kind}`;
+  if (line.type === 'note') {
+    if (line.note.kind === 'ended') return `note:ended ${line.note.who.name} ${line.note.outcome}`;
+    if (line.note.kind === 'handoff') return `note:handoff ${line.note.from.name} ${line.note.handed} ${line.note.to.name}`;
+    return `note:${line.note.kind}`;
+  }
+  if (line.outcome !== undefined && line.outcome !== 'succeeded') return `${line.speaker.kind === 'you' ? 'you' : line.speaker.who.name} ${line.verb.kind} (${line.outcome})`;
   const who = line.speaker.kind === 'you' ? 'you' : line.speaker.who.name;
   return `${who} ${line.verb.kind}${'to' in line.verb ? ` ${line.verb.to.name}` : ''}${line.grouped ? ' (grouped)' : ''}`;
 });
@@ -131,6 +144,92 @@ describe('buildTalk', () => {
     expect(summary(buildTalk(turn, null, [forYou, fallback, left], whoIs))).toEqual([
       'Designer asks-you', 'Lead answers-for-you Designer', 'Designer asks-you', 'note:default', 'Designer asks-you', 'note:left-to',
     ]);
+  });
+});
+
+describe('closing words', () => {
+  it('says what each agent said when its run ended, among the consults; a try tried again and a consult run say nothing of their own', () => {
+    const listing: ConversationsListing = {
+      conversations: [conversation()],
+      messages: [message('m1', 'question', T0 + MIN + 10), message('m2', 'answer', T0 + MIN + 20)],
+    };
+    const records = [
+      // The developer's first try failed; its second is the one that speaks.
+      run('inv_dev_1', 'agent-dev', T0, { succeeded: false, error_class: 'timeout' }),
+      run('inv_arch_c', 'agent-arch', T0 + MIN + 10, { kind: 'consult', duration_ms: 5 }),
+      run('inv_dev_2', 'agent-dev', T0 + MIN),
+      run('inv_arch', 'agent-arch', T0 + 3 * MIN),
+      run('inv_arch_r2', 'agent-arch', T0 + 5 * MIN, { iteration: 2 }),
+    ];
+    expect(closingRuns(records, []).map((r) => r.id)).toEqual(['inv_dev_2', 'inv_arch', 'inv_arch_r2']);
+    // A revision after a check sent the work back is a turn of the talk: both runs that ended well speak.
+    const revised = [run('inv_pm_1', 'agent-design', T0), run('inv_pm_2', 'agent-design', T0 + 2 * MIN)];
+    expect(closingRuns(revised, []).map((r) => r.id)).toEqual(['inv_pm_1', 'inv_pm_2']);
+    const words = { inv_dev_1: 'Timed out.', inv_arch_c: 'Use the queue.', inv_dev_2: 'Built the queue worker.', inv_arch: 'Reviewed the plan.', inv_arch_r2: 'Round two holds.' };
+    const talk = buildTalk(makeTurn({ id: 'trn_1', status: 'Done' }), listing, [], whoIs, { runs: runs(records, words) });
+    expect(summary(talk)).toEqual(['Developer asks Architect', 'Architect answers Developer', 'Developer says', 'Architect says', 'Architect says']);
+    // The step ran two rounds: each line says its round, so two of one agent never share a face.
+    expect(talk.lines.slice(2).map((l) => (l.type === 'say' ? l.work : null))).toEqual([
+      { cardId: null, round: 1 }, { cardId: null, round: 1 }, { cardId: null, round: 2 },
+    ]);
+    expect(talk.lines.slice(2).map((l) => [l.id, l.at, l.type === 'say' ? l.text : ''])).toEqual([
+      ['run-inv_dev_2', T0 + 2 * MIN, 'Built the queue worker.'], ['run-inv_arch', T0 + 4 * MIN, 'Reviewed the plan.'], ['run-inv_arch_r2', T0 + 6 * MIN, 'Round two holds.'],
+    ]);
+    const dev = talk.lines[2];
+    expect(dev?.type === 'say' && dev.speaker.kind === 'agent' ? [dev.speaker.who, dev.bubble, dev.grouped] : null).toEqual([NAMES['agent-dev'], 'agent', false]);
+    // Off, the talk is as before.
+    expect(summary(buildTalk(makeTurn({ status: 'Done' }), listing, [], whoIs, { runs: runs(records, words), closingWords: false }))).toEqual(['Developer asks Architect', 'Architect answers Developer']);
+  });
+
+  it('gives data, an empty answer and a run not read yet no words: one muted line says how it ended, the failure in its tone', () => {
+    expect([closingProse('{"verdict":"approve"}'), closingProse('```json\n[1, 2]\n```'), closingProse('  \n '), closingProse(null)]).toEqual([null, null, null, null]);
+    expect(closingProse('  Done: the header is fixed.\n')).toBe('Done: the header is fixed.');
+    const records = [
+      run('inv_json', 'agent-dev', T0),
+      run('inv_fail', 'agent-arch', T0 + MIN, { succeeded: false, error_class: 'internal_error' }),
+      run('inv_fail_said', 'agent-design', T0 + 2 * MIN, { succeeded: false, error_class: 'internal_error' }),
+      run('inv_stop', 'agent-dev', T0 + 3 * MIN, { succeeded: false, error_class: 'cancelled', card_id: 'crd_2' }),
+      run('inv_unread', 'agent-design', T0 + 4 * MIN, { card_id: 'crd_3' }),
+    ];
+    const words = { inv_json: '{"cards": []}', inv_fail: null, inv_fail_said: 'I could not reach the build.', inv_stop: '' };
+    const talk = buildTalk(makeTurn({ status: 'Failed' }), null, [], whoIs, { runs: runs(records, words) });
+    expect(summary(talk)).toEqual([
+      'note:ended Developer succeeded', 'note:ended Architect failed', 'Designer says (failed)', 'note:ended Developer stopped',
+    ]);
+  });
+
+  it('says a hand-off to an agent of the step that ran after it, in place of "finished"; a failed run hands nothing on', () => {
+    const edges = [
+      { from_node: 'agent-dev', from_port: 'text', to_node: 'agent-arch' },
+      { from_node: 'agent-dev', from_port: 'workspace', to_node: 'agent-arch' },
+      { from_node: 'agent-arch', from_port: 'workspace', to_node: 'agent-design' },
+      // An agent of another step never ran here: no hand-off to it.
+      { from_node: 'agent-arch', from_port: 'text', to_node: 'agent-later' },
+    ];
+    const records = [run('inv_dev', 'agent-dev', T0), run('inv_arch', 'agent-arch', T0 + 2 * MIN), run('inv_design', 'agent-design', T0 + 4 * MIN, { succeeded: false, error_class: 'internal_error' })];
+    const talk = buildTalk(makeTurn({ status: 'Failed' }), null, [], whoIs, { runs: runs(records, { inv_dev: '{"spec": 1}', inv_arch: 'The plan holds.', inv_design: null }, edges) });
+    expect(summary(talk)).toEqual([
+      'note:handoff Developer both Architect', 'Architect says', 'note:handoff Architect files Designer', 'note:ended Designer failed',
+    ]);
+    // The next agent still running counts as having it; one that started before the end does not.
+    const going: RunningInvocation = { invocationId: 'inv_arch_live', turnId: 'trn_1', cardId: null, agentId: 'agt_arch', nodeId: 'agent-arch', kind: 'work' };
+    const live = buildTalk(makeTurn({ id: 'trn_1', status: 'Running' }), null, [], whoIs, { running: [going], runs: runs([records[0] ?? run('x', 'x', 0)], { inv_dev: null }, edges) });
+    expect(summary(live)).toEqual(['note:handoff Developer both Architect']);
+    const before = buildTalk(makeTurn({ status: 'Done' }), null, [], whoIs, { runs: runs([run('inv_dev', 'agent-dev', T0), run('inv_arch', 'agent-arch', T0 - MIN)], { inv_dev: null }, edges) });
+    expect(summary(before)).toEqual(['note:ended Developer succeeded']);
+  });
+
+  it('keeps a masked name and masked words as the daemon stored them; a try that asked the person speaks through its question', () => {
+    const masked: WhoIs = (node) => (node === 'agent-dev' ? { agentId: 'agt_dev', name: 'Dev [secret removed]' } : whoIs(node));
+    const asked = question({ node_id: 'agent-design', invocation_id: 'inv_ask' });
+    const records = [run('inv_dev', 'agent-dev', T0), run('inv_ask', 'agent-design', T0, { succeeded: false, error_class: 'cancelled' })];
+    const talk = buildTalk(makeTurn({ status: 'Running' }), null, [asked], masked, { runs: runs(records, { inv_dev: 'Used key [secret removed] to deploy.', inv_ask: '' }) });
+    expect(summary(talk)).toEqual(['Designer asks-you', 'Dev [secret removed] says']);
+    const said = talk.lines[1];
+    expect(said?.type === 'say' ? said.text : null).toBe('Used key [secret removed] to deploy.');
+    // After the answer, the try that went on speaks for the same work.
+    const resumed = [...records, run('inv_after', 'agent-design', T0 + 2 * MIN, { started_at_utc_ms: T0 + 2 * MIN })];
+    expect(closingRuns(resumed, [asked]).map((r) => r.id)).toEqual(['inv_dev', 'inv_after']);
   });
 });
 
