@@ -1,14 +1,17 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
-import { computeRunningNowStrips } from '@prometheon/domain';
+import { computeRunningNowStrips, sessionAtWork, useRunningLinesStore, useSessionStore } from '@prometheon/domain';
+import type { RunningLinesReader, RunningLinesStream } from '@prometheon/domain';
 import { Annotation, SectionHeading, Segments, StatusIndicator, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
 import { useMinuteNow } from './NeedsYouSection';
 import { isTopSession } from './SessionsInside';
 import { SessionsTable } from './SessionsTable';
 import { SessionTiles } from './SessionTiles';
-import { AgentAvatarStack, formatElapsed, turnSegmentState } from './runningNowPrimitives';
+import { runningLine } from './runningLine';
+import type { RunningLine } from './runningLine';
+import { AgentAvatarStack, RunningLineText, formatElapsed, turnSegmentState } from './runningNowPrimitives';
 import { useWithProjectAgents } from './useProjectAgents';
 import type { ProjectAgentsClient } from './useProjectAgents';
 
@@ -33,9 +36,53 @@ export interface RunningNowSectionProps {
   /** Reads the agents of the running sessions' projects, so their pictures show too. */
   readonly agentsClient?: ProjectAgentsClient | undefined;
   readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
+  /** Reads the agents at work for each session's line; the app's session client when left out. */
+  readonly linesReader?: RunningLinesReader | undefined;
+  /** Says when to read the lines again; the app's event stream when left out. */
+  readonly linesStream?: RunningLinesStream | undefined;
 }
 
-/** "Running now": one plain row per session whose work goes on; left out when none does. */
+/**
+ * Each running session's line, by session id: what the agents at work in it, or in the sessions
+ * inside it, do now. The reader is the app's own (none in a test that gives none): it is read
+ * only while a session runs, and never followed per agent.
+ */
+function useRunningLines(
+  props: Pick<RunningNowSectionProps, 'sessions' | 'linesReader' | 'linesStream'>,
+  strips: ReturnType<typeof computeRunningNowStrips>,
+  agents: readonly AgentProfile[],
+): ReadonlyMap<SessionId, RunningLine> {
+  const { t } = useI18n();
+  const appClient = useSessionStore((state) => state.client);
+  const appStream = useSessionStore((state) => state.eventStreamClient);
+  const getWatchActive = props.linesReader?.getWatchActive ?? appClient?.getWatchActive;
+  const reader = useMemo((): RunningLinesReader | null => (getWatchActive === undefined ? null : { getWatchActive }), [getWatchActive]);
+  const stream = props.linesStream ?? appStream;
+  const running = strips.length > 0;
+  useEffect(() => {
+    if (!running || reader === null || stream === null) return undefined;
+    return useRunningLinesStore.getState().start(reader, stream);
+  }, [running, reader, stream]);
+  const bySession = useRunningLinesStore((state) => state.bySession);
+  const lastSeen = useRunningLinesStore((state) => state.lastSeen);
+  const stale = useRunningLinesStore((state) => state.stale);
+  const { sessions } = props;
+  return useMemo(() => {
+    const inside = new Map<SessionId, SessionId[]>();
+    for (const session of sessions) {
+      const top = session.child_of?.top_session_id;
+      if (top != null) inside.set(top, [...(inside.get(top) ?? []), session.id]);
+    }
+    return new Map(strips.map((strip): [SessionId, RunningLine] => {
+      const id = strip.session.id;
+      const atWork = sessionAtWork({ bySession, lastSeen, stale }, [id, ...(inside.get(id) ?? [])]);
+      const names = strip.workingAgentIds.map((agentId) => agents.find((agent) => agent.id === agentId)?.name ?? agentId);
+      return [id, runningLine(atWork, names, t)];
+    }));
+  }, [sessions, strips, agents, bySession, lastSeen, stale, t]);
+}
+
+/** "Running now": one plain row per session whose work goes on, with what its agents do; left out when none does. */
 export function RunningNowSection(props: RunningNowSectionProps): ReactElement | null {
   const { sessions, onOpenSession } = props;
   const now = useMinuteNow();
@@ -45,6 +92,7 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
     [strips],
   );
   const agents = useWithProjectAgents(props.agents, projectIds, props.agentsClient);
+  const lines = useRunningLines(props, strips, agents);
   const { t } = useI18n();
   const homeLayout = useThemeSlot('home.layout');
   const presentation = useThemeSlot('home.sessions');
@@ -67,9 +115,9 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
           {liveNote}
         </div>
         {presentation === 'tiles' ? (
-          <SessionTiles strips={strips} agents={agents} columns={tileColumns} onOpenSession={onOpenSession} />
+          <SessionTiles strips={strips} agents={agents} columns={tileColumns} lines={lines} onOpenSession={onOpenSession} />
         ) : (
-          <SessionsTable strips={strips} agents={agents} onOpenSession={onOpenSession} />
+          <SessionsTable strips={strips} agents={agents} lines={lines} onOpenSession={onOpenSession} />
         )}
       </section>
     );
@@ -84,18 +132,22 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
         {strips.map((strip) => {
           const { session } = strip;
           const percent = Math.round(strip.progressRatio * 100);
+          const lineId = `running-line-${session.id}`;
           return (
             <li key={session.id} data-testid={`home-running-${session.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-mid">
               <StatusIndicator shape={session.status === 'Running' ? 'running' : 'waiting'} />
+              {/* The title takes what it needs up to two fifths of the row; the line takes the rest. */}
               <button
                 {...part('link')}
                 type="button"
                 title={session.title}
+                aria-describedby={lineId}
                 onClick={(): void => { onOpenSession(session.id); }}
-                className="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="min-w-0 max-w-2/5 shrink-0 cursor-pointer truncate rounded-sm text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 {session.title}
               </button>
+              <RunningLineText id={lineId} line={lines.get(session.id)} testId={`home-running-line-${session.id}`} className="flex-1" />
               <span className="hidden shrink-0 items-center gap-1 sm:flex" role="group" aria-label={t('home.running.turns', { title: session.title })}>
                 {strip.turnDots.map((dot) => (
                   // The row's own dot is the one that pulses: the turn dots stay still.
