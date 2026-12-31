@@ -171,6 +171,7 @@ function SubagentLane(props: {
     end !== null ? formatDurationCompact(Math.max(0, end - subRun.started_at_utc_ms)) : null,
   ].filter((piece): piece is string => piece !== null);
   const line = laneLine(subRun, node.live, atWork, t);
+  const metaText = meta.length > 0 ? <span data-testid={`${testId}-meta-${subRun.id}`} className="ml-auto shrink-0 pl-2 text-2xs tabular-nums text-muted-foreground">{meta.join(' · ')}</span> : null;
   const canOpen = loadSubRun !== undefined;
   const bar = span === null || end === null ? null : {
     left: (subRun.started_at_utc_ms - span.start) / (span.end - span.start),
@@ -184,10 +185,14 @@ function SubagentLane(props: {
           <span className="shrink-0 truncate text-xs font-medium text-foreground">{title}</span>
           {/* Its task may take two lines (a mono theme's wider letters cut it at one), then it is clamped; whole in its title. */}
           {subRun.task != null ? <span data-testid={`${testId}-task-${subRun.id}`} title={subRun.task} className="line-clamp-2 min-w-0 flex-1 break-words text-xs text-muted-foreground">{subRun.task}</span> : null}
-          {meta.length > 0 ? <span data-testid={`${testId}-meta-${subRun.id}`} className="ml-auto shrink-0 pl-2 text-2xs tabular-nums text-muted-foreground">{meta.join(' · ')}</span> : null}
+          {line === null ? metaText : null}
         </span>
+        {/* Its tools and time sit beside what it does now, so the task above keeps the lane's width. */}
         {line !== null ? (
-          <span data-testid={`${testId}-line-${subRun.id}`} className={`block truncate text-2xs ${tone === 'failed' ? 'text-status-error' : 'text-muted-foreground'}`}>{line}</span>
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span data-testid={`${testId}-line-${subRun.id}`} title={line} className={`min-w-0 flex-1 truncate text-2xs ${tone === 'failed' ? 'text-status-error' : 'text-muted-foreground'}`}>{line}</span>
+            {metaText}
+          </span>
         ) : null}
         {/* No track: a theme's meter track would draw a rule under every lane; only the segment shows. */}
         {bar !== null ? (
