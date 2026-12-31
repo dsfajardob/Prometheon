@@ -839,7 +839,7 @@ async fn antigravity_executes_against_fake_cli_rejecting_allowed_tools()
 /// that reason, and agy is handed a settings file that lets it read its own `.git`.
 #[cfg(unix)]
 #[tokio::test]
-async fn antigravity_run_refused_a_permission_fails_and_may_read_its_own_git()
+async fn antigravity_run_refused_a_permission_fails_and_is_told_to_leave_git_alone()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -849,11 +849,11 @@ async fn antigravity_run_refused_a_permission_fails_and_may_read_its_own_git()
     let scratch = tmp.path().join("scratch");
     std::fs::create_dir_all(&bin_dir)?;
     std::fs::create_dir_all(&workdir)?;
-    let seen = tmp.path().join("seen-settings.json");
-    // A fake agy: keeps the settings file it was given, then answers as 1.6.6 did that night.
+    let seen = tmp.path().join("seen-args.txt");
+    // A fake agy: keeps the arguments it was given, then answers as 1.6.6 did that night.
     let agy_bin = bin_dir.join("agy");
     let script = format!(
-        "#!/usr/bin/env sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --settings=*) cp \"${{arg#--settings=}}\" '{seen}' ;;\n  esac\ndone\n\
+        "#!/usr/bin/env sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\" >> '{seen}'; done\n\
          echo '{{\"event\":\"init\",\"conversation_id\":\"c-27\",\"init\":{{\"permission_mode\":\"request-review\"}}}}'\n\
          echo 'agy: no output produced — a tool required the \"read_file\" permission that headless mode cannot prompt for, so it was auto-denied.' >&2\n\
          echo '{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"c-27\",\"status\":\"SUCCESS\",\"response\":\"\",\"num_turns\":1,\"usage\":{{\"input_tokens\":15445,\"output_tokens\":375,\"total_tokens\":15820}},\"denied_actions\":[{{\"action\":\"read_file\",\"display_name\":\"ReadFile\"}}]}}}}'\n",
@@ -908,11 +908,13 @@ async fn antigravity_run_refused_a_permission_fails_and_may_read_its_own_git()
         log.contains("[harness] the CLI reported an error and exited 0: Antigravity stopped"),
         "{log}"
     );
-    let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&seen)?)?;
-    let rule = format!("read_file({})", workdir.join(".git").display());
-    assert_eq!(
-        settings,
-        serde_json::json!({"permissions": {"allow": [rule]}})
+    // No `--settings`: its `permissions` would replace the user's own rules for the run
+    // (agy 1.6.7). The brief says what the sandbox cannot give: git and `.git` stay out of it.
+    let args = std::fs::read_to_string(&seen)?;
+    assert!(!args.contains("--settings"), "{args}");
+    assert!(
+        args.contains("do not run git or open `.git`; just edit the files"),
+        "{args}"
     );
     Ok(())
 }
