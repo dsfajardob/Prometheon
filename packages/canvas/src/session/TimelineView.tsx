@@ -1,6 +1,7 @@
 import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  FlowAgentBindingDef,
   InsideChangedEvent,
   RunOverrideAudit,
   Session,
@@ -11,9 +12,10 @@ import type {
   SubRunState,
   TimelineMark,
   TimelineSpanKind,
+  TurnAgentExecution,
 } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
+  COORDINATOR_NODE_ID, buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
 import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
@@ -26,6 +28,7 @@ import {
   formatSubRunMode,
   formatSubRunStatus,
   formatSubRunTitle,
+  timeAxisTicks,
 } from './sessionFormatters';
 import { OverrideBadges } from './OverrideBadges';
 import { SessionInvocationContext } from './sessionInvocationContext';
@@ -63,20 +66,23 @@ function markClass(mark: TimelineMark): string {
   }
 }
 
+const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
+/** A lane as people read it: the session's orchestrator works under an engine id, not a flow node. */
+const laneName = (name: string): string => (name === COORDINATOR_NODE_ID ? tr('glossary.orchestrator.label') : name);
+
 /** The bars to draw: the server's lanes when read (stored overrides kept), else the session's spans. */
 function displaySpans(session: Session, server: SessionTimelineResponse | null): readonly DisplaySpan[] {
-  if (server === null) return session.timeline;
+  if (server === null) return session.timeline.map((s) => (s.agent_name === COORDINATOR_NODE_ID ? { ...s, agent_name: laneName(s.agent_name) } : s));
   const stored = new Map(session.timeline.map((s) => [`${s.agent_name}|${s.kind}|${String(s.start_utc_ms)}`, s]));
   return server.lanes.flatMap((lane) => lane.spans.map((span, i) => ({
     ...span,
     id: `${lane.name}:${String(i)}`,
-    agent_name: lane.name,
+    agent_name: laneName(lane.name),
     override_audit: stored.get(`${lane.name}|${span.kind}|${String(span.start_utc_ms)}`)?.override_audit ?? null,
   })));
 }
-
-const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
-const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface TimelineActivityEntry {
   readonly id: string;
@@ -123,6 +129,22 @@ export function collectTimelineActivityEntries(session: Session, marks: readonly
 const LEGEND_KINDS: readonly TimelineSpanKind[] = [
   'Work', 'QuestionAnswer', 'Retry', 'FallbackModel', 'Stuck', 'CodeNode', 'GateWait', 'InstructionUpdated', 'QueueWait',
 ];
+/** The shortest stretch of time the axis shows, so a session that just started still has one. */
+const AXIS_MIN_SPAN_MS = 10_000;
+/** The narrowest a bar is drawn, so a run of a few hundred milliseconds stays in sight. */
+const SPAN_MIN_WIDTH_PX = 6;
+
+/**
+ * The names a turn's agent may have as a lane: the daemon names a lane after its flow node's
+ * label, and after the agent only when the node has none.
+ */
+function laneNamesOf(exec: TurnAgentExecution, stepId: string | null, flowAgents: readonly FlowAgentBindingDef[]): readonly string[] {
+  const labels = exec.agent_id == null ? [] : flowAgents
+    .filter((a) => a.agent_id === exec.agent_id && (stepId === null || a.turn_id == null || a.turn_id === stepId))
+    .map((a) => a.label.trim())
+    .filter((label) => label !== '');
+  return [...labels, exec.agent_name];
+}
 
 function AutoApprovedBadge(props: { readonly testId: string }): ReactElement {
   return (
@@ -361,6 +383,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
   const loadTimeline = useSessionStore((s) => s.client)?.getSessionTimeline;
   const serverTimeline = useServerTimeline(loadTimeline, session.id, session.updated_at_utc_ms);
   const spans = useMemo(() => displaySpans(session, serverTimeline), [session, serverTimeline]);
+  const legendKinds = useMemo(() => {
+    const present = new Set(spans.map((span) => span.kind));
+    return LEGEND_KINDS.filter((kind) => present.has(kind));
+  }, [spans]);
   const openSpan = (span: DisplaySpan): void => {
     setSelectedSpan(span);
     if (span.invocation_id != null && invocations !== null) invocations.onInspectInvocation(span.invocation_id);
@@ -370,7 +396,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
 
   const { minMs, maxMs, agentNames, ticks } = useMemo(() => {
     let min = session.created_at_utc_ms;
-    let max = Math.max(session.created_at_utc_ms + 60_000, session.updated_at_utc_ms);
+    let max = Math.max(session.created_at_utc_ms + AXIS_MIN_SPAN_MS, session.updated_at_utc_ms);
 
     const seen = new Set<string>();
     const order: string[] = [];
@@ -395,24 +421,21 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       min = Math.min(min, mark.at_utc_ms);
       max = Math.max(max, mark.at_utc_ms);
     }
+    // An agent that has not worked yet gets its empty line, under the name its bars would carry.
+    const flowAgents = session.launch_snapshot?.flow.agents ?? [];
     for (const turn of session.turns) {
       for (const exec of turn.agents) {
-        registerAgent(exec.agent_name);
+        const names = laneNamesOf(exec, turn.step_id ?? null, flowAgents);
+        if (!names.some((name) => seen.has(name))) registerAgent(names[0] ?? exec.agent_name);
       }
     }
 
-    const total = Math.max(60_000, max - min);
-    const tickCount = 6;
-    const computedTicks: number[] = [];
-    for (let i = 0; i <= tickCount; i += 1) {
-      computedTicks.push(Math.round(min + (total * i) / tickCount));
-    }
-
+    const total = Math.max(AXIS_MIN_SPAN_MS, max - min);
     return {
       minMs: min,
       maxMs: min + total,
       agentNames: order,
-      ticks: computedTicks,
+      ticks: timeAxisTicks(min, min + total),
     };
   }, [session, spans, serverTimeline]);
 
@@ -474,24 +497,27 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       data-testid="session-view-timeline"
       className="mx-auto max-w-6xl space-y-5 px-6 pt-4 pb-12 text-foreground"
     >
-      {/* Legend + Zoom */}
+      {/* Legend (only when the bars are of more than one kind) + Zoom */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-2xs text-muted-foreground"
-          title={t('timeline.legendHint')}
-        >
-          {LEGEND_KINDS.map((kind) => {
-            const pres = getSpanPresentation(kind);
-            return (
-              <div key={kind} className="flex items-center gap-1.5">
-                <span className={`inline-block size-2 rounded-full ${pres.swatchClass}`} />
-                <span>{pres.label}</span>
-              </div>
-            );
-          })}
-        </div>
+        {legendKinds.length > 1 ? (
+          <div
+            data-testid="timeline-legend"
+            className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-2xs text-muted-foreground"
+            title={t('timeline.legendHint')}
+          >
+            {legendKinds.map((kind) => {
+              const pres = getSpanPresentation(kind);
+              return (
+                <div key={kind} data-testid={`timeline-legend-${kind}`} className="flex items-center gap-1.5">
+                  <span className={`inline-block size-2 rounded-full ${pres.swatchClass}`} />
+                  <span>{pres.label}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
 
-        <div className="flex items-center gap-0.5">
+        <div className="ml-auto flex items-center gap-0.5">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -530,12 +556,22 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             <div className="col-span-2 font-medium text-muted-foreground">
               {t('inspector.kind.Agent')}
             </div>
-            <div className="col-span-10 flex justify-between tabular-nums">
-              {ticks.map((tick, idx) => (
-                <span key={`${String(tick)}-${String(idx)}`}>
-                  {formatClockTime(tick, false)}
-                </span>
-              ))}
+            <div className="relative col-span-10 h-4 tabular-nums">
+              {ticks.map((tick) => {
+                const pct = ((tick.atMs - minMs) / totalRangeMs) * 100;
+                // A label is centred on its moment, kept inside the axis at both ends.
+                const place = pct < 6 ? '' : pct > 94 ? '-translate-x-full' : '-translate-x-1/2';
+                return (
+                  <span
+                    key={tick.atMs}
+                    data-testid="timeline-tick"
+                    style={{ left: `${pct.toFixed(2)}%` }}
+                    className={`absolute top-0 whitespace-nowrap ${place}`}
+                  >
+                    {tick.label}
+                  </span>
+                );
+              })}
             </div>
           </div>
 
@@ -586,8 +622,9 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           ((span.start_utc_ms - minMs) / totalRangeMs) * 100,
                         ),
                       );
+                      // True to its length, never narrower than SPAN_MIN_WIDTH_PX (the style's minWidth).
                       const widthPct = Math.max(
-                        1.5,
+                        0,
                         Math.min(
                           100 - leftPct,
                           ((span.end_utc_ms - span.start_utc_ms) / totalRangeMs) *
@@ -617,6 +654,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           style={{
                             left: `${leftPct.toFixed(2)}%`,
                             width: `${widthPct.toFixed(2)}%`,
+                            minWidth: `${String(SPAN_MIN_WIDTH_PX)}px`,
                           }}
                           className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
                         >
@@ -658,7 +696,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         <span className="block font-medium">{`${span.agent_name} · ${getSpanPresentation(span.kind).label}`}</span>
                         <span className="block">{span.label}</span>
                         <span className="block tabular-nums text-muted-foreground">
-                          {`${formatClockTime(span.start_utc_ms, false)} · ${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)}`}
+                          {`${formatClockTime(span.start_utc_ms)} · ${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)}`}
                           {span.invocation_id != null ? ` · ${t('timeline.clickToOpen')}` : ''}
                         </span>
                       </div>
@@ -686,8 +724,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                 />
               ))}
               {(serverTimeline?.arrows ?? []).map((arrow) => {
-                const from = rowIndex(arrow.from_lane);
-                const to = rowIndex(arrow.to_lane);
+                const fromLane = laneName(arrow.from_lane);
+                const toLane = laneName(arrow.to_lane);
+                const from = rowIndex(fromLane);
+                const to = rowIndex(toLane);
                 if (from < 0 || to < 0 || from === to) return null;
                 const top = Math.min(from, to) * LANE_ROW_PX + LANE_ROW_PX / 2;
                 const height = Math.abs(to - from) * LANE_ROW_PX;
@@ -699,8 +739,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                     data-testid={`timeline-arrow-${arrow.thread_id}`}
                     data-direction={to > from ? 'down' : 'up'}
                     data-answered={answered ? 'true' : 'false'}
-                    aria-label={t('timeline.asked', { from: arrow.from_lane, to: arrow.to_lane, preview: arrow.preview })}
-                    title={t('timeline.asked', { from: arrow.from_lane, to: arrow.to_lane, preview: arrow.preview })}
+                    aria-label={t('timeline.asked', { from: fromLane, to: toLane, preview: arrow.preview })}
+                    title={t('timeline.asked', { from: fromLane, to: toLane, preview: arrow.preview })}
                     style={{ left: `${Math.max(0, Math.min(100, ((arrow.asked_at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%`, top: `${String(top)}px`, height: `${String(height)}px` }}
                     className={`pointer-events-auto absolute w-0 border-l ${answered ? 'border-status-accent' : 'border-dashed border-status-accent'}`}
                   >
@@ -832,7 +872,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                     </span>
                   </td>
                   <td className="py-1.5 pr-3 tabular-nums text-muted-foreground">
-                    {formatClockTime(span.start_utc_ms, false)}
+                    {formatClockTime(span.start_utc_ms)}
                   </td>
                   <td className="py-1.5 text-right tabular-nums">
                     {formatDurationCompact(span.end_utc_ms - span.start_utc_ms)}

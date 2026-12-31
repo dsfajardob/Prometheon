@@ -181,6 +181,55 @@ export function formatClockTime(utcMs: number, withSeconds = true): string {
   return formatTime(utcMs, withSeconds);
 }
 
+/** One labelled tick of a time axis. */
+export interface TimeAxisTick {
+  readonly atMs: number;
+  readonly label: string;
+}
+
+const SECOND_MS = 1_000;
+const MINUTE_MS = 60 * SECOND_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+/** The spacings a time axis may use, smallest first. */
+const AXIS_STEPS_MS: readonly number[] = [
+  SECOND_MS, 2 * SECOND_MS, 5 * SECOND_MS, 10 * SECOND_MS, 15 * SECOND_MS, 30 * SECOND_MS,
+  MINUTE_MS, 2 * MINUTE_MS, 5 * MINUTE_MS, 10 * MINUTE_MS, 15 * MINUTE_MS, 30 * MINUTE_MS,
+  HOUR_MS, 2 * HOUR_MS, 3 * HOUR_MS, 6 * HOUR_MS, 12 * HOUR_MS, DAY_MS, 2 * DAY_MS, 7 * DAY_MS,
+];
+
+/**
+ * The ticks of a time axis from `startMs` to `endMs`: at round local times (every 5 s, every
+ * 10 min, every 6 h…), at most `maxTicks`, and no two with the same label. Seconds show only
+ * when the ticks are under a minute apart, the day only when they fall on more than one day.
+ */
+export function timeAxisTicks(startMs: number, endMs: number, maxTicks = 7): readonly TimeAxisTick[] {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs || maxTicks < 1) return [];
+  const range = endMs - startMs;
+  const step = AXIS_STEPS_MS.find((s) => Math.floor(range / s) + 1 <= maxTicks)
+    ?? Math.ceil(range / Math.max(1, maxTicks - 1) / DAY_MS) * DAY_MS;
+  // Round in local time: `getTimezoneOffset` is how far local time is behind UTC.
+  const offsetMs = new Date(startMs).getTimezoneOffset() * MINUTE_MS;
+  const ticks: number[] = [];
+  for (let at = Math.ceil((startMs - offsetMs) / step) * step + offsetMs; at <= endMs; at += step) ticks.push(at);
+  const dates = ticks.map((at) => new Date(at));
+  const years = new Set(dates.map((d) => d.getFullYear())).size;
+  const days = new Set(dates.map((d) => d.toDateString())).size;
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const dayLabel = (d: Date): string => {
+    if (years > 1) return formatLocaleDate(d.getTime(), getLocale(), { dateStyle: dateTimeFormat.dateStyle });
+    if (dateTimeFormat.dateStyle === 'iso') return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const month = new Intl.DateTimeFormat(getLocale(), { month: 'short' }).format(d).replace(/\.$/u, '');
+    return dateTimeFormat.dateStyle === 'day_month_year' ? `${String(d.getDate())} ${month}` : `${month} ${String(d.getDate())}`;
+  };
+  return dates.map((d) => {
+    const atMs = d.getTime();
+    if (step >= DAY_MS) return { atMs, label: dayLabel(d) };
+    const time = formatTime(atMs, step < MINUTE_MS);
+    return { atMs, label: days > 1 ? `${dayLabel(d)} ${time}` : time };
+  });
+}
+
 export function formatTurnOutputExpectation(spec: TurnOutputSpec): string {
   switch (spec.requirement) {
     case 'None':

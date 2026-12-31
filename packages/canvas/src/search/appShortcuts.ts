@@ -1,7 +1,11 @@
 import { useEffect, useRef } from 'react';
-import type { AppPage } from '@prometheon/domain';
-import { resolveShortcut, singleKeyShortcutsEnabled } from '@prometheon/domain';
-import { isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
+import type { SessionViewTab } from '@prometheon/contracts';
+import type { AppPage, NeedsYouStop } from '@prometheon/domain';
+import {
+  nextNeedsYouItem, resolveShortcut, singleKeyShortcutsEnabled, useAttentionStore, useNavigationStore, useSessionStore,
+} from '@prometheon/domain';
+import { announce, getLocale, isDialogOpen, isEditableElementFocused, translate } from '@prometheon/ui';
+import { rememberSession } from '../session/SessionTreeBreadcrumb';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
 export function modifierKeyLabel(): string {
@@ -18,6 +22,40 @@ export interface AppShortcutHandlers {
   readonly onSidebar: () => void;
   readonly onGo: (page: AppPage) => void;
   readonly onSafeTheme?: (() => void) | undefined;
+  /** `g n`; the app passes `openNextNeedsYou`. */
+  readonly onNextNeedsYou?: (() => void) | undefined;
+}
+
+/** The item `g n` opened last, so the next press goes on from it. */
+let lastNeedsYou: NeedsYouStop | null = null;
+
+/**
+ * `g n`: opens the next item of "Needs you" that belongs to a session, oldest first and round
+ * again: a blocked card at the Board (as its row's Look does), an item that names a turn at the
+ * Turn view with that turn picked, any other at the Summary. A session inside another that the
+ * list does not hold is read first. With nothing waiting it says so and stays.
+ */
+export function openNextNeedsYou(): void {
+  const item = nextNeedsYouItem(useAttentionStore.getState().items, lastNeedsYou);
+  if (item === null) {
+    announce(translate(getLocale(), 'home.needsYou.empty'));
+    return;
+  }
+  lastNeedsYou = { id: item.id, session_id: item.session_id, waiting_since_utc_ms: item.waiting_since_utc_ms };
+  const turnId = item.turn_id ?? null;
+  const tab: SessionViewTab | undefined = item.kind === 'BlockedCard' ? 'board' : turnId === null ? undefined : 'turn';
+  const open = (): void => {
+    const nav = useNavigationStore.getState();
+    nav.openSession(item.session_id, tab);
+    // A leave guard may have kept the page: the turn is picked only once the session is open.
+    if (turnId !== null && useNavigationStore.getState().activeSessionId === item.session_id) nav.setActiveTurnId(turnId);
+  };
+  const { client, sessions } = useSessionStore.getState();
+  if ((item.top_session_id ?? null) === null || client === null || sessions.some((s) => s.id === item.session_id)) {
+    open();
+    return;
+  }
+  client.getSession(item.session_id).then((session) => { rememberSession(session); open(); }, () => undefined);
 }
 
 /**
@@ -58,6 +96,10 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
         case 'go':
           event.stopPropagation();
           h.onGo(action.page);
+          return;
+        case 'next-needs-you':
+          event.stopPropagation();
+          h.onNextNeedsYou?.();
           return;
         default:
           action satisfies never;
