@@ -657,7 +657,9 @@ function checkGeneratedFiles(inputDigest, problems) {
   return genCssText;
 }
 
-/** Verifies `theme.generated.css` layers and returns its light (`:root`) and dark (`.dark`) token maps. */
+/** Verifies `theme.generated.css` layers and returns its light (`:root`) and dark (`:root.dark`) token maps.
+ *  Dark is the root's class, never a bare `.dark`: xyflow puts `dark` on `.react-flow`, and a bare
+ *  `.dark` rule would give the graph canvas the built-in tokens under every pack. */
 function checkGeneratedCssRules(genCssText, contract, problems) {
   const { statements, rules } = parseCss(genCssText, 'theme.generated.css', problems);
   const expectedLayers = `@layer ${contract.layers.join(', ')}`;
@@ -666,11 +668,11 @@ function checkGeneratedCssRules(genCssText, contract, problems) {
   }
   const allowedSelectors = new Set([
     ':root, [data-protected="locked"]',
-    '.dark, .dark [data-protected="locked"]',
+    ':root.dark, :root.dark [data-protected="locked"], .dark[data-theme]',
     ':root [data-part="graph-canvas"]',
-    '.dark [data-part="graph-canvas"]',
+    ':root.dark [data-part="graph-canvas"]',
     '[data-protected="guarded"]',
-    '.dark [data-protected="guarded"]',
+    ':root.dark [data-protected="guarded"]',
   ]);
   for (const rule of rules) {
     if (rule.within.length !== 1 || rule.within[0] !== '@layer theme') {
@@ -680,11 +682,11 @@ function checkGeneratedCssRules(genCssText, contract, problems) {
     }
   }
   const roots = rules.filter((r) => r.within[0] === '@layer theme' && r.prelude === ':root, [data-protected="locked"]');
-  const darks = rules.filter((r) => r.within[0] === '@layer theme' && r.prelude === '.dark, .dark [data-protected="locked"]');
+  const darks = rules.filter((r) => r.within[0] === '@layer theme' && r.prelude === ':root.dark, :root.dark [data-protected="locked"], .dark[data-theme]');
   if (roots.length !== 1) problems.push(`theme.generated.css: ${roots.length} light root rules, not 1`);
   if (darks.length !== 1) problems.push(`theme.generated.css: ${darks.length} dark root rules, not 1`);
   if (roots[0] && darks[0] && rules.indexOf(darks[0]) < rules.indexOf(roots[0])) {
-    problems.push('theme.generated.css: .dark comes before :root');
+    problems.push('theme.generated.css: :root.dark comes before :root');
   }
   return { root: roots[0]?.props ?? new Map(), dark: darks[0]?.props ?? new Map() };
 }

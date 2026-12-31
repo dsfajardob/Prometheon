@@ -13,7 +13,7 @@ const STYLES_CSS = readFileSync(join(PACKAGES, 'canvas', 'src', 'styles.css'), '
 const THEME_CSS = readFileSync(join(PACKAGES, 'canvas', 'src', 'theme.generated.css'), 'utf8');
 
 const LIGHT_HEADER = ':root, [data-protected="locked"]';
-const DARK_HEADER = '.dark, .dark [data-protected="locked"]';
+const DARK_HEADER = ':root.dark, :root.dark [data-protected="locked"], .dark[data-theme]';
 
 type Oklch = readonly [number, number, number];
 
