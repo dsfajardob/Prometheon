@@ -54,14 +54,15 @@ export function BannerCardFrame(props: NodeCardFrameProps): ReactElement {
           status: props.partStatus,
         })}
         className={joinClassNames(
-          'flex min-h-[24px] min-w-0 items-center justify-between gap-1.5 rounded-t-xl border-b-2 bg-muted px-3 py-0.5',
+          'flex min-h-[24px] min-w-0 items-center justify-between gap-1.5 rounded-t-xl border-b-2 bg-muted px-3 py-0.5 text-foreground',
           statusRuleClass,
         )}
       >
+        {/* The band owns the ink (a theme may set the part's `color`); the title inherits it. */}
         <NodeCardHeaderContent
           frame={props}
           quotaKind={quotaUi?.kind}
-          titleClassName="text-foreground"
+          titleClassName=""
         />
       </header>
 
