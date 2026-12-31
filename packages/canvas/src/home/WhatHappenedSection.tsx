@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { describeFailure } from '@prometheon/contracts';
 import type { SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
 import { SectionHeading, part, useI18n } from '@prometheon/ui';
@@ -21,9 +22,12 @@ export function WhatHappenedSection(props: WhatHappenedSectionProps): ReactEleme
       <ul>
         {activity.map((row) => {
           const sessionId = row.session_id ?? '';
+          // A failed session says why, in the words of its first failed step's failure.
+          const failure = row.failure ?? null;
+          const sentence = failure === null ? row.sentence : t('failure.sessionBecause', { sentence: row.sentence, reason: t(describeFailure(failure).keys.title) });
           const line = (
             <>
-              <span className="min-w-0 flex-1 break-words text-foreground">{row.sentence}</span>
+              <span className="min-w-0 flex-1 break-words text-foreground" {...(failure !== null ? { 'data-failure-kind': failure.kind } : {})}>{sentence}</span>
               {row.project_name.length > 0 ? <span className="shrink-0 text-muted-foreground">{row.project_name}</span> : null}
               <span className="shrink-0 tabular-nums text-muted-foreground">{formatAge(row.at_utc_ms, now)}</span>
             </>

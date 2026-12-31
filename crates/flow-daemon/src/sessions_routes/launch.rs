@@ -1331,6 +1331,7 @@ pub(super) async fn list_sessions(
     let sessions = sessions.filter(|s| query.include_archived || s.archived_at_utc_ms.is_none());
     // A gone card branch shows as no branch, as on every route answering a session.
     let sessions = sessions.map(crate::card_git::present_card_git);
+    let sessions = sessions.map(super::failures::present_failures);
     Ok(Json(sessions.collect::<Vec<_>>()).into_response())
 }
 

@@ -97,6 +97,7 @@ import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plug
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
+import { SessionFailureBanner } from './SessionFailureBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
 import { formatDeliveryNotice, isSessionEnded, sessionRepeat } from './sessionFormatters';
@@ -752,6 +753,34 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     [visibleViewIds, switchTab],
   );
 
+  // "Open the log" of a failure: the failed node's latest invocation in its inspector. The list
+  // loads only on the Turn view, so a log asked for elsewhere opens once that view has loaded it.
+  const [pendingFailureLog, setPendingFailureLog] = useState<{ readonly runId: string; readonly nodeId: string } | null>(null);
+  const failedInvocation = useCallback(
+    (runId: string, nodeId: string): string | null =>
+      resolvedInvocations.findLast((inv) => inv.run_id === runId && inv.node_id === nodeId)?.id ?? null,
+    [resolvedInvocations],
+  );
+  const openFailureLog = useCallback(
+    (runId: string, nodeId: string): void => {
+      const found = failedInvocation(runId, nodeId);
+      if (found !== null) {
+        handleInspectInvocation(found);
+        return;
+      }
+      setPendingFailureLog({ runId, nodeId });
+      handleOpenView('turn');
+    },
+    [failedInvocation, handleInspectInvocation, handleOpenView],
+  );
+  useEffect(() => {
+    if (pendingFailureLog === null) return;
+    const found = failedInvocation(pendingFailureLog.runId, pendingFailureLog.nodeId);
+    if (found === null) return;
+    setPendingFailureLog(null);
+    handleInspectInvocation(found);
+  }, [pendingFailureLog, failedInvocation, handleInspectInvocation]);
+
   // A card's question opens the Board with that card's panel, a turn's the Turn view on its turn.
   const goToFirstQuestion = (): void => {
     if (firstQuestion === null) return;
@@ -1131,6 +1160,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
         </div>
       </header>
+      <SessionFailureBanner
+        session={session}
+        onOpenStep={(turnId) => {
+          selectTurn(turnId);
+          handleOpenView('turn');
+        }}
+        onOpenLog={openFailureLog}
+      />
       {isChildSession ? null : <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />}
 
       <SessionPauseBanner

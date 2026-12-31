@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
+import { ALL_OUTPUT_KINDS, agentFailureState, sessionFailure } from '@prometheon/contracts';
 import type {
   CustomAgentKpi,
   AgentProfile,
@@ -39,7 +39,7 @@ import {
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
+import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, FailureNotice, FailureReasonLine, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
@@ -708,6 +708,17 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </div>
         </div>
 
+        {/* Said where it was pressed: a retry that did not start says so under its button. */}
+        {retryError !== null ? (
+          <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
+            {retryError}
+          </p>
+        ) : null}
+        {/* The session's banner speaks for its first failed step; any other failed step says why here. */}
+        {turn.status === 'Failed' && turn.failure != null && sessionFailure(session)?.turn.id !== turn.id ? (
+          <FailureNotice failure={turn.failure} testId="turn-failure-notice" />
+        ) : null}
+
         {gatesReadFailed && gate === null && turn.status === 'WaitingForYou' ? (
           <p role="status" data-testid="turn-gates-read-failed" className="flex items-center gap-2 text-xs text-muted-foreground">
             {t('turn.gatesReadFailed')}
@@ -761,12 +772,6 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
         <SpecChecksPanel turn={turn} />
         {flowSteps.length > 0 ? <FlowStepChildren session={session} steps={flowSteps} /> : null}
-
-        {retryError !== null ? (
-          <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
-            {retryError}
-          </p>
-        ) : null}
 
         {/* Metadata */}
         {reviseNotice !== null ? (
@@ -1085,37 +1090,72 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             {turn.agents.map((exec) => {
               // What the run counted; none counted where the CLI never reported a count reads so.
               const totalTok = shownTotal(exec.tokens.input_tokens + exec.tokens.output_tokens, exec.reported_tokens);
+              // In a failed step: the agent whose run failed says why; one that never ran says so.
+              const failedAs = agentFailureState(turn, exec);
+              const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
+              const logId = ownFailure === null ? undefined : invocations.findLast((inv) => inv.run_id === ownFailure.run_id && inv.node_id === ownFailure.node_id)?.id;
+              const rowKey = `${exec.agent_name}-${exec.model_label}`;
               return (
                 <li
-                  key={`${exec.agent_name}-${exec.model_label}`}
+                  key={rowKey}
+                  data-testid={`turn-agent-${exec.agent_name}`}
+                  data-failure-state={failedAs}
                   className="flex items-center justify-between gap-4 border-t border-border py-2.5 text-xs first:border-t-0"
                 >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="font-medium text-foreground">
-                      {exec.agent_name}
-                    </span>
-                    <span className="font-mono text-2xs text-muted-foreground">
-                      {exec.model_label}
-                    </span>
-                    {exec.note !== null && exec.note !== undefined ? (
-                      <span className="truncate text-2xs text-muted-foreground">
-                        {exec.note}
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="font-medium text-foreground">
+                        {exec.agent_name}
+                      </span>
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        {exec.model_label}
+                      </span>
+                      {exec.note !== null && exec.note !== undefined ? (
+                        <span className="truncate text-2xs text-muted-foreground">
+                          {exec.note}
+                        </span>
+                      ) : null}
+                    </div>
+                    {ownFailure !== null ? (
+                      <div className="flex min-w-0 items-center gap-2">
+                        <FailureReasonLine failure={ownFailure} testId={`turn-agent-reason-${exec.agent_name}`} />
+                        {logId !== undefined && onInspectInvocation !== undefined ? (
+                          <Button
+                            variant="link"
+                            size="xs"
+                            testId={`turn-agent-open-log-${exec.agent_name}`}
+                            className="h-auto shrink-0 px-0 text-2xs"
+                            onClick={() => {
+                              onInspectInvocation(logId);
+                            }}
+                          >
+                            {t('failure.openLog')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : failedAs === 'not_run' || failedAs === 'ran' ? (
+                      <span data-testid={`turn-agent-reason-${exec.agent_name}`} className="text-2xs text-muted-foreground">
+                        {t(failedAs === 'not_run' ? 'failure.agent.notRun' : 'failure.agent.ran')}
                       </span>
                     ) : null}
                   </div>
                   <div className="flex min-w-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
                     <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
                       <span>
-                        {exec.duration_ms > 0
+                        {exec.duration_ms > 0 && failedAs !== 'not_run'
                           ? formatDurationCompact(exec.duration_ms)
                           : '—'}
                       </span>
                       {/* A model run never totals 0: none were reported, which is never shown as 0. */}
                       <span>{totalTok === null ? NOT_REPORTED : totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
                     </LiveActivityLine>
-                    <span className={getStatusPillClass(exec.status)}>
-                      {formatTurnStatusLabel(exec.status)}
-                    </span>
+                    {failedAs === 'not_run' ? (
+                      <span className="text-muted-foreground">{t('failure.agent.notRunLabel')}</span>
+                    ) : (
+                      <span className={getStatusPillClass(exec.status)}>
+                        {formatTurnStatusLabel(exec.status)}
+                      </span>
+                    )}
                   </div>
                 </li>
               );

@@ -20,6 +20,13 @@ pub(super) fn fill_failures(session: &mut Session, checkpoints: &[SessionCheckpo
     session.card_failures = card_failures(checkpoints).map(Box::new);
 }
 
+/// A session of a list, with its failed turns' failures as one read shows them without its
+/// checkpoints: recorded, else from the turn's activity. Pure.
+pub(super) fn present_failures(mut session: Session) -> Session {
+    fill_turn_failures(&mut session.turns, &[]);
+    session
+}
+
 fn fill_turn_failures(turns: &mut [SessionTurn], checkpoints: &[SessionCheckpoint]) {
     for turn in turns {
         for agent in &mut turn.agents {

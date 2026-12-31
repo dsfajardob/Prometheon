@@ -38,6 +38,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
+import { SessionFailureLine } from '../session/SessionFailureBanner';
 import { BigNumbers, Disclosures, KpiRow } from '../dashboard/DashboardChartsAndKpis';
 import { figureText, moneyFiguresIn } from '../dashboard/consumptionWords';
 import {
@@ -670,6 +671,7 @@ export function ProjectOverviewTab(props: ProjectOverviewTabProps): ReactElement
                           <span aria-hidden="true">·</span>
                           <span>{formatUtcTimestamp(session.updated_at_utc_ms)}</span>
                         </div>
+                        <SessionFailureLine session={session} testId={`project-overview-session-failure-${session.id}`} />
                       </div>
                       <Button
                         type="button"

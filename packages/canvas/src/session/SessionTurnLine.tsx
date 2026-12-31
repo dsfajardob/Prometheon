@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
-import type { AgentId, FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
+import { describeFailure, isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
+import type { AgentId, FailureInfo, FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Tooltip, TooltipContent, TooltipTrigger, failureNextText, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
 import { AgentAvatarStack } from '../home/RunningNowSection';
@@ -300,7 +300,7 @@ function runningAgentIds(turn: SessionTurn): readonly AgentId[] {
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn, onOpenGate } = props;
-  useI18n();
+  const { t, locale } = useI18n();
   const repeating = sessionRepeat(session) !== null;
   const groups = groupTurnsByPlace(session) ?? groupTurnsForDisplay(session.turns, repeating ? Math.max(1, session.current_round) : null);
   const newestRound = groups.reduce((acc, g) => Math.max(acc, g.roundGroup ?? 0), 0);
@@ -337,8 +337,11 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
     const progress = entry?.progress;
     // A running turn's circle shows who works in it now.
     const workingAgentIds = turn.status === 'Running' ? runningAgentIds(turn) : [];
+    // A failed step says why in a few words; the whole reason shows on hover and on focus.
+    const failure: FailureInfo | null = turn.status === 'Failed' ? (turn.failure ?? null) : null;
+    const described = failure === null ? null : describeFailure(failure);
 
-    return (
+    const node = (
       <button
         key={turn.id}
         type="button"
@@ -372,10 +375,29 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         <span className="mt-1 line-clamp-1 text-xs font-medium text-foreground">
           {deriveTurnDisplayName(turn)}
         </span>
-        <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight tabular-nums text-muted-foreground">
-          {getTurnSubtitle(turn, session, entry)}
-        </span>
+        {described !== null ? (
+          <span data-testid={`turn-line-reason-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight text-status-error">
+            {t(described.keys.short)}
+          </span>
+        ) : (
+          <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight tabular-nums text-muted-foreground">
+            {getTurnSubtitle(turn, session, entry)}
+          </span>
+        )}
       </button>
+    );
+    if (described === null) return node;
+    return (
+      <Tooltip key={turn.id}>
+        <TooltipTrigger>{node}</TooltipTrigger>
+        <TooltipContent side="bottom" className="max-w-xs">
+          <span data-testid={`turn-line-reason-tip-${turn.id}`} className="flex flex-col gap-1 text-left">
+            <span className="font-medium">{t(described.keys.title)}</span>
+            {described.said !== null ? <span className="line-clamp-3 text-muted-foreground">{described.said}</span> : null}
+            <span>{failureNextText(described, t, locale)}</span>
+          </span>
+        </TooltipContent>
+      </Tooltip>
     );
   };
 
