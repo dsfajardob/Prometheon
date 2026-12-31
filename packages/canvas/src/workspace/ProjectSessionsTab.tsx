@@ -28,6 +28,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { SessionFailureLine } from '../session/SessionFailureBanner';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { NewSessionModal } from '../session/NewSessionModal';
 import { describeSessionRounds } from '../session/describeSessionRounds';
@@ -180,6 +181,7 @@ export function ProjectSessionsTab(
             ) : null}
             <span data-testid={`project-session-updated-${session.id}`}>{tr('projectSessions.updated', { time: formatUtcTimestamp(session.updated_at_utc_ms) })}</span>
           </div>
+          <SessionFailureLine session={session} testId={`project-session-failure-${session.id}`} />
         </div>
         <Button type="button" variant="ghost" size="sm" testId={`project-session-open-button-${session.id}`} onClick={() => handleOpenSession(session.id)}><span>{tr('flows.open')}</span><Icon name="arrow-right" aria-hidden="true" /></Button>
       </li>
