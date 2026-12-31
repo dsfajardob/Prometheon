@@ -40,6 +40,11 @@ if [ "$1" = "auth" ]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$dir/args"
+for arg in "$@"; do case "$arg" in --head=*) head=${arg#--head=} ;; --base=*) base=${arg#--base=} ;; esac; done
+if [ -z "$base" ] || [ "$head" = "$base" ]; then
+  echo "pull request create failed: GraphQL: No commits between ${base:-main} and $head" >&2
+  exit 1
+fi
 printf '%s\n' "$GH_PROMPT_DISABLED" > "$dir/prompt"
 while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; done > "$dir/body"
 if [ "$mode" = "refuse" ]; then
@@ -175,28 +180,61 @@ async fn a_pull_request_goes_through_the_persons_own_gh_and_says_what_came_of_it
     let root = TempDir::new()?;
     let (d, project, sid) = session_daemon(root.path()).await?;
     let ws = root.path().join("ws");
-    let head = git(&ws, &["rev-parse", "HEAD"])?;
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
         return Err("workspace not open".into());
     };
-    let record = DeliveryRecord {
-        delivery_id: DeliveryId::new("dlv_pr"),
-        repo: ws.clone(),
-        target_branch: "main".to_owned(),
-        previous_head: head.clone(),
-        delivered_head: head,
-        delivered_at_utc_ms: 1,
-        session_id: Some(sid.clone()),
-        folder_id: project["linked_folders"][0]["id"]
-            .as_str()
-            .map(str::to_owned),
-        cards: None,
-        change_sets: None,
-        identity_source: None,
-        taken_back: None,
+    let folder_id = project["linked_folders"][0]["id"]
+        .as_str()
+        .map(str::to_owned);
+    let deliver = async |id: &str, branch: &str| -> TestResult<String> {
+        let head = git(&ws, &["rev-parse", branch])?;
+        let record = DeliveryRecord {
+            delivery_id: DeliveryId::new(id),
+            repo: ws.clone(),
+            target_branch: branch.to_owned(),
+            previous_head: head.clone(),
+            delivered_head: head,
+            delivered_at_utc_ms: 1,
+            session_id: Some(sid.clone()),
+            folder_id: folder_id.clone(),
+            cards: None,
+            change_sets: None,
+            identity_source: None,
+            taken_back: None,
+        };
+        store.db().save_delivery(&record).await?;
+        Ok(format!("/api/sessions/{sid}/deliveries/{id}/pull-request"))
     };
-    store.db().save_delivery(&record).await?;
-    let uri = format!("/api/sessions/{sid}/deliveries/dlv_pr/pull-request");
+    let unavailable = async |uri: &str, words: &str| -> TestResult {
+        let (status, answer) = send(&d, Method::POST, uri, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["outcome"], "unavailable", "{answer}");
+        let reason = answer["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains(words), "{words}: {reason}");
+        Ok(())
+    };
+    // A remote whose default branch is main; the delivered branch `feature` is not pushed yet.
+    git(
+        root.path(),
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    )?;
+    let origin = root.path().join("origin.git").display().to_string();
+    git(&ws, &["remote", "add", "origin", &origin])?;
+    git(&ws, &["push", "-q", "-u", "origin", "main"])?;
+    git(&ws, &["switch", "-q", "-c", "feature"])?;
+    std::fs::write(ws.join("login.txt"), "login\n")?;
+    git(&ws, &["add", "-A"])?;
+    git(&ws, &["commit", "-qm", "Add login"])?;
+    git(&ws, &["switch", "-q", "main"])?;
+    let straight = deliver("dlv_main", "main").await?;
+    unavailable(&straight, "Delivered straight to main").await?;
+    let uri = deliver("dlv_pr", "feature").await?;
+    unavailable(&uri, "Push feature first").await?;
+    assert!(
+        !bin.join("args").exists(),
+        "gh is not asked before Git says it can be"
+    );
+    git(&ws, &["push", "-q", "-u", "origin", "feature"])?;
 
     // gh opens it: the address comes back; the title and branch only ever follow `=`, the
     // description goes on standard input, and gh asks nothing.
@@ -207,12 +245,12 @@ async fn a_pull_request_goes_through_the_persons_own_gh_and_says_what_came_of_it
     let args = std::fs::read_to_string(bin.join("args"))?;
     assert_eq!(
         args,
-        "pr\ncreate\n--title=Add login\n--body-file=-\n--head=main\n"
+        "pr\ncreate\n--title=Add login\n--body-file=-\n--head=feature\n--base=main\n"
     );
     assert_eq!(std::fs::read_to_string(bin.join("prompt"))?, "1\n");
     let body = std::fs::read_to_string(bin.join("body"))?;
     assert!(
-        body.contains("Delivered by Prometheon into `main`."),
+        body.contains("Delivered by Prometheon into `feature`."),
         "{body}"
     );
 
@@ -226,6 +264,15 @@ async fn a_pull_request_goes_through_the_persons_own_gh_and_says_what_came_of_it
         reason.contains("No commits between trunk and main"),
         "{reason}"
     );
+    std::fs::write(bin.join("mode"), "ok\n")?;
+
+    // Work delivered after the last push is not proposed until it is pushed.
+    git(&ws, &["switch", "-q", "feature"])?;
+    std::fs::write(ws.join("login.txt"), "login 2\n")?;
+    git(&ws, &["commit", "-qam", "More login"])?;
+    git(&ws, &["switch", "-q", "main"])?;
+    let later = deliver("dlv_later", "feature").await?;
+    unavailable(&later, "does not have the delivered work").await?;
 
     // gh is not signed in, or not installed: the action is not offered, and says why.
     std::fs::write(bin.join("mode"), "signed-out\n")?;
@@ -327,6 +374,21 @@ async fn a_terminal_editor_gives_way_to_the_computers_default_app() -> TestResul
         "xdg-open"
     };
     assert_eq!(answer["command"], json!([opener, ws.display().to_string()]));
+    assert_eq!(d.state().previews.opened_paths(), std::slice::from_ref(&ws));
+
+    // A file an agent wrote never goes to the app its kind is set to (which would run a
+    // `.command`): it opens as text on macOS, elsewhere its folder opens.
+    std::fs::write(ws.join("run.command"), "#!/bin/sh\necho hi\n")?;
+    let (status, answer) = send(&d, Method::POST, &uri, json!({"path": "run.command"})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let file = ws.join("run.command").display().to_string();
+    let safe = if cfg!(target_os = "macos") {
+        json!(["open", "-t", file])
+    } else {
+        json!(["xdg-open", ws.display().to_string()])
+    };
+    assert_eq!(answer["command"], safe, "{answer}");
+    assert_eq!(answer["outcome"]["outcome"], "unsupported", "{answer}");
     assert_eq!(d.state().previews.opened_paths(), [ws]);
     d.shutdown().await;
     Ok(())

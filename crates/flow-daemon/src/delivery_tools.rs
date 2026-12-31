@@ -6,17 +6,21 @@
 //! `gh auth status --help`, `gh help environment`, as the GitHub CLI manual prints them,
 //! cli.github.com/manual, read 2026-12-31; gh was not installed on the build machine to run
 //! them there):
-//! - `gh auth status`: "exit with 1" when an account has a sign-in problem; never killed early
-//!   (a token refresh it is doing would be lost), so it gets a long timeout.
-//! - `gh pr create --title=<title> --body-file=- --head=<branch>`: the title and body skip the
-//!   prompts, the body is read from standard input ("use "-" to read from standard input"),
-//!   and `--head` "explicitly skip[s] any forking or pushing behavior": nothing is pushed. The
-//!   base is gh's own choice (the repository's default branch): the head is the branch the
-//!   session delivered into, so it cannot also be the base.
+//! - `gh auth status --hostname=<host>`: "exit with 1" when an account has a sign-in problem
+//!   (`--hostname` checks only the host of the branch's remote); given a long timeout, since a
+//!   token refresh it is doing must not be cut off.
+//! - `gh pr create --title=<title> --body-file=- --head=<branch> --base=<default>`: the title
+//!   and body skip the prompts, the body is read from standard input ("use "-" to read from
+//!   standard input"), and `--head` "explicitly skip[s] any forking or pushing behavior":
+//!   nothing is pushed. The head is the remote branch the delivered branch tracks, the base the
+//!   remote's default branch.
 //! - Environment: `GH_PROMPT_DISABLED`, `GH_NO_UPDATE_NOTIFIER`, `GH_SPINNER_DISABLED`, `NO_COLOR`.
 //!
-//! The person's text (the session's title, the branch) only ever follows `=` in one argument,
-//! never stands as an argument of its own.
+//! Before gh is asked, Git is read (never written): the delivered branch must track a branch of
+//! a remote that already holds the delivered commit (the person pushes it; Prometheon never
+//! does), and that branch must not be the remote's default branch (a delivery straight into it
+//! leaves nothing to review). The person's text (the session's title, branch names) only ever
+//! follows `=` in one argument, never stands as an argument of its own.
 
 use std::{
     path::{Path, PathBuf},
@@ -48,6 +52,8 @@ const GH_AUTH_TIMEOUT: Duration = Duration::from_secs(60);
 const GH_CREATE_TIMEOUT: Duration = Duration::from_secs(120);
 /// The most of gh's own words a refusal shows.
 const GH_REASON_CHARS: usize = 600;
+/// How long a read of Git may take (the remote's default branch may be asked over the network).
+const GIT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Editors that open a window of their own, by program name: a terminal editor (`vim`, `nano`)
 /// cannot open from the app, so the computer's default app opens the path instead.
@@ -122,7 +128,12 @@ async fn open_pull_request(
         let reason = format!("'{branch}' cannot be proposed as a pull request.");
         return Ok(Json(PullRequestOutcome::Failed { reason }));
     }
-    let Some(gh) = find_on_path("gh", std::env::var_os("PATH").as_deref()) else {
+    let repo = record.repo.as_path();
+    let remote = match pull_request_branches(repo, branch, &record.delivered_head).await {
+        Ok(remote) => remote,
+        Err(reason) => return Ok(Json(PullRequestOutcome::Unavailable { reason })),
+    };
+    let Some(gh) = find_program("gh", std::env::var_os("PATH").as_deref()) else {
         return Ok(Json(PullRequestOutcome::Unavailable {
             reason:
                 "The GitHub CLI (gh) is not installed. Install it from https://cli.github.com, \
@@ -130,15 +141,23 @@ async fn open_pull_request(
                     .to_owned(),
         }));
     };
-    let repo = record.repo.as_path();
-    match run_gh(&gh, repo, &["auth", "status"], None, GH_AUTH_TIMEOUT).await {
+    let host = remote
+        .host
+        .as_deref()
+        .map(|host| format!("--hostname={host}"));
+    let mut status = vec!["auth", "status"];
+    status.extend(host.as_deref());
+    match run_gh(&gh, repo, &status, None, GH_AUTH_TIMEOUT).await {
         Ok(out) if out.code == Some(0) => {}
-        Ok(_) => {
-            return Ok(Json(PullRequestOutcome::Unavailable {
-                reason: "gh is not signed in to GitHub. Run gh auth login in a terminal, then \
-                         try again."
-                    .to_owned(),
-            }));
+        Ok(out) => {
+            let mut reason = format!(
+                "gh is not signed in to {}. Run gh auth login in a terminal, then try again.",
+                remote.host.as_deref().unwrap_or("GitHub")
+            );
+            if let Some(words) = readable(&out.stderr).or_else(|| readable(&out.stdout)) {
+                reason = format!("{reason}\n{words}");
+            }
+            return Ok(Json(PullRequestOutcome::Unavailable { reason }));
         }
         Err(reason) => return Ok(Json(PullRequestOutcome::Unavailable { reason })),
     }
@@ -150,13 +169,15 @@ async fn open_pull_request(
         body.trim()
     );
     let title = format!("--title={}", title.trim());
-    let head = format!("--head={branch}");
+    let head = format!("--head={}", remote.head);
+    let base = format!("--base={}", remote.base);
     let args = [
         "pr",
         "create",
         title.as_str(),
         "--body-file=-",
         head.as_str(),
+        base.as_str(),
     ];
     let out = match run_gh(&gh, repo, &args, Some(body.trim_start()), GH_CREATE_TIMEOUT).await {
         Ok(out) => out,
@@ -212,24 +233,181 @@ async fn run_gh(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Its own process group, so a timeout ends whatever gh started too.
+    flow_harnesses::configure_process_group(&mut command);
     let mut child = command
         .spawn()
         .map_err(|err| format!("gh could not be started: {err}"))?;
+    let pid = child.id();
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        stdin
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|err| format!("gh could not be given the description: {err}"))?;
+        // gh that ended before reading says why on its own output, read below.
+        let _ = stdin.write_all(text.as_bytes()).await;
     }
     let out = tokio::time::timeout(timeout, child.wait_with_output()).await;
-    let out = out
-        .map_err(|_| format!("gh did not answer within {} seconds.", timeout.as_secs()))?
-        .map_err(|err| format!("gh failed: {err}"))?;
+    let Ok(out) = out else {
+        if let Some(pid) = pid {
+            let _ = flow_harnesses::terminate_process_group(pid, 500).await;
+        }
+        return Err(format!(
+            "gh did not answer within {} seconds.",
+            timeout.as_secs()
+        ));
+    };
+    let out = out.map_err(|err| format!("gh failed: {err}"))?;
     Ok(GhOut {
         code: out.status.code(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
+}
+
+/// Where a pull request of a delivered branch goes on its remote.
+struct RemoteBranches {
+    /// The remote branch the delivered branch tracks: the pull request's head.
+    head: String,
+    /// The remote's default branch: its base.
+    base: String,
+    /// The remote's host, when its address names one (`github.com`).
+    host: Option<String>,
+}
+
+/// Reads Git (never writes it, never pushes) for where a pull request of `branch` goes: the
+/// remote branch it tracks must already hold `delivered` and must not be the remote's default
+/// branch. `Err` says in words what the person can do.
+async fn pull_request_branches(
+    repo: &Path,
+    branch: &str,
+    delivered: &str,
+) -> Result<RemoteBranches, String> {
+    let push_first = format!(
+        "Push {branch} first: the pull request is opened from the branch on GitHub, and \
+         Prometheon never pushes. Run git push -u origin {branch} in a terminal, then try again."
+    );
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    let remote = git_read(repo, &["config", "--get", &remote_key]).await;
+    let merge = git_read(repo, &["config", "--get", &merge_key]).await;
+    let (Some(remote), Some(merge)) = (remote, merge) else {
+        return Err(push_first);
+    };
+    let head = merge
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&merge)
+        .to_owned();
+    if remote == "." || !plain_name(&remote) || !plain_name(&head) {
+        return Err(push_first);
+    }
+    let upstream = format!("{branch}@{{upstream}}");
+    let Some(tracking) = git_read(repo, &["rev-parse", "--symbolic-full-name", &upstream]).await
+    else {
+        return Err(push_first);
+    };
+    let holds = git_code(repo, &["merge-base", "--is-ancestor", delivered, &tracking]).await;
+    if holds != Some(0) {
+        return Err(format!(
+            "Push {branch} first: {remote}/{head} does not have the delivered work yet, and \
+             Prometheon never pushes. Run git push in a terminal, then try again."
+        ));
+    }
+    let Some(base) = remote_default_branch(repo, &remote).await else {
+        return Err(format!(
+            "The default branch of {remote} is not known here. Run git remote set-head {remote} \
+             --auto in a terminal, then try again."
+        ));
+    };
+    if base == head {
+        return Err(format!(
+            "Delivered straight to {base}: there is nothing to review in a pull request."
+        ));
+    }
+    let address = git_read(repo, &["remote", "get-url", &remote]).await;
+    let host = address.as_deref().and_then(remote_host);
+    Ok(RemoteBranches { head, base, host })
+}
+
+/// The default branch of `remote`: the one its `HEAD` names here, else the one it says it has.
+async fn remote_default_branch(repo: &Path, remote: &str) -> Option<String> {
+    let local = format!("refs/remotes/{remote}/HEAD");
+    let prefix = format!("refs/remotes/{remote}/");
+    let named = git_read(repo, &["symbolic-ref", "--quiet", &local]).await;
+    if let Some(name) = named.as_deref().and_then(|n| n.strip_prefix(&prefix)) {
+        return plain_name(name).then(|| name.to_owned());
+    }
+    let said = git_read(repo, &["ls-remote", "--symref", remote, "HEAD"]).await?;
+    let line = said.lines().find(|line| line.starts_with("ref: "))?;
+    let name = line
+        .strip_prefix("ref: refs/heads/")?
+        .split('\t')
+        .next()?
+        .trim();
+    plain_name(name).then(|| name.to_owned())
+}
+
+/// The host of a remote address (`https://host/…`, `ssh://user@host/…`, `user@host:path`), when
+/// it is a plain host name.
+fn remote_host(address: &str) -> Option<String> {
+    let rest = match address.split_once("://") {
+        Some((_, rest)) => rest,
+        None if !address.contains(['/', '\\']) || address.find(':') < address.find('/') => address,
+        None => return None,
+    };
+    let authority = rest.split(['/', ':']).next()?;
+    let host = authority.rsplit('@').next()?.to_lowercase();
+    let plain = !host.is_empty()
+        && !host.starts_with(['-', '.'])
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    plain.then_some(host)
+}
+
+/// A branch or remote name that is safe as one argument's value: no leading `-`, no spaces or
+/// control characters.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// `git <args>` in `repo`, read only and asking nothing; its output when it succeeds.
+async fn git_read(repo: &Path, args: &[&str]) -> Option<String> {
+    let out = git_out(repo, args).await?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// `git <args>` in `repo`, read only; its exit code.
+async fn git_code(repo: &Path, args: &[&str]) -> Option<i32> {
+    git_out(repo, args).await?.status.code()
+}
+
+async fn git_out(repo: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(GIT_READ_TIMEOUT, command.output()).await;
+    out.ok()?.ok()
+}
+
+/// `name` on `path_var`, or on Windows with one of the `PATHEXT` endings (`gh.exe`).
+fn find_program(name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if let Some(found) = find_on_path(name, path_var) {
+        return Some(found);
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+    (exts.split(';').map(str::trim).filter(|ext| !ext.is_empty()))
+        .find_map(|ext| find_on_path(&format!("{name}{}", ext.to_lowercase()), path_var))
 }
 
 /// gh's own words, on at most a few lines, control characters taken out; `None` when empty.
@@ -253,7 +431,8 @@ fn readable(text: &str) -> Option<String> {
 /// Opens one of the session's folders, or a file inside it (inside the card's own checkout
 /// when `card_id` names a card that still has one), in the person's editor:
 /// `$VISUAL`, else `$EDITOR`, when it is an editor with a window of its own ([`GUI_EDITORS`]),
-/// else the computer's default app. Only a path inside one of the session's folders is opened;
+/// else the computer's default app for a folder and, for a file, never the app its kind is set
+/// to (which may run it) but [`file_opener`]. Only a path inside one of the session's folders is opened;
 /// anything else answers 403 (outside) or 404 (missing). With opening turned off
 /// (`FLOW_DISABLE_OS_OPEN`, or a test daemon) nothing starts and the answer says what would.
 async fn open_in_editor(
@@ -332,6 +511,21 @@ async fn open_in_editor(
             command,
         }));
     }
+    // A file never goes to the computer's default app: an agent wrote it, and that app may run
+    // it (`.command`, `.jar`, `.bat`, `.js`). It opens as text, or is shown in its folder.
+    if !target.is_dir() {
+        let command = file_opener(&target);
+        let outcome = if no_open {
+            turned_off()
+        } else {
+            start_command(&command)
+        };
+        return Ok(Json(OpenInEditorResponse {
+            outcome,
+            editor: None,
+            command,
+        }));
+    }
     let command = vec![default_opener().to_owned(), shown.clone()];
     let opened = state.previews.open_local_path(target.clone()).await;
     let outcome = match opened {
@@ -386,9 +580,10 @@ fn gui_editor(
     path_var: Option<&std::ffi::OsStr>,
 ) -> Option<(String, PathBuf)> {
     for setting in [visual, editor].into_iter().flatten() {
-        let Some(program) = setting.split_whitespace().next() else {
+        let Some(program) = editor_program(setting) else {
             continue;
         };
+        let program = program.as_str();
         let file = Path::new(program)
             .file_name()?
             .to_string_lossy()
@@ -405,13 +600,37 @@ fn gui_editor(
         } else if program.contains(['/', '\\']) {
             None
         } else {
-            find_on_path(program, path_var)
+            find_program(program, path_var)
         };
         if let Some(found) = found {
             return Some((name, found));
         }
     }
     None
+}
+
+/// The program of an editor setting: a quoted first word, else the longest run of its words that
+/// is a file there (`/Applications/Visual Studio Code.app/…/code --wait`), else its first word.
+fn editor_program(setting: &str) -> Option<String> {
+    let setting = setting.trim();
+    for quote in ['"', '\''] {
+        if let Some(rest) = setting.strip_prefix(quote) {
+            return rest
+                .split_once(quote)
+                .map(|(program, _)| program.to_owned());
+        }
+    }
+    let words: Vec<&str> = setting.split(' ').collect();
+    let first = setting.split_whitespace().next()?;
+    if Path::new(first).is_absolute() {
+        for end in (1..=words.len()).rev() {
+            let candidate = words.get(..end).unwrap_or_default().join(" ");
+            if Path::new(&candidate).is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    Some(first.to_owned())
 }
 
 /// Starts `program` on `target`, detached from the request; its exit is awaited in the
@@ -436,6 +655,47 @@ fn start_editor(program: &Path, target: &Path) -> OpenOutcome {
     }
 }
 
+/// How a file opens without an editor of the person's, never by the app its kind is set to
+/// (which may run it): on macOS in the text editor (`open -t`), on Windows shown selected in
+/// its folder (`explorer /select,`), elsewhere its folder opened.
+fn file_opener(file: &Path) -> Vec<String> {
+    let shown = file.display().to_string();
+    if cfg!(target_os = "macos") {
+        vec!["open".to_owned(), "-t".to_owned(), shown]
+    } else if cfg!(windows) {
+        vec!["explorer".to_owned(), format!("/select,{shown}")]
+    } else {
+        let folder = file.parent().unwrap_or(file).display().to_string();
+        vec!["xdg-open".to_owned(), folder]
+    }
+}
+
+/// Starts `command` (its program, then its arguments), detached like [`start_editor`].
+fn start_command(command: &[String]) -> OpenOutcome {
+    let Some((program, args)) = command.split_first() else {
+        return OpenOutcome::Failed {
+            reason: "Nothing to open it with.".to_owned(),
+        };
+    };
+    let mut child = Command::new(program);
+    child
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match child.spawn() {
+        Ok(mut child) => {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+            OpenOutcome::Opened
+        }
+        Err(err) => OpenOutcome::Failed {
+            reason: format!("{program} could not be started: {err}"),
+        },
+    }
+}
+
 /// The computer's own opener, by name, as the answer shows it.
 const fn default_opener() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -449,7 +709,7 @@ const fn default_opener() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{gui_editor, readable};
+    use super::{gui_editor, readable, remote_host};
 
     #[cfg(unix)]
     #[test]
@@ -473,6 +733,45 @@ mod tests {
         assert_eq!(gui_editor(Some("./code"), None, path), None);
         std::fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_path_with_spaces_or_quotes_is_one_program()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile_dir()?.join("Visual Studio Code.app");
+        std::fs::create_dir_all(&dir)?;
+        let code = dir.join("code");
+        std::fs::write(&code, "#!/bin/sh\n")?;
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&code, executable)?;
+        let shown = code.display().to_string();
+        let picked = gui_editor(None, Some(&format!("{shown} --wait")), None);
+        assert_eq!(picked, Some(("code".to_owned(), code.clone())));
+        let quoted = gui_editor(Some(&format!("'{shown}' -w")), None, None);
+        assert_eq!(quoted, Some(("code".to_owned(), code)));
+        std::fs::remove_dir_all(dir.parent().ok_or("no parent")?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_remote_address_names_its_host() {
+        let host = |address: &str| remote_host(address);
+        assert_eq!(
+            host("https://github.com/o/r.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            host("git@github.com:o/r.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            host("ssh://git@GHE.example.com:22/o/r").as_deref(),
+            Some("ghe.example.com")
+        );
+        assert_eq!(host("/srv/git/r.git"), None);
+        assert_eq!(host("../origin.git"), None);
+        assert_eq!(host("https://-x/o/r"), None);
     }
 
     #[test]
