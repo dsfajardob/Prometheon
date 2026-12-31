@@ -312,9 +312,11 @@ impl Driver {
 }
 
 /// Moves the unit's branch from the commit its run started at to the run's final snapshot with
-/// a compare-and-swap (`--no-deref`). Several snapshots are combined in one commit whose first
+/// a compare-and-swap (`--no-deref`). A snapshot at that commit, or one another snapshot holds,
+/// adds nothing and is left out. Several snapshots left are combined in one commit whose first
 /// parent is the snapshot of `last` (the node that gives the step's output). They are folded in
-/// the order the run's `graph` runs their nodes: where one node is reachable from the other,
+/// the order the run's `graph` runs their nodes, each over what it shares with those before it
+/// (so a file a later node removed does not come back): where one node is reachable from the other,
 /// the later one's lines win a conflict; a conflict with a node that has no path to it names its
 /// paths and fails the unit. Work that started behind the branch's tip is merged on top of it
 /// ([`on_top_of`]), or refused with why. A branch that moved under this compare-and-swap, is
@@ -360,6 +362,32 @@ pub(super) async fn move_unit_branch(
             });
         }
     }
+    // A snapshot that stands where the run started, or that another snapshot already holds (a
+    // reader that changed nothing beside a writer that went on from the same work), adds
+    // nothing of its own; folded over `base` it would read the other's later removals and
+    // changes as its own additions and bring them back. Left out, a single snapshot left moves
+    // the branch to it as it is, with no merge commit. Every node still counts as one whose
+    // work the move holds.
+    let named = parents.clone();
+    let mut held = Vec::with_capacity(parents.len());
+    for (at, snap) in parents.iter().enumerate() {
+        let mut inside = snap.commit == base;
+        for other in parents
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != at)
+            .map(|(_, o)| o)
+        {
+            if inside {
+                break;
+            }
+            let held_by = ["merge-base", "--is-ancestor", &snap.commit, &other.commit];
+            inside = other.commit != snap.commit && git_text(repo, &held_by).await.is_ok();
+        }
+        held.push(inside);
+    }
+    let mut kept = held.iter();
+    parents.retain(|_| kept.next() == Some(&false));
     let target = match &parents[..] {
         [] => return Ok(Moved::default()),
         [one] => one.commit.clone(),
@@ -373,7 +401,15 @@ pub(super) async fn move_unit_branch(
                     tree.clone_from(&snap.commit);
                     continue;
                 }
-                tree = match merge_trees(repo, base, &tree, &snap.commit, false).await? {
+                // Merged over what it shares with the snapshots folded so far (Git's merge base
+                // of it and their merge), not over `base`: work they share beyond `base` (an
+                // upstream node's, which a later node changed or removed) is no addition of the
+                // side that still holds it.
+                let mut shared = vec!["merge-base", snap.commit.as_str()];
+                shared.extend(fold[..at].iter().map(|o| o.commit.as_str()));
+                let shared = (git_text(repo, &shared).await).unwrap_or_else(|_| base.to_owned());
+                let shared = shared.as_str();
+                tree = match merge_trees(repo, shared, &tree, &snap.commit, false).await? {
                     Ok(merged) => merged,
                     Err(paths) => {
                         // Only the work of a node with no path to this one makes it a conflict.
@@ -382,7 +418,7 @@ pub(super) async fn move_unit_branch(
                             if order.related(&other.node_id, &snap.node_id) {
                                 continue;
                             }
-                            let mut args = vec!["diff", "--name-only", base, &other.commit, "--"];
+                            let mut args = vec!["diff", "--name-only", shared, &other.commit, "--"];
                             args.extend(paths.iter().map(String::as_str));
                             let touched = git_text(repo, &args).await?;
                             apart.extend(touched.lines().map(str::to_owned));
@@ -390,7 +426,7 @@ pub(super) async fn move_unit_branch(
                         apart.sort();
                         apart.dedup();
                         let theirs = if apart.is_empty() {
-                            merge_trees(repo, base, &tree, &snap.commit, true).await?
+                            merge_trees(repo, shared, &tree, &snap.commit, true).await?
                         } else {
                             Err(apart)
                         };
@@ -467,7 +503,7 @@ pub(super) async fn move_unit_branch(
         format!("{name} moved while the run worked, so its work ({target}) was not put on it: {e}")
     })?;
     let order = RunOrder::of(graph);
-    let mut nodes: Vec<NodeId> = (parents.iter())
+    let mut nodes: Vec<NodeId> = (named.iter())
         .filter(|p| p.commit != base)
         .map(|p| p.node_id.clone())
         .collect();
@@ -1519,7 +1555,7 @@ mod run_order_tests {
 mod merge_tests {
     use std::path::Path;
 
-    use flow_contracts::{CommitAuthorMode, FlowGraph, RunDetailsResponse};
+    use flow_contracts::{CommitAuthorMode, FlowGraph, NodeId, RunDetailsResponse};
     use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
 
     use super::{
@@ -1914,6 +1950,108 @@ mod merge_tests {
         assert_eq!(git(&repo, &["rev-parse", session])?, head);
         assert_eq!(files(&head)?, "a.txt\nnotes.txt\npre-ask.txt\nspec.md");
         assert!(moved.note.is_some_and(|n| n.contains("merged on top")));
+        Ok(())
+    }
+
+    /// ENGINE2 review, major 2 and minor 4 (probes C and D): an upstream node wrote `draft.md`;
+    /// the writer after it removed it and wrote `spec.md`; a reader beside the writer started
+    /// from the same work. The file the writer removed never comes back on the branch, and a
+    /// reader that adds nothing makes no merge commit.
+    #[tokio::test]
+    async fn a_file_a_later_node_removed_stays_removed() -> Res {
+        let name =
+            "session_driver::git_merge::merge_tests::a_file_a_later_node_removed_stays_removed";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        let tmp = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+        std::fs::create_dir_all(&repo)?;
+        let session = "prometheon/session-s";
+        std::fs::write(repo.join("a.txt"), "base\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "a.txt"],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            git(&repo, args)?;
+        }
+        let start = git(&repo, &["rev-parse", "HEAD"])?;
+        // A commit made from `from` that writes `add` (path, text) and removes `remove`.
+        let commit_on = |from: &str,
+                         add: &[(&str, &str)],
+                         remove: &[&str]|
+         -> Result<String, Box<dyn std::error::Error>> {
+            git(&repo, &["switch", "-q", "-c", "snap", from])?;
+            for (file, text) in add {
+                std::fs::write(repo.join(file), text)?;
+                git(&repo, &["add", file])?;
+            }
+            for file in remove {
+                git(&repo, &["rm", "-q", file])?;
+            }
+            git(&repo, &["commit", "-q", "-m", "work"])?;
+            let made = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["switch", "-q", "main"])?;
+            git(&repo, &["branch", "-D", "snap"])?;
+            Ok(made)
+        };
+        let upstream = commit_on(&start, &[("draft.md", "draft\n")], &[])?;
+        let writer = commit_on(&upstream, &[("spec.md", "spec\n")], &["draft.md"])?;
+        let details = |snaps: &[(&str, &str)]| -> Result<RunDetailsResponse, serde_json::Error> {
+            let branches: Vec<serde_json::Value> = (snaps.iter())
+                .map(|(node, commit)| serde_json::json!({"node_id": node, "branch": "x", "commit": commit}))
+                .collect();
+            serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded",
+                    "started_at_ms": 0, "finished_at_ms": null,
+                    "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [],
+                "result_branches": branches,
+            }))
+        };
+        let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+            "id": "g", "name": "g", "description": "", "nodes": [], "edges": []
+        }))?;
+        let unit = UnitBranch {
+            repo: repo.clone(),
+            name: session.to_owned(),
+            base: start.clone(),
+            worktree: None,
+            folder_id: "fld".to_owned(),
+            extra: false,
+        };
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+        let files = |head: &str| git(&repo, &["ls-tree", "--name-only", head]);
+        let log = || git(&repo, &["log", "--format=%h <- %p | %s", session]);
+
+        // The reader changed nothing: it stands on the upstream node's commit, which the
+        // writer's holds, so the branch moves to the writer's commit as it is.
+        let snaps = details(&[("writer", &writer), ("reader", &upstream)])?;
+        git(&repo, &["branch", "-f", session, &start])?;
+        let moved = move_unit_branch(&driver, &unit, &snaps, None, &graph).await?;
+        assert_eq!(moved.head.as_deref(), Some(writer.as_str()), "{}", log()?);
+        assert_eq!(files(&writer)?, "a.txt\nspec.md");
+        let mut nodes = moved.nodes.clone();
+        nodes.sort();
+        assert_eq!(nodes, [NodeId::new("reader"), NodeId::new("writer")]);
+
+        // A reader at the start commit beside the writer: no merge commit either.
+        let snaps = details(&[("writer", &writer), ("reader", &start)])?;
+        git(&repo, &["branch", "-f", session, &start])?;
+        let moved = move_unit_branch(&driver, &unit, &snaps, None, &graph).await?;
+        assert_eq!(moved.head.as_deref(), Some(writer.as_str()), "{}", log()?);
+
+        // A reader that wrote a note of its own from the upstream work: both nodes' work is
+        // combined, and the draft the writer removed is still gone.
+        let noted = commit_on(&upstream, &[("notes.txt", "read\n")], &[])?;
+        let snaps = details(&[("writer", &writer), ("reader", &noted)])?;
+        git(&repo, &["branch", "-f", session, &start])?;
+        let moved = move_unit_branch(&driver, &unit, &snaps, None, &graph).await?;
+        let head = moved.head.ok_or("the branch moves")?;
+        assert_eq!(files(&head)?, "a.txt\nnotes.txt\nspec.md", "{}", log()?);
         Ok(())
     }
 
