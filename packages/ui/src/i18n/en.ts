@@ -2676,7 +2676,6 @@ export const en = {
   'graph.back.label': 'What {name} did',
   'graph.back.did': 'What it did',
   'graph.back.plan': 'The plan',
-  'graph.back.expected': 'Expected: {output}',
   'graph.back.outputs': 'Outputs',
   'graph.back.talk': 'Talk',
   'graph.back.openTalk': 'Open talk',

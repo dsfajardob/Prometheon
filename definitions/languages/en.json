@@ -2262,7 +2262,6 @@
   "graph.asksYou": "Asks you at this step",
   "graph.autoGate": "Auto · YOLO decides",
   "graph.back.did": "What it did",
-  "graph.back.expected": "Expected: {output}",
   "graph.back.label": "What {name} did",
   "graph.back.openTalk": "Open talk",
   "graph.back.outputs": "Outputs",

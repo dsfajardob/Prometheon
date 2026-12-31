@@ -18,6 +18,8 @@ interface HarnessProps {
   readonly onParentKey?: (key: string) => void;
 }
 
+const backAction = (): ReactElement => <button type="button">Back action</button>;
+
 /** A node around the card: its click and keys must not fire when the card's button is used. */
 function Harness(props: HarnessProps): ReactElement {
   const [turned, setTurned] = useState(props.initial ?? false);
@@ -31,7 +33,7 @@ function Harness(props: HarnessProps): ReactElement {
           faceClassName="rounded-xl border p-3"
           faceAttributes={{ 'data-part': 'node-card', 'data-selected': 'false' }}
           front={<button type="button">Front action</button>}
-          back={props.back ?? ((): ReactElement => <button type="button">Back action</button>)}
+          back={props.back ?? backAction}
         />
       </div>
     </div>
