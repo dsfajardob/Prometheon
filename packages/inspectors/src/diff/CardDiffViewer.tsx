@@ -5,7 +5,6 @@ import type {
   Blake3Hash,
   CardDiffFile,
   CardDiffResponse,
-  CodeLanguage,
   DiffFileStatus,
   DiffHunk,
   DiffLinesResponse,
@@ -17,7 +16,8 @@ import type {
 } from '@prometheon/contracts';
 import { Button, Icon, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, part, useI18n } from '@prometheon/ui';
 import { DIFF_LINE_CLASS, DiffLineRow } from '../outputs/UnifiedDiffViewer';
-import { getHighlightTokenClassName, tokenizeCodeLine } from '../codeHighlight';
+import { getHighlightTokenClassName, highlightLanguageOfPath, tokenizeHighlightLine } from '../codeHighlight';
+import type { HighlightLanguage } from '../codeHighlight';
 import { CardMediaDiffBlock, isMediaDiffFile, matchCatalogAsset } from './CardMediaDiffBlock';
 import type { CardDiffMediaSupport } from './CardMediaDiffBlock';
 import { InlineCommentComposer, InlineCommentThread, formatLineRange } from './InlineCommentThread';
@@ -147,12 +147,6 @@ function collectQuotedLines(file: CardDiffFile, extra: ReadonlyMap<number, strin
     if (n >= startLine && n <= endLine && !byLine.has(n)) byLine.set(n, text);
   }
   return [...byLine.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).join('\n');
-}
-
-function languageOf(path: string): CodeLanguage | null {
-  if (/\.py$/i.test(path)) return 'Python';
-  if (/\.(sh|bash|zsh)$/i.test(path)) return 'Shell';
-  return null;
 }
 
 const firstNew = (h: DiffHunk): number => (h.new_lines === 0 ? h.new_start + 1 : h.new_start);
@@ -406,10 +400,10 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const shown = files.filter((f) => needle === '' || `${f.old_path ?? ''} ${f.path}`.toLowerCase().includes(needle));
   const viewedCount = files.filter((f) => f.viewed).length;
 
-  const renderText = (line: SpecDiffLine, language: CodeLanguage | null): ReactNode => {
+  const renderText = (line: SpecDiffLine, language: HighlightLanguage | null): ReactNode => {
     if (line.text.length === 0) return ' ';
     if (language === null) return line.text;
-    return tokenizeCodeLine(line.text, language).map((token, i) => (
+    return tokenizeHighlightLine(line.text, language).map((token, i) => (
       <span key={i} className={getHighlightTokenClassName(token.kind)}>{token.text}</span>
     ));
   };
@@ -465,7 +459,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     line: SpecDiffLine,
     numbers: readonly (number | null | undefined)[],
     side: 'unified' | 'old' | 'new',
-    language: CodeLanguage | null,
+    language: HighlightLanguage | null,
   ): ReactElement => {
     const newLine = side !== 'old' && line.new_line != null ? line.new_line : null;
     const oldLine = side !== 'new' && line.old_line != null ? line.old_line : null;
@@ -530,13 +524,13 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     );
   };
 
-  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: CodeLanguage | null): ReactElement =>
+  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: HighlightLanguage | null): ReactElement =>
     line === null
       ? <DiffLineRow className="bg-muted/50" numbers={[null]}>{' '}</DiffLineRow>
       : renderLineSlot(file, extra, merged, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language);
 
   const renderHunk = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, shownHunk: ShownHunk, index: number): ReactElement => {
-    const language = languageOf(file.path);
+    const language = highlightLanguageOfPath(file.path);
     const aboveEnd = shownHunk.aboveStart + shownHunk.above - 1;
     const rows: readonly (SpecDiffLine | SplitRow)[] = mode === 'unified' ? shownHunk.lines : pairLines(shownHunk.lines);
     const groups: (readonly (SpecDiffLine | SplitRow)[])[] = [];
