@@ -42,6 +42,8 @@ import {
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { cliThatRan, stepAgentNodeId } from './cliThatRan';
+import { useConversations } from './ConversationThreadsPanel';
+import { consultAskers, consultRunWords } from './inspectorFacts';
 import type { CliThatRan } from './cliThatRan';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, FailureNotice, FailureReasonLine, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
@@ -500,6 +502,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   } = props;
   const [outputLabel, setOutputLabel] = useState<string>('');
   const harnesses = useAgentRosterStore((s) => s.harnesses);
+  // The step's talk, read only when a consultation is listed, to say whose question it answered.
+  const consultListing = useConversations(invocations.some((inv) => inv.kind === 'consult') ? { sessionId: session.id, turnId: turn.id } : null, session.status === 'Running');
+  const askers = consultAskers(consultListing, session);
   const [outputSummary, setOutputSummary] = useState<string>('');
   const [outputKind, setOutputKind] = useState<OutputKind>(
     turn.output_spec.expected_kind ?? 'Text',
@@ -1333,7 +1338,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   <span className="flex min-w-0 items-center gap-3">
                     <span className="font-medium text-foreground">{agentLabel}</span>
                     <span className="truncate font-mono text-2xs text-muted-foreground">{inv.id}</span>
-                    <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{t('turn.iteration', { n: inv.iteration })}</span>
+                    <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{consultRunWords(inv, askers.get(inv.id) ?? null, t) ?? t('turn.iteration', { n: inv.iteration })}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
