@@ -87,6 +87,7 @@ import {
 import type { CreateFolderOptions, MessageKey } from '@prometheon/ui';
 import { GlossaryPage } from '../help/GlossaryPage';
 import { HomeOverviewPage } from '../home';
+import { ActivityCalendarSection } from '../home/ActivityCalendarSection';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import type { FlowsStartWith } from '../flows/FlowRunFacts';
 import {
@@ -288,7 +289,6 @@ function HomePage(props: {
         onOpenCompare={(): void => { useNavigationStore.getState().setActivePage('compare'); }}
         dashboardClient={spec002Client}
         agentsClient={spec002Client}
-        activityClient={spec003Client}
         sessions={sessions}
         agents={agents}
         projects={projects}
@@ -436,6 +436,8 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
 /** The Dashboard: what runs used at four levels, then the sessions with their live states. */
 function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactElement {
   const client = useContext(DashboardClientContext);
+  // The activity calendar lives here, with the other numbers, not on Home.
+  const activityClient = useSessionStore((state) => state.client);
   const { t } = useI18n();
   return (
     <div data-testid="page-dashboard" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
@@ -450,6 +452,9 @@ function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactEleme
           </ActionMenu>
         )}
       >
+        {activityClient?.getActivityCalendar !== undefined ? (
+          <ActivityCalendarSection client={activityClient} onOpenSession={(id): void => { useNavigationStore.getState().openSession(id); }} />
+        ) : null}
         <DashboardSessions onOpenFlows={props.onOpenFlows} />
       </LazyDashboardPage>
     </div>

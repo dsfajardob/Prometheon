@@ -144,7 +144,11 @@ pub(super) async fn sessions_page(
             .db()
             .list_sessions_page(named, after.clone(), limit + 1, top_only, include_archived)
             .await?;
-        sessions.extend(read.into_iter().map(crate::card_git::present_card_git));
+        sessions.extend(
+            (read.into_iter())
+                .map(crate::card_git::present_card_git)
+                .map(super::failures::present_failures),
+        );
     }
     sessions.sort_by(|a, b| {
         b.updated_at_utc_ms

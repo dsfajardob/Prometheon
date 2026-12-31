@@ -265,7 +265,7 @@ describe('Phase 13 VP-007: Flow & Session modal migration to Dialog / AlertDialo
     const newSessionModal = screen.getByTestId('new-session-modal');
     expect(newSessionModal.getAttribute('role')).toBe('dialog');
     expect(newSessionModal.querySelector('.min-h-0.flex-1.space-y-6.overflow-y-auto')).not.toBeNull();
-    expect(newSessionModal.querySelector('.grid.grid-cols-1.gap-3.sm\\:grid-cols-3')).not.toBeNull();
+    expect(newSessionModal.querySelector('[data-testid="new-session-more-options"][aria-expanded="false"]')).not.toBeNull();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onCloseNewSession).toHaveBeenCalledTimes(1);
     cleanup();

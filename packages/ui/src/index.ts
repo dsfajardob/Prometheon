@@ -56,6 +56,8 @@ export { SkipToContentLink, MAIN_CONTENT_ID } from './SkipToContentLink';
 export { trapTab, useFocusReturn } from './focusTrap';
 
 export { ErrorBanner } from './ErrorBanner';
+export { FailureNotice, FailureReasonLine, failureNextText } from './FailureNotice';
+export type { FailureNoticeProps, FailureReasonLineProps } from './FailureNotice';
 export type { ErrorBannerProps } from './ErrorBanner';
 
 export { ErrorBoundary, ErrorState } from './ErrorBoundary';

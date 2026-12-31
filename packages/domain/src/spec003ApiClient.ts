@@ -198,6 +198,7 @@ import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
 import { parseReportedTokens } from './usageApiClient';
 import { parseHandoverRecord } from './handoversApiClient';
+import { failureField, parseCardFailures } from './failureWire';
 import { PROCESS_KINDS, SUB_AGENT_TOKEN_ACCOUNTINGS, SUB_RUN_MODES, SUB_RUN_STATES } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
 import { parseAgentConfigFile, parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
@@ -1225,6 +1226,8 @@ function parseTurnAgentExecution(
     ...(rec['reported_tokens'] != null
       ? { reported_tokens: parseReportedTokens(rec['reported_tokens'], `${field}.reported_tokens`) }
       : {}),
+    // Why this agent's run failed, when it did.
+    ...failureField(rec['failure']),
   };
 }
 
@@ -1335,6 +1338,8 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
     ...(rec['card_progress'] != null ? { card_progress: parseTurnCardProgress(rec['card_progress'], `${field}.card_progress`) } : {}),
     // The flow step this turn runs: the Graph's handover chips find their step by it.
     ...(typeof rec['step_id'] === 'string' ? { step_id: rec['step_id'] } : {}),
+    // Why the turn failed, when it did.
+    ...failureField(rec['failure']),
   };
 }
 
@@ -1990,6 +1995,8 @@ export function parseSession(
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
     ...(rec['active_nodes'] != null ? { active_nodes: expectArray(rec['active_nodes'], `${field}.active_nodes`).map((n, i) => parseActiveNodeState(n, `${field}.active_nodes[${String(i)}]`)) } : {}),
+    // Why each failed card failed, filled on the read.
+    ...parseCardFailures(rec['card_failures']),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),

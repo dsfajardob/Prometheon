@@ -4,6 +4,7 @@
 
 mod cards;
 mod delivery;
+mod failures;
 mod git_merge;
 mod output_eval;
 mod pass;

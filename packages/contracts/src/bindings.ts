@@ -94,6 +94,11 @@ export type ActivityFeedItem = {
 	/**  The turn it happened in, when it happened in one. */
 	turn_id?: TurnId | null,
 	at_utc_ms: number,
+	/**
+	 *  Why the session failed, on the newest `SessionEnded` row of a session that is `Failed`
+	 *  now: its first failed turn's failure (`turn_id` names that turn).
+	 */
+	failure?: FailureInfo | null,
 };
 
 /**  What a row of "What happened" tells. These only inform: none of them waits for the person. */
@@ -1302,6 +1307,8 @@ export type AttentionItem = {
 	 *  path to it. A session above that the list was not given (it ended) reads `…`.
 	 */
 	session_path_titles?: string[] | null,
+	/**  Why the turn failed, on a `FailedTurn` row of a turn that failed. */
+	failure?: FailureInfo | null,
 };
 
 /**
@@ -4238,6 +4245,76 @@ export type ExtensionCoreRange = {
 	/**  The newest core the author checked it against; no upper end when missing. */
 	max?: string | null,
 };
+
+/**
+ *  One failure, recorded where it happened (or derived from what was kept, for work that failed
+ *  before this record existed). `summary` and `detail` are the problem's own words, masked of
+ *  secrets; the catalog's sentences are the UI's, never stored.
+ */
+export type FailureInfo = {
+	kind: FailureKind,
+	/**
+	 *  One line in the problem's own words (the CLI's message when it gave one), at most
+	 *  [`FAILURE_SUMMARY_MAX_CHARS`] characters.
+	 */
+	summary: string,
+	/**
+	 *  The full text behind `summary`, when it is longer or says more, at most
+	 *  [`FAILURE_DETAIL_MAX_CHARS`] characters.
+	 */
+	detail?: string | null,
+	/**  The CLI's exit status, when it exited. */
+	exit_code?: number | null,
+	/**  The last lines of the run's log, oldest first, at most [`FAILURE_LOG_TAIL_LINES`]. */
+	log_tail?: string[] | null,
+	/**  Running it again as it is may succeed (a fix outside the app is not needed first). */
+	retryable: boolean,
+	/**  A detail the catalog's next step needs: the branch to resolve, the program not found. */
+	hint?: string | null,
+	/**  When the plan or quota opens again, for `RateLimit` when the CLI said. */
+	reset_at_utc_ms?: number | null,
+	/**  The run and node whose log tells more, when a run failed. */
+	run_id?: RunId | null,
+	node_id?: NodeId | null,
+	/**  The agent whose run failed, by name, when one did. */
+	agent_name?: string | null,
+	/**  When it failed. */
+	at_utc_ms: number,
+};
+
+/**
+ *  What kind of problem stopped the work. Closed: a new kind is added here and in the UI's
+ *  catalog together.
+ */
+export type FailureKind = 
+/**  The CLI ran and stopped with an error of its own (a non-zero exit, or an error result). */
+"cli_exit" | 
+/**  The CLI program could not be started: it is not installed or not on the `PATH`. */
+"cli_not_found" | 
+/**  The CLI is not signed in, or its sign-in was refused. */
+"cli_auth" | 
+/**  The CLI's plan or quota is used up for now, or the provider asked it to slow down. */
+"rate_limit" | 
+/**  The model provider did not answer (overloaded, a server error, no network). */
+"provider_unavailable" | 
+/**  The work ran out of time. */
+"timeout" | 
+/**  Someone stopped the work, or the app stopped while it ran. */
+"cancelled" | 
+/**  The work could not be put on the session's branch. */
+"integration_refused" | 
+/**  The work conflicts with other work on the same files. */
+"merge_conflict" | 
+/**  A Git command, hook or signing step refused the work. */
+"git_error" | 
+/**  The step's output was not handed in. */
+"output_missing" | 
+/**  The step's output was handed in but did not pass its check. */
+"output_invalid" | 
+/**  A tool the agent needed (a tool server, a plugin, the local model server) failed. */
+"tool_error" | 
+/**  Anything else: a problem inside the app. */
+"internal";
 
 /**  One model an agent may move to when its own harness hits a quota or an outage. */
 export type FallbackEntry = {
@@ -11379,6 +11456,11 @@ export type Session = {
 	child_of?: ChildSessionLink | null,
 	/**  The flow's nodes that work on cards now. Filled when the session is read, never stored. */
 	active_nodes?: ActiveNodeState[] | null,
+	/**
+	 *  Why each card whose latest attempt failed did, by card id. Filled when the session is
+	 *  read, from the cards' checkpoints; never stored.
+	 */
+	card_failures?: { [key in CardId]: FailureInfo } | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -12613,6 +12695,12 @@ export type SessionTurn = {
 	 *  stored.
 	 */
 	card_progress?: TurnCardProgress | null,
+	/**
+	 *  Why the turn failed, while it is `Failed`: recorded when its step failed, or (for a turn
+	 *  that failed before this record existed) derived when the session is read from what was
+	 *  kept. Cleared when the turn runs again.
+	 */
+	failure?: FailureInfo | null,
 };
 
 /**  `GET /api/sessions/{id}/usage`: a session's usage, read from its workspace's records. */
@@ -14549,6 +14637,11 @@ export type TurnAgentExecution = {
 	reported_tokens?: ReportedTokens | null,
 	/**  Set when a person changed this run at a breakpoint. */
 	override_audit?: RunOverrideAudit | null,
+	/**
+	 *  Why this agent's own run failed, recorded when its step failed. Absent on an agent that
+	 *  did not fail itself (one that never ran because an earlier problem stopped the step).
+	 */
+	failure?: FailureInfo | null,
 };
 
 /**

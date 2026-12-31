@@ -103,7 +103,8 @@ toastCallable.error = function toastError(
   title: string,
   options?: Omit<ToastOptions, 'tone'>,
 ): string {
-  return pushToast(title, { ...options, tone: 'error' });
+  // An error stays long enough to be read and acted on.
+  return pushToast(title, { durationMs: 9000, ...options, tone: 'error' });
 };
 
 toastCallable.warning = function toastWarning(

@@ -60,6 +60,10 @@ pub struct ActivityFeedItem {
     pub turn_id: Option<TurnId>,
     #[specta(type = specta_typescript::Number)]
     pub at_utc_ms: i64,
+    /// Why the session failed, on the newest `SessionEnded` row of a session that is `Failed`
+    /// now: its first failed turn's failure (`turn_id` names that turn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::FailureInfo>,
 }
 
 /// What `GET /api/attention` answers: everything that waits for the person and what happened
@@ -171,6 +175,7 @@ mod tests {
             project_name: "Shop".to_owned(),
             turn_id: None,
             at_utc_ms: 7,
+            failure: None,
         };
         let frame = AttentionChangedFrame::new(
             8,

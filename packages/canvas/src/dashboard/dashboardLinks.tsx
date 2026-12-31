@@ -81,19 +81,6 @@ export function useDashboardRead(params: DashboardQueryParams): DashboardRespons
   return read?.key === key ? read.response : null;
 }
 
-/** Home's last 30 days from the daemon: Billed and API-equivalent apart, and the runs counted. */
-export function HomeRecentConsumption(props: { readonly changedAt: number }): ReactElement | null {
-  const recent = useRecentConsumption({}, props.changedAt);
-  const { locale, t } = useI18n();
-  if (recent === null) return null;
-  return (
-    <div data-testid="home-recent-consumption" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-      <RecentMoneyTiles summary={recent} />
-      <StatTile label={t('dashboard.col.runs')} value={formatNumber(recent.runs, locale)} valueTestId="recent-runs" hint={t(recent.sessions === 1 ? 'deleteImpact.count.session.one' : 'deleteImpact.count.session.other', { n: formatNumber(recent.sessions, locale) })} />
-    </div>
-  );
-}
-
 /** A project's last 30 days as the Dashboard's big numbers, above its own tiles. */
 export function ProjectConsumptionNumbers(props: { readonly projectId: string }): ReactElement | null {
   const params: DashboardQueryParams = { level: 'project', project_id: props.projectId };

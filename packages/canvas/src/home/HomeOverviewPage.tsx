@@ -47,7 +47,6 @@ import type { CreateFolderOptions } from '@prometheon/ui';
 const LazyPictureRequestDialog = lazy(() =>
   import('../session/PictureRequestDialog').then((mod) => ({ default: mod.PictureRequestDialog })),
 );
-import type { ActivityCalendarClient } from './ActivityCalendarSection';
 import { resolveApiBaseUrl } from '../origin';
 import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
 import { RunningNowSection } from './RunningNowSection';
@@ -64,8 +63,6 @@ import { AddProjectModalHost, useProjectEditor } from './NewProjectForm';
 import { ProjectsSection } from './ProjectsSection';
 import { useHomeOverview } from './useHomeOverview';
 
-export { HomeStrip } from './HomeStrip';
-
 export interface HomeOverviewPageProps {
   /** The daemon client of the 30-day strip; without one (tests) the strip is computed here. */
   readonly dashboardClient?: Pick<Spec002ApiClient, 'getHomeStrip'> | undefined;
@@ -73,8 +70,6 @@ export interface HomeOverviewPageProps {
   readonly agentsClient?: Pick<Spec002ApiClient, 'listAgents'> | undefined;
   /** Opens the compare page; without it Home offers no comparison. */
   readonly onOpenCompare?: (() => void) | undefined;
-  /** The daemon client of the activity calendar; without one no calendar is shown. */
-  readonly activityClient?: ActivityCalendarClient | undefined;
   readonly sessions: readonly Session[];
   readonly agents: readonly AgentProfile[];
   readonly projects: readonly Project[];
@@ -150,7 +145,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const {
     dashboardClient,
     agentsClient,
-    activityClient,
     onOpenCompare,
     sessions,
     agents,
@@ -266,7 +260,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           />
         ) : null}
 
-        <BuilderStarter activeProjectId={activeProjectId} builderClient={builderClient} onOpenBuilder={onOpenBuilder} />
+        <BuilderStarter activeProjectId={activeProjectId} builderClient={builderClient} onOpenBuilder={onOpenBuilder} onOpenNewSession={onOpenNewSession} />
 
         {platformClient !== undefined ? <BrowserOnlyNotificationsNotice client={platformClient} /> : null}
         {/* 1. Needs you, then what happened */}
@@ -306,14 +300,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           onOpenSession={onOpenSession}
         />
 
-        {/* 3. The last 30 days */}
+        {/* 3. The last 30 days: one quiet line of figures (the calendar and daily bars are on the Dashboard) */}
         <Last30DaysSection
           overview={home.overview}
           recentTotals={home.recentTotals}
           dashboardClient={dashboardClient}
-          activityClient={activityClient}
           changedAt={sessions.length}
-          onOpenSession={onOpenSession}
         />
 
         {/* 4. Projects */}
@@ -329,10 +321,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           onDeleteProject={projectEditor.deleteProject}
         />
 
-        {/* 5. Flows and templates */}
+        {/* 5. Flows: the starter templates only until the first session */}
         <FlowsSection
           flows={home.flows}
           templates={home.starterTemplates}
+          hasSessions={sessions.length > 0}
           definitionUpdates={home.definitionUpdates}
           harnessClient={harnessClient}
           onOpenFlow={onOpenFlow}

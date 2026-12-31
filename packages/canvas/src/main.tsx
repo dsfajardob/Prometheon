@@ -13,6 +13,7 @@ import {
   createWorkerApiClient,
   setNotificationSoundUrl,
   startDesktopNotifications,
+  startNavigationAddressSync,
   useAppSettingsStore,
 } from '@prometheon/domain';
 import { getThemeRuntime, subscribeThemeRuntime } from '@prometheon/ui';
@@ -46,6 +47,8 @@ syncThemeNotificationSound();
 subscribeThemeRuntime(syncThemeNotificationSound);
 // Desktop notifications stay silent until the user turns them on (in Settings or the one question).
 startDesktopNotifications();
+// The place lives in the address (`#/session/<id>/board`): Back, reload and a pasted link keep it. After the start screen is read.
+startNavigationAddressSync();
 
 const rootElement = document.getElementById('root');
 if (rootElement === null) {

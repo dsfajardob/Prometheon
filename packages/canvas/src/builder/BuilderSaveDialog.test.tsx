@@ -497,7 +497,7 @@ describe('BuilderSaveDialog, BuilderModalSheet, and Home Builder starter', () =>
     });
   });
 
-  it('5) HomeOverviewPage "Describe the team you want" starter launches a Builder chat with that message and navigates to builder route', async () => {
+  it('5) HomeOverviewPage "Design a team instead" launches a Builder chat with the typed message and navigates to builder route', async () => {
     const { client, createChatSpy, sendMessageSpy } = makeMockBuilderClient();
 
     render(
@@ -513,9 +513,9 @@ describe('BuilderSaveDialog, BuilderModalSheet, and Home Builder starter', () =>
       />,
     );
 
-    const input = screen.getByLabelText('Describe the team you want');
+    const input = screen.getByLabelText('What should be done?');
     fireEvent.change(input, { target: { value: 'Build a planner and security reviewer team' } });
-    fireEvent.click(screen.getByTestId('home-builder-prompt-submit'));
+    fireEvent.click(screen.getByTestId('home-builder-design-team'));
 
     await waitFor(() => {
       expect(createChatSpy).toHaveBeenCalledWith(
