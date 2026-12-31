@@ -40,6 +40,8 @@ import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelO
 import type { AgentRowFactsData, MultiAgentSentence } from './graph/agentSnapshot';
 import { StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
 import type { StepBackTalkLine } from './graph/StepCardBack';
+import { agentRunTotalsOf } from './graph/agentRunTotals';
+import type { AgentRunTotals } from './graph/agentRunTotals';
 import { InsideNodeMark } from './InsideNodeFrame';
 import { buildNestedLayer, composeSessionTree, useLiveNestedPipeline } from './useLiveNestedPipeline';
 import type { NestedOpenNode } from './useLiveNestedPipeline';
@@ -330,6 +332,8 @@ export type GraphTurnNodeData = {
   readonly live?: { readonly invocations: Readonly<Record<string, string>>; readonly cards: readonly SessionCard[] } | undefined;
   /** What each agent's row says beside its name (CLI, model, effort, time, tokens, tries), by agent key. */
   readonly agentFacts?: Readonly<Record<string, AgentRowFactsData>> | undefined;
+  /** What each agent spent, added up from its own runs (its latest try), by agent key; absent: no run recorded. */
+  readonly agentTotals?: Readonly<Record<string, AgentRunTotals>> | undefined;
   /** Who each agent may ask, from the session's talk lines, by agent key. */
   readonly canTalk?: Readonly<Record<string, readonly string[]>> | undefined;
   /** The step's declared output (`spec · Text`). */
@@ -1272,7 +1276,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             <StepCardBack
               {...stepCardBackFromTurn(turn, (_exec, key) => {
                 const facts = data.agentFacts?.[key];
+                const totals = data.agentTotals?.[key];
                 return {
+                  ...(totals !== undefined ? { durationMs: totals.durationMs, tokensIn: totals.inputTokens, tokensOut: totals.outputTokens } : {}),
                   ...(facts?.cli != null ? { cli: facts.cli } : {}),
                   ...(facts?.model != null ? { model: facts.model } : {}),
                   ...(facts?.effort != null ? { effort: facts.effort } : {}),
@@ -2127,14 +2133,20 @@ export function buildSessionGraphTopology(params: {
     const turnNodeId = `graph-turn-${turn.id}`;
     const outputLabel = stepOutputLabelOf(session, turn);
     const agentFacts: Record<string, AgentRowFactsData> = {};
+    const agentTotals: Record<string, AgentRunTotals> = {};
     const canTalk: Record<string, readonly string[]> = {};
     for (const exec of turn.agents) {
       const agentKey = resolveTurnAgentKey(exec);
-      agentFacts[agentKey] = agentRowFactsOf({
+      const refs = aliasesByTurn.get(turn.id)?.get(agentKey) ?? new Set([agentKey]);
+      const ran = agentFailureState(turn, exec) !== 'not_run';
+      const facts = agentRowFactsOf({
         session, turn, exec, profile: resolveAgentProfileForExec(exec, agentProfileIndex), harnessNames,
-        tries: triesOf(invocations, turn.id, aliasesByTurn.get(turn.id)?.get(agentKey) ?? new Set([agentKey])),
-        ran: agentFailureState(turn, exec) !== 'not_run',
+        tries: triesOf(invocations, turn.id, refs), ran,
       });
+      // The turn's row of an agent carries the step's time: its own runs say what it spent.
+      const totals = agentRunTotalsOf(invocations, turn.id, refs);
+      if (totals !== null) agentTotals[agentKey] = totals;
+      agentFacts[agentKey] = totals === null ? facts : { ...facts, durationMs: ran ? totals.durationMs : 0, tokens: totals.inputTokens + totals.outputTokens };
       const names = canTalkNamesOf(session, turn, exec, agents ?? []);
       if (names.length > 0) canTalk[agentKey] = names;
     }
@@ -2180,6 +2192,7 @@ export function buildSessionGraphTopology(params: {
         ...(turnConsults !== undefined ? { agentConsults: turnConsults } : {}),
         live: { cards: session.cards, invocations: liveInvocationsOf(turn, aliasesByTurn.get(turn.id), running) },
         agentFacts,
+        agentTotals,
         canTalk,
         outputLabel,
         ...(talkByTurn.has(turn.id) ? { talk: talkByTurn.get(turn.id) } : {}),
@@ -3279,6 +3292,15 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const selectedAgentKeyNow = resolvedSelectedAgent === null ? null : resolveTurnAgentKey(resolvedSelectedAgent);
   const selectedAgentInfo = selectedAgentKeyNow === null ? undefined : selectedTurnNode?.data.agentConsults?.[selectedAgentKeyNow];
   const selectedAgentFacts = selectedAgentKeyNow === null ? undefined : selectedTurnNode?.data.agentFacts?.[selectedAgentKeyNow];
+  // Its own runs' time and tokens (the turn's row carries the step's time); the turn's row when none is recorded.
+  const selectedTotals = selectedAgentKeyNow === null ? undefined : selectedTurnNode?.data.agentTotals?.[selectedAgentKeyNow];
+  const selectedSpent = selectedTotals !== undefined
+    ? { durationMs: selectedAgentFacts?.durationMs ?? selectedTotals.durationMs, input: shownCount(selectedTotals.inputTokens, selectedTotals.reportedInput), output: shownCount(selectedTotals.outputTokens, selectedTotals.reportedOutput) }
+    : {
+      durationMs: resolvedSelectedAgent?.duration_ms ?? 0,
+      input: resolvedSelectedAgent === null ? null : shownCount(resolvedSelectedAgent.tokens.input_tokens, resolvedSelectedAgent.reported_tokens?.input_tokens),
+      output: resolvedSelectedAgent === null ? null : shownCount(resolvedSelectedAgent.tokens.output_tokens, resolvedSelectedAgent.reported_tokens?.output_tokens),
+    };
   const selectedCanTalk: readonly string[] = (selectedAgentKeyNow === null ? undefined : selectedTurnNode?.data.canTalk?.[selectedAgentKeyNow]) ?? resolvedSelectedAgent?.consult_targets ?? [];
   const selectedMultiAgent = selectedAgentFacts?.multiAgent === true
     ? multiAgentSentenceOf(harnesses.find((h) => h.descriptor.harness_id === selectedAgentFacts.provider)?.descriptor)
@@ -3643,22 +3665,16 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     <Icon name="cpu" className="size-3 shrink-0 text-muted-foreground" />
                     <span className="truncate">{(selectedAgentFacts === undefined ? '' : formatAgentRowIds(selectedAgentFacts)) || resolvedSelectedAgent.model_label}</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 tabular-nums">
+                  <span data-testid="graph-agent-detail-time" className="inline-flex items-center gap-1 tabular-nums">
                     <Icon name="clock" className="size-3 text-muted-foreground" />
-                    {resolvedSelectedAgent.duration_ms > 0
-                      ? formatDurationCompact(resolvedSelectedAgent.duration_ms)
+                    {selectedSpent.durationMs > 0
+                      ? formatDurationCompact(selectedSpent.durationMs)
                       : '—'}
                   </span>
-                  <span className="tabular-nums text-foreground">
-                    {formatReported(
-                      shownCount(resolvedSelectedAgent.tokens.input_tokens, resolvedSelectedAgent.reported_tokens?.input_tokens),
-                      formatTokensInteger,
-                    )}{' '}
+                  <span data-testid="graph-agent-detail-tokens" className="tabular-nums text-foreground">
+                    {formatReported(selectedSpent.input, formatTokensInteger)}{' '}
                     {tr('inspector.facts.in')} /{' '}
-                    {formatReported(
-                      shownCount(resolvedSelectedAgent.tokens.output_tokens, resolvedSelectedAgent.reported_tokens?.output_tokens),
-                      formatTokensInteger,
-                    )}{' '}
+                    {formatReported(selectedSpent.output, formatTokensInteger)}{' '}
                     {tr('inspector.facts.out')}
                   </span>
                   {selectedAgentInfo !== undefined && (selectedAgentInfo.asked > 0 || selectedAgentInfo.answered > 0) ? (

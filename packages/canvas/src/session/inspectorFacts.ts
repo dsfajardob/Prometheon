@@ -1,6 +1,7 @@
 import type { InvocationRecord, Session, TurnId } from '@prometheon/contracts';
 import type { RunningInvocation } from '@prometheon/domain';
 import type { InvocationContextView, InvocationTryView } from '@prometheon/inspectors';
+import { agentRunTotalsOf } from './graph/agentRunTotals';
 
 /** What the session knows about an inspected invocation: the step it ran in and its agent's words. */
 export interface InspectedInvocationFacts {
@@ -29,11 +30,11 @@ export function inspectedInvocationFacts(
   const exec = turn?.agents.find((a) => a.agent_id != null && a.agent_id === agentId)
     ?? session.turns.flatMap((t) => t.agents).find((a) => a.agent_id != null && a.agent_id === agentId);
   const tries = agentTries(session, invocationId, records, running);
-  // The step's figures for the agent count every one of its runs there: shown as the tries' total
-  // only when the tries are all of them (no other card, round or node of that agent in the step).
-  const allRuns = turnId === null ? [] : records.filter((r) => r.turn_id === turnId && r.agent_id === agentId && r.kind !== 'consult');
-  const triesAreAll = tries.length >= 2 && allRuns.length === tries.length && !tries.some((item) => item.outcome === 'running');
-  const inTurn = turn?.agents.find((a) => a.agent_id != null && a.agent_id === agentId);
+  // The Graph's figures for the agent (its own runs there, its latest try): shown as the tries'
+  // total only when they count exactly these tries (no other card, round or node, no earlier try).
+  const totals = turnId === null || agentId === null ? null : agentRunTotalsOf(records, turnId, new Set([agentId]));
+  const triesAreAll = tries.length >= 2 && totals !== null && !tries.some((item) => item.outcome === 'running')
+    && totals.invocationIds.length === tries.length && tries.every((item) => totals.invocationIds.includes(item.invocationId));
   return {
     turnId,
     turnInSession: turn !== undefined,
@@ -43,8 +44,8 @@ export function inspectedInvocationFacts(
       modelLabel: exec?.model_label ?? null,
       agentName: exec?.agent_name ?? null,
       tries,
-      stepTotals: triesAreAll && inTurn !== undefined && inTurn.duration_ms > 0
-        ? { durationMs: inTurn.duration_ms, tokens: inTurn.tokens.input_tokens + inTurn.tokens.output_tokens }
+      stepTotals: triesAreAll && totals !== null && totals.durationMs > 0
+        ? { durationMs: totals.durationMs, tokens: totals.inputTokens + totals.outputTokens }
         : null,
     },
   };
