@@ -518,7 +518,9 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
 
     const tidyBtn = screen.getByTestId('session-graph-reset-layout');
     expect(tidyBtn.textContent).toContain('Tidy');
-    fireEvent.click(tidyBtn);
+    // No card moved by hand yet: Tidy has nothing to put back, and says why instead of doing nothing.
+    expect(tidyBtn.hasAttribute('disabled')).toBe(true);
+    expect(tidyBtn.getAttribute('title')).toBe('No card was moved: each sits where the Graph put it');
     fireEvent.click(screen.getByTestId('session-graph-fit'));
 
     // Graph | List toggle

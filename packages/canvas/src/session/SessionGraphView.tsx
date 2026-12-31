@@ -393,7 +393,7 @@ const GRAPH_FIT_VIEW_OPTIONS: FitViewOptions = {
 
 const TURNS_PER_ROW = 4;
 const HUD_BUTTON_CLASS =
-  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground';
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const SEGMENT_ACTIVE_CLASS =
@@ -2720,11 +2720,13 @@ function SessionGraphCanvasInner(props: {
         >
           {t('graph.follow')}
         </button>
+        {/* Tidy puts cards moved by hand back: with none moved it has nothing to do, and says so. */}
         <button
           type="button"
           {...part('button', { variant: 'ghost', size: 'xs' })}
           data-testid="session-graph-reset-layout"
-          title={t('graph.tidyTitle')}
+          disabled={customPositions.size === 0}
+          title={t(customPositions.size === 0 ? 'graph.tidyNothingMoved' : 'graph.tidyTitle')}
           onClick={handleResetLayout}
           className={HUD_BUTTON_CLASS}
         >
