@@ -67,7 +67,7 @@ export type { OutputPathFieldProps } from './OutputPathField';
 
 export { ModelControl, formatOverrideLayerLabel } from './ModelControl';
 export type { ModelControlChange, ModelControlProps } from './ModelControl';
-export { MultiAgentControl, NodeHarnessesProvider, multiAgentAvailability, useNodeHarnesses } from './MultiAgentControl';
+export { MultiAgentControl, NodeHarnessesProvider, multiAgentAvailability, multiAgentReaches, useNodeHarnesses } from './MultiAgentControl';
 export type { MultiAgentAvailability, MultiAgentControlProps } from './MultiAgentControl';
 
 export {

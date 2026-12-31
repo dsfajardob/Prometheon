@@ -1565,10 +1565,6 @@ impl RunManager {
         let keying =
             (bound.session.as_deref()).and_then(|ctx| RunKeying::of(&db, ctx, start_commit));
         let pinned = self.resolve_pinned_context(&rt, bound, &cancel).await?;
-        // What each node asks for itself, read before the session's context is taken: a
-        // checker's Verdict keeps the Multi-agent line from it ([`apply_multi_agent`]).
-        let declared_kinds = (bound.session.as_deref())
-            .map_or_else(|| bound.plain_node_kinds.clone(), |c| c.node_kinds.clone());
 
         let SessionPromptOutputs {
             session_id,
@@ -1606,12 +1602,7 @@ impl RunManager {
             .collect();
         // A node's Multi-agent line ends its prompt, so it goes in after every other part.
         let registry = self.harness_registry.as_ref();
-        apply_multi_agent(
-            &mut bound.flow,
-            &mut wiring.planned,
-            &declared_kinds,
-            registry,
-        );
+        apply_multi_agent(&mut bound.flow, &mut wiring.planned, registry);
         // The record's main template is the one each node renders, without the library text in
         // front of it, which its system parts already hold.
         refresh_main_parts(&bound.flow, &wiring.injection.prepends, &mut wiring.planned);

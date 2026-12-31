@@ -101,7 +101,7 @@ describe('Multi-agent in the New session dialog (1440x900)', () => {
     expect(screen.queryByTestId('new-session-node-multi-agent-n_dev-switch')).toBeNull();
   });
 
-  it('offers no switch on a gate or a checker (workers only: the run adds no line there)', async () => {
+  it('offers the switch on a worker and a checker, none on a gate (the run adds no line there)', async () => {
     const gates: FlowGraph = {
       ...FLOW,
       nodes: [
@@ -122,7 +122,7 @@ describe('Multi-agent in the New session dialog (1440x900)', () => {
     await screen.findByTestId('new-session-input-in_goal');
     fireEvent.click(screen.getByTestId('new-session-change-toggle'));
     expect(screen.getByTestId('new-session-node-multi-agent-n_work-switch')).toBeTruthy();
-    expect(screen.queryByTestId('new-session-node-multi-agent-n_check-switch')).toBeNull();
+    expect(screen.getByTestId('new-session-node-multi-agent-n_check-switch')).toBeTruthy();
     for (const role of ['AutoDecision', 'LoopRouter', 'HumanReview']) {
       expect(screen.queryByTestId(`new-session-node-multi-agent-n_${role}-switch`)).toBeNull();
     }
