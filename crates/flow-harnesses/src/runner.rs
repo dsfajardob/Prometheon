@@ -417,6 +417,13 @@ pub struct StreamSummary {
     /// exits 0 with one left over failed all the same.
     pub stream_error: Option<String>,
     has_text_line: bool,
+    /// Where the message being written starts in `text`, once the class marks the end of its
+    /// CLI's messages ([`HarnessStreamEvent::MessageEnded`]).
+    message_start: usize,
+    /// The last message that had words, once the class marked one: the answer handed in, cut
+    /// from the end of the CLI's final answer ([`Self::answer_of`]). Always `None` for a class
+    /// that marks no message, whose final answer stands as it is.
+    last_message: Option<String>,
     /// At least one usage report was folded (a report of zero tokens counts too).
     any_usage: bool,
     /// The session id of the first `SessionStarted`, for the session record follower.
@@ -446,6 +453,34 @@ impl StreamSummary {
         u32::try_from(turns).ok()
     }
 
+    /// Ends the message being written: kept as the last message when it had words.
+    fn end_message(&mut self) {
+        if let Some(message) = self.text.get(self.message_start..)
+            && !message.trim().is_empty()
+        {
+            self.last_message = Some(message.to_owned());
+        }
+        self.message_start = self.text.len();
+    }
+
+    /// The answer the run hands in for the CLI's final answer `text`: the last message that had
+    /// words, cut from the end of `text`, when the class marks messages and `text` joins more
+    /// than that one (Antigravity's `result.response`); `text` as it is otherwise, also when it
+    /// does not end with that message.
+    fn answer_of(&self, text: String) -> String {
+        let Some(last) = self.last_message.as_deref().map(str::trim) else {
+            return text;
+        };
+        let whole = text.trim_end();
+        let start = whole.len().saturating_sub(last.len());
+        match text.get(..start) {
+            Some(before) if whole.ends_with(last) && !before.trim().is_empty() => {
+                text.get(start..).unwrap_or_default().to_owned()
+            }
+            Some(_) | None => text,
+        }
+    }
+
     fn record_sub_agent_ref(&mut self, cli_ref: String) {
         if !cli_ref.is_empty()
             && self.sub_agent_refs.len() < MAX_SUB_AGENT_EXPORTS
@@ -469,6 +504,7 @@ impl StreamSummary {
                     self.has_text_line = true;
                     self.text.push_str(&text);
                 }
+                HarnessStreamEvent::MessageEnded => self.end_message(),
                 HarnessStreamEvent::Usage {
                     usage,
                     scope,
@@ -523,10 +559,15 @@ impl StreamSummary {
                         if let Some(val) = json {
                             self.result_json = Some(val);
                         }
-                        // The final answer replaces the intermediate assistant messages.
+                        // The final answer replaces the intermediate assistant messages; where the
+                        // class marks messages, only the last one is the answer.
                         if !text.is_empty() {
+                            if self.last_message.is_some() {
+                                self.end_message();
+                            }
                             self.has_text_line = true;
-                            self.text = text;
+                            self.text = self.answer_of(text);
+                            self.message_start = self.text.len();
                         }
                     }
                 }
@@ -1187,6 +1228,7 @@ fn process_parsed_line(
                 pieces.push((PieceKind::Reasoning, text.clone()));
             }
             HarnessStreamEvent::Text { .. }
+            | HarnessStreamEvent::MessageEnded
             | HarnessStreamEvent::Reasoning { .. }
             | HarnessStreamEvent::ToolCall { .. }
             | HarnessStreamEvent::ToolResult { .. }
@@ -2981,6 +3023,54 @@ mod tests {
             }],
         );
         assert_eq!(summary.text, "Final answer.");
+    }
+
+    /// Bug 45: where the class marks its messages' ends, the answer is the last message with
+    /// words, cut from the CLI's answer that joins them; without a mark, the answer as it is.
+    #[test]
+    fn a_class_that_marks_messages_hands_in_only_the_last_one() {
+        use HarnessStreamEvent::{Final, MessageEnded, Result, TextDelta};
+        let piece = |text: &str| TextDelta {
+            text: text.to_owned(),
+        };
+        let answer = |text: &str| {
+            let (text, json) = (text.to_owned(), None);
+            [
+                Result {
+                    text: text.clone(),
+                    json: json.clone(),
+                },
+                Final { text, json },
+            ]
+        };
+        let fold = |events: Vec<HarnessStreamEvent>| {
+            let mut summary = StreamSummary::default();
+            summary.fold_events(StreamSource::Stdout, events);
+            summary.text
+        };
+        let joined = "Working on it.\nDone: a.txt.\n";
+        let two = [
+            MessageEnded,
+            piece("Working on it."),
+            piece("\n"),
+            MessageEnded,
+            piece("Done: a.txt."),
+            piece("\n"),
+        ];
+        // The last message ended, or still open when the answer comes.
+        assert_eq!(
+            fold([&two[..], &[MessageEnded], &answer(joined)].concat()),
+            "Done: a.txt.\n"
+        );
+        assert_eq!(fold([&two[..], &answer(joined)].concat()), "Done: a.txt.\n");
+        // One message, or an answer that does not end with the last message: as it is.
+        let one = [piece("Done."), MessageEnded];
+        assert_eq!(fold([&one[..], &answer(" Done.\n")].concat()), " Done.\n");
+        let other = [piece("A"), MessageEnded, piece("B"), MessageEnded];
+        assert_eq!(fold([&other[..], &answer("A\nC")].concat()), "A\nC");
+        // No mark (every other class): the same pieces give the CLI's answer whole.
+        let unmarked: Vec<_> = two.into_iter().filter(|e| *e != MessageEnded).collect();
+        assert_eq!(fold([&unmarked[..], &answer(joined)].concat()), joined);
     }
 
     #[tokio::test]

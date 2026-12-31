@@ -301,6 +301,12 @@ pub enum HarnessStreamEvent {
     TextDelta {
         text: String,
     },
+    /// One message of the agent ended: the text since the previous `MessageEnded` (or since the
+    /// start) was one message. A class sends it when its CLI's final answer joins every message
+    /// of the run (Antigravity's `result.response` joins its `agent_response` steps), so the
+    /// runner hands in only the last message that had words; the earlier ones stay in the run's
+    /// log and live text. A class that never sends it is read as before.
+    MessageEnded,
     /// The agent's reasoning, when the harness streams it.
     Reasoning {
         text: String,
@@ -792,6 +798,7 @@ mod tests {
                 text: "final".to_owned(),
                 json: None,
             },
+            HarnessStreamEvent::MessageEnded,
             HarnessStreamEvent::Error {
                 message: "boom".to_owned(),
             },
@@ -809,6 +816,11 @@ mod tests {
             let decoded: HarnessStreamEvent = serde_json::from_str(&encoded)?;
             assert_eq!(&decoded, ev);
         }
+        // The message boundary is a bare tag on the wire.
+        assert_eq!(
+            serde_json::to_value(HarnessStreamEvent::MessageEnded)?,
+            serde_json::json!({ "type": "message_ended" })
+        );
 
         let aliased_usage: HarnessStreamEvent = serde_json::from_str(
             r#"{
