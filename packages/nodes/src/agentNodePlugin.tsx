@@ -644,17 +644,18 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             {cliLine.text}
           </p>
         ) : null}
-        {/* Step and output share one line, so the card keeps close to the height its step frame expects. */}
+        {/* Step and output share one line, so the card keeps close to the height its step frame expects;
+            the step gives way first, so the output kind stays readable. */}
         <p className="flex min-w-0 items-baseline gap-1 text-2xs leading-4 text-muted-foreground">
           {turnId.length > 0 ? (
             <>
-              <span data-testid="agent-node-turn-badge" title={t('nodes.stepPrefix', { step: stepLabel })} className="min-w-0 max-w-[60%] truncate">
+              <span data-testid="agent-node-turn-badge" title={t('nodes.stepPrefix', { step: stepLabel })} className="min-w-0 truncate">
                 {t('nodes.stepPrefix', { step: stepLabel })}
               </span>
               <span aria-hidden="true">·</span>
             </>
           ) : null}
-          <span data-testid="agent-node-output-kind" title={t('nodes.agent.produces', { kind: outSpec })} className="min-w-0 flex-1 truncate">
+          <span data-testid="agent-node-output-kind" title={t('nodes.agent.produces', { kind: outSpec })} className="max-w-[75%] shrink-0 truncate">
             {t('nodes.agent.out', { spec: outSpec })}
           </span>
         </p>
