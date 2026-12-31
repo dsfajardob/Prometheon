@@ -938,17 +938,14 @@ pub fn apply_art_direction(
 /// layers say (every layer, the session's included): its last template slot, and its record's
 /// part. Called after every other part of the prompt is in place, so the line comes last; a
 /// node whose switch is off or unset, or whose CLI has no way, is left exactly as it was, and so
-/// is a gate decider or a checker ([`multi_agent_reaches`]: workers only, though the project's
-/// every-agent switch reaches every node's layers). A node's declared output kind is its own
-/// (`node_kinds`: its step's task kind, else its `required_output`), else its agent's, as the
-/// editor reads it to hide the switch. The command line is not changed.
+/// is a gate decider ([`multi_agent_reaches`]: workers and checkers, never a gate, though the
+/// project's every-agent switch reaches every node's layers). The command line is not changed.
 ///
 /// [`invocation_multi_agent`]: flow_engine::agent_binding::invocation_multi_agent
 /// [`multi_agent_reaches`]: flow_engine::agent_binding::multi_agent_reaches
 pub fn apply_multi_agent(
     flow: &mut FlowGraph,
     planned: &mut BTreeMap<NodeId, PlannedNode>,
-    node_kinds: &BTreeMap<NodeId, OutputKind>,
     registry: &dyn HarnessRegistry,
 ) {
     let has_prompt_in = prompt_in_targets(flow);
@@ -965,9 +962,7 @@ pub fn apply_multi_agent(
             continue;
         };
         let gate_role = node.ui_meta.as_ref().and_then(|m| m.gate_role);
-        let own = node_kinds.get(&node.id).copied();
-        let declared = own.unwrap_or_else(|| plan.snapshot.output_contract.kind());
-        if !flow_engine::agent_binding::multi_agent_reaches(gate_role, Some(declared)) {
+        if !flow_engine::agent_binding::multi_agent_reaches(gate_role) {
             continue;
         }
         let way = (registry.get(&plan.snapshot.provider)).and_then(|cli| cli.multi_agent_way());
@@ -2466,28 +2461,25 @@ mod tests {
     fn the_multi_agent_line_ends_the_prompt_only_when_the_switch_is_on()
     -> Result<(), Box<dyn std::error::Error>> {
         let id = NodeId::new("dev");
-        // Unset, off, sub-agents off, a CLI without a way, a gate's decider, a checker: the
-        // node is left exactly as it was.
+        // Unset, off, sub-agents off, a CLI without a way, a gate's decider: the node is left
+        // exactly as it was.
         let decider = Some(FlowGateRole::AutoDecision);
-        let none = BTreeMap::new();
-        let checker = BTreeMap::from([(id.clone(), OutputKind::Verdict)]);
-        for (cli, layers, gate, kinds) in [
-            ("ClaudeCode", (None, None), None, &none),
-            ("ClaudeCode", (Some(false), Some(true)), None, &none),
-            ("ClaudeCode", (Some(true), Some(false)), None, &none),
-            ("Pi", (Some(true), None), None, &none),
-            ("ClaudeCode", (Some(true), None), decider, &none),
-            ("ClaudeCode", (Some(true), None), None, &checker),
+        for (cli, layers, gate) in [
+            ("ClaudeCode", (None, None), None),
+            ("ClaudeCode", (Some(false), Some(true)), None),
+            ("ClaudeCode", (Some(true), Some(false)), None),
+            ("Pi", (Some(true), None), None),
+            ("ClaudeCode", (Some(true), None), decider),
         ] {
             let (mut flow, mut planned) = one_node(cli, layers, gate)?;
             let before = (flow.clone(), planned.get(&id).map(|p| p.prompt.clone()));
-            apply_multi_agent(&mut flow, &mut planned, kinds, &TwoClis);
+            apply_multi_agent(&mut flow, &mut planned, &TwoClis);
             let after = (flow, planned.get(&id).map(|p| p.prompt.clone()));
             assert_eq!(after, before, "{cli} {layers:?}");
         }
         // On: the CLI's line is the prompt's last words and the record's last part.
         let (mut flow, mut planned) = one_node("ClaudeCode", (Some(true), None), None)?;
-        apply_multi_agent(&mut flow, &mut planned, &none, &TwoClis);
+        apply_multi_agent(&mut flow, &mut planned, &TwoClis);
         let line = (ClaudeCodeHarness.multi_agent_way()).map(|w| w.prompt_line);
         let line = line.ok_or("Claude Code has a way")?;
         let Some(NodeKind::Harness {

@@ -69,25 +69,26 @@ export function statusShapeToStatus(shape: StatusShape): ThemePartStatus<'status
   }
 }
 
-/** Semantic color class for a status shape; only `running` pulses, and stops under reduced effects. */
+/** Semantic color class for a status shape, in the status color itself (`text-status-*-glyph`), not
+ *  the darker color of status words; only `running` pulses, and stops under reduced effects. */
 export function statusGlyphColorClass(
   shape: StatusShape,
   effectsLevel: ThemeEffectsLevel = 'full',
 ): string {
   switch (shape) {
     case 'running':
-      return effectsLevel === 'reduced' ? 'text-status-running' : 'text-status-running animate-pulse';
+      return effectsLevel === 'reduced' ? 'text-status-running-glyph' : 'text-status-running-glyph animate-pulse';
     case 'done':
-      return 'text-status-success';
+      return 'text-status-success-glyph';
     case 'failed':
-      return 'text-status-error';
+      return 'text-status-error-glyph';
     case 'blocked':
     case 'stuck':
-      return 'text-status-warning';
+      return 'text-status-warning-glyph';
     case 'waiting':
     case 'skipped':
     case 'idle':
-      return 'text-status-idle';
+      return 'text-status-idle-glyph';
     default:
       return shape satisfies never;
   }

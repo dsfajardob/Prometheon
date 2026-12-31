@@ -486,7 +486,7 @@ async fn ran(d: &RunningDaemon, launch: Value, bin: &TempDir) -> TestResult<Ran>
 /// CLI's own line (Claude Code's here), and its record ends with that line exactly when the CLI
 /// got it. Unset, off, or with the CLI's own sub-agents off, the CLI gets no line, and with the
 /// switch unset or off it gets the same arguments and prompt, byte for byte. A checker (its
-/// node's output is a Verdict) is never told to split its work, its own switch on (UIFIX-FIX6).
+/// node's output is a Verdict) gets the line too, its own switch on (decision 4: checkers too).
 #[tokio::test]
 async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> TestResult {
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
@@ -608,15 +608,15 @@ async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> Test
     let by_node = ran(&d, launch_of("flw_multi_on", json!({})), &bin).await?;
     assert_eq!((&by_node.args, &by_node.prompt), (&on.args, &on.prompt));
     assert_eq!(the_line(&by_node), 1);
-    // A checker with its own switch on, and the session's: workers only, so no line.
+    // A checker with its own switch on, and the session's: checkers too, so it gets the line.
     let checker = ran(
         &d,
         launch_of("flw_multi_check", json!({"multi_agent": true})),
         &bin,
     )
     .await?;
-    assert!(!checker.prompt.contains(&line), "{}", checker.prompt);
-    assert_eq!(the_line(&checker), 0, "{:?}", checker.parts);
+    assert!(checker.prompt.ends_with(&line), "{}", checker.prompt);
+    assert_eq!(the_line(&checker), 1, "{:?}", checker.parts);
 
     // The project turns it on for every agent: it counts, and the session's off wins over it.
     let updates = json!({"updates": [{"agent_id": null, "override_patch": {"multi_agent": true},
