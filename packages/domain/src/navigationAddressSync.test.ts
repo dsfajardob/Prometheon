@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { startNavigationAddressSync } from './navigationAddressSync';
+import { useNavigationStore } from './navigationStore';
+
+// The sync writes after the store's changes of one go have landed.
+const settle = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 0); });
+const nav = (): ReturnType<typeof useNavigationStore.getState> => useNavigationStore.getState();
+const at = (): string => window.location.hash;
+const entries = (): number => window.history.length;
+
+let stop: (() => void) | null = null;
+const start = (): void => { stop = startNavigationAddressSync(); };
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/');
+  nav().resetNavigation();
+});
+afterEach(() => {
+  stop?.();
+  stop = null;
+});
+
+describe('the address follows the place (R7)', () => {
+  it('gives each page and session one entry, a view none, and a close-then-open in one go one', async () => {
+    start();
+    const before = entries();
+    nav().setActivePage('flows');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/flows', 1]);
+    nav().openSession('ses_1');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/session/ses_1/summary', 2]);
+    nav().setActiveSessionTab('board');
+    nav().setActiveSessionTab('timeline');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/session/ses_1/timeline', 2]);
+    nav().closeSession();
+    nav().setActivePage('dashboard');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/dashboard', 3]);
+    nav().openSettings('appearance');
+    await settle();
+    nav().openSettings('keyboard');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/settings/keyboard', 4]);
+  });
+
+  it('never changes the query or the path', async () => {
+    window.history.replaceState(null, '', '/app/?turn=trn_1&level=project');
+    nav().resetNavigation();
+    window.history.replaceState(null, '', '/app/?turn=trn_1&level=project');
+    start();
+    nav().openSession('ses_1', 'turn');
+    await settle();
+    nav().setActiveSessionTab('board');
+    await settle();
+    nav().setActivePage('dashboard');
+    await settle();
+    window.history.back();
+    await settle();
+    expect([window.location.pathname, window.location.search, nav().activeSessionId]).toEqual(['/app/', '?turn=trn_1&level=project', 'ses_1']);
+    expect(at()).toBe('#/session/ses_1/board');
+  });
+
+  it('moves the store on Back and Forward without writing an entry of its own', async () => {
+    start();
+    nav().setActivePage('flows');
+    await settle();
+    nav().openSession('ses_1', 'board');
+    await settle();
+    const count = entries();
+    window.history.back();
+    await settle();
+    expect([nav().activePage, at(), entries()]).toEqual(['flows', '#/flows', count]);
+    window.history.forward();
+    await settle();
+    expect([nav().activeSessionId, nav().activeSessionTab, at(), entries()]).toEqual(['ses_1', 'board', '#/session/ses_1/board', count]);
+    window.history.go(-2);
+    await settle();
+    // The first entry had no hash: that is Home too, and it is left as it was.
+    expect([nav().activePage, nav().activeSessionId, at(), entries()]).toEqual(['home', null, '', count]);
+  });
+
+  it('keeps the place when a leave guard refuses Back, asks again on the next Back, and leaves once allowed', async () => {
+    start();
+    nav().setActivePage('settings');
+    await settle();
+    let asked = 0;
+    const held: { leave: (() => void) | null } = { leave: null };
+    nav().setBeforeLeaveGuard((proceed) => { asked += 1; held.leave = proceed; return false; });
+    window.history.back();
+    await settle();
+    expect([nav().activePage, at(), asked]).toEqual(['settings', '#/settings', 1]);
+    window.history.back();
+    await settle();
+    expect([nav().activePage, at(), asked]).toEqual(['settings', '#/settings', 2]);
+    // The person chose to leave: the place and the address move together.
+    held.leave?.();
+    await settle();
+    expect([nav().activePage, at()]).toEqual(['home', '#/']);
+  });
+
+  it('opens the place of the address on start: a pasted session view, an unknown view, an unknown page', () => {
+    window.history.replaceState(null, '', '/#/session/ses_9/timeline');
+    start();
+    expect([nav().activePage, nav().activeSessionId, nav().activeSessionTab]).toEqual(['home', 'ses_9', 'timeline']);
+    stop?.();
+
+    nav().resetNavigation();
+    window.history.replaceState(null, '', '/#/session/ses_9/retrospective');
+    const count = entries();
+    start();
+    expect([nav().activeSessionTab, at(), entries()]).toEqual(['summary', '#/session/ses_9/summary', count]);
+    stop?.();
+
+    nav().resetNavigation();
+    window.history.replaceState(null, '', '/#/nowhere');
+    start();
+    expect([nav().activePage, at(), entries()]).toEqual(['home', '#/', count]);
+    stop?.();
+
+    window.history.replaceState(null, '', '/#/agents/codex');
+    start();
+    expect([nav().activePage, nav().activeHarnessId]).toEqual(['agents', 'codex']);
+  });
+
+  it('leaves the start screen alone when the address names no place', () => {
+    nav().setActivePage('dashboard');
+    window.history.replaceState(null, '', '/');
+    const count = entries();
+    start();
+    expect([nav().activePage, at(), entries()]).toEqual(['dashboard', '#/dashboard', count]);
+  });
+
+  it('follows an edited hash, ignores an in-page link, and stops when told', async () => {
+    start();
+    window.location.hash = '#/watch';
+    await settle();
+    expect(nav().activePage).toBe('watch');
+    window.location.hash = '#main-content';
+    await settle();
+    expect(nav().activePage).toBe('watch');
+    stop?.();
+    stop = null;
+    nav().setActivePage('flows');
+    await settle();
+    expect(at()).toBe('#main-content');
+  });
+});
