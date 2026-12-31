@@ -154,6 +154,13 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     fireEvent.click(screen.getByTestId('nav-item-home'));
     expect(onSelectProject).toHaveBeenCalledWith(null);
 
+    // Projects opens the last project; clicked again from inside it, the list of projects.
+    onSelectProject.mockClear();
+    fireEvent.click(screen.getByTestId('nav-item-projects'));
+    expect(onSelectProject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('nav-item-projects'));
+    expect(onSelectProject).toHaveBeenCalledWith(null);
+
     // Plugin pages live inside the upward More menu.
     const moreTrigger = screen.getByTestId('dock-more-trigger');
     fireEvent.click(moreTrigger);

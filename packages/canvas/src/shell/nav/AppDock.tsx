@@ -13,7 +13,7 @@ import { computeVisibleNavCount } from './AppTopbar';
 import { DockQuickCreate } from './DockQuickCreate';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { useOpenProject } from './NavProjects';
-import { getNavPageMeta, navItemClassName } from './navPageMeta';
+import { getNavPageMeta, goToNavPage, navItemClassName } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 
@@ -160,10 +160,7 @@ export function AppDock(props: AppSidebarProps): ReactElement {
       isActive: activePage === page,
       attentionCount: page === 'home' ? attentionCount : 0,
       isWatch: page === 'watch',
-      onSelect: (): void => {
-        useNavigationStore.getState().setActivePage(page);
-        if (page === 'home' && useNavigationStore.getState().activePage === 'home') openProject(null);
-      },
+      onSelect: (): void => { goToNavPage(page, openProject); },
     };
   }), [activePage, attentionCount, openProject, t]);
 

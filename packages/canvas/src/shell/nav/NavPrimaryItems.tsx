@@ -9,7 +9,7 @@ import {
 } from '@prometheon/domain';
 import { part, useI18n } from '@prometheon/ui';
 import { preloadForAppPage } from '../../lazyRoutes';
-import { getNavPageMeta, navItemClassName, resolveNavLabelPlacement } from './navPageMeta';
+import { getNavPageMeta, goToNavPage, navItemClassName, resolveNavLabelPlacement } from './navPageMeta';
 import type { NavLabelPlacement, NavSectionProps } from './navPageMeta';
 
 // Isolated subscriber so 30 Hz run telemetry never re-renders the sidebar navigation shell.
@@ -73,15 +73,7 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
             {...(!showLabel ? { 'aria-label': label } : {})}
             onPointerEnter={(): void => { preloadForAppPage(page); }}
             onFocus={(): void => { preloadForAppPage(page); }}
-            onClick={(): void => {
-              useNavigationStore.getState().setActivePage(page);
-              if (
-                page === 'home' &&
-                useNavigationStore.getState().activePage === 'home'
-              ) {
-                onOpenProject(null);
-              }
-            }}
+            onClick={(): void => { goToNavPage(page, onOpenProject); }}
             className={navItemClassName(props, isActive)}
             {...(isActive ? { 'aria-current': 'page' as const } : {})}
           >

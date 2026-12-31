@@ -18,7 +18,7 @@ import { NavAgentLibrary, NavFlows, NavShowArchived } from './NavFlows';
 import { NavFooterActions } from './NavFooterActions';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { NavProjects, useOpenProject, useProjectTriggers } from './NavProjects';
-import { getNavPageMeta } from './navPageMeta';
+import { getNavPageMeta, goToNavPage } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 import { useStopEverything } from './useStopEverything';
@@ -139,10 +139,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
         key: `page:${page}`, kind: 'page', label: t(meta.label), testId: meta.testId,
         icon: meta.icon, isActive: activePage === page, attentionCount: page === 'home' ? attentionCount : 0,
         isWatch: page === 'watch',
-        onSelect: (): void => {
-          useNavigationStore.getState().setActivePage(page);
-          if (page === 'home' && useNavigationStore.getState().activePage === 'home') openProject(null);
-        },
+        onSelect: (): void => { goToNavPage(page, openProject); },
       };
     }),
     ...pluginPages.pages.map(({ entry, surface }): TopbarPlace => ({

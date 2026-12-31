@@ -1,7 +1,20 @@
 import type { ReactElement } from 'react';
+import { useNavigationStore } from '@prometheon/domain';
 import type { AppPage } from '@prometheon/domain';
 import { Icon } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
+
+/**
+ * A page's nav item pressed. Home always leaves the open project; Projects pressed again from
+ * inside a project goes back to the list of projects (it used to do nothing). A leave guard that
+ * holds the page holds the rest too.
+ */
+export function goToNavPage(page: AppPage, openProject: (projectId: null) => void): void {
+  const wasOn = useNavigationStore.getState().activePage === page;
+  useNavigationStore.getState().setActivePage(page);
+  if (useNavigationStore.getState().activePage !== page) return;
+  if (page === 'home' || (page === 'projects' && wasOn)) openProject(null);
+}
 
 /** How a navigation lays out its sections: a column (sidebar, rail) or a bar (top bar, dock). */
 export type NavOrientation = 'vertical' | 'horizontal';
