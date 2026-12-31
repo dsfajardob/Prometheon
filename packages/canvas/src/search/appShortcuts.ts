@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { SessionViewTab } from '@prometheon/contracts';
 import type { AppPage, NeedsYouStop } from '@prometheon/domain';
 import {
   nextNeedsYouItem, resolveShortcut, singleKeyShortcutsEnabled, useAttentionStore, useNavigationStore, useSessionStore,
@@ -30,9 +31,9 @@ let lastNeedsYou: NeedsYouStop | null = null;
 
 /**
  * `g n`: opens the next item of "Needs you" that belongs to a session, oldest first and round
- * again, at the Turn view when it names a turn (that turn picked) and at the Summary otherwise,
- * as the palette's Needs-you rows do. A session inside another that the list does not hold is
- * read first. With nothing waiting it says so and stays.
+ * again: a blocked card at the Board (as its row's Look does), an item that names a turn at the
+ * Turn view with that turn picked, any other at the Summary. A session inside another that the
+ * list does not hold is read first. With nothing waiting it says so and stays.
  */
 export function openNextNeedsYou(): void {
   const item = nextNeedsYouItem(useAttentionStore.getState().items, lastNeedsYou);
@@ -42,9 +43,10 @@ export function openNextNeedsYou(): void {
   }
   lastNeedsYou = { id: item.id, session_id: item.session_id, waiting_since_utc_ms: item.waiting_since_utc_ms };
   const turnId = item.turn_id ?? null;
+  const tab: SessionViewTab | undefined = item.kind === 'BlockedCard' ? 'board' : turnId === null ? undefined : 'turn';
   const open = (): void => {
     const nav = useNavigationStore.getState();
-    nav.openSession(item.session_id, turnId === null ? undefined : 'turn');
+    nav.openSession(item.session_id, tab);
     // A leave guard may have kept the page: the turn is picked only once the session is open.
     if (turnId !== null && useNavigationStore.getState().activeSessionId === item.session_id) nav.setActiveTurnId(turnId);
   };

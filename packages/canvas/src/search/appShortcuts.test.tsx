@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe('the shell chords (R8, 1440x900)', () => {
-  it('g n says so and stays when nothing waits; then opens the oldest item, at its turn, and goes round', () => {
+  it('g n says so and stays when nothing waits; then opens the oldest item at its place, and goes round', () => {
     render(<Shell gone={[]} />);
     useNavigationStore.getState().setActivePage('dashboard');
     act(() => { chord('n'); });
@@ -54,12 +54,12 @@ describe('the shell chords (R8, 1440x900)', () => {
     expect(screen.getByTestId('live-announcer').textContent).toContain('Nothing is waiting on you.');
 
     useAttentionStore.setState({
-      items: [row('c', 30), row('a', 10, { turn_id: 'trn_a2' }), row('quota', 1, { session_id: '' }), row('b', 20)],
+      items: [row('c', 30), row('a', 10, { turn_id: 'trn_a2' }), row('quota', 1, { session_id: '' }), row('b', 20, { kind: 'BlockedCard', card_code: 'K-4' })],
     });
     act(() => { chord('n'); });
     expect([useNavigationStore.getState().activePage, ...place()]).toEqual(['home', 'ses_a', 'turn', 'trn_a2']);
     act(() => { chord('n'); });
-    expect(place().slice(0, 2)).toEqual(['ses_b', 'summary']);
+    expect(place().slice(0, 2)).toEqual(['ses_b', 'board']);
     act(() => { chord('n'); });
     expect(place().slice(0, 2)).toEqual(['ses_c', 'summary']);
     act(() => { chord('n'); });
