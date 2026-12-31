@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { KeyboardEvent, ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { SearchEntityKind, SearchHit, SearchResponse, SettingsSectionPlugin } from '@prometheon/contracts';
 import { APP_PAGES } from '@prometheon/domain';
@@ -12,6 +12,7 @@ import { searchSettings } from '../settings/settingsSearch';
 import { CommandLinePortalContext } from '../shell/ShellLayout';
 import { CommandLine } from './CommandLine';
 import type { CommandLineGroup, CommandLineRow } from './CommandLine';
+import type { SessionViewCommand, ThisSessionCommands } from './sessionCommands';
 
 /** The kinds of hit, in the order their groups are shown; each heading is `palette.kind.<kind>`. */
 const KIND_GROUPS: readonly SearchEntityKind[] = ['project', 'session', 'turn', 'card', 'document', 'chat', 'summary', 'flow', 'agent', 'setting'];
@@ -51,6 +52,17 @@ export interface GlobalCommandPaletteProps {
   readonly onEnterSafeTheme?: (() => void) | undefined;
   /** Templates, harness screens and the like: listed once a word they hold is typed. */
   readonly entries?: readonly PaletteEntry[] | undefined;
+  /** The open session's views (`useThisSessionCommands`), listed first; absent when no session is on screen. */
+  readonly thisSession?: ThisSessionCommands | undefined;
+}
+
+/** Enter in the dialog's field runs the first row it lists, as the command line does. */
+function runFirstRow(event: KeyboardEvent<HTMLInputElement>): void {
+  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+  const first = event.currentTarget.closest('[data-part="command"]')?.querySelector<HTMLButtonElement>('[role="option"]:not(:disabled)');
+  if (first == null) return;
+  event.preventDefault();
+  first.click();
 }
 
 /** The entries holding the query, grouped by heading in the order they come. */
@@ -135,6 +147,9 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
   // The words of the sidebar's entries: the palette's "Go to" mirrors them.
   const pageLabel = (page: AppPage): string => t(`shell.page.${page}`);
   const nextTheme = theme.resolvedTheme === 'dark' ? 'light' : 'dark';
+  // "This session": one list, drawn by both command models. The view on screen is marked, not a jump.
+  const sessionViews = (props.thisSession?.views ?? []).filter((view) => matchesKeywords(view.keywords, query));
+  const openView = (view: SessionViewCommand) => (): void => { if (!view.current) props.thisSession?.onOpenView(view.viewId); };
 
   if (commandModel === 'line') {
     const goToCandidates: readonly (CommandLineRow & { readonly keywords: readonly string[] })[] = [
@@ -185,6 +200,19 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
     ];
 
     const groups: CommandLineGroup[] = [];
+    if (sessionViews.length > 0) {
+      groups.push({
+        id: 'this-session',
+        heading: t('palette.thisSession'),
+        rows: sessionViews.map((view): CommandLineRow => ({
+          id: view.id,
+          testId: `palette-${view.id}`,
+          content: <span className="min-w-0 truncate">{view.label}</span>,
+          shortcut: view.current ? t('palette.viewShown') : undefined,
+          onSelect: openView(view),
+        })),
+      });
+    }
     const goToRows = goToCandidates.filter((row) => matchesKeywords(row.keywords, query));
     if (goToRows.length > 0) {
       groups.push({ id: 'go-to', heading: t('palette.goTo'), rows: goToRows });
@@ -265,8 +293,18 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
   return (
     <CommandDialog open={open} onOpenChange={(next): void => { if (!next) setQuery(''); onOpenChange(next); }} title={t('shell.page.search')} testId="global-command-palette">
       <Command query={query} onQueryChange={setQuery}>
-        <CommandInput placeholder={t('palette.placeholder')} testId="global-command-input" />
+        <CommandInput placeholder={t('palette.placeholder')} testId="global-command-input" onKeyDown={runFirstRow} />
         <CommandList>
+          {sessionViews.length > 0 ? (
+            <CommandGroup heading={t('palette.thisSession')}>
+              {sessionViews.map((view) => (
+                <CommandItem key={view.id} testId={`palette-${view.id}`} onSelect={done(openView(view))}>
+                  <span className="min-w-0 truncate">{view.label}</span>
+                  {view.current ? <CommandShortcut>{t('palette.viewShown')}</CommandShortcut> : null}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ) : null}
           <CommandGroup heading={t('palette.goTo')}>
             {APP_PAGES.map((page) => (
               <CommandItem key={page} keywords={[pageLabel(page), page]} testId={`palette-page-${page}`} onSelect={done(() => { props.onGoTo(page); })}>
@@ -341,7 +379,7 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
               </CommandGroup>
             );
           })}
-          {typed && hits.length === 0 && settingHits.length === 0 && entryGroups.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
+          {typed && sessionViews.length === 0 && hits.length === 0 && settingHits.length === 0 && entryGroups.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
           {stale ? <p className="px-2 py-1 text-2xs text-muted-foreground" data-testid="palette-index-stale">{t('palette.stale')}</p> : null}
         </CommandList>
       </Command>

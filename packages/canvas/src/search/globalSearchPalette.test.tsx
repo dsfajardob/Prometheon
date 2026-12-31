@@ -2,12 +2,13 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SearchHit, SearchResponse, SettingsSectionPlugin } from '@prometheon/contracts';
+import type { SearchHit, SearchResponse, SessionViewId, SettingsSectionPlugin } from '@prometheon/contracts';
 import { parseSearchResponse, searchQueryString } from '@prometheon/domain';
 import type { AttentionRow } from '@prometheon/domain';
 import { GlobalCommandPalette } from './GlobalCommandPalette';
 import type { PaletteEntry } from './GlobalCommandPalette';
 import { KeyboardShortcutsModal, useAppShortcuts } from './KeyboardShortcutsModal';
+import type { SessionViewCommand, ThisSessionCommands } from './sessionCommands';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -27,8 +28,14 @@ const appearance: SettingsSectionPlugin = {
   loadComponent: () => Promise.resolve({ default: (): ReactElement => <div /> }),
   searchEntries: () => [{ id: 'theme', label: 'Theme', keywords: ['dark', 'light'] }],
 };
+const view = (viewId: SessionViewId, label: string, current = false): SessionViewCommand => ({ id: `session-view-${viewId}`, viewId, label, keywords: [label, viewId], current });
+/** A session on Summary, with a Board. */
+const sessionOnSummary = (opened: string[]): ThisSessionCommands => ({
+  views: [view('summary', 'Summary', true), view('turn', 'Turn'), view('board', 'Board')],
+  onOpenView: (viewId): void => { opened.push(viewId); },
+});
 
-function Harness(props: { readonly search?: (q: string) => Promise<SearchResponse>; readonly calls: string[]; readonly entries?: readonly PaletteEntry[] }): ReactElement {
+function Harness(props: { readonly search?: (q: string) => Promise<SearchResponse>; readonly calls: string[]; readonly entries?: readonly PaletteEntry[]; readonly thisSession?: ThisSessionCommands }): ReactElement {
   const [open, setOpen] = useState(false);
   const [keys, setKeys] = useState(false);
   useAppShortcuts({ onPalette: () => { setOpen((was) => !was); }, onShortcuts: () => { setKeys(true); }, onSidebar: () => undefined, onGo: () => undefined });
@@ -43,6 +50,7 @@ function Harness(props: { readonly search?: (q: string) => Promise<SearchRespons
         onOpenNeedsYou={(item): void => { props.calls.push(`needs:${item.id}`); }}
         onOpenHit={(hit): void => { props.calls.push(`hit:${hit.kind}:${hit.target.card_id ?? ''}`); }}
         entries={props.entries}
+        thisSession={props.thisSession}
       />
       <KeyboardShortcutsModal open={keys} onOpenChange={setKeys} />
     </>
@@ -117,6 +125,40 @@ describe('global search palette (SEARCH-04)', () => {
       fireEvent.click(screen.getByTestId(row));
     }
     expect(calls).toEqual(['template', 'harness', 'page:glossary']);
+  });
+
+  it('lists the open session views first, marks the one shown, filters them and runs the first row on Enter (R17)', () => {
+    const opened: string[] = [];
+    const { unmount } = render(<Harness calls={[]} />);
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    expect(screen.queryByText('This session')).toBeNull();
+    unmount();
+
+    render(<Harness calls={[]} thisSession={sessionOnSummary(opened)} />);
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const first = screen.getByTestId('global-command-palette').querySelector('[role="group"]');
+    expect(first?.firstElementChild?.textContent).toBe('This session');
+    expect([...(first?.querySelectorAll('[role="option"]') ?? [])].map((row) => row.getAttribute('data-testid')))
+      .toEqual(['palette-session-view-summary', 'palette-session-view-turn', 'palette-session-view-board']);
+    // The view on screen is marked and goes nowhere; another view is shown and the palette closes.
+    expect(screen.getByTestId('palette-session-view-summary').textContent).toContain('Shown now');
+    fireEvent.click(screen.getByTestId('palette-session-view-summary'));
+    expect(opened).toEqual([]);
+    expect(screen.queryByTestId('global-command-palette')).toBeNull();
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    fireEvent.click(screen.getByTestId('palette-session-view-turn'));
+    expect(opened).toEqual(['turn']);
+    expect(screen.queryByTestId('global-command-palette')).toBeNull();
+
+    // Typing filters the group like any other; Enter runs the first row listed.
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const input = screen.getByTestId('global-command-input');
+    fireEvent.change(input, { target: { value: 'boa' } });
+    expect(screen.queryByTestId('palette-session-view-turn')).toBeNull();
+    expect(screen.queryByText('Nothing found yet.')).toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(opened).toEqual(['turn', 'board']);
+    expect(screen.queryByTestId('global-command-palette')).toBeNull();
   });
 
   it('opens the shortcuts on ? only while no text field is focused', async () => {

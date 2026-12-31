@@ -20,6 +20,7 @@ import {
 import { GlobalCommandPalette } from './search/GlobalCommandPalette';
 import type { PaletteEntry } from './search/GlobalCommandPalette';
 import { KeyboardShortcutsModal, useAppShortcuts } from './search/KeyboardShortcutsModal';
+import type { ThisSessionCommands } from './search/sessionCommands';
 import { QuestionSpotlight } from './session/QuestionSpotlight';
 import { ShellLayout } from './shell/ShellLayout';
 
@@ -93,6 +94,7 @@ function ShellHarness(props: {
   readonly search?: (q: string) => Promise<SearchResponse>;
   readonly entries?: readonly PaletteEntry[];
   readonly onEnterSafeTheme?: () => void;
+  readonly thisSession?: ThisSessionCommands;
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -125,6 +127,7 @@ function ShellHarness(props: {
             onOpenHit={(hit) => { props.calls.push(`hit:${hit.kind}:${hit.target.card_id ?? ''}`); }}
             onEnterSafeTheme={props.onEnterSafeTheme}
             entries={props.entries}
+            thisSession={props.thisSession}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         </>
@@ -301,6 +304,38 @@ describe('ALTS-06 command.model: line, kbd.hints, and list.hotkeys', () => {
     expect(calls).toEqual(['needs:att_1', 'template', 'settings:appearance', 'hit:card:crd_1']);
 
     await waitFor(() => { expect(search).toHaveBeenCalledWith('luhn'); });
+  });
+
+  it('lists the open session views first as the palette does, and runs Board on boa + Enter (R17)', () => {
+    setActiveThemePack(makePack({ 'command.model': 'line' }));
+    const opened: string[] = [];
+    const thisSession: ThisSessionCommands = {
+      views: [
+        { id: 'session-view-summary', viewId: 'summary', label: 'Summary', keywords: ['Summary', 'summary'], current: true },
+        { id: 'session-view-board', viewId: 'board', label: 'Board', keywords: ['Board', 'board'], current: false },
+      ],
+      onOpenView: (viewId) => { opened.push(viewId); },
+    };
+    render(<ShellHarness calls={[]} thisSession={thisSession} />);
+    fireEvent.keyDown(window, { key: '/' });
+    const results = screen.getByTestId('command-line-results');
+    const first = results.querySelector('[role="group"]');
+    expect(first?.getAttribute('aria-label')).toBe('This session');
+    expect([...(first?.querySelectorAll('[role="option"]') ?? [])].map((row) => row.getAttribute('data-testid')))
+      .toEqual(['palette-session-view-summary', 'palette-session-view-board']);
+    expect(screen.getByTestId('palette-session-view-summary').textContent).toContain('Shown now');
+    // Enter on the view on screen only closes the line.
+    const input = screen.getByTestId('global-command-input');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(opened).toEqual([]);
+    expect(screen.queryByTestId('command-line-results')).toBeNull();
+
+    fireEvent.keyDown(window, { key: '/' });
+    fireEvent.change(screen.getByTestId('global-command-input'), { target: { value: 'boa' } });
+    expect(screen.queryByTestId('palette-session-view-summary')).toBeNull();
+    fireEvent.keyDown(screen.getByTestId('global-command-input'), { key: 'Enter' });
+    expect(opened).toEqual(['board']);
+    expect(screen.queryByTestId('command-line-results')).toBeNull();
   });
 
   it('shows shortcut hints on Button only when kbd.hints is actions and respects icon sizes and Protected', () => {
