@@ -5,7 +5,7 @@ import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, LogLineEntry, PromptPartOrigin, PromptPartRecord,
   PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, StatusIndicator, TokenChip, cn, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, StatusIndicator, TokenChip, cn, formatDurationShort, formatNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams, StatusShape } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
@@ -82,8 +82,7 @@ type BlobPreviewState =
   | { readonly kind: 'idle' } | { readonly kind: 'loading' }
   | { readonly kind: 'loaded'; readonly content: string } | { readonly kind: 'error'; readonly message: string };
 
-const formatDuration = (ms: number): string =>
-  !Number.isFinite(ms) || ms < 0 ? '0 ms' : ms < 1000 ? `${String(Math.round(ms))} ms` : `${formatNumber(ms / 1000, getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+const formatDuration = (ms: number): string => formatDurationShort(ms, getLocale());
 const resolveName = (id: string, names?: Readonly<Record<AgentId, string>>): string => names?.[id] ?? id;
 const makeHashBlob = (hash: string | null | undefined, sizeBytes: number, truncated: boolean): InspectableBlobRef | null =>
   hash == null ? null : { blake3_hash: hash, size_bytes: sizeBytes, mime: 'text/plain', truncated, download_url: `/api/assets/${encodeURIComponent(hash)}` };
@@ -320,7 +319,7 @@ function RunLog(props: {
   return (
     <div data-testid="invocation-log-view" data-log-text={load.text.length > 0 ? 'true' : 'false'}>
       <Suspense fallback={<p className="text-xs text-muted-foreground">{t('inspect.logLoading')}</p>}>
-        <LazyXtermLogViewer nodeId={nodeId} logs={lines} testId="invocation-log-terminal" />
+        <LazyXtermLogViewer nodeId={nodeId} logs={lines} title={t('inspect.logRecorded')} live={false} testId="invocation-log-terminal" />
       </Suspense>
     </div>
   );

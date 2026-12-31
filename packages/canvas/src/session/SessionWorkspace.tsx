@@ -1372,7 +1372,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           <LiveActivityScope session={session} invocationId={inspectedInvocationId} records={resolvedInvocations}>
             {(live) => (
               <DeferredInvocationInspectorSlot
-                key={inspectedInvocationId} invocationId={inspectedInvocationId}
+                key={inspectedInvocationId} invocationId={inspectedInvocationId} autoFocus
                 loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
                 apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
                 loadPromptParts={promptPartsClient.invocationParts}

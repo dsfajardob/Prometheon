@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { Button, Icon, StatusIndicator, cn, formatNumber, getLocale, part, useI18n } from '@prometheon/ui';
+import { Button, Icon, StatusIndicator, cn, formatDurationShort, formatNumber, getLocale, part, useI18n } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
 import { MarkdownDocumentViewer } from './outputs/MarkdownDocumentViewer';
 
@@ -126,8 +126,7 @@ export interface ToolCallRowView {
   readonly extra?: ReactNode | undefined;
 }
 
-const formatDuration = (ms: number): string =>
-  ms < 1000 ? `${String(Math.max(0, Math.round(ms)))} ms` : `${formatNumber(ms / 1000, getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+const formatDuration = (ms: number): string => formatDurationShort(ms, getLocale());
 
 const prettyJson = (raw: string): string => { try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; } };
 
