@@ -14,6 +14,11 @@ export interface FlowsSectionProps {
   readonly flows: readonly FlowSummary[];
   /** The starter templates in their order (`useHomeOverview().starterTemplates`). */
   readonly templates: readonly FlowGraph[];
+  /**
+   * Whether any session exists: then the templates stay on Flows (and in the new-session form) and Home
+   * lists only the flows used last; before the first session Home offers the first few to start from.
+   */
+  readonly hasSessions: boolean;
   /** The offers of newer shipped templates (`useHomeOverview().definitionUpdates`). */
   readonly definitionUpdates: DefinitionUpdatesView;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
@@ -28,10 +33,14 @@ export interface FlowsSectionProps {
     | undefined;
 }
 
-/** "Flows and templates": the flows used last, then the starter templates. */
+/** How many starter templates Home offers before the first session. */
+export const HOME_STARTER_COUNT = 3;
+
+/** "Flows": the flows used last; before the first session also a few starter templates. */
 export function FlowsSection(props: FlowsSectionProps): ReactElement {
-  const { flows, templates, definitionUpdates, harnessClient, onOpenFlow, onOpenFlows, onUseTemplate, onTemplateInstantiated } = props;
+  const { flows, templates, hasSessions, definitionUpdates, harnessClient, onOpenFlow, onOpenFlows, onUseTemplate, onTemplateInstantiated } = props;
   const { t } = useI18n();
+  const starters = hasSessions ? [] : templates.slice(0, HOME_STARTER_COUNT);
   const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
 
   const handleUseStarterTemplate = async (template: FlowGraph): Promise<void> => {
@@ -60,7 +69,7 @@ export function FlowsSection(props: FlowsSectionProps): ReactElement {
       className="space-y-2"
     >
       <SectionHeading
-        title={t('home.flows')}
+        title={starters.length > 0 ? t('home.flows') : t('shell.page.flows')}
         actions={
           onOpenFlows !== undefined ? (
             <>
@@ -95,14 +104,16 @@ export function FlowsSection(props: FlowsSectionProps): ReactElement {
           ))}
         </ul>
       ) : null}
-      <FlowTemplateGallery
-        templates={templates}
-        compact
-        pendingTemplateId={pendingTemplateId}
-        onUseTemplate={handleUseStarterTemplate}
-        updates={definitionUpdates.updates?.flow_templates}
-        onInstallUpdate={(tpl, offer): Promise<void> => definitionUpdates.install('flow_template', offer, tpl.name)}
-      />
+      {starters.length > 0 ? (
+        <FlowTemplateGallery
+          templates={starters}
+          compact
+          pendingTemplateId={pendingTemplateId}
+          onUseTemplate={handleUseStarterTemplate}
+          updates={definitionUpdates.updates?.flow_templates}
+          onInstallUpdate={(tpl, offer): Promise<void> => definitionUpdates.install('flow_template', offer, tpl.name)}
+        />
+      ) : null}
     </section>
   );
 }
