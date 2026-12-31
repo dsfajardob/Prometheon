@@ -1,5 +1,6 @@
-//! Records why a step failed, once, where it failed: on its turn (`SessionTurn::failure`) and on
-//! each agent whose own run failed (`TurnAgentExecution::failure`), from what the run already
+//! Records why a step failed, once, where it failed: on its turn (`SessionTurn::failure`), on
+//! each agent whose own run failed (`TurnAgentExecution::failure`) and on the failed attempt
+//! (`SessionCheckpoint::failure`, which is a card's own record), from what the run already
 //! knows (each failed node's error and quota state, and the last lines of its log). The words
 //! are sorted into a kind by the pure [`classify_failure`]; the screens explain the kind.
 //! Best effort: a record that cannot be written leaves the failure as it was, unexplained.
@@ -7,8 +8,8 @@
 use std::path::Path;
 
 use flow_contracts::{
-    AgentId, FailureInfo, NodeExecutionSnapshot, NodeKind, NodeRunStatus, QuotaStatus, RunId,
-    TurnId, now_utc_ms,
+    AgentId, CardExecutionState as Cp, FailureInfo, NodeExecutionSnapshot, NodeKind, NodeRunStatus,
+    QuotaStatus, RunId, TurnId, now_utc_ms,
 };
 use flow_engine::failure_rules::{FailureSignals, TOOL_BRIDGE, classify_failure};
 use flow_engine::session_engine::state::UnitKey;
@@ -25,7 +26,9 @@ impl Driver {
     /// Records why the step of `key` failed: the first failed node's failure (in its CLI's own
     /// words when its log holds them), else the step's own finding (its work could not be put
     /// on its branch, its output was missing or failed its check). Each agent of the turn gets
-    /// its own node's failure, or none when its run did not fail itself.
+    /// its own node's failure, or none when its run did not fail itself. The attempt's
+    /// checkpoint (saved `Failed` with `finding` as its error) keeps the same record: a card's
+    /// failure is read from there, and a later attempt never wears an earlier one's.
     pub(super) async fn record_step_failure(
         &self,
         key: &UnitKey,
@@ -62,7 +65,13 @@ impl Driver {
             })
         });
         let Some(turn) = turn else { return };
-        self.put_failure(&key.turn_id, turn, &nodes).await;
+        let recorded = self.put_failure(&key.turn_id, turn, &nodes).await;
+        let mut attempt = self.attempt_record(key, Cp::Failed, Some(finding.to_owned()), None);
+        attempt.failure = Some(recorded);
+        if let Err(err) = self.store.db().save_checkpoint(&attempt).await {
+            let turn_id = &key.turn_id;
+            tracing::warn!(session = %self.sid, %turn_id, error = %err, "attempt failure not kept");
+        }
     }
 
     /// Records why a pass that failed stopped the turns it was running: `reason` is the pass's
@@ -73,7 +82,7 @@ impl Driver {
             at_utc_ms: now_utc_ms(),
             ..FailureSignals::default()
         });
-        self.put_failure(turn_id, info, &[]).await;
+        let _ = self.put_failure(turn_id, info, &[]).await;
     }
 
     async fn node_failure(
@@ -123,12 +132,15 @@ impl Driver {
         }
     }
 
+    /// Puts `turn` on the turn and each agent's own failure on it; answers the turn's failure
+    /// as recorded (named after the agent whose run failed, when one did).
     async fn put_failure(
         &self,
         turn_id: &TurnId,
         turn: FailureInfo,
         nodes: &[(Option<AgentId>, FailureInfo)],
-    ) {
+    ) -> FailureInfo {
+        let mut recorded = turn.clone();
         let edited = self.edit_turn(turn_id, |t, _| {
             let mut failure = turn.clone();
             for agent in &mut t.agents {
@@ -146,11 +158,13 @@ impl Driver {
                 }
             }
             // The turn may still be moving to `Failed`: a read shows it only once it is there.
+            recorded.clone_from(&failure);
             t.failure = Some(failure);
         });
         if let Err(err) = edited.await {
             tracing::warn!(session = %self.sid, %turn_id, error = %err, "failure not recorded");
         }
+        recorded
     }
 }
 

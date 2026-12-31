@@ -245,7 +245,15 @@ fn kind_from_text(hay: &str, exit_code: Option<i32>) -> FailureKind {
         "api error: 5",
     ]) {
         FailureKind::ProviderUnavailable
-    } else if has(&["timed out", "timeout", "time limit", "deadline exceeded"]) {
+    } else if has(&[
+        "timed out",
+        "timeout",
+        "time limit",
+        "deadline exceeded",
+        // The guard stopped a CLI that printed nothing for too long.
+        "printed nothing for",
+        "stayed silent for too long",
+    ]) {
         FailureKind::Timeout
     } else if has(&[
         "tool_server_unreachable",
@@ -581,6 +589,20 @@ mod tests {
             tail.last().map(String::as_str),
             Some("result: The model refused the edit")
         );
+    }
+
+    #[test]
+    fn a_silence_stop_is_a_timeout_in_its_own_words() {
+        let said = "Claude Code printed nothing for 10 minutes, so it was stopped.";
+        for error in [
+            format!("flow execution failed: harness execution failed: {said}"),
+            "harness execution failed: It stayed silent for too long.".to_owned(),
+        ] {
+            let info = classify(&error, &[], None);
+            assert_eq!(info.kind, FailureKind::Timeout, "{error}");
+        }
+        let info = classify(&format!("harness execution failed: {said}"), &[], None);
+        assert_eq!(info.summary, said);
     }
 
     #[test]

@@ -9,6 +9,8 @@
 //! on paused time) and a temporary Git repo: never a real CLI. A stuck run warns first, keeps its patch,
 //! retries once with a hint, then moves to a fallback (never a judge) or ends as stuck. Silence
 //! stops only a harness whose stream shows tool calls when they start; `quiet` (agy-like) does not.
+//! A silence stop says so in plain words ("<CLI> printed nothing for N minutes") and reads as a
+//! timeout.
 
 mod support;
 
@@ -33,6 +35,7 @@ use flow_daemon::{
     AgentToolService, InvocationRequest, InvocationRunner, WorkspaceStore, WorkspaceStores,
     agent_executor::{InvocationBridge, PlannedNode},
 };
+use flow_engine::failure_rules::{FailureSignals, classify_failure};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -453,6 +456,22 @@ async fn stuck_twice_moves_to_a_fallback_unless_judging_and_silence_stops() -> T
             assert_eq!(seen(&fx).last().map(|s| s.0.as_str()), Some("fake"));
         } else {
             assert_eq!(result.usage_incomplete, Some(true));
+        }
+        if stuck == Some(StuckReason::Silence) {
+            // Said in plain words, and read as running out of time, never as a fault of the app.
+            let said = result.error_message.as_deref().unwrap_or_default();
+            assert_eq!(
+                said,
+                "Fake printed nothing for 2 minutes, so it was stopped."
+            );
+            let error = format!("harness execution failed: {said}");
+            let info = classify_failure(&FailureSignals {
+                error: Some(&error),
+                at_utc_ms: 1,
+                ..FailureSignals::default()
+            });
+            assert_eq!(info.kind, FailureKind::Timeout);
+            assert_eq!(info.summary, said);
         }
         if stuck == Some(StuckReason::RepeatedCalls) {
             let details = result.stuck.ok_or("no details")?;

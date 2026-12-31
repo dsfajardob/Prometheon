@@ -248,6 +248,7 @@ async fn the_loops_at_their_limit_are_the_child_s_capped_ones() -> TestResult {
             run_id: Some(RunId::new(run)),
             output_validation: Vec::new(),
             error: None,
+            failure: None,
             verdict_approved: None,
             ended_by: None,
             round: Some(1),

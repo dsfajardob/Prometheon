@@ -9,7 +9,8 @@
 //! A step whose CLI fails records why, once, where it failed: the turn and the agent whose run
 //! failed carry a failure of the right kind in the CLI's own words (its exit status, its last
 //! error line, a refused sign-in), an agent of the step that never ran carries none, and
-//! "Needs you" names the failure on its row.
+//! "Needs you" names the failure on its row. A card whose CLI fails keeps its own record (its
+//! row in "Needs you" says why), and a step that succeeds on a retry keeps none.
 
 mod support;
 
@@ -27,13 +28,13 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AttentionKind, AttentionSnapshot, CliProviderDetector, FailureKind,
+    AgentProfile, AttentionKind, AttentionSnapshot, BoardColumn, CliProviderDetector, FailureKind,
     FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session, SessionId,
     TurnStatus,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, agent_configs::persist_global_agent_profile_file_first,
-    start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
 };
 use flow_engine::TurnRoundFlowEngine;
 use serde_json::{Value, json};
@@ -259,6 +260,172 @@ async fn a_failed_cli_run_records_its_kind_and_words_on_its_turn_and_agent_only(
         assert!(
             row.reason.as_deref().is_some_and(|r| r.contains("crashed")),
             "{row:?}"
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// Saves flow `id`: a step "Plan" whose agent (`planner`) writes the cards, then a step "Build"
+/// whose agent (`builder`) works on each card.
+async fn save_card_flow(d: &RunningDaemon, id: &str, planner: &str, builder: &str) -> TestResult {
+    let agent = |node: &str, marker: &str, turn: &str, x: u32| {
+        json!({"node_id": node, "label": node, "turn_id": turn,
+            "agent_id": format!("agt_{}", marker.to_lowercase()), "position": {"x": x, "y": 0}})
+    };
+    let link = |from: &str, port: &str, to: &str| {
+        json!({"id": format!("{from}-{to}"), "from_node": from, "from_port": port, "to_node": to,
+            "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"})
+    };
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 99, "y": 0}},
+        "turns": [{"id": "s_plan", "order_index": 1, "title": "Plan", "description": "", "output_kind": "Cards"},
+            {"id": "s_build", "order_index": 2, "title": "Build", "description": "", "output_kind": "Any",
+                "step_mode": "per_card_loop"}],
+        "agents": [agent("n_plan", planner, "s_plan", 1), agent("n_build", builder, "s_build", 2)],
+        "connections": [link("start", "out", "n_plan"), link("n_plan", "text", "n_build")],
+        "inputs": [], "loops": [],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    ok(d, Method::POST, "/api/flows", graph).await.map(drop)
+}
+
+/// Reads the session until `reached` holds (at most 60 s).
+async fn until(
+    d: &RunningDaemon,
+    sid: &SessionId,
+    what: &str,
+    reached: impl Fn(&Session) -> bool,
+) -> TestResult<Session> {
+    for _ in 0..600 {
+        let s: Session = serde_json::from_value(
+            ok(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?,
+        )?;
+        if reached(&s) {
+            return Ok(s);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("never reached: {what}").into())
+}
+
+/// A card whose CLI exits non-zero keeps its own failure, recorded when it failed: its exit
+/// status, the CLI's last error line as the summary and the last lines of its log, not only
+/// the engine's "exited with status 3". Its "Needs you" row says why it is blocked.
+#[tokio::test]
+async fn a_failed_card_keeps_its_cli_words_and_says_them_on_its_needs_you_row() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let cards = r#"[{"code":"K-1","title":"Notes","brief":"CARD_CRASH: write the notes"}]"#;
+    let make = format!("printf '%s\\n' '{cards}'");
+    let crash = "echo 'working on it'\necho 'Error: the build tool crashed' >&2\nexit 3";
+    let answers = [
+        ("MAKE_CARDS", make.as_str()),
+        ("CARD_CRASH", crash),
+        ("BUILDER", "echo built"),
+    ];
+    let (d, project) = boot(&root, &answers).await?;
+    let outcome = async {
+        save_card_flow(&d, "flw_cards", "MAKE_CARDS", "BUILDER").await?;
+        let sid = launch(&d, &project, "flw_cards").await?;
+        let blocked = |s: &Session| {
+            s.cards
+                .iter()
+                .any(|c| c.code == "K-1" && c.column == BoardColumn::Blocked)
+        };
+        let s = until(&d, &sid, "K-1 Blocked", blocked).await?;
+        let card = (s.cards.iter()).find(|c| c.code == "K-1").ok_or("no K-1")?;
+        let failure = (s.card_failures.as_deref())
+            .and_then(|all| all.get(&card.id))
+            .ok_or("the card recorded no failure")?;
+        assert_eq!(failure.kind, FailureKind::CliExit, "{failure:?}");
+        assert_eq!(failure.exit_code, Some(3), "{failure:?}");
+        assert!(
+            failure.summary.contains("the build tool crashed"),
+            "{failure:?}"
+        );
+        let tail = failure.log_tail.as_deref().unwrap_or_default();
+        assert!(
+            tail.iter().any(|l| l.contains("the build tool crashed")),
+            "{failure:?}"
+        );
+        assert!(failure.run_id.is_some() && failure.node_id.is_some());
+
+        let snap: AttentionSnapshot =
+            serde_json::from_value(ok(&d, Method::GET, "/api/attention", Value::Null).await?)?;
+        let row = (snap.items.iter())
+            .find(|i| i.kind == AttentionKind::BlockedCard && i.session_id == sid)
+            .ok_or("no Needs you row for the card")?;
+        assert_eq!(
+            row.failure.as_ref().map(|f| f.kind),
+            Some(FailureKind::CliExit)
+        );
+        assert!(
+            row.reason.as_deref().is_some_and(|r| r.contains("crashed")),
+            "{row:?}"
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// A step that fails and then succeeds on a retry keeps no failure: not on its turn or its
+/// agents, as read or as stored, and "Needs you" holds no row for it.
+#[tokio::test]
+async fn a_step_that_succeeds_on_retry_keeps_no_failure() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let flaky = format!(
+        "if [ -f '{}/fixed' ]; then echo fine; else echo 'Error: not yet' >&2; exit 1; fi",
+        root.display()
+    );
+    let answers = [("FLAKY", flaky.as_str()), ("NEXT_STEP", "echo fine")];
+    let (d, project) = boot(&root, &answers).await?;
+    let outcome = async {
+        save_flow(&d, "flw_flaky", "FLAKY", "NEXT_STEP").await?;
+        let sid = launch(&d, &project, "flw_flaky").await?;
+        let s = failed(&d, &sid).await?;
+        let build = (s.turns.iter())
+            .find(|t| t.title == "Build")
+            .ok_or("no Build")?;
+        assert_eq!(
+            build.failure.as_ref().map(|f| f.kind),
+            Some(FailureKind::CliExit)
+        );
+        std::fs::write(root.join("fixed"), "")?;
+        let retry = format!("/api/sessions/{sid}/turns/{}/retry", build.id);
+        ok(&d, Method::POST, &retry, json!({})).await?;
+        let done = |s: &Session| {
+            (s.turns.iter()).any(|t| t.title == "Build" && t.status == TurnStatus::Done)
+        };
+        let s = until(&d, &sid, "Build Done", done).await?;
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&root.join("ws")).await?
+        else {
+            return Err("workspace not open".into());
+        };
+        let stored = (store.db().get_session(&sid, None).await?).ok_or("no stored session")?;
+        for (how, session) in [("read", &s), ("stored", &stored)] {
+            let build = (session.turns.iter())
+                .find(|t| t.title == "Build")
+                .ok_or("no Build")?;
+            assert!(build.failure.is_none(), "{how}: {:?}", build.failure);
+            for agent in &build.agents {
+                assert!(agent.failure.is_none(), "{how}: {:?}", agent.failure);
+            }
+        }
+        let snap: AttentionSnapshot =
+            serde_json::from_value(ok(&d, Method::GET, "/api/attention", Value::Null).await?)?;
+        assert!(
+            !(snap.items.iter()).any(|i| i.session_id == sid && i.failure.is_some()),
+            "{:?}",
+            snap.items
         );
         Ok::<(), Box<dyn std::error::Error>>(())
     }

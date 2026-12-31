@@ -6675,7 +6675,7 @@ export const en = {
   'failure.provider_unavailable.next': 'Check your connection and retry the step in a few minutes.',
   'failure.timeout.short': 'Ran out of time',
   'failure.timeout.title': 'The step ran out of time',
-  'failure.timeout.why': 'The work took longer than the time limit of the agent or the step.',
+  'failure.timeout.why': 'The work took longer than the time limit of the agent or the step, or its CLI printed nothing for too long and was stopped.',
   'failure.timeout.next': "Retry the step, or give the agent more time in its settings.",
   'failure.cancelled.short': 'Stopped',
   'failure.cancelled.title': 'The work was stopped',

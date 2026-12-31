@@ -18,9 +18,9 @@ use std::{
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use flow_contracts::{
-    ACTIVITY_FEED_WINDOW_MS, AgentProfile, AgentRuntimeConfig, AttentionSnapshot, DeliveryId,
-    DeliveryOutcome, EventPayload, FieldValidationError, HarnessId, OpenGate, PictureRequest,
-    ProjectId, Session, SessionEvent, SessionId, UserQuestion, now_utc_ms,
+    ACTIVITY_FEED_WINDOW_MS, AgentProfile, AgentRuntimeConfig, AttentionSnapshot, BoardColumn,
+    DeliveryId, DeliveryOutcome, EventPayload, FieldValidationError, HarnessId, OpenGate,
+    PictureRequest, ProjectId, Session, SessionEvent, SessionId, UserQuestion, now_utc_ms,
 };
 use flow_engine::attention::{
     AttentionSources, BlockedTriggerFact, DeliveryWaitFact, FeedEvent, LimitHoldFact,
@@ -36,6 +36,7 @@ use crate::{
     projects_db::WorkspaceListEntry,
     routes::AppState,
     sessions_db::gate_closed_by,
+    sessions_routes::card_failures,
     triggers_service::blocked_trigger_facts,
     workspace_stores::{WorkspaceLookup, WorkspaceStore, warn_due},
 };
@@ -365,6 +366,14 @@ impl WorkspaceRead {
         let project = (&entry.id, entry.name.as_str());
         let sessions = db.list_sessions_waiting(Some(project)).await;
         self.sessions = self.value(entry, "sessions", sessions);
+        // A card its failed work left Blocked says why on its row (best effort).
+        for s in &mut self.sessions {
+            if s.cards.iter().any(|c| c.column == BoardColumn::Blocked)
+                && let Ok(checkpoints) = db.list_checkpoints(&s.id).await
+            {
+                s.card_failures = card_failures(&checkpoints).map(Box::new);
+            }
+        }
         let gates = db.list_open_gates().await;
         let gates = self.value(entry, "gates", gates);
         let questions = db.list_pending_questions(None).await;
