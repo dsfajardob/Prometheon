@@ -1779,6 +1779,15 @@ impl Driver {
         let ended = ok
             .zip(looped)
             .map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
+        // A card its checker approved as its branch holds it (an earlier card already did its
+        // work, so its developer had nothing to change) is done: no commit is no failure then.
+        if unit_card_id.is_some()
+            && kind == OutputKind::Code
+            && matches!(ended, Some((_, LoopOutcome::Approved { .. })))
+        {
+            let no_commit = flow_engine::output_checks::NO_COMMIT_FINDING;
+            found.findings.retain(|f| f.message != no_commit);
+        }
         let mut verdict = None;
         if !is_integration && ok.is_some() && found.passed() && kind == OutputKind::Verdict {
             match read_verdict(value.as_ref()) {

@@ -6,7 +6,7 @@ use flow_contracts::{
     is_safe_relative_path,
 };
 
-use super::{CodeOutputCheck, err, mismatch, norm, one};
+use super::{CodeOutputCheck, NO_COMMIT_FINDING, err, mismatch, norm, one};
 
 impl OutputCheck for CodeOutputCheck {
     fn kind(&self) -> OutputKind {
@@ -23,7 +23,7 @@ impl OutputCheck for CodeOutputCheck {
         };
         let mut findings = Vec::new();
         if git.commits_after_start == 0 {
-            findings.push(err("The agent made no commit.", None));
+            findings.push(err(NO_COMMIT_FINDING, None));
         }
         if !git.tree_clean {
             findings.push(err(

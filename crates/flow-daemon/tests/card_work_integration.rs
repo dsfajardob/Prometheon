@@ -45,6 +45,7 @@ const WAIT: Duration = Duration::from_secs(90);
 const REJECT_ONCE: &str = "QA sends this card back once.";
 const CANNOT_BUILD: &str = "The developer cannot build this card.";
 const REJECT_ALWAYS: &str = "QA rejects this card every round.";
+const ALREADY_DONE: &str = "An earlier card already did this work.";
 
 struct FakeTeam(PathBuf);
 
@@ -415,6 +416,43 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
         }
     }
     Ok(())
+}
+
+/// D's work was already done by an earlier card: its developer changes and commits nothing and
+/// QA approves the card as it stands (#32). D passes its checks like A, at once and with no
+/// repair, instead of ending Blocked for the commit it had no reason to make.
+#[tokio::test]
+async fn a_card_an_earlier_card_already_did_passes_with_no_commit() -> TestResult {
+    let b = bench()?;
+    let d = start(&b).await?;
+    let cards = [("A", "It works."), ("D", ALREADY_DONE)];
+    let outcome = async {
+        let (sid, _) = launch(&d, &b.ws, None, json!({}), &cards).await?;
+        let ended = |s: &Session| {
+            (s.cards.iter())
+                .all(|c| matches!(c.column, BoardColumn::HumanReview | BoardColumn::Blocked))
+        };
+        let s = wait_for(&d, &sid, ended).await?;
+        let all = moves_of(&d, &b.ws, &s).await?;
+        for code in ["A", "D"] {
+            let c = card(&s, code)?;
+            let moves = all.iter().find(|(k, _)| k == code).map(|(_, m)| m.clone());
+            assert_eq!(c.column, BoardColumn::HumanReview, "{code}: {moves:?}");
+            let got = (c.iteration, c.passed_qa_first_try, c.qa_passed);
+            assert_eq!(got, (1, true, Some(true)), "{code}");
+        }
+        let said: Vec<&str> = (s.turns.iter().flat_map(|t| &t.activity))
+            .map(|a| a.text.as_str())
+            .collect();
+        assert!(
+            !said.iter().any(|t| t.starts_with("Asked for a repair")),
+            "{said:?}"
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
 }
 
 /// QA never approves R: after the loop's 3 rounds it goes to Human review as not passed, with
