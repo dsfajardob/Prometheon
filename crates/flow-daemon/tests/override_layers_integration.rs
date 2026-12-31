@@ -509,13 +509,17 @@ async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> Test
     };
     let detector = Arc::new(FakeCli("ClaudeCode", cli));
     let d = start_daemon_with_detector(support::accepted(config), detector).await?;
-    let line = (d
-        .state()
-        .harness_registry
-        .descriptor(&HarnessId::new("ClaudeCode")))
-    .and_then(|h| h.multi_agent)
-    .map(|w| w.prompt_line)
-    .ok_or("Claude Code has a Multi-agent way")?;
+    // The line the CLI page and the switch quote: what GET /api/harnesses serves.
+    let (status, served) = call(&d, Method::GET, "/api/harnesses", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{served}");
+    let claude = (served.as_array().into_iter().flatten())
+        .find(|h| h["descriptor"]["harness_id"] == "ClaudeCode")
+        .ok_or("GET /api/harnesses lists Claude Code")?;
+    let way = &claude["descriptor"]["multi_agent"];
+    assert_eq!(way["quota_heavy"], true, "{way}");
+    let line = (way["prompt_line"].as_str())
+        .ok_or("Claude Code has a Multi-agent way")?
+        .to_owned();
     let agent = serde_json::from_value(json!({
         "id": "agt_c", "project_id": null, "name": "agt_c", "role": "worker", "avatar_cas_hash": null,
         "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "effort": null,
