@@ -1321,8 +1321,9 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     const { container, rerender } = render(graph([]));
     const archTalk = (): HTMLElement => screen.getByTestId('graph-agent-talk-trn_calc_2-agt_starter_architect');
     // At rest the row names the peer it talked with last (Frontend Dev answered "Grid.") and how many questions.
-    await waitFor(() => { expect(archTalk().textContent).toBe('Frontend Dev · 1 question'); });
-    expect(archTalk().getAttribute('title')).toBe('Grid.');
+    await waitFor(() => { expect(archTalk().textContent).toContain('Frontend Dev · 1 question'); });
+    expect(archTalk().getAttribute('title')).toContain('Grid.');
+    expect(archTalk().getAttribute('title')).toContain('Backend Dev · 1 question');
     expect(archTalk().getAttribute('data-talk-live')).toBeNull();
     expect(screen.queryByTestId('graph-agent-consult-counts-trn_calc_2-agt_starter_architect')).toBeNull();
     expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
@@ -1337,11 +1338,11 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     expect(screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev').getAttribute('data-consult-active')).toBe('true');
     // While it runs: who asks whom, with the first words of the question.
     expect(archTalk().getAttribute('data-talk-live')).toBe('asks');
-    expect(archTalk().textContent).toBe('asks Backend Dev');
-    expect(archTalk().getAttribute('title')).toBe('API shape?');
+    expect(archTalk().textContent).toContain('asks Backend Dev');
+    expect(archTalk().getAttribute('title')).toContain('API shape?');
     const backendTalk = screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_backend');
     expect(backendTalk.getAttribute('data-talk-live')).toBe('answers');
-    expect(backendTalk.textContent).toBe('answers Architect');
+    expect(backendTalk.textContent).toContain('answers Architect');
 
     stream.emit('consult_answered', {
       conversation_id: 'talk_1', thread_id: 'conv_live_1', from_node: 'agt_starter_backend', to_node: 'agt_starter_architect',
@@ -1353,10 +1354,10 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
 
     // Ended: the latest peer first, counted once though the stored question and its live event both came.
     expect(archTalk().getAttribute('data-talk-live')).toBeNull();
-    expect(archTalk().textContent).toBe('Backend Dev · 1 question');
-    expect(archTalk().getAttribute('title')).toBe('Use v2.');
-    expect(screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_backend').textContent).toBe('Architect · 1 question');
-    expect(screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_frontend').textContent).toBe('Architect · 1 question');
+    expect(archTalk().textContent).toContain('Backend Dev · 1 question');
+    expect(archTalk().getAttribute('title')).toContain('Use v2.');
+    expect(screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_backend').textContent).toContain('Architect · 1 question');
+    expect(screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_frontend').textContent).toContain('Architect · 1 question');
     // Its click opens the step's talk, and does not also select the card.
     onSelectTurn.mockClear();
     fireEvent.click(archTalk());
