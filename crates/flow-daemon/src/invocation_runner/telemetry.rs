@@ -172,6 +172,7 @@ pub(crate) fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
         E::Asset { .. } => GuardSignal::FileChanged,
         E::Text { .. }
         | E::TextDelta { .. }
+        | E::MessageEnded
         | E::Reasoning { .. }
         | E::ReasoningDelta { .. }
         | E::LogLine { .. }
