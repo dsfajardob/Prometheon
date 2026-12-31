@@ -342,7 +342,6 @@ export function DedicatedFlowGraphView(
     readonly flowId: FlowId;
     readonly stepId: string;
   } | null>(null);
-  const [fitViewSignal, setFitViewSignal] = useState<number>(0);
   const [isValidationPanelOpen, setIsValidationPanelOpen] = useState<boolean>(false);
   const canvasScopeRef = useRef<HTMLDivElement>(null);
   const [canvasSelection, setCanvasSelection] = useState<{ readonly flowId: FlowId; readonly nodeIds: readonly NodeId[] }>(() => ({ flowId: '', nodeIds: [] }));
@@ -819,7 +818,6 @@ export function DedicatedFlowGraphView(
     [paletteModel, paletteSide, isFloatingPaletteCollapsed],
   );
 
-  const handleToolbarFitView = useCallback((): void => { setFitViewSignal((prev) => prev + 1); }, []);
 
   useEffect(() => {
     const harnessDescriptors = harnesses.length > 0 ? harnesses.map((h) => h.descriptor) : undefined;
@@ -1044,11 +1042,9 @@ export function DedicatedFlowGraphView(
         onRedo={(): void => { redoGraphMutation(); }}
         canGroupAsLoop={canGroupAsLoop}
         onGroupAsLoop={handleGroupSelectionAsLoop}
-        onFitView={handleToolbarFitView}
+        historyInToolbar={viewMode !== 'graph'}
         onOpenAllFrames={frameIds.length > 0 ? (): void => { useFlowGraphStore.getState().setFramesOpen(frameIds, true); } : undefined}
         onFoldAllFrames={frameIds.length > 0 ? (): void => { useFlowGraphStore.getState().setFramesOpen(frameIds, false); } : undefined}
-        hideTalkLines={hideTalkLines}
-        onToggleHideTalkLines={onToggleHideTalkLines}
         runFolderAction={
           !hasExplicitWorkspace &&
           rememberedWorkspace !== null &&
@@ -1183,7 +1179,7 @@ export function DedicatedFlowGraphView(
                   onChangeViewMode={setViewMode}
                   onSave={handleEffectiveSave}
                   // Open frames move the flow's nodes, so the canvas fits again when the first opens or all fold.
-                  fitViewSignal={fitViewSignal * 2 + (hasOpenFrames ? 1 : 0)}
+                  fitViewSignal={hasOpenFrames ? 1 : 0}
                   fitViewPadding={fitViewPadding}
                   onSelectedNodeIdsChange={handleSelectedNodeIdsChange}
                   expandedPipeline={expanded.pipeline}

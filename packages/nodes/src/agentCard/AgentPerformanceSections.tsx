@@ -72,10 +72,10 @@ export function AgentPerformanceBack(props: AgentPerformanceBackProps): ReactEle
       : agent.runtime.source_path;
 
   return (
+    // One level inside the card: no box of its own, its parts parted by space, not rules (DESIGN.md §2.2).
     <div
-      {...part('well')}
       data-testid={`agent-card-back-${agent.id}`}
-      className="space-y-2.5 rounded-md border border-border bg-muted/45 p-2.5 text-xs"
+      className="space-y-3 text-xs"
     >
       <div className="space-y-1.5">
         <div>
@@ -106,7 +106,7 @@ export function AgentPerformanceBack(props: AgentPerformanceBackProps): ReactEle
 
       <div
         data-testid={`agent-card-settings-${agent.id}`}
-        className="space-y-1 border-t border-border/70 pt-2 text-2xs"
+        className="space-y-1 text-2xs"
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-muted-foreground">{t('agentCard.tools')}</span>
@@ -130,7 +130,7 @@ export function AgentPerformanceBack(props: AgentPerformanceBackProps): ReactEle
         </div>
       </div>
 
-      <div className="space-y-1 border-t border-border/70 pt-2 text-2xs">
+      <div className="space-y-1 text-2xs">
         <div className="flex items-center justify-between gap-2">
           <span className="font-medium text-card-foreground">
             {t('agentCard.levelScale')}
@@ -163,9 +163,9 @@ export function AgentPerformanceBack(props: AgentPerformanceBackProps): ReactEle
         </ul>
       </div>
 
-      <div className="flex items-center justify-end gap-1.5 border-t border-border/70 pt-2">
+      <div className="flex items-center justify-end gap-1.5">
         <Button
-          variant="outline"
+          variant="secondary"
           size="xs"
           testId={`agent-card-export-picture-${agent.id}`}
           onClick={(): void => {
@@ -210,10 +210,8 @@ export function AgentPerformanceFront(props: AgentPerformanceFrontProps): ReactE
 
   return (
     <div data-testid={`agent-card-performance-${agentId}`} className="space-y-2">
-      <div
-        {...part('well')}
-        className="space-y-1.5 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-2xs"
-      >
+      {/* Plain lines on the card itself: no box in the card, no rule between them (DESIGN.md §2.2). */}
+      <div className="space-y-1 text-2xs">
         <div className="flex items-center justify-between gap-2">
           <span className="text-muted-foreground">{t('agentCard.planHealth')}</span>
           <span
@@ -225,7 +223,7 @@ export function AgentPerformanceFront(props: AgentPerformanceFrontProps): ReactE
         </div>
         <div
           data-testid={`agent-card-metrics-${agentId}`}
-          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 pt-1.5"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1"
         >
           {record.threshold_met ? (
             <>
@@ -264,7 +262,7 @@ export function AgentPerformanceFront(props: AgentPerformanceFrontProps): ReactE
           {performanceCard.moves.slice(0, 5).map((move) => (
             <Badge
               key={move.id}
-              variant="outline"
+              tone="neutral"
               testId={`agent-card-move-${agentId}-${move.id}`}
             >
               {move.label}

@@ -841,7 +841,9 @@ pub(super) async fn record_prompt_parts(
         .as_deref()
         .and_then(|id| harnesses.prompt_tokenizer(id));
     let registered: Vec<&dyn PromptTokenizer> = tokenizer.iter().map(AsRef::as_ref).collect();
-    let parts = measure_prompt_bundle(&plan.prompt, hint.as_deref(), &registered);
+    // Counted as the CLI got it: with what its class puts in front of every prompt.
+    let sent = crate::invocations_db::prompt_as_sent(&plan.prompt, &plan.agent_snapshot.provider);
+    let parts = measure_prompt_bundle(&sent, hint.as_deref(), &registered);
     let counted = tokenizer.as_ref().map(|t| t.id().to_owned());
     let write = PromptPartsWrite {
         plan,

@@ -213,6 +213,15 @@ const AGY_GIT_NOTE: &str = "This folder's Git history is managed by the app: do 
                             open `.git`, even where the instructions below ask you to commit; \
                             just edit the files, and the app commits your changes when you finish.";
 
+/// What a CLI class puts in front of every prompt it sends, by the CLI's id: agy's
+/// [`AGY_GIT_NOTE`], nothing for any other CLI. The class adds the bytes itself
+/// (`build_invocation`); the daemon records them as the prompt's first part, so a run's record
+/// holds the prompt the CLI got.
+#[must_use]
+pub fn sent_before_prompt(harness_id: &HarnessId) -> Option<&'static str> {
+    (*harness_id == AntigravityHarness.harness_id()).then_some(AGY_GIT_NOTE)
+}
+
 /// The tools agy refused (`denied_actions`, by `action`, first seen first), as a result lists
 /// them when a headless run needed a permission it could not ask for.
 fn denied_actions(map: &Map<String, Value>) -> Vec<&str> {
@@ -834,11 +843,12 @@ mod tests {
 
     use flow_contracts::{
         AgentInvocation, AssetKind, CliHarnessBackend, ConversationMode, EffortId,
-        HarnessCommandSpec, HarnessStreamEvent, StreamSource, TokenUsage, ToolPermissions,
-        UsageScope,
+        HarnessCommandSpec, HarnessId, HarnessStreamEvent, StreamSource, TokenUsage,
+        ToolPermissions, UsageScope,
     };
 
     use super::AntigravityHarness;
+    use crate::classes::ClaudeCodeHarness;
     use crate::classes::tests::assert_caps_match;
 
     /// FINDINGS #27: a `SUCCESS` whose empty answer comes from a refused permission is an error
@@ -951,6 +961,19 @@ mod tests {
         );
         assert!(!node.args.iter().any(|a| a.starts_with("--settings")));
         assert!(node.scratch_files.is_empty());
+        // m3: the note the record keeps as the prompt's first part is the one sent, so the
+        // record's parts, joined as the daemon joins them, are the CLI's prompt byte for byte.
+        let note = super::sent_before_prompt(&AntigravityHarness.harness_id());
+        let note = note.unwrap_or_default();
+        assert!(note.starts_with("This folder's Git history is managed by the app"));
+        let recorded = [note, "sys", "-dash"].join("\n\n");
+        assert_eq!(cmd.args.last(), Some(&format!("--prompt={recorded}")));
+        let others = [ClaudeCodeHarness.harness_id(), HarnessId::new("Pi")];
+        assert!(
+            others
+                .iter()
+                .all(|id| super::sent_before_prompt(id).is_none())
+        );
         // Only the agent run changed: a command runs as its definition says, and there is
         // still no sign-in probe.
         let usage = HarnessCommandSpec {

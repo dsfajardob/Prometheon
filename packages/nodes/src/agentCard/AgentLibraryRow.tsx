@@ -36,7 +36,7 @@ export function AgentLibraryRow(props: AgentLibraryRowProps): ReactElement {
           {...part('chip', { tone: 'neutral' })}
           key={item.id}
           data-testid={`agent-lib-chip-${agent.id}-${item.id}`}
-          className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-2xs font-medium text-foreground"
+          className="inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground"
         >
           <span className="max-w-36 truncate">{item.name}</span>
           {onDetachLibraryItem !== undefined ? (
@@ -61,7 +61,7 @@ export function AgentLibraryRow(props: AgentLibraryRowProps): ReactElement {
           {...part('chip', { tone: 'neutral', state: { disabled: true } })}
           key={`removed-${item.id}`}
           data-testid={`agent-lib-removed-chip-${agent.id}-${item.id}`}
-          className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground line-through opacity-75"
+          className="inline-flex items-center gap-1 rounded-sm bg-muted/40 px-1.5 py-0.5 text-2xs text-muted-foreground line-through opacity-75"
         >
           <span className="max-w-36 truncate">{item.name}</span>
           {onRestoreLibraryItem !== undefined ? (

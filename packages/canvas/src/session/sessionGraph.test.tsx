@@ -23,6 +23,7 @@ import {
   parseSessionEventFrame,
   useAgentRosterStore,
   useAttentionStore,
+  useNavigationStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -1395,6 +1396,8 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
       return found;
     });
     const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => ({ items: [], notices: [], activity: [] })), getInvocationDetail };
+    // The person picked step 2: unpicked, the step that waits for them (step 4) would come first.
+    useNavigationStore.getState().setActiveTurnId('trn_calc_2');
     const { rerender } = render(
       <SessionWorkspace
         session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
@@ -1425,6 +1428,7 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     fireEvent.click(row);
     await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Architect'); });
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
+    useNavigationStore.getState().setActiveTurnId(null);
   });
 
   it('opens the inspector under the session header, closes it by its button, by Escape from its Inspect and by that Inspect again, gives focus back and keeps its width', async () => {
@@ -1902,6 +1906,42 @@ describe('a failed step says its reason once (SWEEP5, 1440x900)', () => {
     const toggle = screen.getByTestId('graph-toggle-talk-lines');
     expect(toggle.hasAttribute('disabled')).toBe(true);
     expect(toggle.getAttribute('title')).toBe('No agent in this session may talk with another, so there are no talk lines');
+  });
+});
+
+describe('the strip under the Graph shows no figure before there is one (SWEEP6, 1440x900)', () => {
+  afterEach(() => {
+    cleanup();
+    useSessionStore.getState().reset();
+  });
+
+  const one = (status: 'Running' | 'Done', figures: boolean): Session => makeSession({
+    id: 'ses_strip', status: status === 'Running' ? 'Running' : 'Completed',
+    turns: [makeTurn({
+      id: 'trn_code', session_id: 'ses_strip', order_index: 0, title: 'Code', status,
+      agents: [makeExec({ agent_id: 'agt_c', agent_name: 'Coder', status, ...(figures ? { duration_ms: 4_000, tokens: { input_tokens: 1_200, output_tokens: 300 } } : {}) })],
+    })],
+  });
+  const strip = (session: Session): ReactElement => (
+    <SessionGraphView session={session} selectedTurnId="trn_code" onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />
+  );
+
+  it('leaves out the time, "0 in / 0 out" and "0 recorded outputs" while the agent runs with none, and shows them once it has ended', () => {
+    const view = render(strip(one('Running', false)));
+    const panel = screen.getByTestId('graph-agent-detail-panel');
+    expect(within(panel).queryByTestId('graph-agent-detail-time')).toBeNull();
+    expect(within(panel).queryByTestId('graph-agent-detail-tokens')).toBeNull();
+    expect(screen.getByTestId('graph-inspector-strip').textContent).not.toContain('0 recorded outputs');
+    view.unmount();
+
+    render(strip(one('Done', true)));
+    // The canvas clips without being a scroll box, so nothing can scroll its HUD out of it (bug 46).
+    const canvas = screen.getByTestId('session-graph-canvas');
+    expect(canvas.className).toContain('overflow-clip');
+    expect(canvas.className).not.toContain('overflow-hidden');
+    const done = screen.getByTestId('graph-agent-detail-panel');
+    expect(within(done).getByTestId('graph-agent-detail-time').textContent).toBe('4 s');
+    expect(within(done).getByTestId('graph-agent-detail-tokens').textContent).toContain('1,200');
   });
 });
 

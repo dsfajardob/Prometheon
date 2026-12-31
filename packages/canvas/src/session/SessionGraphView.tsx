@@ -2710,7 +2710,9 @@ function SessionGraphCanvasInner(props: {
       data-testid="session-graph-canvas"
       data-active-consult-edges={activeConsultEdgeIds}
       style={fittedHeight === null ? undefined : { height: fittedHeight }}
-      className={`relative ${fittedHeight === null ? 'h-[clamp(480px,60vh,760px)] min-h-[480px]' : ''} w-full overflow-hidden rounded-lg border border-border ${canvasBgClass}`}
+      // Clipped, not hidden: an overflow-hidden box can still be scrolled (a focused or scrolled-to
+      // card, a tall popover), which pushed the floating HUD out of the canvas (bug 46, bitfire).
+      className={`relative ${fittedHeight === null ? 'h-[clamp(480px,60vh,760px)] min-h-[480px]' : ''} w-full overflow-clip rounded-lg border border-border ${canvasBgClass}`}
     >
       <div
         {...part('hud')}
@@ -3376,6 +3378,11 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       input: resolvedSelectedAgent === null ? null : shownCount(resolvedSelectedAgent.tokens.input_tokens, resolvedSelectedAgent.reported_tokens?.input_tokens),
       output: resolvedSelectedAgent === null ? null : shownCount(resolvedSelectedAgent.tokens.output_tokens, resolvedSelectedAgent.reported_tokens?.output_tokens),
     };
+  // Until the agent has ended, no figure stands for "none yet": its time and tokens show once they
+  // are above zero, never as "—" or "0 in / 0 out" that read like a result.
+  const selectedEnded = resolvedSelectedAgent !== null && (resolvedSelectedAgent.status === 'Done' || resolvedSelectedAgent.status === 'Failed' || resolvedSelectedAgent.status === 'Skipped');
+  const showSelectedTime = selectedEnded || selectedSpent.durationMs > 0;
+  const showSelectedTokens = selectedEnded || (selectedSpent.input ?? 0) > 0 || (selectedSpent.output ?? 0) > 0;
   const selectedCanTalk: readonly string[] = (selectedAgentKeyNow === null ? undefined : selectedTurnNode?.data.canTalk?.[selectedAgentKeyNow]) ?? resolvedSelectedAgent?.consult_targets ?? [];
   const selectedMultiAgent = selectedAgentFacts?.multiAgent === true
     ? multiAgentSentenceOf(harnesses.find((h) => h.descriptor.harness_id === selectedAgentFacts.provider)?.descriptor)
@@ -3638,7 +3645,9 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               </div>
               <div className="text-2xs tabular-nums text-muted-foreground">
                 {formatTurnOutputExpectation(inspectedTurn.output_spec)}{' '}
-                &middot; {tr(inspectedTurn.outputs.length === 1 ? 'graph.outputs.one' : 'graph.outputs.other', { n: inspectedTurn.outputs.length })} &middot;{' '}
+                {/* No count before the first output: "No recorded outputs yet" beside it says so. */}
+                {inspectedTurn.outputs.length > 0 ? <>&middot; {tr(inspectedTurn.outputs.length === 1 ? 'graph.outputs.one' : 'graph.outputs.other', { n: inspectedTurn.outputs.length })}{' '}</> : null}
+                &middot;{' '}
                 {tr(inspectedTurn.agents.length === 1 ? 'plans.count.agent.one' : 'plans.count.agent.other', { n: inspectedTurn.agents.length })}
               </div>
             </div>
@@ -3740,18 +3749,22 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     <Icon name="cpu" className="size-3 shrink-0 text-muted-foreground" />
                     <span className="truncate">{(selectedAgentFacts === undefined ? '' : formatAgentRowIds(selectedAgentFacts)) || resolvedSelectedAgent.model_label}</span>
                   </span>
-                  <span data-testid="graph-agent-detail-time" className="inline-flex items-center gap-1 tabular-nums">
-                    <Icon name="clock" className="size-3 text-muted-foreground" />
-                    {selectedSpent.durationMs > 0
-                      ? formatDurationCompact(selectedSpent.durationMs)
-                      : '—'}
-                  </span>
-                  <span data-testid="graph-agent-detail-tokens" className="tabular-nums text-foreground">
-                    {formatReported(selectedSpent.input, formatTokensInteger)}{' '}
-                    {tr('inspector.facts.in')} /{' '}
-                    {formatReported(selectedSpent.output, formatTokensInteger)}{' '}
-                    {tr('inspector.facts.out')}
-                  </span>
+                  {showSelectedTime ? (
+                    <span data-testid="graph-agent-detail-time" className="inline-flex items-center gap-1 tabular-nums">
+                      <Icon name="clock" className="size-3 text-muted-foreground" />
+                      {selectedSpent.durationMs > 0
+                        ? formatDurationCompact(selectedSpent.durationMs)
+                        : '—'}
+                    </span>
+                  ) : null}
+                  {showSelectedTokens ? (
+                    <span data-testid="graph-agent-detail-tokens" className="tabular-nums text-foreground">
+                      {formatReported(selectedSpent.input, formatTokensInteger)}{' '}
+                      {tr('inspector.facts.in')} /{' '}
+                      {formatReported(selectedSpent.output, formatTokensInteger)}{' '}
+                      {tr('inspector.facts.out')}
+                    </span>
+                  ) : null}
                   {selectedAgentInfo !== undefined && (selectedAgentInfo.asked > 0 || selectedAgentInfo.answered > 0) ? (
                     <span data-testid="graph-detail-consult-counts" className="tabular-nums text-muted-foreground">{`${tr('graph.asked', { n: selectedAgentInfo.asked })} · ${tr('graph.answered', { n: selectedAgentInfo.answered })}`}</span>
                   ) : null}
