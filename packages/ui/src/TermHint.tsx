@@ -53,21 +53,23 @@ export function TermHint(props: TermHintProps): ReactElement {
   const { floatingRef, style } = useFloating<HTMLSpanElement>(anchorRef, open, props.side ?? 'below', { gap: 0 });
 
   // A layer for Escape only: Escape closes the hint first, not the menu or dialog it sits in.
-  useOverlayLayer(open, false);
+  // Caught first and marked handled, so a drawer under the hint stays open too.
+  const layer = useOverlayLayer(open, false);
   useEffect(() => {
     if (!open) {
       return undefined;
     }
     function handleWindowKeyDown(event: globalThis.KeyboardEvent): void {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && layer.ownsKeys()) {
+        event.preventDefault();
         setOpen(false);
       }
     }
-    window.addEventListener('keydown', handleWindowKeyDown);
+    window.addEventListener('keydown', handleWindowKeyDown, true);
     return (): void => {
-      window.removeEventListener('keydown', handleWindowKeyDown);
+      window.removeEventListener('keydown', handleWindowKeyDown, true);
     };
-  }, [open]);
+  }, [open, layer]);
 
   function handleBlur(event: FocusEvent<HTMLSpanElement>): void {
     const next = event.relatedTarget;
