@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type {
   BoardColumn, InvocationRecord, PromptSourceBreakdownResponse, Session, SessionUsageReport, SubAgentShare, UsageTotals,
 } from '@prometheon/contracts';
@@ -12,13 +12,14 @@ import {
   createUsageApiClient,
   NOT_REPORTED,
   formatReported,
+  moneyShownParts,
   reportedTotal,
   useAgentRosterStore,
   useSessionStore,
 } from '@prometheon/domain';
 import { PromptSourcesSummary } from '@prometheon/inspectors';
 import { Badge, Button, SectionHeading, StatTile, part, useI18n } from '@prometheon/ui';
-import type { MessageKey, MessageParams } from '@prometheon/ui';
+import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatDurationCompact,
   formatSessionStatusDotClass,
@@ -31,6 +32,10 @@ import { childSessionState, openTreeSession, rowsInside, useSessionTree } from '
 import { resolveApiBaseUrl } from '../origin';
 import { openDashboard } from '../dashboard/dashboardLinks';
 import { moneyShownIn } from '../dashboard/consumptionWords';
+import {
+  UNKNOWN_FIGURE, columnsToDraw, countFigure, figureSignal, figuresToDraw, moneyFigure, ratioFigure,
+} from '../figureSignal';
+import type { Figure } from '../figureSignal';
 
 const NO_INVOCATIONS: readonly InvocationRecord[] = [];
 
@@ -94,9 +99,119 @@ const COLUMN_LABELS: Record<BoardColumn, MessageKey> = {
   Backlog: 'board.column.backlog', InProgress: 'board.column.inProgress', ToTest: 'board.column.toTest', HumanReview: 'usage.yourReview', Done: 'session.done', Blocked: 'board.column.blocked',
 };
 
-const tokensCell = (value: number | null | undefined): string => formatReported(value, formatTokensInteger);
-const cell = 'px-2.5 py-2 text-right';
-const head = 'px-2.5 py-2.5 text-right font-medium';
+/** A totals tile before the rule decides whether it is drawn. */
+interface UsageTile {
+  readonly key: string;
+  readonly label: string;
+  readonly figure: Figure;
+  readonly value: string;
+  readonly hint?: string | undefined;
+  readonly valueTestId?: string | undefined;
+}
+
+/** A table cell: what it says and its words. A cell nobody measured reads as a quiet dash, its word on hover. */
+interface Cell {
+  readonly figure: Figure;
+  readonly text: string;
+}
+
+/** A column of figures: drawn only when one of its cells says something (`columnsToDraw`). */
+interface FigureColumn<R> {
+  readonly key: string;
+  readonly head: string;
+  readonly muted?: boolean | undefined;
+  readonly cell: (row: R) => Cell;
+}
+
+/** A column of names: always drawn, first. */
+interface NameColumn<R> {
+  readonly key: string;
+  readonly head: string;
+  readonly render: (row: R) => ReactNode;
+}
+
+const tokensCell = (value: number | null | undefined): Cell => ({ figure: countFigure(value), text: formatReported(value, formatTokensInteger) });
+const countCell = (value: number): Cell => ({ figure: countFigure(value), text: String(value) });
+const durationCell = (ms: number): Cell => ({ figure: countFigure(ms), text: formatDurationCompact(ms) });
+const numCell = 'px-2.5 py-2 text-right';
+const numHead = 'px-2.5 py-2.5 text-right font-medium';
+
+function FigureTd(props: { readonly cell: Cell; readonly muted?: boolean | undefined }): ReactElement {
+  const unknown = figureSignal(props.cell.figure) === 'unknown';
+  return (
+    <td className={`${numCell}${unknown || props.muted === true ? ' text-muted-foreground' : ''}`} title={unknown && props.cell.text.length > 0 ? props.cell.text : undefined}>
+      {unknown ? '—' : props.cell.text}
+    </td>
+  );
+}
+
+interface FigureTableProps<R> {
+  readonly title: string;
+  readonly testId: string;
+  readonly rows: readonly R[];
+  readonly rowKey: (row: R) => string;
+  readonly names: readonly NameColumn<R>[];
+  readonly columns: readonly FigureColumn<R>[];
+}
+
+/** A breakdown: its names, then only the columns that say something; the empty table is not drawn. */
+function FigureTable<R>(props: FigureTableProps<R>): ReactElement | null {
+  const { rows, names } = props;
+  if (rows.length === 0) return null;
+  const columns = columnsToDraw(props.columns, rows, (column, row) => column.cell(row).figure);
+  return (
+    <section className="space-y-1" data-testid={props.testId}>
+      <SectionHeading title={props.title} count={rows.length} />
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="text-2xs text-muted-foreground">
+              {names.map((n) => <th key={n.key} className="px-3 py-2.5 font-medium">{n.head}</th>)}
+              {columns.map((c) => <th key={c.key} className={numHead}>{c.head}</th>)}
+            </tr>
+          </thead>
+          <tbody className="tabular-nums text-foreground">
+            {rows.map((row) => (
+              <tr key={props.rowKey(row)} className="border-t border-border transition-colors hover:bg-accent/50">
+                {names.map((n) => <td key={n.key} className="px-3 py-2 font-medium">{n.render(row)}</td>)}
+                {columns.map((c) => <FigureTd key={c.key} cell={c.cell(row)} muted={c.muted} />)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+type Translate = (key: MessageKey, params?: MessageParams) => string;
+
+/** The columns of an SQL breakdown: runs, tokens, time, checked outputs, limit hits and, for agents, money. */
+function totalsColumns(t: Translate, locale: Locale, money: boolean): readonly FigureColumn<UsageTotals>[] {
+  const columns: FigureColumn<UsageTotals>[] = [
+    { key: 'runs', head: t('settings.storage.counts.runs'), cell: (r) => countCell(r.invocations) },
+    { key: 'input', head: t('inspector.kind.Input'), cell: (r) => tokensCell(r.tokens.input_tokens) },
+    { key: 'output', head: t('inspector.output'), cell: (r) => tokensCell(r.tokens.output_tokens) },
+    { key: 'cached', head: t('usage.col.cached'), muted: true, cell: (r) => tokensCell(r.tokens.cached_tokens) },
+    { key: 'time', head: t('home.strip.time'), cell: (r) => durationCell(r.duration_ms) },
+    {
+      key: 'valid', head: t('usage.col.validOutputs'),
+      cell: (r) => ({ figure: ratioFigure(r.valid_outputs, r.checked_outputs), text: r.checked_outputs === 0 ? '' : t('usage.of', { n: r.valid_outputs, total: r.checked_outputs }) }),
+    },
+    { key: 'limits', head: t('usage.col.limitHits'), muted: true, cell: (r) => countCell(r.limit_hits) },
+  ];
+  if (!money) return columns;
+  // Each group's billed and API-equivalent money, as the daemon priced its records; never $0 for a run nobody priced.
+  const moneyCell = (r: UsageTotals, which: 'billed' | 'apiEquivalent'): Cell => ({
+    figure: moneyFigure(moneyShownParts(r).figures[which], r.invocations),
+    text: moneyShownIn(r, locale)[which],
+  });
+  return [
+    ...columns,
+    { key: 'billed', head: t('usage.billed'), cell: (r) => moneyCell(r, 'billed') },
+    { key: 'apiEquivalent', head: t('workspacePages.col.apiEq'), cell: (r) => moneyCell(r, 'apiEquivalent') },
+  ];
+}
 
 interface TotalsTableProps {
   readonly title: string;
@@ -107,56 +222,16 @@ interface TotalsTableProps {
   readonly money?: boolean | undefined;
 }
 
-/** One SQL breakdown: a count not reported reads so; a valid-output share is never made up. */
+/** One SQL breakdown: a column nobody reported is left out; a valid-output share is never made up. */
 function TotalsTable(props: TotalsTableProps): ReactElement | null {
-  const { rows, label, money } = props;
+  const { label } = props;
   const { locale, t } = useI18n();
-  if (rows.length === 0) return null;
   return (
-    <section className="space-y-1" data-testid={props.testId}>
-      <SectionHeading title={props.title} count={rows.length} />
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="text-2xs text-muted-foreground">
-              <th className="px-3 py-2.5 font-medium">{t('agentForm.name')}</th>
-              <th className={head}>{t('settings.storage.counts.runs')}</th>
-              <th className={head}>{t('inspector.kind.Input')}</th>
-              <th className={head}>{t('inspector.output')}</th>
-              <th className={head}>{t('usage.col.cached')}</th>
-              <th className={head}>{t('home.strip.time')}</th>
-              <th className={head}>{t('usage.col.validOutputs')}</th>
-              <th className={head}>{t('usage.col.limitHits')}</th>
-              {money === true ? <><th className={head}>{t('usage.billed')}</th><th className={head}>{t('workspacePages.col.apiEq')}</th></> : null}
-            </tr>
-          </thead>
-          <tbody className="tabular-nums text-foreground">
-            {rows.map((row) => {
-              const name = label(row.key);
-              const shown = moneyShownIn(row, locale);
-              return (
-                <tr key={row.key ?? ''} className="border-t border-border transition-colors hover:bg-accent/50">
-                  <td className="px-3 py-2 font-medium">{name}</td>
-                  <td className={cell}>{String(row.invocations)}</td>
-                  <td className={cell}>{tokensCell(row.tokens.input_tokens)}</td>
-                  <td className={cell}>{tokensCell(row.tokens.output_tokens)}</td>
-                  <td className={`${cell} text-secondary-foreground`}>{tokensCell(row.tokens.cached_tokens)}</td>
-                  <td className={cell}>{formatDurationCompact(row.duration_ms)}</td>
-                  <td className={cell}>{row.checked_outputs === 0 ? '—' : t('usage.of', { n: row.valid_outputs, total: row.checked_outputs })}</td>
-                  <td className={`${cell} text-muted-foreground`}>{row.limit_hits > 0 ? String(row.limit_hits) : '-'}</td>
-                  {money === true ? (
-                    <>
-                      <td className={cell}>{shown.billed}</td>
-                      <td className={cell}>{shown.apiEquivalent}</td>
-                    </>
-                  ) : null}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <FigureTable
+      title={props.title} testId={props.testId} rows={props.rows} rowKey={(row) => row.key ?? ''}
+      names={[{ key: 'name', head: t('agentForm.name'), render: (row) => label(row.key) }]}
+      columns={totalsColumns(t, locale, props.money === true)}
+    />
   );
 }
 
@@ -176,13 +251,13 @@ function SmallTable(props: SmallTableProps): ReactElement | null {
       <table className="w-full border-collapse text-left text-xs">
         <thead>
           <tr className="text-2xs text-muted-foreground">
-            {props.headings.map((h, i) => <th key={h} className={i === 0 ? 'px-3 py-2.5 font-medium' : head}>{h}</th>)}
+            {props.headings.map((h, i) => <th key={h} className={i === 0 ? 'px-3 py-2.5 font-medium' : numHead}>{h}</th>)}
           </tr>
         </thead>
         <tbody className="tabular-nums text-foreground">
           {props.rows.map(([key, cells]) => (
             <tr key={key} className="border-t border-border">
-              {cells.map((c, i) => <td key={`${key}-${String(i)}`} className={i === 0 ? 'px-3 py-2 font-medium' : cell}>{c}</td>)}
+              {cells.map((c, i) => <td key={`${key}-${String(i)}`} className={i === 0 ? 'px-3 py-2 font-medium' : numCell}>{c}</td>)}
             </tr>
           ))}
         </tbody>
@@ -268,7 +343,59 @@ export function UsageView(props: UsageViewProps): ReactElement {
     return card === undefined ? (id ?? tr('usage.noCard')) : `${card.code} ${card.title}`;
   };
   const money = moneyShownIn(report?.totals, locale);
+  const moneyParts = moneyShownParts(report?.totals).figures;
+  const moneyCounted = report?.totals.invocations ?? 0;
   const incompleteNames = [...new Set([...usage.incompleteAgentNames, ...(report?.incomplete_agents ?? []).map(agentName)])];
+  const inTokens = addInside(inputTokens, sum.input);
+  const outTokens = addInside(outputTokens, sum.output);
+  // "240 in · 90 out", with the cache only when a CLI reported it; no split at all when one side is unknown.
+  const tokenSplit = inTokens === null || outTokens === null
+    ? ''
+    : cachedTokens === null
+      ? tr('usage.tokensHintNoCache', { input: compact(inTokens), output: compact(outTokens) })
+      : tr('usage.tokensHint', { input: compact(inTokens), output: compact(outTokens), cached: compact(cachedTokens) });
+  const tokensHint = `${tokenSplit}${insideHint}`.replace(/^ · /u, '');
+  // The session's figures in a fixed order: nothing measured is drawn, a zero only beside a figure that
+  // says something. Once a run was recorded the session did something: its zeros are drawn, never "nothing ran".
+  const ownCards = usage.cardsTotal > 0;
+  const ran = invocations.length > 0 || (report?.totals.invocations ?? 0) > 0;
+  const tiles = figuresToDraw<UsageTile>([
+    {
+      key: 'tokens', label: tr('workspacePages.col.tokens'), figure: countFigure(totalTokens), value: compact(totalTokens),
+      hint: tokensHint.length > 0 ? tokensHint : undefined, valueTestId: 'usage-total-tokens',
+    },
+    {
+      key: 'time', label: tr('usage.wallTime'), figure: countFigure(usage.wallTimeMs + sum.ms), value: formatDurationCompact(usage.wallTimeMs + sum.ms),
+      hint: inside.length > 0 ? tr('home.inside.count', { count: formatDurationCompact(sum.ms) }) : undefined, valueTestId: 'usage-total-time',
+    },
+    {
+      // A session with no cards of its own has no share of cards to tell, unless the sessions inside have some.
+      key: 'cards', label: tr('home.cardsDone'),
+      figure: ownCards ? ratioFigure(usage.cardsDone, usage.cardsTotal) : sum.cards > 0 ? countFigure(sum.cards) : UNKNOWN_FIGURE,
+      value: tr('usage.of', { n: usage.cardsDone, total: usage.cardsTotal }),
+      hint: inside.length > 0 ? tr('usage.moreInside', { n: sum.cards }) : undefined, valueTestId: 'usage-total-cards',
+    },
+    {
+      key: 'passedAtOnce', label: tr('usage.passedAtOnce'), figure: ratioFigure(usage.passedQaAtOnce, usage.cardsDone),
+      value: tr('usage.of', { n: usage.passedQaAtOnce, total: usage.cardsDone }),
+      hint: tr('usage.retryHint', { retry: usage.passedOnRetry, failed: usage.notPassed }),
+    },
+    {
+      key: 'sentBack', label: tr('usage.sentBack'), figure: ownCards ? countFigure(usage.cardsSentBack) : UNKNOWN_FIGURE, value: String(usage.cardsSentBack),
+    },
+    {
+      key: 'billed', label: tr('usage.billed'), figure: moneyFigure(moneyParts.billed, moneyCounted), value: money.billed,
+      hint: tr('usage.billedHint'), valueTestId: 'usage-billed',
+    },
+    {
+      key: 'apiEquivalent', label: tr('usage.apiEquivalent'), figure: moneyFigure(moneyParts.apiEquivalent, moneyCounted), value: money.apiEquivalent,
+      hint: tr('usage.apiEquivalentHint'), valueTestId: 'usage-api-equivalent',
+    },
+  ], ran);
+  const moneyDrawn = tiles.some((tile) => tile.key === 'billed' || tile.key === 'apiEquivalent');
+  // With no figure to draw, the totals are one sentence, said once on the view.
+  const quiet = tiles.length === 0;
+  const quietSentence = tr(running ? 'usage.agentsRunning' : 'usage.nothingRan');
 
   return (
     <div
@@ -291,43 +418,16 @@ export function UsageView(props: UsageViewProps): ReactElement {
             </Button>
           }
         />
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatTile
-            label={tr('workspacePages.col.tokens')}
-            value={compact(totalTokens)}
-            hint={`${tr('usage.tokensHint', { input: compact(addInside(inputTokens, sum.input)), output: compact(addInside(outputTokens, sum.output)), cached: compact(cachedTokens) })}${insideHint}`}
-            valueTestId="usage-total-tokens"
-          />
-          <StatTile
-            label={tr('usage.wallTime')}
-            value={formatDurationCompact(usage.wallTimeMs + sum.ms)}
-            {...(inside.length > 0 ? { hint: tr('home.inside.count', { count: formatDurationCompact(sum.ms) }) } : {})}
-            valueTestId="usage-total-time"
-          />
-          <StatTile
-            label={tr('home.cardsDone')}
-            value={tr('usage.of', { n: usage.cardsDone, total: usage.cardsTotal })}
-            {...(inside.length > 0 ? { hint: tr('usage.moreInside', { n: sum.cards }) } : {})}
-            valueTestId="usage-total-cards"
-          />
-          <StatTile
-            label={tr('usage.passedAtOnce')}
-            value={tr('usage.of', { n: usage.passedQaAtOnce, total: usage.cardsDone })}
-            hint={tr('usage.retryHint', { retry: usage.passedOnRetry, failed: usage.notPassed })}
-          />
-          <StatTile
-            label={tr('usage.sentBack')}
-            value={String(usage.cardsSentBack)}
-          />
-          <StatTile label={tr('usage.billed')} value={money.billed} hint={tr('usage.billedHint')} valueTestId="usage-billed" />
-          <StatTile
-            label={tr('usage.apiEquivalent')}
-            value={money.apiEquivalent}
-            hint={tr('usage.apiEquivalentHint')}
-            valueTestId="usage-api-equivalent"
-          />
-        </div>
-        {money.pricedAsOf !== null || money.notes.length > 0 ? (
+        {quiet ? (
+          <p data-testid="usage-totals-quiet" className="text-mid text-muted-foreground">{quietSentence}</p>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {tiles.map((tile) => (
+              <StatTile key={tile.key} label={tile.label} value={tile.value} hint={tile.hint} valueTestId={tile.valueTestId} />
+            ))}
+          </div>
+        )}
+        {moneyDrawn && (money.pricedAsOf !== null || money.notes.length > 0) ? (
           <div data-testid="usage-money-notes" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {money.pricedAsOf !== null ? <Badge tone="neutral"><span className="tabular-nums">{money.pricedAsOf}</span></Badge> : null}
             {money.notes.map((note) => <span key={note} className="tabular-nums">{note}</span>)}
@@ -382,7 +482,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
                       {childSessionState(row, undefined).text}
                     </span>
                   </td>
-                  <td className="px-2.5 py-1.5 text-right">{row.tokens_not_reported === true ? NOT_REPORTED : formatTokensInteger(row.tokens.input_tokens + row.tokens.output_tokens)}</td>
+                  {row.tokens_not_reported === true
+                    ? <td className="px-2.5 py-1.5 text-right text-muted-foreground" title={NOT_REPORTED}>—</td>
+                    : <td className="px-2.5 py-1.5 text-right">{formatTokensInteger(row.tokens.input_tokens + row.tokens.output_tokens)}</td>}
                   <td className="px-2.5 py-1.5 text-right">{formatDurationCompact(row.active_ms)}</td>
                   <td className="px-3 py-1.5 text-right">{String(row.cards_count)}</td>
                 </tr>
@@ -394,10 +496,8 @@ export function UsageView(props: UsageViewProps): ReactElement {
 
       {report !== null ? (
         <>
-          {report.by_agent.length === 0 ? (
-            <p className="text-mid text-muted-foreground">
-              {tr(running ? 'usage.agentsRunning' : 'usage.nothingRan')}
-            </p>
+          {report.by_agent.length === 0 && !quiet && !ran ? (
+            <p className="text-mid text-muted-foreground">{quietSentence}</p>
           ) : null}
           <TotalsTable
             title={tr('shell.page.agents')} testId="usage-by-agent" rows={report.by_agent} label={agentName} money
@@ -407,12 +507,18 @@ export function UsageView(props: UsageViewProps): ReactElement {
           <TotalsTable title={tr('workspacePages.col.turns')} testId="usage-by-turn" rows={report.by_turn} label={turnName} />
           <TotalsTable title={tr('usage.rounds')} testId="usage-by-round" rows={report.by_round} label={roundName} />
           <TotalsTable title={tr('usage.topCards')} testId="usage-top-cards" rows={report.top_cards} label={cardName} />
-          <SmallTable
-            title={tr('usage.consults')} testId="usage-consults" headings={[tr('usage.col.askedBy'), tr('usage.col.asked'), tr('usage.col.times'), tr('inspector.kind.Input'), tr('inspector.output')]}
-            rows={report.consults.map((c) => [`${c.asker_agent_id}-${c.target_agent_id}`, [
-              agentName(c.asker_agent_id), agentName(c.target_agent_id), String(c.consults),
-              tokensCell(c.tokens.input_tokens), tokensCell(c.tokens.output_tokens),
-            ]] as const)}
+          <FigureTable
+            title={tr('usage.consults')} testId="usage-consults" rows={report.consults}
+            rowKey={(c) => `${c.asker_agent_id}-${c.target_agent_id}`}
+            names={[
+              { key: 'asker', head: tr('usage.col.askedBy'), render: (c) => agentName(c.asker_agent_id) },
+              { key: 'target', head: tr('usage.col.asked'), render: (c) => agentName(c.target_agent_id) },
+            ]}
+            columns={[
+              { key: 'times', head: tr('usage.col.times'), cell: (c) => countCell(c.consults) },
+              { key: 'input', head: tr('inspector.kind.Input'), cell: (c) => tokensCell(c.tokens.input_tokens) },
+              { key: 'output', head: tr('inspector.output'), cell: (c) => tokensCell(c.tokens.output_tokens) },
+            ]}
           />
           <SmallTable
             title={tr('usage.columns')} testId="usage-columns" headings={[tr('usage.col.column'), tr('home.strip.time'), tr('workspacePages.col.cards')]}
@@ -425,105 +531,42 @@ export function UsageView(props: UsageViewProps): ReactElement {
             ]] as const)}
           />
         </>
+      ) : usage.agents.length === 0 ? (
+        quiet || ran ? null : <p className="text-mid text-muted-foreground">{tr('usage.nothingRan')}</p>
       ) : (
-      <section className="space-y-1">
-        <SectionHeading title={tr('shell.page.agents')} count={usage.agents.length} />
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="text-2xs text-muted-foreground">
-                <th className="px-3 py-2.5 font-medium">{tr('inspector.kind.Agent')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.work')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.answers')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('inspector.kind.Input')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('inspector.output')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.cached')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('home.strip.time')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.average')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('workspacePages.col.turns')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">
-                  {tr('usage.col.validOutputs')}
-                </th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.errors')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">
-                  {tr('usage.col.limitHits')}
-                </th>
-                <th className="px-3 py-2.5 text-right font-medium">{tr('workspacePages.col.apiEq')}</th>
-              </tr>
-            </thead>
-            <tbody className="text-xs tabular-nums text-foreground">
-              {usage.agents.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={13}
-                    className="border-t border-border px-3 py-4 text-mid text-muted-foreground"
-                  >
-                    {tr('usage.nothingRan')}
-                  </td>
-                </tr>
-              ) : (
-                usage.agents.map((row) => (
-                  <tr
-                    key={row.agentName}
-                    className="border-t border-border transition-colors hover:bg-accent/50"
-                  >
-                    <td className="px-3 py-2.5">
-                      <span className="font-medium text-foreground">
-                        {row.agentName}
-                      </span>
-                      {row.incomplete ? (
-                        <span className="ml-2 text-2xs text-status-warning">
-                          {tr('usage.incompleteBadge')}
-                        </span>
-                      ) : null}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-secondary-foreground">
-                      {String(row.workCount)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-secondary-foreground">
-                      {String(row.answersCount)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-foreground">
-                      {formatTokensInteger(row.inputTokens)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-foreground">
-                      {formatTokensInteger(row.outputTokens)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-secondary-foreground">
-                      {formatTokensInteger(row.cachedTokens)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-foreground">
-                      {formatDurationCompact(row.durationMs)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-secondary-foreground">
-                      {formatDurationCompact(row.avgDurationMs)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-foreground">
-                      {String(row.turnsCount)}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-foreground">
-                      {row.validOutputPercent !== null
-                        ? `${String(row.validOutputPercent)}%`
-                        : '—'}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-muted-foreground">
-                      {row.errorsCount > 0 ? String(row.errorsCount) : '-'}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-muted-foreground">
-                      {row.limitHits > 0 ? String(row.limitHits) : '-'}
-                    </td>
-                    <td className="px-3 py-2.5 text-right text-foreground">
-                      {row.apiEquivalentUsd === null
-                        ? tr('workspacePages.noPrice')
-                        : formatUsd(row.apiEquivalentUsd)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+        <FigureTable
+          title={tr('shell.page.agents')} testId="usage-agents-local" rows={usage.agents} rowKey={(row) => row.agentName}
+          names={[{
+            key: 'agent', head: tr('inspector.kind.Agent'),
+            render: (row) => (
+              <>
+                <span className="text-foreground">{row.agentName}</span>
+                {row.incomplete ? <span className="ml-2 text-2xs font-normal text-status-warning">{tr('usage.incompleteBadge')}</span> : null}
+              </>
+            ),
+          }]}
+          columns={[
+            { key: 'work', head: tr('usage.col.work'), muted: true, cell: (row) => countCell(row.workCount) },
+            { key: 'answers', head: tr('usage.col.answers'), muted: true, cell: (row) => countCell(row.answersCount) },
+            { key: 'input', head: tr('inspector.kind.Input'), cell: (row) => tokensCell(row.inputTokens) },
+            { key: 'output', head: tr('inspector.output'), cell: (row) => tokensCell(row.outputTokens) },
+            { key: 'cached', head: tr('usage.col.cached'), muted: true, cell: (row) => tokensCell(row.cachedTokens) },
+            { key: 'time', head: tr('home.strip.time'), cell: (row) => durationCell(row.durationMs) },
+            { key: 'average', head: tr('usage.col.average'), muted: true, cell: (row) => durationCell(row.avgDurationMs) },
+            { key: 'turns', head: tr('workspacePages.col.turns'), cell: (row) => countCell(row.turnsCount) },
+            {
+              // A share of checked outputs: 0% is news; no check at all is not measured.
+              key: 'valid', head: tr('usage.col.validOutputs'),
+              cell: (row) => (row.validOutputPercent === null ? { figure: UNKNOWN_FIGURE, text: '' } : { figure: ratioFigure(row.validOutputPercent, 100), text: `${String(row.validOutputPercent)}%` }),
+            },
+            { key: 'errors', head: tr('usage.col.errors'), muted: true, cell: (row) => countCell(row.errorsCount) },
+            { key: 'limits', head: tr('usage.col.limitHits'), muted: true, cell: (row) => countCell(row.limitHits) },
+            {
+              key: 'apiEquivalent', head: tr('workspacePages.col.apiEq'),
+              cell: (row) => (row.apiEquivalentUsd === null ? { figure: UNKNOWN_FIGURE, text: tr('workspacePages.noPrice') } : { figure: countFigure(row.apiEquivalentUsd), text: formatUsd(row.apiEquivalentUsd) }),
+            },
+          ]}
+        />
       )}
     </div>
   );
