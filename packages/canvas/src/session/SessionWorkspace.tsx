@@ -34,7 +34,6 @@ import type {
   RunId,
   Session,
   SessionId,
-  SessionStatus,
   SessionTurn,
   SessionViewContext,
   SessionViewId,
@@ -104,7 +103,7 @@ import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner'
 import { SessionFailureBanner, failureProblem, invocationFailure } from './SessionFailureBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
-import { formatDeliveryNotice, isSessionEnded, sessionRepeat } from './sessionFormatters';
+import { formatDeliveryNotice, formatSessionStatusDotClass, formatSessionStatusLabel, isSessionEnded, sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
@@ -275,30 +274,6 @@ const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
   'KeepAgentName',
   'UseGitConfig',
 ];
-
-function getSessionStatusDotClass(status: SessionStatus): string {
-  switch (status) {
-    case 'Completed':
-    case 'Running':
-      return 'bg-status-success';
-    case 'NeedsYou':
-    case 'BlockedNeedsYou':
-    case 'StoppedAtLimit':
-      return 'bg-status-warning';
-    case 'Paused':
-    case 'Pausing':
-    case 'BetweenRounds':
-    case 'Stopped':
-    case 'Cancelled':
-      return 'bg-status-idle';
-    case 'Failed':
-      return 'bg-status-error';
-    default: {
-      const unreachable: never = status;
-      return unreachable;
-    }
-  }
-}
 
 /** What the page announces itself (the questions chip, a banner or a row): the header does not count it again. */
 const ANNOUNCED_ON_PAGE: ReadonlySet<AttentionKind> = new Set<AttentionKind>(['AgentQuestion', 'SessionPaused', 'DeliveryWaiting', 'PictureWanted']);
@@ -932,8 +907,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           {/* Not connected, the status is what was last known: the dot claims no run. */}
           <span
             data-testid="session-status-dot"
-            className={`size-2 shrink-0 rounded-full ${unreachable ? 'bg-status-idle' : getSessionStatusDotClass(session.status)}`}
-            title={unreachable ? t('session.lastKnown', { status: session.status }) : session.status}
+            className={`size-2 shrink-0 rounded-full ${unreachable ? 'bg-status-idle' : `${formatSessionStatusDotClass(session.status)}${session.status === 'Running' ? ' animate-pulse' : ''}`}`}
+            title={unreachable ? t('session.lastKnown', { status: formatSessionStatusLabel(session.status) }) : formatSessionStatusLabel(session.status)}
           />
 
           {editingTitle ? (
