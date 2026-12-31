@@ -383,7 +383,13 @@ export const GRAPH_ORIGIN_X = 160;
 export const GRAPH_ORIGIN_Y = 48;
 export const GRAPH_FIT_MIN_ZOOM = 0.3;
 export const GRAPH_FIT_MAX_ZOOM = 1.2;
-export const GRAPH_FIT_PADDING = 0.1;
+/**
+ * The room a fit leaves around the cards: a tenth of the canvas on three sides, and at the top
+ * enough to clear the floating HUD (its 12 px inset and 38 px height, plus a gap), so a fitted
+ * card's title and status never sit under the HUD on a short canvas (under a failure banner, or
+ * in a look with a tall header).
+ */
+export const GRAPH_FIT_PADDING: NonNullable<FitViewOptions['padding']> = { top: '60px', right: '10%', bottom: '10%', left: '10%' };
 
 const GRAPH_FIT_VIEW_OPTIONS: FitViewOptions = {
   padding: GRAPH_FIT_PADDING,
