@@ -145,6 +145,26 @@ describe('FlipCard', () => {
     expect(surface('front').style.minHeight).toBe('');
   });
 
+  it('can keep its button in the upper corner with no strip, and give the back its own attributes (a flow editor node)', () => {
+    render(
+      <FlipCard
+        turned
+        onTurnedChange={() => undefined}
+        label="Plan"
+        corner="top"
+        faceAttributes={{ 'data-testid': 'node-card-n1', 'data-part': 'node-card' }}
+        backFaceAttributes={{ 'data-testid': 'node-card-back-n1', 'data-part': 'node-card' }}
+        front={<p>Front</p>}
+        renderBack={backAction}
+      />,
+    );
+    expect(document.querySelector('[data-flip-gutter]')).toBeNull();
+    expect(turnButton().closest('span.absolute')?.className).toContain('top-1');
+    expect(screen.getByTestId('node-card-n1').getAttribute('data-part')).toBe('node-card');
+    expect(screen.getByTestId('node-card-back-n1').getAttribute('data-part')).toBe('node-card');
+    expect(face('front').contains(screen.getByTestId('node-card-back-n1'))).toBe(false);
+  });
+
   it('draws a card that is turned from the start on its back, with no animation', () => {
     render(<Harness initial />);
     const root = screen.getByTestId('flip-card');
