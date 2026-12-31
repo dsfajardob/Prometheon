@@ -20,31 +20,48 @@
   ],
   "commands": [
     {
-      "command": "/status",
-      "label": "OpenCode Status",
-      "description": "Inspect active OpenCode session and local model runtime"
-    },
-    {
-      "command": "/usage",
-      "label": "Usage & Tokens",
-      "description": "Show OpenCode token consumption and quota windows"
-    },
-    {
       "command": "/models",
-      "label": "Available Models",
-      "description": "List OpenCode local and host-configured models",
+      "label": "Models",
+      "description": "The models OpenCode can use, local and configured",
       "args": ["models", "--standalone"],
       "output_parser": "models"
     },
     {
-      "command": "/sessions",
-      "label": "List Sessions",
-      "description": "Inspect stored OpenCode sessions"
+      "command": "/agents",
+      "label": "Agents",
+      "description": "opencode debug agents: every agent OpenCode knows, sub-agents included, with its permissions",
+      "args": ["debug", "agents"]
     },
     {
-      "command": "/share",
-      "label": "Export Session",
-      "description": "Preview or export local OpenCode session summary"
+      "command": "/stats",
+      "label": "Usage figures",
+      "description": "opencode stats: sessions, sub-agents, prompts and tokens this year",
+      "args": ["stats"]
+    },
+    {
+      "command": "/sessions",
+      "label": "Sessions",
+      "description": "Open a stored session"
+    },
+    {
+      "command": "/new",
+      "label": "New session",
+      "description": "Start a new session"
+    },
+    {
+      "command": "/undo",
+      "label": "Undo",
+      "description": "Undo the last message and its file changes"
+    },
+    {
+      "command": "/redo",
+      "label": "Redo",
+      "description": "Redo what /undo took back"
+    },
+    {
+      "command": "/editor",
+      "label": "Editor",
+      "description": "Write the message in your own editor"
     }
   ],
   "models": []

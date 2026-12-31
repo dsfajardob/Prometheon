@@ -7,10 +7,10 @@ use flow_contracts::{
     AgentInvocation, AssetKind, CliHarnessBackend, DiscoveredModels, HarnessCapabilities,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessModelDef,
     HarnessReportSection, HarnessStreamEvent, PlanWindowSample, ReportMeter, ReportTone,
-    ScratchFile, StreamSource, SubAgentStart, SubAgentStreamEvent, TelemetryReportingState,
-    UsageScope, live_line,
+    StreamSource, SubAgentStart, SubAgentStreamEvent, TelemetryReportingState, UsageScope,
+    live_line,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::{
     UsageFields, build_usage_event, combine_system_and_task, ev_conversation, ev_init_or_system,
@@ -87,26 +87,18 @@ impl_cli_harness_backend! {
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--output-format".to_owned(), "stream-json".to_owned()];
             push_optional_flags(&mut args, invocation, Some("--effort"), None);
-            // `agy 1.6.6 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
-            // not forwarded as a CLI option; `--settings` only lets a run read its own `.git`
-            // (`agy_session_settings`).
+            // `agy 1.6.7 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
+            // not forwarded as a CLI option, and no `--settings` is passed (`AGY_GIT_NOTE`).
             // `agy --help` documents `--prompt` as an alias for `--print`, which takes the prompt
             // string as its flag value; `--flag=value` prevents dash-prefixed prompts from being
             // parsed as options.
-            let mut scratch_files = Vec::new();
-            if let Some(settings) = agy_session_settings(invocation) {
-                let path = invocation.scratch_dir.join(AGY_SETTINGS_FILE);
-                args.push(format!("--settings={}", path.to_string_lossy()));
-                scratch_files.push(settings);
-            }
             let combined_prompt =
                 combine_system_and_task(&invocation.system_prompt, &invocation.prompt);
-            args.push(format!("--prompt={combined_prompt}"));
+            args.push(format!("--prompt={AGY_GIT_NOTE}\n\n{combined_prompt}"));
 
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
-                scratch_files,
                 ..HarnessCommandLine::default()
             }
         }
@@ -186,32 +178,17 @@ impl_cli_harness_backend! {
     }
 }
 
-/// The run's own settings file, in its scratch folder.
-const AGY_SETTINGS_FILE: &str = "agy-settings.json";
-
-/// The settings of one run, passed with `--settings=<file>` ("Settings for this session only,
-/// never saved: a JSON object of settings.json keys", `agy --help` 1.6.6), or `None` for a run
-/// that may not read or has no working folder (a preview).
+/// The line every agy prompt starts with, before the agent's own words (FINDINGS #27).
 ///
-/// agy guards `.git` as a sensitive path: a headless run cannot ask to read it, so agy refuses
-/// the read and stops with no answer (night-20261230, FINDINGS #27). The run's own working
-/// folder's `.git` (a worktree's pointer file) is allowed by an allow rule of the form agy's
-/// refusal names (`permissions.allow`, `read_file(<target>)`). Nothing else is opened: the
-/// repository's own `.git` folder, whose config can hold a remote's credentials, stays guarded.
-/// A path with a parenthesis would not read as one rule, so such a run gets no settings.
-fn agy_session_settings(invocation: &AgentInvocation) -> Option<ScratchFile> {
-    let dir = invocation.working_dir.to_str()?;
-    if !invocation.permissions.read || dir.is_empty() || dir.contains(['(', ')']) {
-        return None;
-    }
-    let git = invocation.working_dir.join(".git");
-    let rule = format!("read_file({})", git.to_str()?);
-    let settings = json!({ "permissions": { "allow": [rule] } });
-    Some(ScratchFile {
-        relative_path: AGY_SETTINGS_FILE.to_owned(),
-        contents: serde_json::to_string_pretty(&settings).ok()?,
-    })
-}
+/// A run works in a Git worktree whose `.git` file points into the repository's `.git` folder,
+/// outside the run's folder. agy's terminal sandbox does not mount that folder, so git fails
+/// there ("not a git repository"); agy asks before its own `read_file` of `.git`, and a run in
+/// the background cannot ask, so the refusal ended the run with no answer. Allow rules for both
+/// work, but only through `--settings`, whose `permissions` key replaces the user's own allow,
+/// ask and deny rules for the session (agy 1.6.7, `AGY-PROBE.md` of night-20261230), and no
+/// other settings key adds rules or sandbox folders. So the brief says it instead.
+const AGY_GIT_NOTE: &str = "This folder's Git history is managed by the app: do not run git or \
+                            open `.git`; just edit the files, and the app records your changes.";
 
 /// The tools agy refused (`denied_actions`, by `action`, first seen first), as a result lists
 /// them when a headless run needed a permission it could not ask for.
@@ -837,7 +814,6 @@ mod tests {
         HarnessCommandSpec, HarnessStreamEvent, StreamSource, TokenUsage, ToolPermissions,
         UsageScope,
     };
-    use serde_json::Value;
 
     use super::AntigravityHarness;
     use crate::classes::tests::assert_caps_match;
@@ -932,30 +908,26 @@ mod tests {
                 "gemini-4-neon",
                 "--effort",
                 "high",
-                "--settings=scratch/agy-settings.json",
-                "--prompt=sys\n\n-dash",
+                &format!("--prompt={}\n\nsys\n\n-dash", super::AGY_GIT_NOTE),
             ]
         );
-        let settings = (cmd.scratch_files.iter())
-            .find(|f| f.relative_path == "agy-settings.json")
-            .and_then(|f| serde_json::from_str::<Value>(&f.contents).ok());
+        assert!(cmd.scratch_files.is_empty());
+        // FINDINGS #27: as the daemon builds a flow node (no folder yet, the prompt a template),
+        // the brief still says to leave git alone, and no `--settings` replaces the user's
+        // own allow, ask and deny rules.
+        let node = AntigravityHarness.build_invocation(&AgentInvocation {
+            system_prompt: String::new(),
+            prompt: "{{prompt}}".to_owned(),
+            working_dir: PathBuf::new(),
+            scratch_dir: PathBuf::new(),
+            ..invocation
+        });
         assert_eq!(
-            settings,
-            Some(serde_json::json!({"permissions": {"allow": ["read_file(./.git)"]}}))
+            node.args.last().map(String::as_str),
+            Some(format!("--prompt={}\n\n{{{{prompt}}}}", super::AGY_GIT_NOTE).as_str())
         );
-        // A run that may not read, or a preview with no working folder, gets no settings.
-        for (read, dir) in [(false, "."), (true, ""), (true, "/ws/odd (copy)")] {
-            let quiet = AntigravityHarness.build_invocation(&AgentInvocation {
-                permissions: ToolPermissions {
-                    read,
-                    ..invocation.permissions.clone()
-                },
-                working_dir: PathBuf::from(dir),
-                ..invocation.clone()
-            });
-            assert!(quiet.scratch_files.is_empty(), "{read} {dir}");
-            assert!(!quiet.args.iter().any(|a| a.starts_with("--settings")));
-        }
+        assert!(!node.args.iter().any(|a| a.starts_with("--settings")));
+        assert!(node.scratch_files.is_empty());
         // Only the agent run changed: a command runs as its definition says, and there is
         // still no sign-in probe.
         let usage = HarnessCommandSpec {

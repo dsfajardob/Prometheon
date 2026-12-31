@@ -18,43 +18,70 @@
   ],
   "commands": [
     {
-      "command": "/status",
-      "label": "Session & Quota Status",
-      "description": "Inspect active Antigravity workspace, model, and subscription status"
-    },
-    {
       "command": "/usage",
-      "label": "Usage & Rolling Windows",
-      "description": "Show 5h and weekly token/quota usage windows",
+      "label": "Usage",
+      "description": "Quota used per model family, per 5-hour and weekly window",
       "args": ["usage", "--json"],
       "output_parser": "usage"
     },
     {
       "command": "/models",
-      "label": "Available Models",
-      "description": "List models reported live by the installed Antigravity CLI",
+      "label": "Models",
+      "description": "The models this Antigravity offers, as agy models lists them",
       "args": ["models"],
       "output_parser": "models"
     },
     {
-      "command": "/nano-banana",
-      "label": "Nano Banana Asset Gen",
-      "description": "Generate or edit visual assets via Nano Banana"
+      "command": "/mcp",
+      "label": "MCP servers",
+      "description": "agy mcp list: the MCP servers Antigravity loads",
+      "args": ["mcp", "list"]
     },
     {
-      "command": "/compact",
-      "label": "Compact Context",
-      "description": "Summarize and compact active conversation context"
+      "command": "/plugin",
+      "label": "Plugins",
+      "description": "agy plugin list: the plugins installed for Antigravity",
+      "args": ["plugin", "list"]
     },
     {
-      "command": "/plan",
-      "label": "Step-by-Step Plan",
-      "description": "Draft an execution plan before modifying files"
+      "command": "/swarm",
+      "label": "Swarm",
+      "description": "A coordinator, several workers and a verifier on one task; uses quota much faster than one conversation"
     },
     {
       "command": "/boost",
-      "label": "Deep Review Boost",
-      "description": "Multi-perspective architectural analysis and verification"
+      "label": "Boost",
+      "description": "Several agents reason on one hard question; paid plans only"
+    },
+    {
+      "command": "/plan",
+      "label": "Plan",
+      "description": "Draft a plan before any file changes"
+    },
+    {
+      "command": "/goal",
+      "label": "Goal",
+      "description": "Set the goal of a long task and keep working toward it"
+    },
+    {
+      "command": "/compact",
+      "label": "Compact",
+      "description": "Summarize the conversation to free context"
+    },
+    {
+      "command": "/context",
+      "label": "Context",
+      "description": "How full the conversation's context window is"
+    },
+    {
+      "command": "/agents",
+      "label": "Agents",
+      "description": "The agents you can switch to"
+    },
+    {
+      "command": "/nano-banana",
+      "label": "Pictures",
+      "description": "Not a command: ask in words and Antigravity makes or edits pictures with its image sub-agent"
     }
   ],
   "models": []
