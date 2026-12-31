@@ -62,6 +62,7 @@ import { invocationFailure } from './SessionFailureBanner';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { SubagentBadge, SubagentPanel, useSubagentCounts } from './subagents';
 import { launchedStep, stepPlace } from './SessionTurnLine';
+import { conversationTurnNow } from './conversationTurn';
 import type { StepPlace } from './SessionTurnLine';
 import { childSessionState, openTreeSession, rememberSession, useSessionTree } from './SessionTreeBreadcrumb';
 import {
@@ -501,6 +502,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     onUpdateTurn,
   } = props;
   const [outputLabel, setOutputLabel] = useState<string>('');
+  // The step's conversation, while one of its turns runs: "Turn 2 of 3".
+  const conversationNow = conversationTurnNow(session, turn, running);
   const harnesses = useAgentRosterStore((s) => s.harnesses);
   // The step's talk, read only when a consultation is listed, to say whose question it answered.
   const consultListing = useConversations(invocations.some((inv) => inv.kind === 'consult') ? { sessionId: session.id, turnId: turn.id } : null, session.status === 'Running');
@@ -902,6 +905,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               <span className="size-1.5 rounded-full bg-current" />
               {formatTurnStatusLabel(shownStatus)}
             </span>
+            {conversationNow !== null ? (
+              <span data-testid={`turn-conversation-now-${turn.id}`} className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {t('session.conversationTurn', { now: conversationNow.now, total: conversationNow.total })}
+              </span>
+            ) : null}
             {progressAnchor !== null ? (
               <Annotation
                 anchor={progressAnchor}

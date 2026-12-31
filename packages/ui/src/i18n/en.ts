@@ -1175,6 +1175,7 @@ export const en = {
   'session.questions.answer.other': 'Answer {count} questions',
   'session.rename': 'Rename session',
   'session.round': 'Round {round}',
+  'session.conversationTurn': 'Turn {now} of {total}',
   'session.saveTitle': 'Save session title',
   'session.spec.newer': 'A newer version of this spec exists',
   'session.spec.versions': '(v{current} vs linked v{linked})',

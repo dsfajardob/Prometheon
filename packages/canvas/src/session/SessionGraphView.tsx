@@ -52,6 +52,8 @@ import { SubFlowFrameFlowNodeView } from '@prometheon/nodes';
 import type { SubFlowFrameFlowNode } from '@prometheon/nodes';
 import { resolveApiBaseUrl } from '../origin';
 import { useRunningInvocations } from './LiveActivityLine';
+import { conversationTurnNow } from './conversationTurn';
+import type { ConversationTurnNow } from './conversationTurn';
 import { useOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ConversationCounter,
@@ -319,6 +321,8 @@ export type GraphTurnNodeData = {
   readonly agentsRunning?: boolean | undefined;
   /** The session paused while this turn ran; it goes on when the session resumes. */
   readonly waitingToResume: boolean;
+  /** The turn of the step's conversation that runs now (`conversationTurnNow`). */
+  readonly conversationNow?: ConversationTurnNow | null | undefined;
   /** Agents of this turn waiting for a place to run: how many wait before each, by agent key. */
   readonly queueAhead?: Readonly<Record<string, number>> | undefined;
   /** Agents of this turn off the round's team (no card this round), by agent key. */
@@ -1186,6 +1190,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               ? ` · ${formatDurationCompact(turn.duration_ms)}`
               : ''}
             {totalTokens > 0 ? ` · ${t('ui.tokens.total', { count: formatTokensCompact(totalTokens) })}` : ''}
+            {data.conversationNow != null ? ` · ${t('session.conversationTurn', { now: data.conversationNow.now, total: data.conversationNow.total })}` : ''}
           </span>
           {data.outputLabel != null ? (
             <span data-testid={`graph-turn-output-${turn.id}`} title={t('graph.stepOutput', { output: data.outputLabel })} className="min-w-0 max-w-[55%] truncate font-mono">
@@ -2207,6 +2212,7 @@ export function buildSessionGraphTopology(params: {
           || running.some((r) => r.kind !== 'consult' && r.turnId === turn.id)
           || activeCards !== undefined,
         waitingToResume: isWaitingToResume(session, turn),
+        conversationNow: conversationTurnNow(session, turn, running),
         queueAhead: computeQueueAhead(session, turn, queued),
         offRoundAgentKeys: computeOffRoundAgentKeys(session, turn, choosingCards),
         activeCards,
