@@ -34,8 +34,11 @@ import {
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AttentionFrame, AttentionRow, EventStreamClient, EventStreamListener, Spec003ApiClient } from '@prometheon/domain';
-import type { ActivityCalendarResponse, ActivityDay, ActivityDayDetail } from '@prometheon/contracts';
+import type { AttentionFrame, AttentionRow, DashboardApiClient, EventStreamClient, EventStreamListener, Spec003ApiClient } from '@prometheon/domain';
+import type {
+  ActivityCalendarResponse, ActivityDay, ActivityDayDetail, FlowSummary, HomeStripResponse, MoneyBreakdown, RecentConsumptionSummary,
+} from '@prometheon/contracts';
+import { DashboardClientContext } from '../dashboard/dashboardLinks';
 import { ActivityCalendarSection } from './ActivityCalendarSection';
 import {
   makeCard,
@@ -255,11 +258,13 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
 
     cleanup();
 
-    // Fresh FlowWorkbench boot without pre-seeded sessions renders empty Home states cleanly
+    // Fresh FlowWorkbench boot without pre-seeded sessions renders empty Home states cleanly;
+    // with a daemon it cannot read, the last 30 days say nothing rather than guess.
     render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
     expect(screen.getByTestId('home-needs-you-empty')).toBeTruthy();
     expect(screen.queryByTestId('home-section-continue')).toBeNull();
-    expect(screen.getByTestId('home-last-30-days-empty')).toBeTruthy();
+    expect(screen.queryByTestId('home-recent-consumption')).toBeNull();
+    expect(screen.getByTestId('home-section-last-30-days').textContent).not.toMatch(/not priced|not reported|0 \/ 0|0 of 0/);
     expect(await screen.findByTestId('projects-empty-state')).toBeTruthy();
     expect(screen.queryByTestId('nav-home-attention-count')).toBeNull();
   });
@@ -366,11 +371,12 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     );
     expect(onOpenSession).toHaveBeenCalledWith('ses_fixture_active');
 
-    // Last 30 days shows the daemon's billed money (none read here: not priced, never $0) and the sparkline
+    // Last 30 days: one quiet line of what was measured (money nobody priced is not drawn, never $0); no sparkline.
     const last30 = screen.getByTestId('home-section-last-30-days');
-    expect(screen.getByTestId('recent-billed').textContent).toBe('not priced');
-    expect(last30.textContent).toContain('API-equivalent');
-    expect(screen.getByLabelText('30-day daily activity sparkline')).toBeTruthy();
+    expect(screen.queryByTestId('recent-billed')).toBeNull();
+    expect(last30.textContent).not.toMatch(/not priced|API-equivalent|0 of 0/);
+    expect(last30.textContent).toContain('Cards done1 of 2');
+    expect(screen.queryByLabelText('30-day daily activity sparkline')).toBeNull();
   });
 
   it('opens FolderPickerModal directly from Home Open project button, selects a folder, and opens Create Project dialog pre-filled', async () => {
@@ -977,5 +983,77 @@ describe('Home sections, flow facts and running turn avatars (HOME-03, 1440x900)
       expect(screen.getByTestId('home-running-agents-ses_run-agt_starter_backend').getAttribute('src')).toMatch(new RegExp(`/api/assets/${'e'.repeat(64)}$`));
     });
     expect(listAgents).toHaveBeenCalledWith('prj_01JCALCULADORA');
+  });
+});
+
+describe('Home is three lists with quiet numbers (UIFIX-CALM, 1440x900)', () => {
+  afterEach(() => { cleanup(); useSessionStore.getState().reset(); useAttentionStore.getState().reset(); });
+
+  const unpriced: MoneyBreakdown = { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 7, billed_priced_runs: 0, billed_unpriced_runs: 0, plan_priced_runs: 0, plan_unpriced_runs: 7 };
+  // What the seeded fake-CLI instance reports: 7 runs in 3 sessions, none priced, none finished.
+  const seeded: RecentConsumptionSummary = { days: 30, tokens: 1_155, sessions: 3, runs: 7, tokens_not_reported: 0, money: unpriced };
+  const noneFinished: HomeStripResponse = { from_utc_ms: 0, to_utc_ms: 1, sessions: 0, succeeded: 0, failed: 0, cards_done: 0, tokens: 0, duration_ms: 0, days: [] };
+  const flows: readonly FlowSummary[] = [{ id: 'flw_ran', name: 'Ran flow', description: '', node_count: 3, edge_count: 2, updated_at_ms: 1, session_count: 4 }];
+
+  function renderHome(recent: RecentConsumptionSummary, strip: HomeStripResponse, sessions: readonly Session[] = []): void {
+    const client: DashboardApiClient = {
+      dashboard: () => Promise.reject(new Error('unused')), dashboardCsv: () => Promise.resolve(new Blob([])),
+      recent: () => Promise.resolve(recent), forgetProject: () => Promise.resolve(),
+    };
+    render(
+      <DashboardClientContext value={client}>
+        <HomeOverviewPage
+          sessions={sessions} agents={[]} projects={[]} flows={flows} dashboardClient={{ getHomeStrip: () => Promise.resolve(strip) }}
+          onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()}
+        />
+      </DashboardClientContext>,
+    );
+  }
+
+  it('the seeded numbers: what was measured on one line, no unknown, one What happened and no calendar or sparkline', async () => {
+    useAttentionStore.setState({ items: [], notices: [], activity: [{ id: 'act_1', kind: null, sentence: 'Turn 1 finished', session_title: 'Plot graphs', project_name: 'calculadora', session_id: 'ses_1', at_utc_ms: Date.now() }], loaded: true });
+    renderHome(seeded, noneFinished, [makeSession({ id: 'ses_1', status: 'Running' })]);
+    const line = await screen.findByTestId('home-recent-consumption');
+    expect([...line.querySelectorAll('dt')].map((d) => d.textContent)).toEqual(['Sessions', 'Runs', 'Tokens']);
+    expect([within(line).getByTestId('recent-sessions').textContent, within(line).getByTestId('recent-runs').textContent]).toEqual(['3', '7']);
+    const page = screen.getByTestId('home-overview-page').textContent ?? '';
+    for (const dead of ['not priced', 'not reported', 'Too few to say', '0 of 0', '0 / 0']) expect(page).not.toContain(dead);
+    expect(screen.getAllByText('What happened')).toHaveLength(1);
+    expect(screen.queryByTestId('activity-calendar')).toBeNull();
+    expect(screen.queryByLabelText('30-day daily activity sparkline')).toBeNull();
+  });
+
+  it('draws a zero beside a figure that says something, and Billed once a run was priced', async () => {
+    const priced: MoneyBreakdown = { billed_usd: 1.5, plan_api_equivalent_usd: 0, unpriced_runs: 0, billed_priced_runs: 7, billed_unpriced_runs: 0, plan_priced_runs: 0, plan_unpriced_runs: 0 };
+    renderHome({ ...seeded, money: priced }, { ...noneFinished, sessions: 2, succeeded: 2 });
+    await waitFor(() => { expect(screen.getByTestId('home-strip-cards').textContent).toBe('0'); });
+    expect(screen.getByTestId('home-strip-sessions').textContent).toBe('2 of 2');
+    expect(screen.getByTestId('home-strip-time').textContent).toBe('0 min');
+    expect(screen.getByTestId('recent-billed').textContent).toBe('$1.50');
+  });
+
+  it('is one sentence with its link when nothing was measured', async () => {
+    renderHome({ days: 30, tokens: 0, sessions: 0, runs: 0, tokens_not_reported: 0, money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 0 } }, noneFinished);
+    expect((await screen.findByTestId('home-last-30-days-empty')).textContent).toBe('No activity in the last 30 days yet.');
+    expect(screen.getByTestId('home-open-dashboard')).toBeTruthy();
+    expect(screen.queryByTestId('home-recent-consumption')).toBeNull();
+  });
+
+  it('offers three starter templates before the first session and none after; the flows used last stay', () => {
+    const templates: FlowGraph[] = Array.from({ length: 9 }, (_, i) => ({ ...createBlankTurnAwareFlow(), id: `tpl_${String(i)}`, name: `Template ${String(i)}` }));
+    const page = (sessions: readonly Session[]): ReactElement => (
+      <HomeOverviewPage sessions={sessions} agents={[]} projects={[]} templates={templates} flows={flows}
+        onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />
+    );
+    render(page([]));
+    const before = screen.getByTestId('home-section-flows');
+    expect(within(before).getAllByTestId(/^flow-template-card-/).map((card) => card.getAttribute('data-testid'))).toEqual(['flow-template-card-tpl_0', 'flow-template-card-tpl_1', 'flow-template-card-tpl_2']);
+    expect(within(before).getByTestId('home-flow-flw_ran')).toBeTruthy();
+    cleanup();
+    render(page([makeSession({ id: 'ses_1', status: 'Paused' })]));
+    const after = screen.getByTestId('home-section-flows');
+    expect(within(after).queryByTestId('flow-template-gallery')).toBeNull();
+    expect(within(after).getByTestId('flow-runs-flw_ran').textContent).toBe('4 runs');
+    expect(within(after).getByRole('heading').textContent).toBe('Flows');
   });
 });

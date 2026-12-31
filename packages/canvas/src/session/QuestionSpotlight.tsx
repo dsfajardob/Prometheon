@@ -99,8 +99,10 @@ const SPOTLIGHT_CONTROL_CLASS =
 
 /**
  * Spotlight presentation of pending human-decision questions (`question.layout: spotlight`).
- * Renders inside `AnswerGatePanel`'s guarded `<section data-testid="answer-panel">` so it keeps
+ * Renders inside the guarded `<section>` that `useQuestionAnswerForm`'s caller draws, so it keeps
  * the exact same handlers, test ids, accessibility roles, and `<Protected level="guarded">` scope.
+ * The digits `1`-`9` are taken by that section for the question marked `data-question-id` that
+ * holds the focus; the window keys below are for a theme that numbers the list (`list.hotkeys`).
  */
 export function QuestionSpotlight(props: QuestionViewProps): ReactElement {
   const {
@@ -175,7 +177,7 @@ export function QuestionSpotlight(props: QuestionViewProps): ReactElement {
               const tooLong = draft.pick === 'free_text'
                 && Array.from(withAttachmentLinks(draft.text.trim(), draft.pictures)).length > QUESTION_ANSWER_MAX_CHARS;
               return (
-                <div key={question.id} data-testid={`answer-question-${question.id}`} className="space-y-3">
+                <div key={question.id} data-testid={`answer-question-${question.id}`} data-question-id={question.id} className="space-y-3">
                   <div className="space-y-1.5">
                     <p
                       id={`${id}-text`}

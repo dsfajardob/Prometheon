@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
+import { ALL_OUTPUT_KINDS, agentFailureState, sessionFailure } from '@prometheon/contracts';
 import type {
   CustomAgentKpi,
   AgentProfile,
@@ -39,7 +39,7 @@ import {
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
+import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, FailureNotice, FailureReasonLine, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
@@ -52,6 +52,7 @@ import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
+import { invocationFailure } from './SessionFailureBanner';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { SubagentBadge, SubagentPanel, useSubagentCounts } from './subagents';
 import { launchedStep, stepPlace } from './SessionTurnLine';
@@ -336,18 +337,23 @@ function lastRecordOf(invocations: readonly InvocationRecord[], agentId: string 
 }
 
 /**
- * One agent of the turn: its name, model, time and tokens, and when it started sub-agents a badge
- * ("3 sub-agents · 1 running") that opens their lanes under the row. The badge reads only what the
- * store holds; the lanes read the run's inside while open.
+ * One agent of the turn: its name, model, time and tokens; in a failed step why it failed (with
+ * its log) or that it never ran; and when it started sub-agents a badge ("3 sub-agents · 1
+ * running") that opens their lanes under the row. The badge reads only what the store holds; the
+ * lanes read the run's inside while open.
  */
 function TurnAgentRow(props: {
   readonly sessionId: Session['id'];
+  readonly turn: SessionTurn;
   readonly exec: SessionTurn['agents'][number];
+  readonly invocations: readonly InvocationRecord[];
   /** Its run going now; `null`: none goes. */
   readonly liveInvocationId: string | null;
   readonly lastRecord: InvocationRecord | null;
+  readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }): ReactElement {
-  const { sessionId, exec, liveInvocationId, lastRecord } = props;
+  const { sessionId, turn, exec, invocations, liveInvocationId, lastRecord, onInspectInvocation } = props;
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const invocationId = liveInvocationId ?? lastRecord?.id ?? null;
   const counts = useSubagentCounts(
@@ -356,40 +362,76 @@ function TurnAgentRow(props: {
   );
   // What the run counted; none counted where the CLI never reported a count reads so.
   const totalTok = shownTotal(exec.tokens.input_tokens + exec.tokens.output_tokens, exec.reported_tokens);
+  // In a failed step: the agent whose run failed says why; one that never ran says so.
+  const failedAs = agentFailureState(turn, exec);
+  const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
+  const logId = ownFailure === null ? undefined : invocations.findLast((inv) => inv.run_id === ownFailure.run_id && inv.node_id === ownFailure.node_id)?.id;
   const testId = `turn-agent-subagents-${exec.agent_id}`;
   return (
-    <li className="border-t border-border py-2.5 text-xs first:border-t-0">
+    <li
+      data-testid={`turn-agent-${exec.agent_name}`}
+      data-failure-state={failedAs}
+      className="border-t border-border py-2.5 text-xs first:border-t-0"
+    >
       <div className="flex items-center justify-between gap-4">
-        {/* Its own width (only the note gives way), so the badge never runs into the facts on the right. */}
-        <div className="flex items-center gap-3">
-          <span className="font-medium text-foreground">
-            {exec.agent_name}
-          </span>
-          <span className="whitespace-nowrap font-mono text-2xs text-muted-foreground">
-            {exec.model_label}
-          </span>
-          {exec.note !== null && exec.note !== undefined ? (
-            <span className="truncate text-2xs text-muted-foreground">
-              {exec.note}
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {/* Short of room the badge goes under the name, never into the facts on the right. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-medium text-foreground">
+              {exec.agent_name}
             </span>
-          ) : null}
-          {counts !== null ? (
-            <SubagentBadge counts={counts} name={exec.agent_name} testId={`${testId}-badge`} expanded={open} onToggle={(): void => { setOpen((was) => !was); }} className="shrink-0" />
+            <span className="whitespace-nowrap font-mono text-2xs text-muted-foreground">
+              {exec.model_label}
+            </span>
+            {exec.note !== null && exec.note !== undefined ? (
+              <span className="truncate text-2xs text-muted-foreground">
+                {exec.note}
+              </span>
+            ) : null}
+            {counts !== null ? (
+              <SubagentBadge counts={counts} name={exec.agent_name} testId={`${testId}-badge`} expanded={open} onToggle={(): void => { setOpen((was) => !was); }} className="shrink-0" />
+            ) : null}
+          </div>
+          {ownFailure !== null ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <FailureReasonLine failure={ownFailure} testId={`turn-agent-reason-${exec.agent_name}`} />
+              {logId !== undefined && onInspectInvocation !== undefined ? (
+                <Button
+                  variant="link"
+                  size="xs"
+                  testId={`turn-agent-open-log-${exec.agent_name}`}
+                  className="h-auto shrink-0 px-0 text-2xs"
+                  onClick={() => {
+                    onInspectInvocation(logId);
+                  }}
+                >
+                  {t('failure.openLog')}
+                </Button>
+              ) : null}
+            </div>
+          ) : failedAs === 'not_run' || failedAs === 'ran' ? (
+            <span data-testid={`turn-agent-reason-${exec.agent_name}`} className="text-2xs text-muted-foreground">
+              {t(failedAs === 'not_run' ? 'failure.agent.notRun' : 'failure.agent.ran')}
+            </span>
           ) : null}
         </div>
         <div className="flex min-w-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
           <LiveActivityLine sessionId={sessionId} invocationId={liveInvocationId} widthClassName="">
             <span>
-              {exec.duration_ms > 0
+              {exec.duration_ms > 0 && failedAs !== 'not_run'
                 ? formatDurationCompact(exec.duration_ms)
                 : '—'}
             </span>
             {/* A model run never totals 0: none were reported, which is never shown as 0. */}
             <span>{totalTok === null ? NOT_REPORTED : totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
           </LiveActivityLine>
-          <span className={getStatusPillClass(exec.status)}>
-            {formatTurnStatusLabel(exec.status)}
-          </span>
+          {failedAs === 'not_run' ? (
+            <span className="text-muted-foreground">{t('failure.agent.notRunLabel')}</span>
+          ) : (
+            <span className={getStatusPillClass(exec.status)}>
+              {formatTurnStatusLabel(exec.status)}
+            </span>
+          )}
         </div>
       </div>
       {open && invocationId !== null ? (
@@ -783,6 +825,17 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </div>
         </div>
 
+        {/* Said where it was pressed: a retry that did not start says so under its button. */}
+        {retryError !== null ? (
+          <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
+            {retryError}
+          </p>
+        ) : null}
+        {/* The session's banner speaks for its first failed step; any other failed step says why here. */}
+        {turn.status === 'Failed' && turn.failure != null && sessionFailure(session)?.turn.id !== turn.id ? (
+          <FailureNotice failure={turn.failure} testId="turn-failure-notice" />
+        ) : null}
+
         {gatesReadFailed && gate === null && turn.status === 'WaitingForYou' ? (
           <p role="status" data-testid="turn-gates-read-failed" className="flex items-center gap-2 text-xs text-muted-foreground">
             {t('turn.gatesReadFailed')}
@@ -836,12 +889,6 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
         <SpecChecksPanel turn={turn} />
         {flowSteps.length > 0 ? <FlowStepChildren session={session} steps={flowSteps} /> : null}
-
-        {retryError !== null ? (
-          <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
-            {retryError}
-          </p>
-        ) : null}
 
         {/* Metadata */}
         {reviseNotice !== null ? (
@@ -1161,9 +1208,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               <TurnAgentRow
                 key={`${exec.agent_name}-${exec.model_label}`}
                 sessionId={session.id}
+                turn={turn}
                 exec={exec}
+                invocations={invocations}
                 liveInvocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null}
                 lastRecord={lastRecordOf(invocations, exec.agent_id)}
+                onInspectInvocation={onInspectInvocation}
               />
             ))}
           </ul>
@@ -1180,6 +1230,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             const agentLabel = turn.agents.find((a) => a.agent_id === inv.agent_id)?.agent_name ?? agents.find((a) => a.id === inv.agent_id)?.name ?? inv.agent_id;
             // A run that asked ends as a cancelled run: it is never called failed or stopped.
             const asked = !inv.succeeded && invocationAsked(sessionQuestions, inv.id);
+            // A run the step's failure names failed, whatever its process said (a used-up plan
+            // can end "succeeded"); a run of a failed step that the failure came after says so.
+            const runFailure = invocationFailure({ turns: [turn] }, inv);
+            const stepFailedAfter = runFailure === null && turn.status === 'Failed' && turn.failure != null && turn.failure.run_id === inv.run_id && (turn.failure.node_id ?? null) === null ? turn.failure : null;
+            const succeeded = inv.succeeded && runFailure === null;
             return (
               <li key={inv.id} className="border-t border-border first:border-t-0">
                 <button type="button" {...part('row', { state: { disabled: onInspectInvocation === undefined } })} data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
@@ -1192,9 +1247,17 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
                     <InvocationKpis kpis={inv.custom_kpis ?? []} />
                     <span>{invocationTokens(inv)}</span>
-                    <span className={inv.succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{inv.succeeded ? t('status.succeeded') : asked ? t('turn.asked') : t('status.failed')}</span>
+                    <span className={succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{succeeded ? t('status.succeeded') : asked ? t('turn.asked') : t('status.failed')}</span>
                   </span>
                 </button>
+                {runFailure !== null ? (
+                  <FailureReasonLine failure={runFailure} testId={`turn-invocation-reason-${inv.id}`} className="px-1.5 pb-2" />
+                ) : stepFailedAfter !== null ? (
+                  <span data-testid={`turn-invocation-reason-${inv.id}`} className="flex min-w-0 gap-1 px-1.5 pb-2 text-2xs text-muted-foreground">
+                    <span className="shrink-0">{t('failure.agent.ran')}:</span>
+                    <FailureReasonLine failure={stepFailedAfter} />
+                  </span>
+                ) : null}
               </li>
             );
           })}</ul>

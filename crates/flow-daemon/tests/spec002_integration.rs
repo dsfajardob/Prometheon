@@ -4071,6 +4071,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         protected_documents: None,
         spec_unchecked: None,
         active_nodes: None,
+        card_failures: None,
         archived_at_utc_ms: None,
         deleted_at_utc_ms: None,
     };

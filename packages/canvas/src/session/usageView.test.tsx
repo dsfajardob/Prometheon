@@ -32,21 +32,45 @@ const report: SessionUsageReport = {
 };
 
 describe('Session usage from the SQL report (USAGE-04)', () => {
-  it('shows not-reported counts, the incomplete warning and every breakdown', async () => {
+  it('draws only what was measured: no tile or column for a count nobody reported, the incomplete warning and every breakdown', async () => {
     render(<UsageView session={session} usageClient={{ sessionUsage: () => Promise.resolve(report) }} />);
     const agents = await screen.findByTestId('usage-by-agent');
-    expect(screen.getByTestId('usage-total-tokens').textContent).toBe('not reported');
+    // Nobody reported input: the total is unknown, so no Tokens tile (never 0, never "not reported").
+    expect(screen.queryByTestId('usage-total-tokens')).toBeNull();
     expect(screen.getByTestId('usage-incomplete-warning').textContent).toContain('Developer');
+    // Input (nobody reported it) and money (not priced) are unknown on every row: left out. The zeros
+    // of Cached and Limit hits stay beside the row's other figures.
+    expect(within(agents).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Name', 'Runs', 'Output', 'Cached', 'Time', 'Valid outputs', 'Limit hits']);
     const row = within(agents).getByText('Developer').closest('tr');
-    // Input not reported, cached reported as 0, a share of checked outputs (never a made-up percent).
-    expect([...(row?.querySelectorAll('td') ?? [])].slice(0, 7).map((c) => c.textContent))
-      .toEqual(['Developer', '2', 'not reported', '300', '0', '4 s', '1 of 2']);
+    expect([...(row?.querySelectorAll('td') ?? [])].map((c) => c.textContent)).toEqual(['Developer', '2', '300', '0', '4 s', '1 of 2', '0']);
     const texts: [string, string][] = [
       ['usage-by-cli', 'claude'], ['usage-by-turn', 'Build'], ['usage-by-round', 'Round 2'], ['usage-top-cards', 'C-1 Pay'],
       ['usage-consults', 'agt_qa'], ['usage-columns', 'In progress'], ['usage-gate-waits', 'Waiting'],
     ];
     for (const [id, text] of texts) expect(screen.getByTestId(id).textContent).toContain(text);
-    expect(screen.getByTestId('usage-consults').textContent).toContain('not reported');
+    // A consult whose output nobody reported keeps its input; the Output column is left out.
+    expect(within(screen.getByTestId('usage-consults')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Asked by', 'Asked', 'Times', 'Input']);
+    const text = screen.getByTestId('session-view-usage').textContent ?? '';
+    for (const dead of ['not reported', 'not priced', '0 of 0']) expect(text).not.toContain(dead);
+  });
+
+  it('keeps a zero beside a figure that says something, shows Billed once a run was priced, and marks a lone unknown cell quietly', async () => {
+    const priced: SessionUsageReport = {
+      ...report,
+      totals: totals(null, { money: { billed_usd: 1.5, plan_api_equivalent_usd: 0, unpriced_runs: 0, billed_priced_runs: 2, billed_unpriced_runs: 0, plan_priced_runs: 0, plan_unpriced_runs: 0 } }),
+      incomplete_agents: [],
+      by_agent: [totals('agt_dev'), totals('agt_qa', { tokens: { input_tokens: null, output_tokens: 100, cached_tokens: null } })],
+    };
+    const cards = makeSession({ id: 'ses_1', turns: [turn], cards: [makeCard({ id: 'crd_1', code: 'C-1', title: 'Pay', column: 'Backlog' })] });
+    render(<UsageView session={cards} usageClient={{ sessionUsage: () => Promise.resolve(priced) }} />);
+    await waitFor(() => { expect(screen.getByTestId('usage-billed').textContent).toBe('$1.50'); });
+    // A card exists, none done: "0 of 1" is drawn; "Passed QA at once" over no done card is not.
+    expect(screen.getByTestId('usage-total-cards').textContent).toBe('0 of 1');
+    expect(screen.queryByText('Passed QA at once')).toBeNull();
+    // One agent's input unknown while another's is known: the column stays, the cell is a dash with its word on hover.
+    const qa = within(screen.getByTestId('usage-by-agent')).getByText('agt_qa').closest('tr');
+    const inputCell = qa?.querySelectorAll('td')[2];
+    expect([inputCell?.textContent, inputCell?.getAttribute('title')]).toEqual(['—', 'not reported']);
   });
 
   it('shows the session\'s prompt tokens by source, and a plain line when none were recorded', async () => {
@@ -90,6 +114,7 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
     render(<UsageView session={session} usageClient={{ sessionUsage: () => Promise.resolve(none) }} />);
     expect(await screen.findByText('Nothing has run in this session yet.')).toBeTruthy();
     expect(screen.getByTestId('usage-total-tokens').textContent).not.toBe('not reported');
+    expect(screen.getByTestId('session-view-usage').textContent).not.toContain('not priced');
   });
 
   it('an empty report while an agent runs says its usage comes when it finishes, not that nothing ran', async () => {

@@ -346,6 +346,8 @@ pub fn collect_types() -> Types {
         .register::<SessionPreflightReport>()
         .register::<crate::CardExecutionState>()
         .register::<crate::AttemptEnd>()
+        .register::<crate::FailureKind>()
+        .register::<crate::FailureInfo>()
         .register::<crate::SessionCheckpoint>()
         .register::<crate::SessionPreflightResponse>()
         .register::<AttentionKind>()

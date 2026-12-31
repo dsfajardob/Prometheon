@@ -99,6 +99,7 @@ import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plug
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
+import { SessionFailureBanner, failureProblem, invocationFailure } from './SessionFailureBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
 import { formatDeliveryNotice, isSessionEnded, sessionRepeat } from './sessionFormatters';
@@ -648,6 +649,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   // The rows Home's "Needs you" lists for this session, as the daemon listed them.
   const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).length);
   const { t, locale } = useI18n();
+  // A failed run the session recorded a failure for says so in the drawer as on the banner.
+  const inspectedProblem = useMemo(() => {
+    const record = inspectedInvocationId === null ? undefined : resolvedInvocations.find((r) => r.id === inspectedInvocationId);
+    const failure = record === undefined ? null : invocationFailure(session, record);
+    return failure === null ? null : failureProblem(failure, t, locale);
+  }, [inspectedInvocationId, resolvedInvocations, session, t, locale]);
 
   const progressSummaryText =
     session.cards.length > 0
@@ -780,6 +787,36 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       }
     },
     [visibleViewIds, switchTab],
+  );
+
+  // "Open the log" of a failure: the failed node's latest run in the inspector. The session's
+  // runs are listed only on some views, so elsewhere they are read once, when it is pressed.
+  const listInvocations = effectiveClient?.listSessionInvocations;
+  const openFailureLog = useCallback(
+    (runId: string, nodeId: string): void => {
+      const latest = (records: readonly InvocationRecord[]): string | null =>
+        records.findLast((inv) => inv.run_id === runId && inv.node_id === nodeId)?.id ?? null;
+      const known = latest(resolvedInvocations);
+      if (known !== null) {
+        handleInspectInvocation(known);
+        return;
+      }
+      if (listInvocations === undefined) {
+        handleOpenView('turn');
+        return;
+      }
+      void listInvocations(session.id).then(
+        (records) => {
+          const found = latest(records);
+          if (found !== null) handleInspectInvocation(found);
+          else handleOpenView('turn');
+        },
+        () => {
+          toast.error(t('failure.action.failed', { action: t('failure.openLog') }));
+        },
+      );
+    },
+    [resolvedInvocations, listInvocations, session.id, handleInspectInvocation, handleOpenView, t],
   );
 
   // A card's question opens the Board with that card's panel, a turn's the Turn view on its turn.
@@ -1177,6 +1214,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
         </div>
       </header>
+      <SessionFailureBanner
+        session={session}
+        onOpenStep={(turnId) => {
+          selectTurn(turnId);
+          handleOpenView('turn');
+        }}
+        onOpenLog={openFailureLog}
+      />
       {isChildSession ? null : <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />}
 
       <SessionPauseBanner
@@ -1389,6 +1434,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 loadPromptParts={promptPartsClient.invocationParts}
                 inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
                 context={inspectedFacts?.context}
+                problem={inspectedProblem}
                 helpers={inspectorHelpers}
                 onClose={(): void => { setInspectedInvocation(null); }}
               />

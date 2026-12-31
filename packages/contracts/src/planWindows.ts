@@ -73,13 +73,14 @@ export const WINDOW_NOT_REPORTED = 'not reported';
 
 /** The sentences the plan helpers write, by code; the UI fills them from its catalog. */
 export type PlanTextCode = 'notReported' | 'underMinute' | 'spanDays' | 'spanHours' | 'spanMinutes' | 'resetAgo' | 'resetsIn' | 'readAgo'
-  | 'limitReached' | 'limitReachedWindow' | 'ring' | 'ringNote';
+  | 'limitReached' | 'limitReachedWindow' | 'ring' | 'ringNote' | 'paceFull' | 'roughMinutes' | 'roughHours' | 'roughDays';
 export type PlanText = (code: PlanTextCode, params: Readonly<Record<string, string | number>>) => string;
 const ENGLISH: Readonly<Record<PlanTextCode, string>> = {
   notReported: WINDOW_NOT_REPORTED, underMinute: 'under a minute', spanDays: '{d}d {h}h', spanHours: '{h}h {m}m', spanMinutes: '{m}m',
   resetAgo: 'reset {span} ago: not known until the CLI runs again', resetsIn: 'resets in {span}', readAgo: 'read {span} ago',
   limitReached: 'Plan limit reached', limitReachedWindow: 'Plan limit reached, {label} window {percent}% used',
   ring: 'Plan, {label} window: {percent}% used', ringNote: 'Plan, {label} window: {percent}% used, {note}',
+  paceFull: 'At the last hour\'s pace: full in about {span}', roughMinutes: '{m} min', roughHours: '{h} h', roughDays: '{d} days',
 };
 /** English, for callers that pass no translator. */
 export const PLAN_TEXT_EN: PlanText = (code, params) => ENGLISH[code].replace(/\{(\w+)\}/gu, (whole, name: string) => String(params[name] ?? whole));
@@ -99,6 +100,87 @@ export function windowShare(w: PlanWindowState): number | null {
   if (w.level === 'exhausted') return 100;
   if (w.reset_since === true) return null;
   return w.sample.used_percent ?? null;
+}
+
+/** A window's share as one reading gave it: what the screen keeps in memory to weigh a pace. */
+export interface ShareReading {
+  readonly harnessId: string;
+  readonly windowKey: string;
+  readonly readAtUtcMs: number;
+  readonly usedPercent: number;
+  /** The window's reset as this reading gave it. */
+  readonly resetsAtUtcMs: number | null;
+}
+
+/** A pace is the last hour's, and needs two readings at least ten minutes apart. */
+export const PACE_SPAN_MS: number = 60 * 60_000;
+export const PACE_MIN_GAP_MS: number = 10 * 60_000;
+
+function shareReading(w: PlanWindowState): ShareReading | null {
+  const used = w.sample.used_percent;
+  return used == null ? null : {
+    harnessId: w.harness_id, windowKey: w.sample.window_key, readAtUtcMs: w.read_at_utc_ms, usedPercent: used,
+    resetsAtUtcMs: w.sample.resets_at_utc_ms ?? null,
+  };
+}
+
+function sameReading(a: ShareReading, b: ShareReading): boolean {
+  return a.harnessId === b.harnessId && a.windowKey === b.windowKey && a.readAtUtcMs === b.readAtUtcMs;
+}
+
+/** `kept` with the windows' readings it does not hold yet, less those read over an hour before
+ *  `nowUtcMs`; `kept` itself when nothing changed. */
+export function keepShareReadings(
+  kept: readonly ShareReading[], windows: readonly PlanWindowState[], nowUtcMs: number,
+): readonly ShareReading[] {
+  const recent = (r: ShareReading): boolean => nowUtcMs - r.readAtUtcMs <= PACE_SPAN_MS;
+  const added = windows.map(shareReading)
+    .filter((r): r is ShareReading => r !== null && recent(r) && !kept.some((k) => sameReading(k, r)));
+  const still = kept.filter(recent);
+  return added.length === 0 && still.length === kept.length ? kept : [...still, ...added];
+}
+
+/**
+ * How long until `w` is full at the pace its share rose over the last hour (its own reading and
+ * the `kept` ones before it, since the window last fell); `null` without two such readings at least
+ * ten minutes apart, when the share did not rise, when it is full or held at a limit, and when the
+ * window resets before it would fill.
+ */
+export function timeToFull(kept: readonly ShareReading[], w: PlanWindowState, nowUtcMs: number): number | null {
+  const last = shareReading(w);
+  if (last === null || w.level === 'exhausted' || last.usedPercent >= 100) return null;
+  // Readings of this window in the hour, oldest first; one whose reset came before the last
+  // reading belongs to the window's previous period.
+  const series = kept
+    .filter((r) => r.harnessId === last.harnessId && r.windowKey === last.windowKey && r.readAtUtcMs < last.readAtUtcMs
+      && nowUtcMs - r.readAtUtcMs <= PACE_SPAN_MS && (r.resetsAtUtcMs === null || r.resetsAtUtcMs > last.readAtUtcMs))
+    .sort((a, b) => a.readAtUtcMs - b.readAtUtcMs);
+  let first = last;
+  for (let i = series.length - 1; i >= 0; i -= 1) {
+    const r = series[i];
+    if (r === undefined || r.usedPercent > first.usedPercent) break;
+    first = r;
+  }
+  const span = last.readAtUtcMs - first.readAtUtcMs;
+  const rise = last.usedPercent - first.usedPercent;
+  if (span < PACE_MIN_GAP_MS || rise <= 0) return null;
+  const fullAt = last.readAtUtcMs + ((100 - last.usedPercent) / rise) * span;
+  if (last.resetsAtUtcMs !== null && last.resetsAtUtcMs <= fullAt) return null;
+  return fullAt > nowUtcMs ? fullAt - nowUtcMs : null;
+}
+
+/** `25 min`, `2 h`, `3 days`: a projection is not exact to the minute. */
+function roughSpan(ms: number, say: PlanText): string {
+  const minutes = ms / 60_000;
+  if (minutes < 57.5) return say('roughMinutes', { m: minutes < 10 ? Math.max(1, Math.round(minutes)) : Math.round(minutes / 5) * 5 });
+  const hours = minutes / 60;
+  return hours < 47.5 ? say('roughHours', { h: Math.round(hours) }) : say('roughDays', { d: Math.round(hours / 24) });
+}
+
+/** "At the last hour's pace: full in about 2 h" for `w`, or `null` when `timeToFull` gives no time. */
+export function paceNote(kept: readonly ShareReading[], w: PlanWindowState, nowUtcMs: number, say: PlanText = PLAN_TEXT_EN): string | null {
+  const ms = timeToFull(kept, w, nowUtcMs);
+  return ms === null ? null : say('paceFull', { span: roughSpan(ms, say) });
 }
 
 /** The words under a window's bar: its reset, how old the reading is, or that it reset since. */

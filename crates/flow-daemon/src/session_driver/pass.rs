@@ -1160,6 +1160,7 @@ impl Driver {
             turns.insert(key.turn_id);
         }
         for turn_id in turns {
+            self.record_pass_failure(&turn_id, reason).await;
             let status = TurnStatus::Failed;
             let _ = self.say(&turn_id, &text, Some(status)).await;
             let event = SessionEvent::TurnFinished { turn_id, status };

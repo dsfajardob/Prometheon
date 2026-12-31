@@ -42,6 +42,7 @@ pub mod env_filter;
 pub mod executors;
 pub mod expr;
 pub mod extension_pack;
+pub mod failure_rules;
 pub mod fallback;
 pub mod flow_context;
 pub mod flow_engine_class;

@@ -48,7 +48,7 @@ export function KeyboardShortcutsModal(props: KeyboardShortcutsModalProps): Reac
         <DialogHeader>
           <DialogTitle>{t('shortcuts.title')}</DialogTitle>
         </DialogHeader>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-4">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4">
           {shortcutsByScope().map(({ scope, shortcuts }) => (
             <section key={scope} aria-label={t(`shortcuts.scope.${scope}`)} data-testid={`shortcuts-scope-${scope}`} className="flex flex-col gap-1">
               <h3 className="text-xs font-semibold text-muted-foreground">{t(`shortcuts.scope.${scope}`)}</h3>

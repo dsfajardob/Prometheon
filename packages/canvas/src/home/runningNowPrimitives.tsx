@@ -2,9 +2,11 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, TurnStatus } from '@prometheon/contracts';
 import { useAgentRosterStore } from '@prometheon/domain';
-import { IdenticonAvatar, agentAvatarSrc, useAgentAvatarUrls } from '@prometheon/ui';
+import { IdenticonAvatar, agentAvatarSrc, cn, useAgentAvatarUrls } from '@prometheon/ui';
 import type { SegmentState } from '@prometheon/ui';
 import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
+import { RUNNING_LINE_TONE_CLASS } from './runningLine';
+import type { RunningLine } from './runningLine';
 
 export interface AgentAvatarStackProps {
   readonly agentIds: readonly AgentId[];
@@ -42,6 +44,30 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
         );
       })}
       {extra > 0 ? <span className="pl-1.5 text-2xs tabular-nums text-muted-foreground">{`+${String(extra)}`}</span> : null}
+    </span>
+  );
+}
+
+export interface RunningLineTextProps {
+  /** Nothing yet: the box is drawn empty, at its height. */
+  readonly line: RunningLine | undefined;
+  readonly id?: string | undefined;
+  readonly testId?: string | undefined;
+  readonly className?: string | undefined;
+}
+
+/** A running session's line: one truncated line in a box of one height, so nothing moves as it changes. */
+export function RunningLineText(props: RunningLineTextProps): ReactElement {
+  const { line, id, testId, className } = props;
+  return (
+    <span
+      id={id}
+      data-testid={testId}
+      data-tone={line?.tone}
+      title={line?.title}
+      className={cn('block h-4 min-w-0 truncate text-xs leading-4', RUNNING_LINE_TONE_CLASS[line?.tone ?? 'live'], className)}
+    >
+      {line?.text}
     </span>
   );
 }

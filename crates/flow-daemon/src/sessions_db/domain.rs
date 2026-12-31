@@ -192,6 +192,7 @@ pub fn build_session_turn(
                 incomplete_metrics: false,
                 reported_tokens: None,
                 override_audit: None,
+                failure: None,
             }
         })
         .collect();
@@ -226,6 +227,7 @@ pub fn build_session_turn(
         spec_checks: None,
         spec_unchecked: None,
         card_progress: None,
+        failure: None,
     }
 }
 

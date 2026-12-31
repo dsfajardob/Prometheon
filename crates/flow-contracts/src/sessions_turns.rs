@@ -213,6 +213,10 @@ pub struct TurnAgentExecution {
     /// Set when a person changed this run at a breakpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_audit: Option<RunOverrideAudit>,
+    /// Why this agent's own run failed, recorded when its step failed. Absent on an agent that
+    /// did not fail itself (one that never ran because an earlier problem stopped the step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::FailureInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -256,6 +260,11 @@ pub struct SessionTurn {
     /// stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_progress: Option<crate::TurnCardProgress>,
+    /// Why the turn failed, while it is `Failed`: recorded when its step failed, or (for a turn
+    /// that failed before this record existed) derived when the session is read from what was
+    /// kept. Cleared when the turn runs again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::FailureInfo>,
 }
 
 /// One check of a step's output by the agent node its step names in `check_by`.
@@ -1453,6 +1462,10 @@ pub struct Session {
     /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
+    /// Why each card whose latest attempt failed did, by card id. Filled when the session is
+    /// read, from the cards' checkpoints; never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_failures: Option<Box<BTreeMap<CardId, crate::FailureInfo>>>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -1574,6 +1587,9 @@ pub struct AttentionItem {
     /// path to it. A session above that the list was not given (it ended) reads `…`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_path_titles: Option<Vec<String>>,
+    /// Why the turn failed, on a `FailedTurn` row of a turn that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::FailureInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

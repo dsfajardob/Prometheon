@@ -1904,8 +1904,12 @@ impl Driver {
             Some(UnitPhase::Failed) => Cp::Failed,
             Some(_) | None => Cp::Running,
         };
+        let finding = (state == Cp::Failed).then(|| failed_msg.clone());
         self.checkpoint(key, state, (state == Cp::Failed).then_some(failed_msg))
             .await?;
+        if let Some(finding) = finding {
+            self.record_step_failure(key, result, &finding).await;
+        }
         if state == Cp::Failed && self.sent_back_node_gate(key).await?.is_none() {
             Box::pin(self.card_failed(key, ran, result.is_ok())).await?;
         }

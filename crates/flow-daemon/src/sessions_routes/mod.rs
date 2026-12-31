@@ -2,6 +2,7 @@
 
 mod cards;
 mod control;
+mod failures;
 mod launch;
 mod pagination;
 mod templates;
