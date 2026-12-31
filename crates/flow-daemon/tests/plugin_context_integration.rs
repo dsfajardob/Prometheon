@@ -237,6 +237,7 @@ fn apply(
         session_flow: None,
         folder_bases: Default::default(),
         art_direction: None,
+        earlier_tries: Default::default(),
     };
     let kind = json!({ "Harness": { "cli_bin": "codex", "args_template": [], "prompt_template": template, "output_globs": [] } });
     let mut flow: FlowGraph = serde_json::from_value(

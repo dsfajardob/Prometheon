@@ -162,6 +162,24 @@ pub async fn continue_cut_work(
             };
         }
         Ok(NodeContinuationMode::ReplayFromPatch {
+            patch_asset_hash,
+            base_checkpoint_ref,
+        }) if is_earlier_try(&base_checkpoint_ref) => {
+            // Its earlier try's files: the run's new try starts with them in its folder.
+            const LOST: &str = "The files its earlier try wrote";
+            const AGAIN: &str = "Try again starts it from the beginning";
+            let blob = (store.asset_store().blob_path(&patch_asset_hash))
+                .map_err(|_| format!("{LOST} are no longer saved. {AGAIN}."))?;
+            GitWorktreeDriver::apply_patch(workdir, &blob)
+                .await
+                .map_err(|err| {
+                    format!(
+                        "{LOST} no longer fit its folder ({}). {AGAIN}.",
+                        git_reason(&err)
+                    )
+                })?;
+        }
+        Ok(NodeContinuationMode::ReplayFromPatch {
             patch_asset_hash, ..
         }) => {
             const LOST: &str = "The work cut when the app stopped";
@@ -174,6 +192,100 @@ pub async fn continue_cut_work(
         Err(err) => tracing::warn!(error = %err, "unreadable continuation"),
     }
     Ok(())
+}
+
+/// The tag of the hidden refs that keep what an agent of a session step wrote before it failed
+/// (`refs/flows/<run>/<node>/failed_<n>`, beside `failed_<n>_from`: the commit it started from).
+pub(crate) const FAILED_TRY_TAG: &str = "failed_";
+
+/// The tag of the ref beside a failed try's ref that names the commit the try started from.
+const FAILED_FROM_SUFFIX: &str = "_from";
+
+/// The sentence a node's brief carries when it continues from its earlier try's files.
+pub(crate) const EARLIER_TRY_LINE: &str =
+    "You continue from your earlier try: the files it wrote are already in your folder.";
+
+/// Whether a replayed patch is an earlier try's files (its ref's last part is `failed_<n>`),
+/// not the work of a cut run (whose checkpoint names that run).
+pub(crate) fn is_earlier_try(base_checkpoint_ref: &str) -> bool {
+    let tag = base_checkpoint_ref.rsplit('/').next().unwrap_or_default();
+    let n = tag.strip_prefix(FAILED_TRY_TAG).unwrap_or_default();
+    base_checkpoint_ref.starts_with("refs/flows/") && n.parse::<u32>().is_ok()
+}
+
+/// Notes, beside the failed try's ref `failed_ref` (a checkpoint of everything its agent left
+/// in its folder: its commits and its files left uncommitted), the commit `start` the try
+/// started from, so the patch of its work alone can be read back ([`earlier_try_patches`]).
+/// Best effort: without the note the try's files are not carried over.
+pub(crate) async fn note_failed_try_start(dir: &Path, failed_ref: &str, start: &str) {
+    let from = format!("{failed_ref}{FAILED_FROM_SUFFIX}");
+    let start = start.trim();
+    let args = ["update-ref", "--no-deref", from.as_str(), start];
+    if start.is_empty() || start.starts_with('-') {
+        return;
+    }
+    if let Err(err) = crate::session_driver::git_text(dir, &args).await {
+        tracing::warn!(%failed_ref, error = %err, "a failed try's start was not noted");
+    }
+}
+
+/// The patch of each node's work in the failed run `run` (its latest failed try in the
+/// workspace's own folder, from the commit it started from to all it left), among `nodes`, by
+/// node and with its try's ref; a node whose try left nothing is not listed. Read from the
+/// repository `repo`; nothing is changed there. An unreadable ref leaves its node out.
+pub(crate) async fn earlier_try_patches(
+    repo: &Path,
+    run: &RunId,
+    nodes: &BTreeSet<&NodeId>,
+) -> Vec<(NodeId, String, Vec<u8>)> {
+    let prefix = format!("refs/flows/{run}/");
+    let args = ["for-each-ref", "--format=%(refname)", prefix.as_str()];
+    let listed = crate::session_driver::git_text(repo, &args).await;
+    let refs: BTreeSet<String> = (listed.unwrap_or_default().lines())
+        .map(|l| l.trim().to_owned())
+        .collect();
+    let mut latest: std::collections::BTreeMap<NodeId, (u32, String)> = Default::default();
+    for full in &refs {
+        let Some((node, tag)) = full.strip_prefix(&prefix).and_then(|r| r.rsplit_once('/')) else {
+            continue;
+        };
+        let n = tag
+            .strip_prefix(FAILED_TRY_TAG)
+            .and_then(|n| n.parse::<u32>().ok());
+        let node = NodeId::from(node);
+        let noted = refs.contains(&format!("{full}{FAILED_FROM_SUFFIX}"));
+        if let Some(n) = n.filter(|_| noted && nodes.contains(&node))
+            && latest.get(&node).is_none_or(|(seen, _)| n > *seen)
+        {
+            latest.insert(node, (n, full.clone()));
+        }
+    }
+    let mut patches = Vec::new();
+    for (node, (_, failed)) in latest {
+        let from = format!("{failed}{FAILED_FROM_SUFFIX}");
+        let args = [
+            "diff",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            from.as_str(),
+            failed.as_str(),
+            "--",
+        ];
+        match crate::session_driver::git_text(repo, &args).await {
+            Ok(patch) if !patch.trim().is_empty() => {
+                let mut bytes = patch.into_bytes();
+                if !bytes.ends_with(b"\n") {
+                    bytes.push(b'\n');
+                }
+                patches.push((node, failed, bytes));
+            }
+            Ok(_) => {}
+            Err(err) => tracing::warn!(%failed, error = %err, "a failed try's files not read"),
+        }
+    }
+    patches
 }
 
 /// Git's own words, without the error's prefix.

@@ -71,6 +71,8 @@ describe('A failed session explains itself (1440x900)', () => {
     expect(onOpenStep).toHaveBeenCalledWith('trn_spec');
     // The main action is Home's own retry, in the same words as everywhere a step can be retried.
     expect(screen.getByTestId('session-failure-retry').textContent).toBe('Try again');
+    // It says the retry keeps what the failed agent already wrote.
+    expect(screen.getByTestId('session-failure-retry').getAttribute('title')).toBe('Try again continues from the files it already wrote.');
     fireEvent.click(screen.getByTestId('session-failure-retry'));
     await waitFor(() => { expect(retrySessionTurn).toHaveBeenCalledWith('ses_p', 'trn_spec'); });
     expect(container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);

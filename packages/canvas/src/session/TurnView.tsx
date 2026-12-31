@@ -970,6 +970,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               <Button
                 variant={failureStands ? 'secondary' : 'primary'}
                 testId="turn-retry-button"
+                title={t('turn.retryKeepsFiles')}
                 onClick={() => {
                   setRetryError(null);
                   void useSessionStore.getState().retryTurn(session.id, turn.id).then((ok) => {

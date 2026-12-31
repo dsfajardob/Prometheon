@@ -431,6 +431,18 @@ impl Chain {
     /// Start feed `n_a`, then `n_b`, the review node `n_r` (when `review`) and `n_c` in a chain,
     /// each handing on its text and its workspace; a session of it, launched.
     async fn launch(review: bool, fails: &[(&str, u32)], slow: Option<&str>) -> TestResult<Self> {
+        Self::launch_writing(review, fails, slow, &[]).await
+    }
+
+    /// [`Self::launch`], where each node of `writes` appends its text to `try.txt` in its folder
+    /// on its first call (before it fails, when it fails). Every call writes down what that
+    /// file held when it started (`<node>.seen`, `none` without it) and its prompt (`<node>.args`).
+    async fn launch_writing(
+        review: bool,
+        fails: &[(&str, u32)],
+        slow: Option<&str>,
+        writes: &[(&str, &str)],
+    ) -> TestResult<Self> {
         let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
         git(ws.path(), &["init", "-q"])?;
         git(ws.path(), &["commit", "-q", "--allow-empty", "-m", "init"])?;
@@ -440,10 +452,17 @@ impl Chain {
         if let Some(node) = slow {
             std::fs::write(bin.path().join(format!("{node}.slow")), "")?;
         }
+        for (node, text) in writes {
+            std::fs::write(bin.path().join(format!("{node}.write")), text)?;
+        }
         let cli = bin.path().join("hermes");
         let script = format!(
             "#!/bin/sh\nb='{}'\nk=\"${{PROMETHEON_RUN_KEY:-none}}\"\nn=\"${{k##*/n=}}\"\nn=\"${{n%%/*}}\"\n\
              printf '%s\\n' \"$k\" >> \"$b/$n.calls\"\n\
+             (cat try.txt 2>/dev/null || echo none) | tr '\\n' ' ' >> \"$b/$n.seen\"; echo >> \"$b/$n.seen\"\n\
+             printf '%s\\n' \"$*\" >> \"$b/$n.args\"\n\
+             for a in \"$@\"; do case \"$a\" in *'Read it from the file '*) cat \"${{a##*Read it from the file }}\" >> \"$b/$n.args\";; esac; done\n\
+             if [ -e \"$b/$n.write\" ]; then cat \"$b/$n.write\" >> try.txt; rm -f \"$b/$n.write\"; fi\n\
              if [ -e \"$b/$n.slow\" ]; then rm -f \"$b/$n.slow\"; sleep 30 & echo $! > \"$b/pid\"; wait; fi\n\
              c=$(cat \"$b/$n.fail\" 2>/dev/null || echo 0)\n\
              if [ \"$c\" -gt 0 ]; then echo $((c - 1)) > \"$b/$n.fail\"; echo broken; exit 1; fi\necho done\n",
@@ -540,6 +559,21 @@ impl Chain {
             bin,
             _data: data,
         })
+    }
+
+    /// What `try.txt` held when each call of `node` started (`none`: no such file), in order.
+    fn seen(&self, node: &str) -> Vec<String> {
+        let log = std::fs::read_to_string(self.bin.path().join(format!("{node}.seen")));
+        log.unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_owned())
+            .collect()
+    }
+
+    /// Every prompt `node` was handed, as one text.
+    fn prompts(&self, node: &str) -> String {
+        let log = std::fs::read_to_string(self.bin.path().join(format!("{node}.args")));
+        log.unwrap_or_default()
     }
 
     /// The run keys `node`'s calls were handed, in order.
@@ -732,6 +766,39 @@ async fn a_retried_step_runs_only_what_was_left_until_it_is_asked_again() -> Tes
     assert_eq!(c.calls("n_c").len(), 3);
     let said = c.notes().await?.into_iter().filter(|n| n.starts_with(KEPT));
     assert_eq!(said.count(), 3, "nothing was kept for the revision");
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// UIFIX wave 6, decision 2: Try again keeps a failed agent's files. `n_b` writes `try.txt`
+/// and fails; its Try again starts with the file in its folder, is told so in one sentence,
+/// and hands it on (`n_c` works on it). `n_c` then fails having written nothing: its Try again
+/// runs as before, told nothing.
+#[tokio::test]
+async fn try_again_continues_from_the_files_the_failed_try_wrote() -> TestResult {
+    const LINE: &str = "You continue from your earlier try";
+    let fails = [("n_b", 1), ("n_c", 1)];
+    let c = Chain::launch_writing(false, &fails, None, &[("n_b", "first")]).await?;
+    c.retry(1).await?;
+    c.retry(2).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    assert_eq!(c.seen("n_b"), ["none", "first"], "the retry sees the file");
+    assert_eq!(
+        c.seen("n_c"),
+        ["first", "first"],
+        "the retry's work keeps it"
+    );
+    let b = c.prompts("n_b");
+    assert_eq!(b.matches(LINE).count(), 1, "told once, on its retry: {b}");
+    assert!(
+        !c.prompts("n_c").contains(LINE),
+        "a try that wrote nothing tells nothing"
+    );
+    let said: Vec<String> = (c.notes().await?.into_iter())
+        .filter(|n| n.contains("continues from the files"))
+        .collect();
+    assert_eq!(said, ["n_b continues from the files its earlier try wrote"]);
     c.d.shutdown().await;
     Ok(())
 }

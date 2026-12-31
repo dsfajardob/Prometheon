@@ -5,17 +5,22 @@
 //! are sorted into a kind by the pure [`classify_failure`]; the screens explain the kind.
 //! Best effort: a record that cannot be written leaves the failure as it was, unexplained.
 
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use flow_contracts::{
-    AgentId, CardExecutionState as Cp, FailureInfo, NodeExecutionSnapshot, NodeKind, NodeRunStatus,
-    QuotaStatus, RunId, TurnId, now_utc_ms,
+    AgentId, AssetKind, CardExecutionState as Cp, FailureInfo, FlowGraph, NodeExecutionSnapshot,
+    NodeId, NodeKind, NodeRunStatus, QuotaStatus, RunId, SessionCheckpoint, TurnId, now_utc_ms,
+    session_runtime::NodeContinuationMode,
 };
 use flow_engine::failure_rules::{FailureSignals, TOOL_BRIDGE, classify_failure};
+use flow_engine::loop_body_nodes_map;
 use flow_engine::session_engine::state::UnitKey;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use super::{Driver, RunResult};
+use super::{Driver, RunResult, UnitBranch};
 
 /// How much of the end of a node's log is read, in bytes.
 const TAIL_BYTES: u64 = 64 * 1024;
@@ -23,6 +28,54 @@ const TAIL_BYTES: u64 = 64 * 1024;
 const TAIL_LINES: usize = 60;
 
 impl Driver {
+    /// What each agent node of `graph` that failed in the attempt before `of` (a Try again of
+    /// it, [`Self::after_plain_failure`]) wrote before it failed, to continue from: the patch of
+    /// its try, kept in the workspace's CAS and replayed at the top of its new folder
+    /// ([`crate::recovery::continue_cut_work`]). Only the workspace's own folder, on the unit's
+    /// branch `branch`; a node in a loop starts again with its loop, so it carries nothing; a
+    /// try that wrote nothing is not listed and its retry runs as before.
+    pub(super) async fn earlier_try_work(
+        &self,
+        of: &SessionCheckpoint,
+        checkpoints: &[SessionCheckpoint],
+        graph: &FlowGraph,
+        branch: Option<&UnitBranch>,
+    ) -> BTreeMap<NodeId, NodeContinuationMode> {
+        let mut carried = BTreeMap::new();
+        let before = (checkpoints.iter())
+            .filter(|c| c.turn_id == of.turn_id && c.card_id == of.card_id && c.round == of.round)
+            .filter(|c| c.attempt.get().saturating_add(1) == of.attempt.get())
+            .find(|c| c.state == Cp::Failed);
+        let (Some(run), Some(branch)) = (before.and_then(|c| c.run_id.as_ref()), branch) else {
+            return carried;
+        };
+        let bodies = loop_body_nodes_map(graph);
+        let looped: BTreeSet<&NodeId> = bodies.keys().chain(bodies.values().flatten()).collect();
+        let agents: BTreeSet<&NodeId> = (graph.nodes.iter())
+            .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+            .map(|n| &n.id)
+            .filter(|id| !looped.contains(id))
+            .collect();
+        use flow_contracts::AssetStore as _;
+        let patches = crate::recovery::earlier_try_patches(&branch.repo, run, &agents).await;
+        for (node, failed_ref, bytes) in patches {
+            let name = format!("{node}.earlier-try.patch");
+            let assets = self.store.asset_store();
+            let put = assets.put_bytes(&bytes, &name, AssetKind::Code, "text/x-diff", &node);
+            match put.await {
+                Ok(handle) => {
+                    let mode = NodeContinuationMode::ReplayFromPatch {
+                        patch_asset_hash: handle.hash,
+                        base_checkpoint_ref: failed_ref,
+                    };
+                    carried.insert(node, mode);
+                }
+                Err(err) => tracing::warn!(%node, error = %err, "earlier try's files not kept"),
+            }
+        }
+        carried
+    }
+
     /// Records why the step of `key` failed: the first failed node's failure (in its CLI's own
     /// words when its log holds them), else the step's own finding (its work could not be put
     /// on its branch, its output was missing or failed its check). Each agent of the turn gets
@@ -117,7 +170,7 @@ impl Driver {
     }
 
     /// The agent bound to graph node `id`, when it is an agent node with one.
-    fn agent_of(&self, id: &flow_contracts::NodeId) -> Option<AgentId> {
+    pub(super) fn agent_of(&self, id: &NodeId) -> Option<AgentId> {
         let node = self.graph.nodes.iter().find(|n| &n.id == id)?;
         match &node.kind {
             NodeKind::Agent { agent_id, .. } => agent_id.clone(),

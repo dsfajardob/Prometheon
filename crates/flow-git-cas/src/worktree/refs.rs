@@ -125,6 +125,7 @@ pub fn checkpoint_message(hidden_ref: &str) -> String {
             format!("the work {node} left uncommitted (round {n})")
         }
         (Some(node), Some(("submit", _))) => format!("the work {node} handed in"),
+        (Some(node), Some(("failed", _))) => format!("the work {node} left when it failed"),
         (Some(node), _) => format!("the work of {node}"),
         (None, _) => "the work of a flow step".to_owned(),
     };

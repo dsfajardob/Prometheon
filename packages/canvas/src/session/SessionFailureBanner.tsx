@@ -80,7 +80,7 @@ export function SessionFailureBanner(props: SessionFailureBannerProps): ReactEle
         testId="session-failure-banner"
         actions={
           <>
-            <Button variant="primary" size="xs" testId="session-failure-retry" disabled={busy} ariaBusy={busy} onClick={retry}>
+            <Button variant="primary" size="xs" testId="session-failure-retry" disabled={busy} ariaBusy={busy} title={t('turn.retryKeepsFiles')} onClick={retry}>
               {t('ui.error.tryAgain')}
             </Button>
             {log !== null && onOpenLog !== undefined ? (

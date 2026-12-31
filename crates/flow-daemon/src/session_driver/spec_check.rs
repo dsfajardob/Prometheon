@@ -396,6 +396,7 @@ impl Driver {
             session_flow: None,
             folder_bases,
             art_direction: None,
+            earlier_tries: BTreeSet::new(),
         };
         let launch = RunLaunch::Graph {
             flow: Box::new(slice.graph),
